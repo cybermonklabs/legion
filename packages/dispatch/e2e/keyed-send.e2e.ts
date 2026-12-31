@@ -326,11 +326,13 @@ for (const { arrived, name } of [
           : sends.getByRole("link", { name: "Sent to 2 agents" })
       ).toBeVisible();
       await expect(sends.getByText("Saved by an earlier build")).toBeVisible();
-      expect(answers.map(({ code, key, status }) => ({ code, key, status }))).toEqual([
-        arrived
-          ? { code: "KEY_REUSED", key: first.key, status: 422 }
-          : { code: undefined, key: first.key, status: 201 },
-      ]);
+      await expect
+        .poll(() => answers.map(({ code, key, status }) => ({ code, key, status })))
+        .toEqual([
+          arrived
+            ? { code: "KEY_REUSED", key: first.key, status: 422 }
+            : { code: undefined, key: first.key, status: 201 },
+        ]);
       expect(await listBroadcasts()).toHaveLength(1);
       await expect
         .poll(async () => (await getSentMessages()).map((entry) => entry.target_session).sort())

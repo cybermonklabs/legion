@@ -119,12 +119,16 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
+function isKeyOfAnotherRequest(error: unknown): boolean {
+  return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
+}
+
 function refusedByItsHandler(ending: Error): boolean {
   return (
     ending instanceof ApiError &&
     !ending.beforeKey &&
     ending.code !== undefined &&
-    ending.code !== IDEMPOTENCY_KEY_REUSED
+    !isKeyOfAnotherRequest(ending)
   );
 }
 
@@ -353,6 +357,10 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        if (isKeyOfAnotherRequest(error)) {
+          unseen = "elsewhere";
+          leftOpen?.(unseen);
+        }
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }

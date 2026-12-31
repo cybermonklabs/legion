@@ -20,15 +20,16 @@ import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
-  mayStandUnderAnotherKey,
+  endedWithoutVerdict,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
+  stoppedWriteNote,
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
-import { DISCARD_LABEL, STOPPED_SEND_WORDS, secondTimeNote } from "../writes/write-words";
+import { DISCARD_LABEL, SEND_KIND_WORDS } from "../writes/write-words";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -114,11 +115,10 @@ function endedReason(error: Error, count: string): string {
   if (error instanceof SendStoppedError) {
     return `Stopped sending to ${count}: ${error.message}`;
   }
-  if (mayStandUnderAnotherKey(error)) {
-    const { made, unconfirmed } = STOPPED_SEND_WORDS;
-    return `Could not send to ${count}: ${error.message}. ${unconfirmed} ${secondTimeNote(made)}`;
-  }
-  return `Could not send to ${count}: ${error.message}`;
+  const refused = `Could not send to ${count}: ${error.message}`;
+  if (!endedWithoutVerdict(error)) return refused;
+  const { made, what } = SEND_KIND_WORDS.message;
+  return `${refused}. ${stoppedWriteNote(what, made, { method: "POST", stopped: error })}`;
 }
 
 export function BroadcastSends({
@@ -231,7 +231,7 @@ export function BroadcastSends({
                   >
                     Restore draft
                   </Button>
-                  {row.error instanceof SendStoppedError ? (
+                  {endedWithoutVerdict(row.error) ? (
                     <Button
                       onClick={(event) => {
                         armHeldClick(event);
