@@ -22,16 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// call runs one call of the agent within the time the agent gives it. A final try's write ends
+// early enough in that time to store its outcome, and a final try that fails without an outcome is
+// stored as failed.
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	try := a.tryOf(ctx, request)
 	calling := ctx
 	if request.WithinMS > 0 {
-		within := time.Duration(request.WithinMS) * time.Millisecond
-		if try.final {
-			within -= goingStoreTime
-		}
 		var cancel context.CancelFunc
-		calling, cancel = context.WithTimeout(ctx, max(within, 0))
+		calling, cancel = context.WithTimeout(ctx, time.Duration(request.WithinMS)*time.Millisecond)
 		defer cancel()
 	}
 	answer, refusal := a.callWith(calling, request, try)

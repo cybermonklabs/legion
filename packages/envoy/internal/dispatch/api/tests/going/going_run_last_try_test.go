@@ -317,7 +317,7 @@ func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t 
 	path := w.ApproveClose(t, issue)
 	before := w.Issues(t)
 	w.LastTryOf(t, path)
-	planner, listener, run := w.PlannerClaimsOn(t, 0)
+	planner, listener, run := w.PlannerClaimsOn(t, time.Nanosecond)
 	callTime := 2 * time.Second
 	*core.AgentListenerCallTimeForTest(listener) = callTime
 	gate, err := w.Db.Pool.Begin(ctx)

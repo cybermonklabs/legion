@@ -438,8 +438,8 @@ type CallRequest struct {
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	// WithinMS bounds a call of an approved change: the server ends it within so many
-	// milliseconds. The server ends a Last call a store's time before that, and keeps the change
-	// as failed when the call itself failed.
+	// milliseconds. The write of a Last call ends early enough in that time for the server to
+	// store its outcome, and the server keeps the change as failed when the call itself failed.
 	WithinMS int64 `json:"within_ms,omitempty"`
 	// Projects are the keys of listed projects that the words a model is given next name. The
 	// server counts each that it listed for the run as read.
