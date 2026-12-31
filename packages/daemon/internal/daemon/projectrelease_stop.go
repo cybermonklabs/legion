@@ -471,7 +471,7 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 		}
 		line.BootStarts, line.BootStartUnknown = starts, unknown != ""
 		if unknown != "" {
-			line.Detail = storetext.FarSideError(strings.Join(slices.DeleteFunc([]string{detail, unknown}, func(s string) bool { return s == "" }), "; "))
+			line.Detail = storetext.FarSideError(unknown)
 		}
 	}
 }
