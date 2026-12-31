@@ -8,10 +8,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,8 +23,10 @@ import (
 
 func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 	t.Helper()
+	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), Rooms: roombus.None(),
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	turnProject(t, process.handler, "TEST")
 	return process, turnIssue(t, process.handler, "TEST", "Checked", spec)
@@ -162,7 +168,13 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	if places := process.awaitPlaces(t, "each write of the document to wait", waiting...); places.InMemory != len(waiting) {
 		t.Errorf("while the documents' texts are checked, of %d writes that change one %s; want all in memory", len(waiting), places)
 	}
-	process.requireAnswered(t, process.send(t, turnMessage(issue.Key, "the message")), "while they wait")
+	for _, write := range []turnRequest{
+		turnMessage(issue.Key, "the message"),
+		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},
+		{name: "the start of a rewrite of an ask of the document", method: http.MethodPost, target: blockAsk + "/rewrites"},
+	} {
+		process.requireAnswered(t, process.send(t, write), "while they wait")
+	}
 	for _, checked := range []*turnCall{check, checkRemoved} {
 		if checked.answered() {
 			t.Fatalf("a check ended while the document's other read hangs, so nothing here is tested: %s", checked.answer())

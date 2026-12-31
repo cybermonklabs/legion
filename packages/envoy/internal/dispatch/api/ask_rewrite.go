@@ -372,6 +372,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	case err != nil:
 		return askRewriteWrite{}, "", err
 	}
+	s.Publish(ctx, rewritten.Events...)
 	previous := rewritten.Previous
 	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options), previous.Question, previous.Options)...)
