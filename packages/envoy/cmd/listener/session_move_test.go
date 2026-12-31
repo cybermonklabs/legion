@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -20,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -37,16 +42,25 @@ type moveRecords struct {
 
 type moveReads struct {
 	bus.Requester
-	asked atomic.Int64
-	wait  atomic.Pointer[func(context.Context)]
+	asked    atomic.Int64
+	fail     atomic.Bool
+	wait     atomic.Pointer[func(context.Context)]
+	answered atomic.Pointer[func()]
 }
 
 func (r *moveReads) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
 	r.asked.Add(1)
+	if r.fail.Load() {
+		return nil, errors.New("no answer")
+	}
 	if wait := r.wait.Load(); wait != nil {
 		(*wait)(ctx)
 	}
-	return r.Requester.RequestWithContext(ctx, subject, data)
+	answer, err := r.Requester.RequestWithContext(ctx, subject, data)
+	if answered := r.answered.Swap(nil); answered != nil {
+		(*answered)()
+	}
+	return answer, err
 }
 
 func (r *moveReads) holdUntil(released <-chan struct{}) {
@@ -64,9 +78,9 @@ func followMoves(t *testing.T, rig *sessionConsumerRig) *moveRecords {
 	return followMovesOn(t, rig, clock.Real())
 }
 
-func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *moveRecords {
+func openMoveRecords(t *testing.T, url string) *moveRecords {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
@@ -78,9 +92,13 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 	}); err != nil {
 		t.Fatal(err)
 	}
-	delivery := rig.deps.consumers
-	api := bus.TransferReads(rig.harness.client)
-	records := &moveRecords{js: js, delivery: delivery, reads: &moveReads{Requester: api.Requests}}
+	return &moveRecords{js: js}
+}
+
+func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *moveRecords {
+	t.Helper()
+	records, delivery, api := openMoveRecords(t, testnats.URL(t)), rig.deps.consumers, bus.TransferReads(rig.harness.client)
+	records.delivery, records.reads = delivery, &moveReads{Requester: api.Requests}
 	api.Requests = records.reads
 	delivery.paths = sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -247,28 +265,44 @@ func TestASessionBackWithoutAPlaceGetsTheOldestKeptMessagesAndIsTold(t *testing.
 
 func TestAnUnreadRecordMakesAConsumerOnlyForASessionThatIsNew(t *testing.T) {
 	t.Parallel()
+	const isNew, known = "ses_unread_new", "ses_unread_known"
 	rig := newSessionConsumerRig(t)
-	followMoves(t, rig)
-	delivery := rig.deps.consumers
-	delivery.paths = sessionpath.New(sessionpath.Options{API: bus.JetStreamAPI{Requests: noAnswer{}}, Clock: clock.Real(), Logger: delivery.logger.Slog()})
-	never := int64(0)
-	for _, c := range []struct {
-		session     string
-		knownBefore bool
-		want        error
-	}{{"ses_unread_new", false, nil}, {"ses_unread_known", true, bus.ErrPlaceUnknown}} {
-		_, _, err := delivery.prepareFor(testwait.Context(t), rig.deps, c.session, nil, []string{contracts.LegacyAgentSubject(c.session)}, 0, 0, false,
-			sessionAsked{told: sessionpath.Told{Path: "legacy", Moved: &never}, knownBefore: c.knownBefore})
-		if !errors.Is(err, c.want) {
-			t.Fatalf("%s, known before %t: %v, want %v", c.session, c.knownBefore, err, c.want)
-		}
-	}
+	records := followMoves(t, rig)
+	records.look(t)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	recordKnown(t, rig.deps.known, session.KnownSession{SessionID: known})
+	records.reads.fail.Store(true)
+	rig.subscribe(t, consumerRegistration(isNew, "epoch-1"))
+	rig.refusedSubscribe(t, consumerRegistration(known, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
+	rig.requireNoConsumer(t, known)
 }
 
-type noAnswer struct{}
+func TestNoSocketServesASessionThatMoves(t *testing.T) {
+	t.Parallel()
+	const moves, stays = "ses_socket_moves", "ses_socket_stays"
+	rig := newRelaySocketRig(t)
+	registrations := newSessionConsumerRig(t)
+	records := followMoves(t, registrations)
+	rig.sockets.delivery = registrations.deps.consumers
+	open := map[string]*relaySocketClient{}
+	for _, session := range []string{moves, stays} {
+		rig.broker.Says("access-token-of-"+session, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
+		open[session] = rig.openWith(t, session, "access-token-of-"+session)
+	}
 
-func (noAnswer) RequestWithContext(context.Context, string, []byte) (*natsgo.Msg, error) {
-	return nil, errors.New("no answer")
+	records.put(t, moves, moveOpen)
+	_, response, err := rig.dialAs(t, moves, rig.upgradeHeader(t, moves, "access-token-of-"+moves), relaySubprotocol)
+	if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a new socket of a session that moves = %v (%s), want 503", err, describeUpgrade(response))
+	}
+	requireUpgradeCode(t, "a new socket of a session that moves", response, "path_elsewhere")
+	if code, reason := open[moves].closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != "path_elsewhere" {
+		t.Fatalf("the open socket of a session that moves closed %d %q, want %d path_elsewhere", code, reason, websocket.CloseTryAgainLater)
+	}
+	open[stays].stillOpen(10*relaySocketTestCheck, "a session that stays")
+
+	records.put(t, moves, moveEnded(native.SideLegacy, true))
+	rig.openWith(t, moves, "access-token-of-"+moves).stillOpen(10*relaySocketTestCheck, "a session that is back")
 }
 
 func TestARepairLeavesASessionThatTheListenerDoesNotServe(t *testing.T) {
@@ -450,9 +484,23 @@ func TestATermServesNoSessionThatMovedBeforeItBegan(t *testing.T) {
 		return len(standIn.frames) > 0 || slices.ContainsFunc(looks.Armed(), waits.Equal)
 	})
 	close(released)
-	stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
-	waitFor(t, "the session's relay to stop", func() bool {
-		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
+	rig.requireNothingDelivered(t, standIn, session)
+}
+
+func (rig *relayRig) requireNothingDelivered(t *testing.T, standIn *sessionStandIn, session string) {
+	t.Helper()
+	ended := make(chan struct{})
+	go func() {
+		rig.relays.runs.Wait()
+		close(ended)
+	}()
+	waitFor(t, "the relay to end, or to deliver", func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+			return len(standIn.frames) > 0
+		}
 	})
 	info, err := rig.consumers.Info(testwait.Context(t), session)
 	if err != nil {
@@ -460,6 +508,121 @@ func TestATermServesNoSessionThatMovedBeforeItBegan(t *testing.T) {
 	}
 	if info.Delivered.Consumer != 0 || len(standIn.frames) != 0 {
 		t.Fatalf("the consumer delivered %d messages and %d frames reached the session, want none", info.Delivered.Consumer, len(standIn.frames))
+	}
+}
+
+func TestATermAsksAnewWhereTheSessionsLockComesLate(t *testing.T) {
+	t.Parallel()
+	const session = "ses_lock_comes_late"
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	records.look(t)
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	locks := &rig.deps.consumers.locks
+	unlock := locks.lock(session)
+	rig.relays.setOwned(true)
+	waitFor(t, "the relay to wait for the session's lock", func() bool {
+		locks.mu.Lock()
+		defer locks.mu.Unlock()
+		return locks.locks[session].users > 1
+	})
+	records.put(t, session, moveEnded(native.SideNative, false))
+	fake.Advance(sideAnswerHolds + time.Second)
+	unlock()
+	rig.requireNothingDelivered(t, standIn, session)
+}
+
+func TestARestartThatStandsStillAfterItsQuestionMakesNoConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_stands_still"
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	before, err := rig.consumers.Info(testwait.Context(t), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.harness.client.Conn.RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+before.Name, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	standsStill := func() {
+		records.put(t, session, moveEnded(native.SideNative, false))
+		fake.Advance(relayRestartCallBudget())
+	}
+	records.reads.answered.Store(&standsStill)
+	if _, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: session, resume: make(chan uint64, 1)}); pull != nil {
+		pull.Stop()
+		t.Fatalf("the restart pulls (outcome %d), want it to ask anew", outcome)
+	}
+	after, err := rig.consumers.Info(testwait.Context(t), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Created.Equal(before.Created) {
+		t.Fatalf("a consumer was made at %s, after the session had moved", after.Created)
+	}
+}
+
+func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
+	t.Parallel()
+	const install = "install the plugin 9.9.9 or later"
+	never, thrice := new(int64(0)), new(int64(3))
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	records := followMoves(t, rig.sessionConsumerRig)
+	edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+	type answer = ciphertoken.Introspection
+	for _, c := range []struct {
+		name   string
+		record func(*native.Transfer)
+		unread bool
+		says   answer
+		status int
+		reason string
+	}{
+		{"legacy", nil, false, answer{StoredPath: "legacy", StoredPathPlace: never}, http.StatusOK, ""},
+		{"none", nil, false, answer{StoredPath: "none", StoredPathPlace: never}, http.StatusOK, ""},
+		{"native", nil, false, answer{StoredPath: "native", StoredPathPlace: never}, http.StatusServiceUnavailable, "path_elsewhere"},
+		{"too_old", nil, false, answer{StoredPath: "native", PathInstall: install}, http.StatusConflict, "path_too_old"},
+		{"ended", nil, false, answer{StoredPath: "ended"}, http.StatusServiceUnavailable, "path_elsewhere"},
+		{"unknown", nil, false, answer{StoredPath: "unknown"}, http.StatusServiceUnavailable, "path_unknown"},
+		{"old_only", nil, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusOK, ""},
+		{"try_again", nil, false, answer{StoredPath: "none", PathProblem: "try_again"}, http.StatusServiceUnavailable, "path_unknown"},
+		{"no_record", nil, false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusServiceUnavailable, "path_unknown"},
+		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusOK, ""},
+		{"on_its_way", moveOpen, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusServiceUnavailable, "path_elsewhere"},
+		{"unread_new", nil, true, answer{StoredPath: "none", StoredPathPlace: never}, http.StatusOK, ""},
+		{"unread_no_number", nil, true, answer{StoredPath: "none"}, http.StatusServiceUnavailable, "path_unknown"},
+		{"unread_native", nil, true, answer{StoredPath: "native", StoredPathPlace: thrice}, http.StatusServiceUnavailable, "path_unknown"},
+	} {
+		session, token := "ses_told_"+c.name, "access-token-of-"+c.name
+		says := sessionAnswer(session, "outside@example.com", edge.caller.JKT())
+		says.Projects = []string{"PRIV"}
+		says.StoredPath, says.StoredPathPlace, says.PathProblem = c.says.StoredPath, c.says.StoredPathPlace, c.says.PathProblem
+		says.PathInstall, says.OnlyPath = c.says.PathInstall, c.says.OnlyPath
+		edge.broker.Says(token, says)
+		if c.record != nil {
+			records.put(t, session, c.record)
+		}
+		records.reads.fail.Store(c.unread)
+		response := edge.subscribe(t, token, session)
+		var refused listenerwire.DeliveryRefusal
+		if err := json.Unmarshal(response.Body.Bytes(), &refused); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != c.status || refused.Reason != c.reason {
+			t.Errorf("%s: %d %s, want %d with the reason %q", c.name, response.Code, response.Body, c.status, c.reason)
+		}
+		if c.says.PathInstall != "" && !strings.Contains(refused.Error, install) {
+			t.Errorf("%s: %q does not say what to install", c.name, refused.Error)
+		}
+		if c.status == http.StatusOK {
+			rig.requireConsumer(t, session)
+		} else {
+			rig.requireNoConsumer(t, session)
+		}
 	}
 }
 

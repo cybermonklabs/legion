@@ -1,6 +1,8 @@
 import {
   JetStreamApiCodes,
   JetStreamApiError,
+  type JetStreamManager,
+  jetstream,
   jetstreamManager,
   StorageType,
   type StoredMsg,
@@ -9,6 +11,14 @@ import {
 import { Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+import {
+  ENVOY_TRANSFER_VERSION,
+  encodeEnvoyTransfer,
+} from "../../../packages/contracts/src/envoy-native-records";
+import {
+  ENVOY_TRANSFERS_BUCKET,
+  transferKeySubject,
+} from "../../../packages/contracts/src/envoy-native-subjects";
 import {
   natsDialFailure,
   natsServersForLog,
@@ -25,6 +35,18 @@ export const sentinelKey = "envoy.bucket";
 function apiErrorCode(error: unknown): number | undefined {
   return error instanceof JetStreamApiError ? error.code : undefined;
 }
+
+async function streamExists(jsm: JetStreamManager, name: string): Promise<boolean> {
+  try {
+    await jsm.streams.info(name);
+    return true;
+  } catch (error) {
+    if (apiErrorCode(error) === JetStreamApiCodes.StreamNotFound) return false;
+    throw error;
+  }
+}
+
+const randomId = () => crypto.randomUUID().replaceAll("-", "");
 
 export interface SessionBucketState {
   key: typeof sentinelKey;
@@ -57,14 +79,8 @@ export async function createSessionBucket(
     cutover: "done",
     boundary: Math.max(1, info.state.first_seq),
   };
-  const exists = await jsm.streams.info(`KV_${sessionBucket}`).then(
-    () => true,
-    (error: unknown) => {
-      if (apiErrorCode(error) === JetStreamApiCodes.StreamNotFound) return false;
-      throw error;
-    }
-  );
-  if (exists) throw new Error(`the bucket ${sessionBucket} exists already`);
+  if (await streamExists(jsm, `KV_${sessionBucket}`))
+    throw new Error(`the bucket ${sessionBucket} exists already`);
   const kv = await new Kvm(nc).create(sessionBucket, {
     description: "Envoy session consumers' selection records: each session's current consumer name",
     history: 1,
@@ -99,8 +115,45 @@ export async function readCurrent(nc: NatsConnection, sessionId: string): Promis
   return current;
 }
 
+export type MoveState = "open" | "returned";
+
+const streamIdentity = "envoy_stream_id";
+
+export async function writeMove(
+  nc: NatsConnection,
+  sessionId: string,
+  state: MoveState
+): Promise<number> {
+  const jsm = await jetstreamManager(nc);
+  if (!(await streamExists(jsm, `KV_${ENVOY_TRANSFERS_BUCKET}`))) {
+    await new Kvm(nc).create(ENVOY_TRANSFERS_BUCKET, {
+      history: 1,
+      storage: StorageType.File,
+      metadata: { [streamIdentity]: randomId() },
+    });
+  }
+  const log = (await jsm.streams.info("ENVOY_NOTIFICATIONS")).config.metadata?.[streamIdentity];
+  if (!log) throw new Error(`ENVOY_NOTIFICATIONS carries no ${streamIdentity}`);
+  const now = new Date().toISOString();
+  const known = {
+    v: ENVOY_TRANSFER_VERSION,
+    session: sessionId,
+    transfer: randomId(),
+    to: "native",
+    opened_at: now,
+    run: randomId(),
+    log,
+  } as const;
+  const text = encodeEnvoyTransfer(
+    state === "open"
+      ? { ...known, state, step: "logins", step_since: now, path_link: "0".repeat(64) }
+      : { ...known, state: "closed", kept: true }
+  );
+  return (await jetstream(nc).publish(transferKeySubject(sessionId), text)).seq;
+}
+
 const usage =
-  "usage: session-bucket <nats-url> <stream> <seconds>, or current <nats-url> <session-id>";
+  "usage: session-bucket <nats-url> <stream> <seconds>, current <nats-url> <session-id>, or move <nats-url> <session-id> open|returned";
 
 async function main(): Promise<void> {
   const [command, url, operand, seconds] = process.argv.slice(2);
@@ -108,6 +161,11 @@ async function main(): Promise<void> {
     if (!url || !operand) refuse(usage);
     await withConnection(url, async (nc) => {
       process.stdout.write(`${await readCurrent(nc, operand)}\n`);
+    });
+  } else if (command === "move") {
+    if (!url || !operand || (seconds !== "open" && seconds !== "returned")) refuse(usage);
+    await withConnection(url, async (nc) => {
+      process.stdout.write(`${await writeMove(nc, operand, seconds)}\n`);
     });
   } else if (command === "session-bucket") {
     if (!url || !operand || !seconds) refuse(usage);

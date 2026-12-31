@@ -25,6 +25,8 @@ const (
 
 	handedOverCallBudget = 5 * time.Second
 	handedOverRetry      = 20 * time.Second
+
+	sideAnswerHolds = time.Minute
 )
 
 var (

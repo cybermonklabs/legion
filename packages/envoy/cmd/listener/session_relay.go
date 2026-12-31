@@ -1671,7 +1671,8 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
 // as well. It asks which path serves the session of one look at the records of moves that all runs of
 // the burst share (relayRun.termLook), since a read for each session at once would fill the server's
-// queue of API calls. It waits for the look before it takes the session's lock.
+// queue of API calls. It waits for the look before it takes the session's lock, and asks anew where the
+// lock came more than sideAnswerHolds after it asked.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1686,6 +1687,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	listed := run.listed
 	run.listed = nil
 	if listed != nil && !run.listAsked.Before(run.requestLeft) {
+		asked := m.clk().Now()
 		if m.delivery.sideAtTerm(ctx, run.termLook, sessionID) == sessionpath.NotOld {
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
@@ -1701,6 +1703,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		kept = kept && m.clk().Now().Sub(asked) <= sideAnswerHolds
 		var publish func()
 		if err == nil && kept {
 			publish = m.restarted(run, run.listedAt, start, filter)
