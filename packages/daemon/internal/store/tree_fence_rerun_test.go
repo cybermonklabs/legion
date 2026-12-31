@@ -125,8 +125,8 @@ func TestTheFenceTriggersOfMigrationsWithNoWayBackLeaveOutOneALaterSuchMigration
 	got := migrations.FenceTriggersWithNoWayBack([]migrations.Migration{
 		{Version: treeFenceVersion, Name: "fence", SQL: noWayBack + "create trigger z_tree_fence after insert on z for each row execute function legion_tree_fence('issue', 'issue');\n"},
 		{Version: treeFenceVersion + 1, Name: "a", SQL: noWayBack +
-			"-- create trigger quoted_tree_fence after insert on quoted for each row execute function legion_tree_fence('issue', 'issue');\n" +
 			"create table a (issue text);\n" +
+			"-- create trigger quoted_tree_fence after insert on quoted for each row execute function legion_tree_fence('issue', 'issue');\n" +
 			"create trigger a_tree_fence after insert or update or delete on a\n  for each row execute function legion_tree_fence('issue', 'issue');\n" +
 			"create trigger a_truncate_fence before truncate on a\n  for each statement execute function legion_tree_fence();\n"},
 		{Version: treeFenceVersion + 2, Name: "b", SQL: "-- a fixture.\n--\n-- begin;\n-- drop table b;\n-- commit;\n" +
