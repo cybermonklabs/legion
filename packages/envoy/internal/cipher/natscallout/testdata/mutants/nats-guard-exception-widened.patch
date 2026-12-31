@@ -3,15 +3,7 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/kick-in-another-kind
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -6,6 +6,7 @@
- 	"errors"
- 	"fmt"
- 	"log/slog"
-+	"slices"
- 	"strings"
- 	"time"
- 
-@@ -378,7 +379,11 @@
+@@ -434,7 +434,11 @@
  }
  
  func guard(account string, d Decision) *Refusal {

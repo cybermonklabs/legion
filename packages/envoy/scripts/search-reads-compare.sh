@@ -20,6 +20,8 @@ fi
 readonly base_envoy="$1/packages/envoy"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/nats-server.sh
+. "${head_envoy}/../../scripts/e2e/lib/nats-server.sh"
 readonly search_tests=internal/dispatch/api/tests/search
 readonly probe=search_reads_corpus_test.go
 [[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
@@ -51,8 +53,8 @@ if [[ "$base_package" == "$search_tests" ]]; then
   restore=yes
   cp "${head_envoy}/${search_tests}/${probe}" "$base_probe"
 fi
-(cd "$base_envoy" && go test -tags testhooks -c -o "${workdir}/base.test" "./${base_package}")
-(cd "$head_envoy" && go test -tags testhooks -c -o "${workdir}/head.test" "./${search_tests}")
+(cd "$base_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/base.test" "./${base_package}")
+(cd "$head_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/head.test" "./${search_tests}")
 
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT

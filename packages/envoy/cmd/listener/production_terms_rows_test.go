@@ -202,7 +202,7 @@ func runTermWeight(t *testing.T, path string) {
 		r.stamp.Advance(time.Minute)
 		switch path {
 		case "edge renewal":
-			hold.renewThroughOutage(ctx, r.harness.sessions, "test-machine", nil)
+			hold.renewThroughOutage(ctx, r.harness.sessions, session.SessionEntry{MachineID: "test-machine"}, nil)
 		case "edge gap mark set":
 			var err error
 			mark, err = relays.noteRepositoryGap(ctx, id)

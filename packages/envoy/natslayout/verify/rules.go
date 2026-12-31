@@ -72,6 +72,7 @@ var (
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
+	roleMailPurge         = jsAPI + "STREAM.PURGE." + native.RoleMailboxStream
 	controlGets           = []string{jsAPI + "DIRECT.GET." + topology.ControlStream, jsAPI + "DIRECT.GET." + topology.ControlStream + ".>"}
 )
 
@@ -419,18 +420,16 @@ func clickHouseAccount(j *judge) {
 func deleteImport(j *judge) {
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
-			if a.Name == natslayout.FanoutAccount || a.Name == natslayout.RoleAccount {
-				if i.Subject == notificationMsgDelete {
-					j.refuse(RuleDeleteImport, a.Name, i.Subject, "no account takes %s", notificationMsgDelete)
-				}
-				continue
-			}
 			if j.firstHoldAPI(a.Name, i) {
 				continue
 			}
-			for _, d := range []string{mailboxMsgDelete, notificationMsgDelete} {
-				if natsgrant.SubjectsOverlap(i.Subject, d) {
-					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d, a.Name)
+			for _, d := range []struct{ subject, taker string }{
+				{mailboxMsgDelete, natslayout.FanoutAccount},
+				{roleMailPurge, natslayout.RoleAccount},
+				{notificationMsgDelete, ""},
+			} {
+				if a.Name != d.taker && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
+					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d.subject, a.Name)
 				}
 			}
 		}
@@ -506,7 +505,8 @@ func wakeCrossing(j *judge) {
 				j.refuse(RuleWakeCrossing, x.Account, x.Subject, "a wake crossing from %s that is no same-name service import of %s from its writers' accounts", x.From, wake)
 			}
 		}
-		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !(sameName && x.From == natslayout.ClientsAccount && x.Subject == bus.LegionWakeTopic) {
+		writes := x.From == natslayout.ClientsAccount || x.From == natslayout.RoleAccount
+		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !(sameName && writes && x.Subject == bus.LegionWakeTopic) {
 			j.refuse(RuleWakeCrossing, x.Account, x.Subject, "the crossing from %s reaches the shared wake %s", x.From, bus.LegionWakeTopic)
 		}
 	}
@@ -1125,7 +1125,7 @@ func fanoutCrossing(j *judge) {
 			sameName := i.Alias == ""
 			switch {
 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
-			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
+			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && sameName && i.From == holder && j.l.Step == natslayout.StepContainment:
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
