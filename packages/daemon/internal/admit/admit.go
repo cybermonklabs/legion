@@ -943,39 +943,34 @@ func summaryCancelsUnderParent(summary intake.DispatchIssue) bool {
 }
 
 func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
-	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "recovery")
+	return a.unrecordedListingSequences(ctx, tx, summaries, nil, "recovery")
 }
 
 // heldListingSequences reads what the release of the held summaries would otherwise read one key at
 // a time. A consumer that falls far behind can hold every unrecorded closed summary of a listing,
 // and the release runs inside the transaction that holds the project's event-processing lock: at
 // 350,000 held summaries the per-key reads of applySummary are 700,000 queries under that lock.
-// These two queries take their place, and only a summary that can admit or wake a parent still
-// goes through applySummary.
-func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
-	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "the release of the held summaries")
+// Two shared queries read their records and applied sequences, together with those of withdrawn
+// Todos whose replacement still needs applying, such as a cancelled child.
+func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, withdrawalKeys []string) (map[string]int64, error) {
+	return a.unrecordedListingSequences(ctx, tx, summaries, withdrawalKeys, "the release of the held summaries")
 }
 
-// listingSequencesWithoutAdmission answers, for each listed summary that admits nothing and wakes
-// nobody, how far the daemon has applied that issue's facts, and leaves out every summary the
-// record holds an issue row for. Those rows are what applySummary would read key by key; a summary
-// this map names needs no read of its own, since applyListed does nothing for it beyond the
-// comparison with that sequence. It reads issues by key alone, as applySummary's own read does.
-func (a *Admission) listingSequencesWithoutAdmission(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, what string) (map[string]int64, error) {
-	var inactive []string
+func (a *Admission) unrecordedListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, withdrawalKeys []string, what string) (map[string]int64, error) {
+	keys := withdrawalKeys
 	for _, summary := range summaries {
 		if !summaryNeedsApply(summary) {
-			inactive = append(inactive, summary.Key)
+			keys = append(keys, summary.Key)
 		}
 	}
-	if len(inactive) == 0 {
+	if len(keys) == 0 {
 		return nil, nil
 	}
-	stored, err := a.store.IssuesByKey(ctx, tx, inactive)
+	stored, err := a.store.IssuesByKey(ctx, tx, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read %s's recorded issues: %w", what, err)
 	}
-	applied, err := a.store.DispatchIssuesApplied(ctx, tx, inactive)
+	applied, err := a.store.DispatchIssuesApplied(ctx, tx, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read %s's applied Dispatch sequences: %w", what, err)
 	}
@@ -3375,21 +3370,28 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		}
 		live := record.LiveRoots(issues, facts)
 		held := make([]intake.DispatchIssue, 0, len(releasing))
-		var hasWithdrawals bool
+		var withdrawals []intake.DispatchIssue
+		var activeWithdrawalKeys []string
 		for _, hold := range releasing {
 			held = append(held, hold.summary)
-			hasWithdrawals = hasWithdrawals || hold.withdrewTodo
+			if hold.withdrewTodo {
+				withdrawals = append(withdrawals, hold.summary)
+				if summaryNeedsApply(hold.summary) {
+					activeWithdrawalKeys = append(activeWithdrawalKeys, hold.summary.Key)
+				}
+			}
 		}
 		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
-		withoutAdmission, err := a.heldListingSequences(ctx, tx, held)
+		unrecorded, err := a.heldListingSequences(ctx, tx, held, activeWithdrawalKeys)
 		if err != nil {
 			return err
 		}
-		var withdrawn []record.DispatchReading
+		if err := a.rememberWithdrawals(ctx, tx, withdrawals, unrecorded); err != nil {
+			return err
+		}
 		for _, summary := range parentsFirst(held) {
 			var outcome summaryOutcome
-			applied, unrecorded := withoutAdmission[summary.Key]
-			if unrecorded {
+			if applied, found := unrecorded[summary.Key]; found && !summaryNeedsApply(summary) {
 				if a.summaryOutdated(summary, applied) {
 					outcome = summaryStale
 				}
@@ -3405,27 +3407,6 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 					a.log.Info("admission: a held summary is older than an issue fact of the issue the daemon applied after it was held, so its release records nothing; that fact decided the issue",
 						"issue", key, "listed", listed)
 				})
-				continue
-			}
-			if hasWithdrawals && applied < summary.Seq && releasing[summary.Key].withdrewTodo {
-				if !unrecorded {
-					stored, err := a.store.Issue(ctx, tx, summary.Key)
-					if err != nil {
-						return fmt.Errorf("check whether the withdrawn Todo of %s was recorded: %w", summary.Key, err)
-					}
-					unrecorded = stored == nil
-				}
-				if unrecorded {
-					withdrawn = append(withdrawn, record.DispatchReading{
-						Key: summary.Key, Project: a.project, Seq: summary.Seq, Status: record.Carry(summary.Status),
-						CancelledCloseSeq: summary.CancelledCloseSeq, Applied: true,
-					})
-				}
-			}
-		}
-		if len(withdrawn) > 0 {
-			if err := a.store.PutDispatchIssues(ctx, tx, withdrawn); err != nil {
-				return fmt.Errorf("remember the withdrawals of held Todos: %w", err)
 			}
 		}
 	}
@@ -3448,6 +3429,26 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			}
 		}
 	})
+	return nil
+}
+
+func (a *operation) rememberWithdrawals(ctx context.Context, tx pgx.Tx, withdrawn []intake.DispatchIssue, unrecorded map[string]int64) error {
+	var readings []record.DispatchReading
+	slices.SortFunc(withdrawn, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+	for _, summary := range withdrawn {
+		if applied, found := unrecorded[summary.Key]; found && applied < summary.Seq {
+			readings = append(readings, record.DispatchReading{
+				Key: summary.Key, Project: a.project, Seq: summary.Seq, Status: record.Carry(summary.Status),
+				CancelledCloseSeq: summary.CancelledCloseSeq, Applied: true,
+			})
+		}
+	}
+	if len(readings) == 0 {
+		return nil
+	}
+	if err := a.store.PutDispatchIssues(ctx, tx, readings); err != nil {
+		return fmt.Errorf("remember the withdrawals of held Todos: %w", err)
+	}
 	return nil
 }
 
