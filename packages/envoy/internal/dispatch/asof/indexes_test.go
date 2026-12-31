@@ -442,6 +442,8 @@ var eventKeyFunctions = map[string]string{
 	"events_ask_follower":       "dispatch_ask_follower_event_keys",
 	"events_approval_documents": "dispatch_approval_document_event_keys",
 	"events_comment_state":      "dispatch_comment_state_event_keys",
+	"events_comment_receipts":   "dispatch_comment_receipt_event_keys",
+	"events_message_copy":       "dispatch_message_copy_event_keys",
 	"events_message_state":      "dispatch_message_state_event_keys",
 	"events_artifact_renamed":   "dispatch_artifact_renamed_event_keys",
 	"events_artifact_deleted":   "dispatch_artifact_deleted_event_keys",

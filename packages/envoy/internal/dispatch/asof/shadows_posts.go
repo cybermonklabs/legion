@@ -53,6 +53,7 @@ var (
 	}
 	commentRewriteList = sqlList(commentRewriteTypes)
 	commentReceiptList = sqlList(commentReceiptTypes)
+	messageReceiptList = sqlList([]string{"message.delivery"})
 )
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
@@ -312,7 +313,7 @@ func messagesShadow(cut string) string {
 // insert began at or before the cut (created_at, its column's now()), or that an event at the cut
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
-// by the comment's id through events_comment_receipts, or by the creating event of the reply that
+// by the comment's id through dispatch_comment_receipt_event_keys, or by the creating event of the reply that
 // answered it at the cut (state sent, as the callback writes it, api/comment_delivery.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
@@ -336,12 +337,6 @@ func listedCommentDeliveriesShadow(cut string) string {
 		select d.reply_id as id
 		where d.reply_id is not null and (`+listedComments.stateOf("d.reply_id", cut)+`->>0)::boolean
 	`)
-}
-
-func commentReceipts(comment string) string {
-	return `select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
-			where e.payload->>'comment_id' = ` + comment + `::text and e.type in ` + commentReceiptList + `
-			offset 0`
 }
 
 func commentDeliveriesShadowOf(cut, reply string) string {
@@ -370,7 +365,7 @@ func commentDeliveriesShadowOf(cut, reply string) string {
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
-		from (` + commentReceipts("d.comment_id") + `) receipt
+		from (` + ownEvents("dispatch_comment_receipt_event_keys", itemID("d.comment_id"), commentReceiptList) + `) receipt
 		where receipt.payload->>'target' = d.target and receipt.payload->>'attempt' = d.attempt::text
 			and receipt.created_at <= ` + cut + `
 		order by receipt.id desc limit 1
@@ -393,7 +388,7 @@ func PostsAttemptedTo(deliveries, post, session, since string) string {
 // messageDeliveriesShadow is decision 2's message_deliveries, by the rule of
 // commentDeliveriesShadow: an attempt's state is dated by its newest message.delivery receipt at
 // the cut (model.MessageDeliveryEventPayload), read by the message's id through
-// events_message_copy, whose predicate the read repeats word for word, or by the reply that
+// dispatch_message_copy_event_keys, or by the reply that
 // answered it at the cut, whose created_at is its creating event's (messagesShadow).
 //   - requested_by and envelope_id: the row's for a dated attempt, which its send or its insert
 //     wrote; null for one no event dates (reason E).
@@ -438,12 +433,8 @@ func messageDeliveriesShadow(cut string) string {
 	from public.message_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
-		from (
-			select e.id, e.type, e.created_at, e.payload from public.events e
-			where coalesce(e.payload->>'message_id', e.payload->>'id') = d.message_id::text and e.type like 'message.%'
-			offset 0
-		) receipt
-		where receipt.type = 'message.delivery' and receipt.payload->>'attempt' = d.attempt::text
+		from (` + ownEvents("dispatch_message_copy_event_keys", itemID("d.message_id"), messageReceiptList) + `) receipt
+		where receipt.payload->>'attempt' = d.attempt::text
 			and receipt.created_at <= ` + cut + `
 		order by receipt.id desc limit 1
 	) r on true
