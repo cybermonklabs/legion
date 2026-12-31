@@ -149,6 +149,53 @@ func TestARepeatedEpochAnswerKeepsTheLatestSendTime(t *testing.T) {
 	}
 }
 
+// TestAStaleAnswerToARepeatedQuestionIsReported: the newer stream reaches the age of staleAnswerSkew between the first
+// question, which a server without a leader answers, and the second one, which gets the old epoch.
+func TestAStaleAnswerToARepeatedQuestionIsReported(t *testing.T) {
+	t.Parallel()
+	const asked = "test.ci-copies.asked"
+	old := time.Date(2026, 12, 28, 21, 36, 48, 123456000, time.UTC)
+	uri := testnats.URL(t)
+	hub := testnats.Connect(t, uri)
+	t.Cleanup(hub.Close)
+	questions := 0
+	var newer time.Time
+	if _, err := hub.Subscribe(asked, func(question *nats.Msg) {
+		questions++
+		created, cluster := old, `{"leader":"n1"}`
+		if questions == 1 {
+			newer, cluster = time.Now().UTC().Add(-staleAnswerSkew), `{}`
+		} else if questions > 2 {
+			created = newer
+		}
+		_ = question.Respond([]byte(`{"created":"` + created.Format(time.RFC3339Nano) + `","cluster":` + cluster + `}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+	relay.Misdirect(0, 1<<10, asked)
+	listener := testnats.Connect(t, relay.URL())
+	t.Cleanup(listener.Close)
+	stale := metrics.New().NewCounter(ciCopyStaleEpochMetric, "test")
+	identity := &ciCopyEpoch{logger: logging.New("test"), stale: stale}
+	if err := identity.bind(testnats.Context(t), listener); err != nil || identity.Load() != old.UnixMicro() || relay.Sent() != 2 {
+		t.Fatalf("the first read = epoch %d after %d questions (%v), want the old stream's %d after 2", identity.Load(), relay.Sent(), err, old.UnixMicro())
+	}
+	if epoch, err := identity.Read(testnats.Context(t)); err != nil || epoch <= old.UnixMicro() {
+		t.Fatalf("the second read = epoch %d (%v), want the newer stream's", epoch, err)
+	}
+	var counted int64
+	for _, sample := range stale.Samples() {
+		counted += sample.Value
+	}
+	if counted != 1 {
+		t.Fatalf("an old epoch answered to a question sent after the newer stream was created counted %d stale answers; want 1", counted)
+	}
+}
+
 func TestCICopyEpochReadNamesARefusedLeaderRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
@@ -276,9 +323,18 @@ func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
 				armed := fake.Armed()
 				return armed, len(armed) == 1 && armed[0].Equal(next)
 			})
+			flush := func() {
+				t.Helper()
+				if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+					t.Fatalf("flush the start's requests through the relay: %v", err)
+				}
+			}
+			flush()
+			asked := relay.Sent()
 			fake.Set(next.Add(-time.Nanosecond))
-			if epoch, reads := identity.Load(), relay.Sent(); epoch != 0 || reads != 1 || len(done) != 0 {
-				t.Fatalf("before its next read the start holds epoch %d after %d reads, ended %t; want no epoch, one read and a start that waits", epoch, reads, len(done) != 0)
+			flush()
+			if epoch, sent := identity.Load(), relay.Sent(); epoch != 0 || asked == 0 || sent != asked || len(done) != 0 {
+				t.Fatalf("before its next read the start holds epoch %d after %d requests, %d of them in its first read, ended %t; want no epoch, no request since its first read and a start that waits", epoch, sent, asked, len(done) != 0)
 			}
 			waits := linesIn(logs.String(), "CI copies stream read failed; retrying", nil)
 			if len(waits) != 1 || waits[0]["level"] != "WARN" || waits[0]["stream"] != "ENVOY_CI_COPIES" || waits[0]["retry_in"] != "2s" {
