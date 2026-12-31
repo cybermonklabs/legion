@@ -164,6 +164,7 @@ func (w *workflowRuntime) releaseEnded(ctx context.Context, roster bool) {
 	if r := w.outboxWake.Load(); r != nil {
 		r.expediteReleaseHeldStarts(ctx)
 	}
+	w.agentRuns.wakeTasks()
 	if roster && w.taskIssues != nil {
 		w.taskIssues.requestRoster()
 	}

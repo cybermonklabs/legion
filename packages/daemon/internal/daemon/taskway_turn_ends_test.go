@@ -128,23 +128,22 @@ func TestADaemonThatHoldsNoStoreYetRefusesAnEndSoTheLauncherKeepsIt(t *testing.T
 	}
 }
 
-func TestATurnEndFromAnEarlierPodIsNotSavedAndCannotResetTheCurrentPodsNotices(t *testing.T) {
+func TestATurnEndFromAnEarlierPodDoesNotWakeTheCurrentPodsNotice(t *testing.T) {
 	t.Parallel()
 	recorder := &endRecorder{}
 	runs, token := turnEndRuns(t, recorder, time.Now())
-	shortened := 0
-	runs.tellAgain(func(claim.Token) { shortened++ })
+	runs.notices = newNoticeRigOf(t).notices
 	ended := turnEnd(7, "ses-7", "replayed-turn", 1)
 	if err := runs.TurnEnded(t.Context(), token, "earlier-pod", ended); err == nil {
 		t.Error("the earlier pod's turn end was accepted")
 	}
-	if got := recorder.ends(); len(got) != 0 || shortened != 0 {
-		t.Fatalf("the earlier pod saved %+v and shortened %d notices, want neither", got, shortened)
+	if got := recorder.ends(); len(got) != 0 || len(runs.notices.pending) != 0 {
+		t.Fatalf("the earlier pod saved %+v and woke %v, want neither", got, runs.notices.pending)
 	}
 	if err := runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
 		t.Fatalf("the current pod could not replay its earlier generation: %v", err)
 	}
-	if got := recorder.ends(); len(got) != 1 || shortened != 1 {
-		t.Fatalf("the current pod saved %+v and shortened %d notices, want one of each", got, shortened)
+	if _, woke := runs.notices.pending[token]; len(recorder.ends()) != 1 || !woke {
+		t.Fatalf("the current pod saved %+v and woke %v, want one of each", recorder.ends(), runs.notices.pending)
 	}
 }

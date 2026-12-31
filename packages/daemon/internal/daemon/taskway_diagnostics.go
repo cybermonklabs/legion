@@ -84,12 +84,14 @@ func (t *taskwayRuns) registered(c supervise.Claim) {
 	d := &t.diagnostics
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	registered := taskwayRegisteredSession{generation: c.Generation, session: c.Session}
 	held := d.of(c.Token)
-	if held.registered.generation > c.Generation {
+	if held.registered.generation > c.Generation || held.registered == registered {
 		return
 	}
-	held.registered = taskwayRegisteredSession{generation: c.Generation, session: c.Session}
+	held.registered = registered
 	held.compare(t.logger(), c.Token)
+	t.wakeTask(c.Token)
 }
 
 func (d *taskwayClaimDiagnostic) compare(log *slog.Logger, token claim.Token) {

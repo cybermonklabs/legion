@@ -101,7 +101,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
-  Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
+  The daemon checks for eligible task notices at boot, when a launch or session is bound, when task custody changes, and when a hold or an agent's turn ends.
+  Envoy keeps the notice for its exact session and deduplicates its stable key for 72 hours, including when the daemon restarts.
+  A failed read or publish leaves the event outstanding for retry.
+  Dispatch records only the first reading of the task's text, so the launcher tells the daemon if the agent is still waiting to start a task it has read, and that notice uses a separate stable key.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.

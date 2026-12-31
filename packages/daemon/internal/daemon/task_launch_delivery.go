@@ -23,6 +23,9 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		if err := w.settleTaskDelivery(ctx, snapshot, launch); err != nil {
 			return err
 		}
+		if launch.Session != "" {
+			w.agentRuns.wakeTask(launch.Claim)
+		}
 	}
 	return nil
 }

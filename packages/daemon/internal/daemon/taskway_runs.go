@@ -49,7 +49,7 @@ type taskwayRuns struct {
 	claimOf     func(claim.Token) (supervise.Claim, bool)
 	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
 	authority   taskwayLaunchAuthority
-	shorten     func(claim.Token)
+	notices     *taskwayNotices
 	waiting     map[claim.Token]agentStateOfPod
 	started     map[claim.Token]startedTask
 	endsAtExit  map[claim.Token]string
@@ -127,7 +127,7 @@ func (r *taskCustodyRefusals) tellArchitect(ctx context.Context, role claim.Toke
 	}
 	slot, _ := role.Slot()
 	if err := tell(ctx, issue, "launch/"+launch.BindingID, fmt.Sprintf("Dispatch refuses the %s of %s its task %s (%s, attempt %s, launch %d), so the task stands still. "+
-		"Legion goes on asking, and the agent gets its task when Dispatch takes the launch. If the reason does not pass, start the task again. The refusal: %d %s",
+		"When Dispatch takes the launch, Legion tells the agent its task waits. If the reason does not pass, start the task again. The refusal: %d %s",
 		slot, issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, refusal.Status, storetext.FarSideError(refusal.Error()))); err != nil {
 		return fmt.Errorf("save the notice about a refused launch: %w", err)
 	}
@@ -297,6 +297,7 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		return
 	}
 	t.diagnostics.agentState(t.logger(), token, podUID, state)
+	wanted := agents.WantsTask(token)
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
@@ -306,6 +307,9 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		agents.Forget(token)
 		t.keep(token, podUID, state)
 		return
+	}
+	if !wanted && agents.WantsTask(token) {
+		t.wakeTask(token)
 	}
 }
 
@@ -411,10 +415,27 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
 }
 
-func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.shorten = shorten
+func (t *taskwayRuns) taskNotices() *taskwayNotices {
+	if t == nil {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.notices
+}
+
+func (t *taskwayRuns) wakeTask(token claim.Token) {
+	if n := t.taskNotices(); n != nil {
+		n.wake(token)
+	}
+}
+
+func (t *taskwayRuns) wakeTasks() {
+	if n := t.taskNotices(); n != nil {
+		for token := range n.registry.Runs() {
+			n.wake(token)
+		}
+	}
 }
 
 func (t *taskwayRuns) logger() *slog.Logger {
@@ -456,7 +477,7 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
+	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -472,9 +493,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if agents, _, _ := t.held(); agents != nil {
 		agents.Ended(token, ended.Generation, ended.End.Turn)
 	}
-	if shorten != nil {
-		shorten(token)
-	}
+	t.wakeTask(token)
 	if saved && log != nil {
 		log.Info("taskway: a turn of an agent that the launcher runs has ended",
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
@@ -701,9 +720,11 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		send = w.outbox.reportSender
 	}
 	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
-		w.dispatchProject, time.Now, w.log)
+		w.dispatchProject, w.log)
 	notices.refusals = &w.custodyRefusals
-	p.agentRuns.tellAgain(notices.shorten)
+	p.agentRuns.mu.Lock()
+	p.agentRuns.notices = notices
+	p.agentRuns.mu.Unlock()
 	go notices.run(ctx)
 	return nil
 }

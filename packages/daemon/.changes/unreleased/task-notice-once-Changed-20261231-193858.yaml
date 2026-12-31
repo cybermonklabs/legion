@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Agent programs receive one notice when an unread task becomes eligible. Envoy keeps that notice
+  while the session is disconnected.
+time: 2026-12-31T19:38:58Z
+custom:
+  Issue: INFRA-3570

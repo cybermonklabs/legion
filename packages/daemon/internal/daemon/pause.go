@@ -74,6 +74,7 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause, owed []st
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
 	}
+	p.workflow.agentRuns.wakeTasks()
 	if p.workflow.taskIssues != nil {
 		p.workflow.taskIssues.requestRoster()
 	}

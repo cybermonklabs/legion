@@ -54,10 +54,9 @@ func (r *startAgainRig) daemonStarts() {
 	runs := newTaskwayRuns()
 	runs.serve(agents, registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
 	runs.decide(r.notices.launches, func(claim.Token) (supervise.Claim, bool) { return workingClaim(), true }, givesWork, r.authority)
-	r.notices = newTaskwayNotices(registry, agents, r.notices.launches, r.authority, givesWork, r.notices.send, "S1",
-		func() time.Time { return r.at }, quietLogger())
+	r.notices = newTaskwayNotices(registry, agents, r.notices.launches, r.authority, givesWork, r.notices.send, "S1", quietLogger())
 	r.notices.refusals = runs.refusals
-	runs.tellAgain(r.notices.shorten)
+	runs.notices = r.notices
 	r.connects(runs)
 }
 
@@ -164,15 +163,15 @@ func TestAnAgentThatReadItsTaskAndCouldNotStartHearsWhenItCan(t *testing.T) {
 		"the daemon starts again after the refusal": func(r *startAgainRig) {
 			r.dispatchSays(forbidden)
 			r.waits()
-			r.passes(time.Minute)
+			r.pass()
 			r.daemonStarts()
-			r.passes(time.Minute)
+			r.pass()
 		},
 		"the daemon is away when the agent asks after the message": func(r *startAgainRig) {
 			r.dispatchSays(forbidden)
 			r.waits()
 			r.dispatchSays(nil)
-			r.passes(time.Minute)
+			r.pass()
 			back := r.daemonStops()
 			r.waits()
 			back()
@@ -193,27 +192,27 @@ func TestAnAgentThatReadItsTaskAndCouldNotStartHearsWhenItCan(t *testing.T) {
 		"Dispatch held the launch, so no task was there": func(r *startAgainRig) {
 			r.dispatchSays(held)
 			r.waits()
-			r.passes(time.Minute)
+			r.pass()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStartAgainRig(t)
 			r.starts()
-			r.passes(10 * time.Minute)
+			r.pass()
 			if len(r.sent) != 0 {
 				t.Fatalf("the agent has its task, and it was told %d times that a task waits", len(r.sent))
 			}
 			order(r)
 			r.dispatchSays(nil)
 			told := len(r.sent)
-			r.passes(6 * time.Minute)
+			r.pass()
 			if len(r.sent) == told {
 				t.Fatal("the agent may start its task, and nobody tells it")
 			}
 			r.starts()
 			told = len(r.sent)
-			r.passes(time.Hour)
+			r.pass()
 			if again := len(r.sent) - told; again != 0 {
 				t.Fatalf("the agent has its task, and it was told %d times more that a task waits", again)
 			}
@@ -234,12 +233,12 @@ func TestAnAgentIsToldOfNoTaskWhileDispatchHoldsItsLaunch(t *testing.T) {
 			r.dispatchSays(refused)
 			r.waits()
 			asked := r.authority.asked
-			r.passes(10 * time.Minute)
+			r.pass()
 			if len(r.sent) != 0 {
 				t.Errorf("Dispatch refuses the launch, and the agent was told %d times that its task waits", len(r.sent))
 			}
-			if got := r.authority.asked - asked; got == 0 || got > 21 {
-				t.Errorf("Dispatch was asked %d times in 10 minutes, want once every 30 seconds", got)
+			if got := r.authority.asked - asked; got != 1 {
+				t.Errorf("Dispatch was asked %d times on the custody event, want once", got)
 			}
 		})
 	}

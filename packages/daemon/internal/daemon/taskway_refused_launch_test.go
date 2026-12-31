@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -45,10 +46,10 @@ func TestTheArchitectHearsOnceOfALaunchThatDispatchRefuses(t *testing.T) {
 		agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
 		rig.notices.refusals = agent.runs.refusals
 		agent.runs.refusals.tell = noticeKeeper(st)
-		rig.passes(time.Minute)
+		rig.pass()
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer", startTaskAttempt)
 		agent.ask(t, startTaskGeneration, startTaskSession)
-		rig.passes(10 * time.Minute)
+		rig.pass()
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer")
 	}
 }
@@ -61,27 +62,31 @@ func TestTheArchitectHearsNothingOfALaunchThatAnotherOneReplaced(t *testing.T) {
 		t.Errorf("the architect hears %q, want nothing", reason)
 		return nil
 	}
-	rig.passes(10 * time.Minute)
+	rig.pass()
 }
 
 func TestTheArchitectHearsOfARefusedLaunchWhenTheStoreIsBack(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeRigOf(t)
-	rig.authority.err = forbiddenLaunch
-	away, told := true, 0
-	rig.notices.refusals.tell = func(context.Context, string, string, string) error {
-		if away {
-			return errors.New("the store did not answer")
+	synctest.Test(t, func(t *testing.T) {
+		rig := newNoticeRigOf(t)
+		rig.authority.err = forbiddenLaunch
+		away, told := true, 0
+		rig.notices.refusals.tell = func(context.Context, string, string, string) error {
+			if away {
+				return errors.New("the store did not answer")
+			}
+			told++
+			return nil
 		}
-		told++
-		return nil
-	}
-	rig.passes(time.Minute)
-	away = false
-	rig.passes(10 * time.Minute)
-	if told != 1 {
-		t.Fatalf("the store is back, and the architect got %d notices, want one", told)
-	}
+		defer rig.run()()
+		synctest.Wait()
+		away = false
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if told != 1 {
+			t.Fatalf("the store is back, and the architect got %d notices, want one", told)
+		}
+	})
 }
 
 func TestTheArchitectHearsOfARefusedLaunchWhileAnotherOneOfTheAgentGetsNoAnswer(t *testing.T) {
@@ -103,9 +108,9 @@ func TestTheArchitectHearsOfARefusedLaunchWhileAnotherOneOfTheAgentGetsNoAnswer(
 				told++
 				return nil
 			}
-			rig.passes(time.Hour)
+			rig.pass()
 			if told != 1 {
-				t.Fatalf("the architect got %d notices in an hour, want one", told)
+				t.Fatalf("the architect got %d notices, want one", told)
 			}
 		})
 	}
@@ -352,50 +357,50 @@ func TestWhoHearsOfARefusalOfALaunchThatHasItsAgent(t *testing.T) {
 		run  func(*taskNoticeRig)
 		want int
 	}{
-		"it lasts":                        {func(r *taskNoticeRig) { r.passes(2 * time.Hour) }, 1},
-		"it lasts less than half an hour": {func(r *taskNoticeRig) { r.passes(29 * time.Minute) }, 0},
+		"it lasts":                        {func(r *taskNoticeRig) { r.observeFor(2 * time.Hour) }, 1},
+		"it lasts less than half an hour": {func(r *taskNoticeRig) { r.observeFor(29 * time.Minute) }, 0},
 		"Dispatch takes the launch between two refusals": {func(r *taskNoticeRig) {
-			r.passes(20 * time.Minute)
+			r.observeFor(20 * time.Minute)
 			r.authority.err = nil
-			r.passes(time.Hour)
+			r.observeFor(time.Hour)
 			r.authority.err = conflict
-			r.passes(20 * time.Minute)
+			r.observeFor(20 * time.Minute)
 		}, 0},
 		"the workflow holds the task": {func(r *taskNoticeRig) {
 			r.notices.refusals.settle(launch, false, true)
-			r.passes(2 * time.Hour)
+			r.observeFor(2 * time.Hour)
 		}, 0},
 		"the workflow holds the task for a while, and the refusal goes on": {func(r *taskNoticeRig) {
 			r.notices.refusals.settle(launch, false, true)
-			r.passes(time.Hour)
+			r.observeFor(time.Hour)
 			r.notices.refusals.settle(launch, false, false)
-			r.passes(29 * time.Minute)
+			r.observeFor(29 * time.Minute)
 			r.early = len(r.told)
-			r.passes(2 * time.Minute)
+			r.observeFor(2 * time.Minute)
 		}, 1},
 		"the launch is over": {func(r *taskNoticeRig) {
-			r.passes(10 * time.Minute)
+			r.observeFor(10 * time.Minute)
 			r.notices.refusals.settle(launch, true, false)
-			r.passes(2 * time.Hour)
+			r.observeFor(2 * time.Hour)
 		}, 0},
 		"Dispatch takes no more requests for a while": {func(r *taskNoticeRig) {
 			r.authority.err = &dispatch.Error{Status: http.StatusTooManyRequests, Message: "too many requests"}
-			r.passes(2 * time.Hour)
+			r.pass()
 		}, 0},
 		"the daemon's login has ended": {func(r *taskNoticeRig) {
 			r.authority.err = &dispatch.Error{Status: http.StatusUnauthorized, Message: "the token has expired"}
-			r.passes(2 * time.Hour)
+			r.pass()
 		}, 0},
 		"Dispatch does not answer": {func(r *taskNoticeRig) {
 			r.authority.err = &dispatch.Error{Status: http.StatusBadGateway, Message: "bad gateway"}
-			r.passes(2 * time.Hour)
+			r.pass()
 		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newNoticeRigOf(t)
 			rig.authority.err = conflict
-			rig.notices.refusals.now = rig.notices.now
+			rig.notices.refusals.now = func() time.Time { return rig.at }
 			rig.notices.refusals.tell = func(_ context.Context, _, _, reason string) error {
 				rig.told = append(rig.told, reason)
 				return nil

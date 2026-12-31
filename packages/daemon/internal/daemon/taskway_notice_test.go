@@ -3,10 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -15,10 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type taskNoticeRig struct {
+	ctx       context.Context
 	notices   *taskwayNotices
 	token     claim.Token
 	sent      []notify.Message
@@ -32,14 +35,10 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	rows []store.SavedTaskLaunch,
 ) *taskNoticeRig {
 	t.Helper()
-	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
-	rig := &taskNoticeRig{token: token, authority: &startTaskAuthority{eligible: true},
-		at: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	rig := &taskNoticeRig{ctx: t.Context(), token: token, authority: &startTaskAuthority{eligible: true}, at: time.Now()}
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
@@ -47,7 +46,7 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 		func(_ context.Context, msg notify.Message) error {
 			rig.sent = append(rig.sent, msg)
 			return nil
-		}, "S1", func() time.Time { return rig.at }, quietLogger())
+		}, "S1", quietLogger())
 	return rig
 }
 
@@ -56,134 +55,92 @@ func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 	return newTaskNoticeRig(t, givesWork, nil)
 }
 
-func (r *taskNoticeRig) pass() { r.notices.pass(context.Background()) }
+func (r *taskNoticeRig) pass() { r.notices.pass(r.ctx) }
 
 func (r *taskNoticeRig) wantsTask(wants bool) {
 	r.notices.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: wants})
 }
 
-func (r *taskNoticeRig) passes(d time.Duration) {
-	for until := r.at.Add(d); r.at.Before(until); r.at = r.at.Add(taskNoticePace) {
+func (r *taskNoticeRig) observeFor(d time.Duration) {
+	for until := r.at.Add(d); r.at.Before(until); r.at = r.at.Add(time.Minute) {
 		r.pass()
 	}
 }
 
-func TestAnAgentIsToldOnceThatATaskWaitsAndAgainOnlyAfterTheGap(t *testing.T) {
+func (r *taskNoticeRig) run() context.CancelFunc {
+	ctx, cancel := context.WithCancel(r.ctx)
+	go r.notices.run(ctx)
+	return cancel
+}
+
+func (r *taskNoticeRig) taskRuns() *taskwayRuns {
+	runs := newTaskwayRuns()
+	runs.serve(r.notices.agents, r.notices.registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+	runs.notices = r.notices
+	return runs
+}
+
+func TestAnUnreadLaunchSendsOneNoticeWhileAnHourPasses(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newNoticeRigOf(t)
+		defer rig.run()()
+		synctest.Wait()
+		if len(rig.sent) != 1 {
+			t.Fatalf("notices just after startup = %d, want 1", len(rig.sent))
+		}
+		time.Sleep(time.Hour + time.Second)
+		synctest.Wait()
+		if len(rig.sent) != 1 || rig.authority.asked != 1 {
+			t.Fatalf("after an hour without an event: %d notices and %d custody reads, want 1 of each", len(rig.sent), rig.authority.asked)
+		}
+		t.Log("after an hour without an event: 1 notice and 1 custody read")
+	})
+}
+
+func TestATaskNoticeNamesTheBoundSessionAndLaunch(t *testing.T) {
 	t.Parallel()
 	rig := newNoticeRigOf(t)
 	rig.pass()
-	rig.pass()
 	if len(rig.sent) != 1 {
-		t.Fatalf("the daemon sent %d notices, want one: %+v", len(rig.sent), rig.sent)
+		t.Fatalf("notices = %d, want one", len(rig.sent))
 	}
 	told := rig.sent[0]
-	if told.Target != startTaskSession || told.Payload == "" || !told.LiveOnly {
-		t.Fatalf("the notice = %+v, want the agent's own session, a payload and no handoff", told)
-	}
-	if !strings.Contains(told.Text, "`dispatch start-task`") {
-		t.Fatalf("the notice gives no command to read its task: %q", told.Text)
+	if told.Target != startTaskSession || !told.LiveOnly || !strings.Contains(told.Text, "`dispatch start-task`") {
+		t.Fatalf("notice = %+v, want a direct notice to the bound session with the start command", told)
 	}
 	var payload taskWaitingNotice
 	if err := json.Unmarshal([]byte(told.Payload), &payload); err != nil {
-		t.Fatalf("the payload does not read as JSON: %v", err)
+		t.Fatal(err)
 	}
-	if payload.Kind != "task-waiting" || payload.Issue != startTaskIssue || payload.Attempt != startTaskAttempt ||
-		payload.Launch != 1 || payload.Task != "build" {
-		t.Fatalf("the payload = %+v, want the waiting task of this launch", payload)
-	}
-
-	rig.at = rig.at.Add(taskNoticeFirstRepeat - time.Second)
-	rig.pass()
-	if len(rig.sent) != 1 {
-		t.Fatalf("the daemon said it again after %s, before the first repeat", taskNoticeFirstRepeat-time.Second)
-	}
-	rig.at = rig.at.Add(2 * time.Second)
-	rig.pass()
-	if len(rig.sent) != 2 {
-		t.Fatalf("the daemon sent %d notices after the first repeat, want two", len(rig.sent))
-	}
-	if rig.sent[0].IdempotencyKey == rig.sent[1].IdempotencyKey {
-		t.Fatalf("both notices carry the key %s, and a repeat needs a key of its own", rig.sent[0].IdempotencyKey)
-	}
-	rig.at = rig.at.Add(taskNoticeFirstRepeat + time.Second)
-	rig.pass()
-	if len(rig.sent) != 2 {
-		t.Fatalf("the daemon sent %d notices, want two: the gap doubles after the first repeat", len(rig.sent))
-	}
-	rig.at = rig.at.Add(taskNoticeFirstRepeat)
-	rig.pass()
-	if len(rig.sent) != 3 {
-		t.Fatalf("the daemon sent %d notices after twice the gap, want three", len(rig.sent))
+	if want := (taskWaitingNotice{Kind: "task-waiting", Issue: startTaskIssue, Task: "build", Attempt: startTaskAttempt, Launch: 1}); payload != want {
+		t.Fatalf("notice payload = %+v, want %+v", payload, want)
 	}
 }
 
-func TestAPassAsksDispatchNothingAboutALaunchWhoseNoticeIsNotDue(t *testing.T) {
+func TestTaskNoticeWaitsForAnEventAfterACustodyRefusal(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeRigOf(t)
-	rig.pass()
-	if rig.authority.asked != 1 || len(rig.sent) != 1 {
-		t.Fatalf("the first pass asked Dispatch %d times and sent %d notices, want one of each", rig.authority.asked, len(rig.sent))
-	}
-	for range 5 {
-		rig.at = rig.at.Add(taskNoticePace)
-		rig.pass()
-	}
-	if rig.authority.asked != 1 {
-		t.Fatalf("Dispatch was asked %d times while the next notice was still minutes away, want once", rig.authority.asked)
-	}
-	rig.at = rig.at.Add(taskNoticeFirstRepeat)
-	rig.pass()
-	if rig.authority.asked != 2 {
-		t.Fatalf("Dispatch was asked %d times after the gap passed, want twice", rig.authority.asked)
-	}
-}
-
-func TestDispatchIsAskedLessOftenAboutALaunchThatItRefused(t *testing.T) {
-	t.Parallel()
-	const passes = 120
-	for name, tc := range map[string]struct {
-		err         error
-		least, most int
-	}{
-		"another session holds it": {&dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}, 10, passes / 4},
-		"its inputs are not ready": {&dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}, 10, passes / 4},
-		"it does not exist yet":    {&dispatch.Error{Status: http.StatusNotFound, Code: "RUN_NOT_FOUND"}, 10, passes / 4},
-		"Dispatch does not answer": {errors.New("connection refused"), passes, passes},
-	} {
-		t.Run(name, func(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
-			rig := newNoticeRigOf(t)
-			rig.authority.err = tc.err
-			for range passes {
-				rig.pass()
-				rig.at = rig.at.Add(taskNoticePace)
-			}
-			if asked := rig.authority.asked; asked < tc.least || asked > tc.most {
-				t.Fatalf("Dispatch was asked %d times in %d passes, want %d to %d", asked, passes, tc.least, tc.most)
-			}
-			rig.authority.err = nil
-			rig.at = rig.at.Add(30 * time.Second)
-			rig.pass()
-			if len(rig.sent) != 1 {
-				t.Fatalf("the agent got %d notices half a minute after Dispatch took its launch, want one", len(rig.sent))
-			}
+			synctest.Test(t, func(t *testing.T) {
+				rig := newNoticeRigOf(t)
+				rig.authority.err = &dispatch.Error{Status: status}
+				defer rig.run()()
+				synctest.Wait()
+				rig.authority.err = nil
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if len(rig.sent) != 0 || rig.authority.asked != 1 {
+					t.Fatalf("without a custody event: %d notices, %d custody reads, want 0 and 1", len(rig.sent), rig.authority.asked)
+				}
+				rig.notices.wake(rig.token)
+				synctest.Wait()
+				if len(rig.sent) != 1 {
+					t.Fatalf("after the custody event: %d notices, want 1", len(rig.sent))
+				}
+			})
 		})
-	}
-}
-
-func TestTurnsThatEndSoonAfterEachOtherDoNotHoldTheFirstNoticeBack(t *testing.T) {
-	t.Parallel()
-	rig := newNoticeRigOf(t)
-	rig.authority.err = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}
-	rig.pass()
-	rig.authority.err = nil
-	for range 3 {
-		rig.at = rig.at.Add(20 * time.Second)
-		rig.notices.shorten(rig.token)
-		rig.pass()
-	}
-	if len(rig.sent) != 1 {
-		t.Fatalf("a turn ended every 20 seconds, and the agent got %d notices of its task in a minute, want one", len(rig.sent))
 	}
 }
 
@@ -194,14 +151,6 @@ func TestATaskTheWorkerAlreadyReadIsSaidNoMore(t *testing.T) {
 	rig.pass()
 	if len(rig.sent) != 0 {
 		t.Fatalf("the daemon told the agent of a task it read: %+v", rig.sent)
-	}
-	rig.authority.textRead = false
-	rig.notices.shorten(rig.token)
-	rig.at = rig.at.Add(10 * time.Minute)
-	rig.pass()
-	if len(rig.sent) != 0 || rig.authority.asked != 1 {
-		t.Fatalf("after Dispatch said the text was read the daemon asked %d times and sent %+v, want one ask and nothing sent",
-			rig.authority.asked, rig.sent)
 	}
 }
 
@@ -221,7 +170,7 @@ func TestAnAgentThatStartsItsTaskWhileTheDaemonAsksGetsNoMessage(t *testing.T) {
 	rig.authority.textRead = true
 	rig.wantsTask(true)
 	rig.notices.authority = answeringAuthority{rig.authority, func() { rig.wantsTask(false) }}
-	rig.passes(10 * time.Minute)
+	rig.pass()
 	if len(rig.sent) != 0 {
 		t.Fatalf("the agent has its task, and it was told that a task waits: %+v", rig.sent)
 	}
@@ -241,31 +190,27 @@ func TestDispatchIsAskedNoMoreAboutALaunchThatIsOver(t *testing.T) {
 			w := &workflowRuntime{outbox: &outbox{supervisor: newIssueRig(t).sup}}
 			rig.notices.refusals = &w.custodyRefusals
 			settle := func(attempt dispatch.WorkflowAttempt) {
+				t.Helper()
 				if err := w.settleTaskDelivery(t.Context(), dispatch.WorkflowSnapshot{Issue: startTaskIssue,
 					Attempts: []dispatch.WorkflowAttempt{attempt}}, row); err != nil {
 					t.Fatal(err)
 				}
 			}
-			rig.authority.textRead = true
-			rig.passes(time.Minute)
-			rig.wantsTask(true)
 			rig.authority.err = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
-			asked := rig.authority.asked
-			rig.passes(10 * time.Minute)
-			if rig.authority.asked == asked {
-				t.Fatal("Dispatch may take the launch again, and the daemon asked no more")
+			rig.pass()
+			if rig.authority.asked != 1 {
+				t.Fatal("control: the daemon did not read the open launch")
 			}
 			settle(attempt)
-			asked = rig.authority.asked
-			rig.passes(time.Hour)
-			if again := rig.authority.asked - asked; again != 0 {
-				t.Fatalf("the launch is over, and Dispatch was asked %d times about it in an hour", again)
+			rig.observeFor(time.Hour)
+			if rig.authority.asked != 1 {
+				t.Fatalf("a settled launch was read %d more times", rig.authority.asked-1)
 			}
 			rig.authority.err = nil
 			settle(dispatch.WorkflowAttempt{ID: startTaskAttempt, Current: true})
 			rig.pass()
 			if len(rig.sent) != 1 {
-				t.Fatalf("the launch is current again, and its agent got %d messages, want one", len(rig.sent))
+				t.Fatalf("the launch is current again, and its agent got %d notices, want one", len(rig.sent))
 			}
 		})
 	}
@@ -273,10 +218,7 @@ func TestDispatchIsAskedNoMoreAboutALaunchThatIsOver(t *testing.T) {
 
 func TestEachOpenLaunchOfARunIsToldOnItsOwn(t *testing.T) {
 	t.Parallel()
-	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 	first := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
 	second := first
 	second.Launch, second.BindingID = 2, "binding-2"
@@ -286,64 +228,184 @@ func TestEachOpenLaunchOfARunIsToldOnItsOwn(t *testing.T) {
 	if len(rig.sent) != 2 {
 		t.Fatalf("the daemon sent %d notices for two open launches, want one for each: %+v", len(rig.sent), rig.sent)
 	}
-	rig.at = rig.at.Add(taskNoticePace)
-	rig.pass()
-	if len(rig.sent) != 2 {
-		t.Fatalf("the daemon sent %d notices in the first half minute, want two: one for each launch", len(rig.sent))
-	}
 	launches := map[uint64]bool{}
 	for _, told := range rig.sent {
 		var payload taskWaitingNotice
 		if err := json.Unmarshal([]byte(told.Payload), &payload); err != nil {
-			t.Fatalf("the payload does not read as JSON: %v", err)
+			t.Fatal(err)
 		}
 		launches[payload.Launch] = true
 	}
-	if !launches[1] || !launches[2] {
-		t.Fatalf("the notices name the launches %v, want 1 and 2", launches)
+	if !launches[1] || !launches[2] || rig.sent[0].IdempotencyKey == rig.sent[1].IdempotencyKey {
+		t.Fatalf("the two launches have no distinct notices: %+v", rig.sent)
 	}
 }
 
-func TestNoNoticeGoesOutWhileTheIssuesWorkIsHeld(t *testing.T) {
+func TestAgentRegistrationCanWakeAnUnreadTask(t *testing.T) {
 	t.Parallel()
-	paused := func(context.Context, string) (taskWorkHold, error) { return taskWorkPaused, nil }
-	rig := newTaskNoticeRig(t, paused, nil)
-	rig.pass()
-	if len(rig.sent) != 0 {
-		t.Fatalf("the daemon told an agent of a task while the project is paused: %+v", rig.sent)
+	synctest.Test(t, func(t *testing.T) {
+		rig := newNoticeRigOf(t)
+		runs := rig.taskRuns()
+		rig.authority.noText = true
+		defer rig.run()()
+		synctest.Wait()
+		if len(rig.sent) != 0 {
+			t.Fatal("a launch without text produced a notice")
+		}
+		rig.authority.noText = false
+		c := workingClaim()
+		c.Token, c.Session = rig.token, startTaskSession
+		runs.registered(c)
+		synctest.Wait()
+		if len(rig.sent) != 1 {
+			t.Fatalf("registration sent %d notices, want 1", len(rig.sent))
+		}
+	})
+}
+
+func TestPauseResumeCanWakeAnUnreadTask(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	w := &workflowRuntime{pool: st.Pool(), log: quietLogger()}
+	p := &projectPause{project: "LEGION", workflow: w, log: w.log, supervisor: newIssueRig(t).sup}
+	held := true
+	seenHold := make(chan taskWorkHold, 2)
+	rig := newTaskNoticeRig(t, func(context.Context, string) (taskWorkHold, error) {
+		hold := taskWorkFree
+		if held {
+			hold = taskWorkPaused
+		}
+		seenHold <- hold
+		return hold, nil
+	}, nil)
+	sent := make(chan notify.Message, 2)
+	rig.notices.send = func(_ context.Context, message notify.Message) error { sent <- message; return nil }
+	w.agentRuns = rig.taskRuns()
+	defer rig.run()()
+	if hold := testwait.Receive(t, "the boot to find the pause", seenHold); hold != taskWorkPaused {
+		t.Fatalf("boot observed %q, want paused", hold)
+	}
+	held = false
+	p.Resumed(t.Context(), store.Pause{ID: 1}, nil)
+	msg := testwait.Receive(t, "the resumed project to notify the waiting session", sent)
+	if msg.Target != startTaskSession {
+		t.Fatalf("pause resume notified %q, want %q", msg.Target, startTaskSession)
 	}
 }
 
-func TestTheEndOfATurnBringsTheNextNoticeForward(t *testing.T) {
+func TestCustodyReconcileCanWakeAnUnreadTask(t *testing.T) {
 	t.Parallel()
-	for name, reads := range map[string]bool{"the agent did not read its task": false, "the agent read it and waits for its start": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newNoticeRigOf(t)
-			if reads {
-				rig.authority.textRead = true
-				rig.pass()
-				rig.wantsTask(true)
-			}
-			rig.pass()
-			rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
-			rig.pass()
-			rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
-			rig.pass()
-			if len(rig.sent) != 3 {
-				t.Fatalf("the daemon sent %d notices, want three before the turn ended", len(rig.sent))
-			}
-			rig.at = rig.at.Add(taskNoticeFirstRepeat)
-			rig.pass()
-			if len(rig.sent) != 3 {
-				t.Fatalf("the daemon sent %d notices after half a minute, want three: the gap is two minutes by now", len(rig.sent))
-			}
-			rig.notices.shorten(rig.token)
-			rig.at = rig.at.Add(taskNoticeFirstRepeat)
-			rig.pass()
-			if len(rig.sent) != 4 {
-				t.Fatalf("the daemon sent %d notices, want four: a turn that ended brings the next one forward", len(rig.sent))
-			}
-		})
+	st := taskCustodyTestStore(t)
+	rig := newNoticeRigOf(t)
+	rig.notices.registry.Forget(rig.token)
+	rig.token = mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	rig.notices.registry.Ordered(rig.token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+	ctx := t.Context()
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	row, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, rig.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Session = startTaskSession
+	if err := st.RecordTaskSession(ctx, row, row.Session); err != nil {
+		t.Fatal(err)
+	}
+	rig.notices.launches = startTaskLaunches{rows: []store.SavedTaskLaunch{row}}
+	rig.authority.current = []store.SavedTaskLaunch{row}
+	rig.authority.err = &dispatch.Error{Status: http.StatusConflict}
+	sent := make(chan notify.Message, 1)
+	rig.notices.send = func(_ context.Context, message notify.Message) error { sent <- message; return nil }
+	read := make(chan struct{}, 1)
+	rig.notices.authority = answeringAuthority{rig.authority, func() { read <- struct{}{} }}
+	defer rig.run()()
+	testwait.Receive(t, "boot to see Dispatch refuse custody", read)
+	rig.authority.err = nil
+	w := &workflowRuntime{bootStore: st, agentRuns: rig.taskRuns()}
+	if err := w.settleTaskDeliveries(ctx, dispatch.WorkflowSnapshot{Issue: custodyTestIssue,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Current: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := testwait.Receive(t, "the custody reconcile to notify the waiting session", sent); msg.Target != row.Session {
+		t.Fatalf("the custody reconcile notified %q, want %q", msg.Target, row.Session)
+	}
+}
+
+func TestReleaseEndCanWakeAnUnreadTask(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		held := taskWorkReleased
+		rig := newTaskNoticeRig(t, func(context.Context, string) (taskWorkHold, error) { return held, nil }, nil)
+		w := &workflowRuntime{agentRuns: rig.taskRuns()}
+		defer rig.run()()
+		synctest.Wait()
+		if len(rig.sent) != 0 {
+			t.Fatal("a held launch produced a notice")
+		}
+		held = taskWorkFree
+		w.releaseEnded(t.Context(), true)
+		synctest.Wait()
+		if len(rig.sent) != 1 {
+			t.Fatalf("release end sent %d notices, want 1", len(rig.sent))
+		}
+	})
+}
+
+func TestAnEarlierTaskEndingWakesTheOtherEligibleTask(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
+		first := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+		next := first
+		next.Task, next.Attempt, next.BindingID = "test", "attempt-2", "binding-2"
+		rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{first, next})
+		runs := rig.taskRuns()
+		rig.authority.current = []store.SavedTaskLaunch{first}
+		defer rig.run()()
+		synctest.Wait()
+		if len(rig.sent) != 1 || !strings.Contains(rig.sent[0].Text, ": build,") {
+			t.Fatalf("the first task's notice = %+v", rig.sent)
+		}
+		rig.authority.current = []store.SavedTaskLaunch{next}
+		rig.notices.refusals.settle(first.TaskLaunch, true, false)
+		if err := runs.TurnEnded(t.Context(), token, "pod-8", turnEnd(startTaskGeneration, startTaskSession, "first-task", 1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if len(rig.sent) != 2 || !strings.Contains(rig.sent[1].Text, ": test,") {
+			t.Fatalf("after the first task ended, notices = %+v, want one for each task", rig.sent)
+		}
+		t.Log("the first task's end sent one notice for the other eligible task")
+	})
+}
+
+func TestAReadTaskWaitingToStartUsesASeparateNoticeKey(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newNoticeRigOf(t)
+		runs := rig.taskRuns()
+		defer rig.run()()
+		synctest.Wait()
+		if len(rig.sent) != 1 {
+			t.Fatalf("initial notices = %d, want 1", len(rig.sent))
+		}
+		rig.authority.textRead = true
+		rig.wantsTask(true)
+		if err := runs.TurnEnded(t.Context(), rig.token, "pod-8", turnEnd(startTaskGeneration, startTaskSession, "waiting-turn", 1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if len(rig.sent) != 2 || rig.sent[1].IdempotencyKey == rig.sent[0].IdempotencyKey {
+			t.Fatalf("the read task's wake needs one notice with a different key: %+v", rig.sent)
+		}
+	})
 }

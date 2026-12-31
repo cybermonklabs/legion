@@ -968,6 +968,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
 			return err
 		}
+		if byCommand {
+			w.agentRuns.wakeTask(worker)
+		}
 		if attachRecoverySession {
 			return nil
 		}

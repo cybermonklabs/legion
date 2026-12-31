@@ -3,9 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-const (
-	taskNoticeFirstRepeat = 30 * time.Second
-	taskNoticeLongest     = 5 * time.Minute
-	taskNoticePace        = 5 * time.Second
-)
-
-// taskWaitingNotice is the payload of the message that tells an agent a task waits for it. The text
-// beside it says the same in words, for a reader that takes no payload.
 type taskWaitingNotice struct {
 	Kind    string `json:"kind"`
 	Issue   string `json:"issue"`
@@ -32,16 +24,11 @@ type taskWaitingNotice struct {
 	Launch  uint64 `json:"launch"`
 }
 
-type taskNoticeState struct {
+type taskNoticeWork struct {
+	token   claim.Token
+	run     taskway.Run
+	launch  claim.TaskLaunch
 	session string
-	nextAt  time.Time
-	gap     time.Duration
-	sent    int
-	done    bool
-}
-
-func (s *taskNoticeState) due(now time.Time, wanted bool) bool {
-	return (!s.done || wanted) && !now.Before(s.nextAt)
 }
 
 type taskwayNotices struct {
@@ -52,193 +39,174 @@ type taskwayNotices struct {
 	hold      func(context.Context, string) (taskWorkHold, error)
 	send      func(context.Context, notify.Message) error
 	project   string
-	now       func() time.Time
 	log       *slog.Logger
 	refusals  *taskCustodyRefusals
 
-	mu    sync.Mutex
-	told  map[claim.Token]map[claim.TaskLaunch]*taskNoticeState
-	pace  time.Duration
-	taken chan struct{}
+	mu       sync.Mutex
+	pending  map[claim.Token]struct{}
+	retrying map[taskNoticeWork]bool
+	ready    chan struct{}
 }
 
 func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
 	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error,
-	project string, now func() time.Time, log *slog.Logger,
+	project string, log *slog.Logger,
 ) *taskwayNotices {
 	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send,
-		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
-		refusals: &taskCustodyRefusals{},
-		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
+		project: project, log: log, refusals: &taskCustodyRefusals{}, ready: make(chan struct{}, 1), retrying: make(map[taskNoticeWork]bool)}
 }
 
-// run says it again while the daemon lives. A pass reads the claim's launches, and asks Dispatch
-// only about a launch whose next notice is due, because an agent that was told a minute ago is no
-// reason to ask anything of anybody.
 func (n *taskwayNotices) run(ctx context.Context) {
-	ticker := time.NewTicker(n.pace)
-	defer ticker.Stop()
+	n.pass(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-		case <-n.taken:
+		case <-n.ready:
 		}
-		n.pass(ctx)
+		n.mu.Lock()
+		pending := n.pending
+		n.pending = nil
+		n.mu.Unlock()
+		for token := range pending {
+			if run, ok := n.registry.AgentRun(token); ok {
+				n.tell(ctx, token, run)
+			}
+		}
 	}
 }
 
-func (n *taskwayNotices) shorten(token claim.Token) {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+func (n *taskwayNotices) wake(token claim.Token) {
 	n.mu.Lock()
-	for _, held := range n.told[token] {
-		if held.done && !wanted {
-			continue
-		}
-		held.gap = taskNoticeFirstRepeat
-		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
-			held.nextAt = soon
-		}
+	if n.pending == nil {
+		n.pending = make(map[claim.Token]struct{})
 	}
+	n.pending[token] = struct{}{}
 	n.mu.Unlock()
-	select {
-	case n.taken <- struct{}{}:
-	default:
-	}
+	wake(n.ready)
 }
 
 func (n *taskwayNotices) pass(ctx context.Context) {
 	for token, run := range n.registry.Runs() {
-		if err := n.tell(ctx, token, run); err != nil && n.log != nil {
-			n.log.Warn("taskway: could not tell an agent that its task waits", "claim", token, "error", err)
-		}
+		n.tell(ctx, token, run)
 	}
 }
 
-func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskway.Run) error {
-	rows, err := n.launches.TaskProcessLaunches(ctx, token, run.Generation)
-	if err != nil {
-		return err
-	}
-	var open []store.SavedTaskLaunch
-	for _, row := range rows {
-		if row.EndedAt == nil && row.Session != "" {
-			open = append(open, row)
-		}
-	}
-	due := n.dueOf(token, open)
-	if len(due) == 0 {
-		return nil
-	}
-	var sendErrors error
-	for _, row := range due {
-		hold, err := n.hold(ctx, row.Issue)
+func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskway.Run) {
+	n.attempt(ctx, taskNoticeWork{token: token, run: run}, func(ctx context.Context, _ bool) error {
+		rows, err := n.launches.TaskProcessLaunches(ctx, token, run.Generation)
 		if err != nil {
-			sendErrors = errors.Join(sendErrors, err)
-			continue
+			return err
 		}
-		if hold != taskWorkFree {
-			continue
+		for _, row := range rows {
+			if row.EndedAt == nil && row.Session != "" && !n.refusals.isOver(row.TaskLaunch) {
+				n.tellLaunch(ctx, token, run, row)
+			}
+		}
+		return nil
+	})
+}
+
+func (n *taskwayNotices) tellLaunch(ctx context.Context, token claim.Token, run taskway.Run, row store.SavedTaskLaunch) {
+	key := taskNoticeWork{token: token, run: run, launch: row.TaskLaunch, session: row.Session}
+	var message notify.Message
+	var again bool
+	n.attempt(ctx, key, func(ctx context.Context, retry bool) error {
+		if n.refusals.isOver(row.TaskLaunch) {
+			return nil
+		}
+		if retry {
+			rows, err := n.launches.TaskProcessLaunches(ctx, token, run.Generation)
+			if err != nil || !slices.ContainsFunc(rows, func(active store.SavedTaskLaunch) bool {
+				return active.TaskLaunch == row.TaskLaunch && active.Session == row.Session && active.EndedAt == nil
+			}) {
+				return err
+			}
+		}
+		hold, err := n.hold(ctx, row.Issue)
+		if hold != taskWorkFree || err != nil {
+			return err
 		}
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
-		read := word.TaskText != nil && word.TaskText.ReadAt != nil
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
-			n.askLater(token, row.TaskLaunch)
-			sendErrors = errors.Join(sendErrors, n.refusals.refused(ctx, token, row, err))
-			continue
+			return n.refusals.refused(ctx, token, row, err)
 		case err != nil:
-			sendErrors = errors.Join(sendErrors, err, n.refusals.refused(ctx, token, row, err))
-			continue
-		case read && !n.agents.WantsTask(token):
-			n.finished(token, row.TaskLaunch)
-			continue
+			return err
 		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
-			continue
+			return nil
 		}
-		if err := n.sendOne(ctx, token, row); err != nil {
-			sendErrors = errors.Join(sendErrors, err)
+		read, wants := word.TaskText.ReadAt != nil, n.agents.WantsTask(token)
+		if message.IdempotencyKey == "" {
+			again = read
 		}
-	}
-	return sendErrors
+		if (again && !wants) || (!again && read) {
+			return nil
+		}
+		if n.send == nil {
+			n.log.Warn("taskway: no session sender for a task notice", "claim", token)
+			return nil
+		}
+		if message.IdempotencyKey == "" {
+			message = n.message(row, again)
+		}
+		return n.send(ctx, message)
+	})
 }
 
-// dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
-// answers the launches whose notice is due now.
-func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) []store.SavedTaskLaunch {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+func (n *taskwayNotices) attempt(ctx context.Context, key taskNoticeWork, apply func(context.Context, bool) error) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if len(open) == 0 {
-		delete(n.told, token)
-		return nil
-	}
-	held, kept := n.told[token], map[claim.TaskLaunch]*taskNoticeState{}
-	var due []store.SavedTaskLaunch
-	for _, row := range open {
-		if n.refusals.isOver(row.TaskLaunch) {
-			continue
-		}
-		state, ok := held[row.TaskLaunch]
-		if !ok || state.session != row.Session {
-			state = &taskNoticeState{session: row.Session, gap: taskNoticeFirstRepeat}
-		}
-		kept[row.TaskLaunch] = state
-		if state.due(now, wanted) {
-			due = append(due, row)
-		}
-	}
-	n.told[token] = kept
-	return due
-}
-
-func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if state, ok := n.told[token][launch]; ok {
-		state.done = true
-	}
-}
-
-func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if state, ok := n.told[token][launch]; ok {
-		state.nextAt = n.now().Add(taskNoticeFirstRepeat)
-	}
-}
-
-func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch) error {
-	if n.send == nil {
-		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
-	}
-	n.mu.Lock()
-	state, ok := n.told[token][row.TaskLaunch]
-	if !ok {
+	if _, inFlight := n.retrying[key]; inFlight {
+		n.retrying[key] = true
 		n.mu.Unlock()
-		return nil
+		return
 	}
+	n.retrying[key] = false
 	n.mu.Unlock()
-
-	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
-		Attempt: row.Attempt, Launch: row.Launch})
-	if err != nil {
-		return err
+	clear := func() {
+		n.mu.Lock()
+		pending := n.retrying[key]
+		delete(n.retrying, key)
+		n.mu.Unlock()
+		if pending && ctx.Err() == nil {
+			n.wake(key.token)
+		}
 	}
+	applyCurrent := func(ctx context.Context, retry bool) error {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if run, ok := n.registry.AgentRun(key.token); !ok || run != key.run {
+			return nil
+		}
+		return apply(ctx, retry)
+	}
+	if err := applyCurrent(ctx, false); err != nil && ctx.Err() == nil {
+		n.log.Warn("taskway: could not tell an agent that its task waits; retrying", "claim", key.token, "error", err)
+		go func() {
+			defer clear()
+			writeAgainUntilMade(ctx, time.Second, func(ctx context.Context) error {
+				return applyCurrent(ctx, true)
+			}, func(err error) {
+				n.log.Warn("taskway: could not tell an agent that its task waits; retrying", "claim", key.token, "error", err)
+			})
+		}()
+		return
+	}
+	clear()
+}
+
+func (n *taskwayNotices) message(row store.SavedTaskLaunch, again bool) notify.Message {
+	payload, _ := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
+		Attempt: row.Attempt, Launch: row.Launch})
 	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
-	now := n.now()
-	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
-	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
-		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	state.sent++
-	if state.sent > 1 {
-		state.gap = min(state.gap*2, taskNoticeLongest)
+	kind := "legion-task-waiting"
+	if again {
+		kind += "-again"
 	}
-	state.nextAt = now.Add(state.gap)
-	return err
+	return notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
+		Text: text, Payload: string(payload), LiveOnly: true,
+		IdempotencyKey: fmt.Sprintf("%s/%s/%s/%d/%s", kind, row.Issue, row.Attempt, row.Launch, row.Session)}
 }

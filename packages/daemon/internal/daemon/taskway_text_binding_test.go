@@ -101,6 +101,7 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	registry := taskway.NewRegistry()
 	registry.Ordered(worker, taskway.Run{Generation: machine.Claim().Generation})
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
+	runs.notices = newTaskwayNotices(registry, runs.agents, st, &startTaskAuthority{}, givesWork, nil, "LEGION", quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: board, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true },
 		life: ctx, log: slog.New(slog.NewJSONHandler(logged, nil)), issueReconcileWake: make(chan struct{}, 1)}
@@ -112,6 +113,9 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	}
 	if len(board.saved) != 0 {
 		t.Fatal("the stale snapshot's text was saved")
+	}
+	if len(runs.notices.pending) != 0 {
+		t.Fatal("the rejected text woke a task notice")
 	}
 	if got, _, err := st.LatestTaskLaunch(ctx, launch.Issue, launch.Task, launch.Attempt); err != nil || got.ProcessGeneration != 0 {
 		t.Fatalf("the stale snapshot started a task: %+v, %v", got, err)
@@ -144,6 +148,9 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	}
 	if got, _, err := st.LatestTaskLaunch(ctx, launch.Issue, launch.Task, launch.Attempt); err != nil || got.ProcessGeneration != machine.Claim().Generation {
 		t.Fatalf("the new snapshot did not start the task: %+v, %v", got, err)
+	}
+	if _, woke := runs.notices.pending[worker]; !woke {
+		t.Fatal("the binding that Dispatch accepted did not wake the task notice")
 	}
 }
 
@@ -210,10 +217,7 @@ func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 				rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
 				rig.authority.err = refused
 				rig.notices.log = log
-				run = func() {
-					rig.at = rig.at.Add(taskNoticeLongest)
-					rig.pass()
-				}
+				run = rig.pass
 			}
 			run()
 			run()
