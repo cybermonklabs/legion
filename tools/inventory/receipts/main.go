@@ -760,7 +760,7 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 		return
 	case len(found) == 1:
 		currentRunOutcome(found[0], target, historical, approval, renamed, incomplete, result)
-		if result.Verdict != "PASS" || len(missing) == 0 {
+		if len(missing) == 0 || result.Verdict == "UNKNOWN" {
 			result.MissingCurrentTests = append(result.MissingCurrentTests, missing...)
 			slices.Sort(result.MissingCurrentTests)
 			result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
