@@ -244,6 +244,7 @@ const environmentKeys = [
   "PI_CODING_AGENT_DIR",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
+  "ENVOY_LAUNCHER_SOCKET",
 ] as const;
 
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
@@ -3065,6 +3066,30 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       ]);
     });
+
+    test.each([
+      { launched: true, reported: 0 },
+      { launched: false, reported: 1 },
+    ])(
+      "a model error is the launcher's to tell the daemon where it runs the agent: $launched",
+      async ({ launched, reported }) => {
+        if (launched) process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/launcher.sock";
+        const worker = await bootStalling({});
+        await worker.starts();
+        await worker.ends({
+          messages: [
+            {
+              role: "assistant",
+              stopReason: "error",
+              errorMessage: "invalid x-api-key",
+              errorStatus: 401,
+            },
+          ],
+        });
+
+        expect(turnOutcomes(worker)).toHaveLength(reported);
+      }
+    );
 
     test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
       const worker = await bootStalling({});
