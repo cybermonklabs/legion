@@ -1305,8 +1305,7 @@ func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, extra ...str
 		found := ""
 		if arm := meaningVectorArmOf[own.kind]; vectorParams != 0 && arm != nil {
 			p := meaningVectorParams{first: vectorParams}
-			found = `(exists (select from ranked_legs by_arm where by_arm.kind = l.kind and by_arm.list = 'meaning' and by_arm.id = l.id)
-                        or ` + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, arm, p, credential) + "))"
+			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, arm, p, credential) + "))"
 		}
 		legs.WriteString(searchOwnWindowLeg(own, credential, found, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))

@@ -432,10 +432,10 @@ func TestAFilteredSearchFindsAWindowThatRepeatsNothingAnyMore(t *testing.T) {
 
 // TestAMoveBeforeThePageCountsNoItemTwice detaches the partition of the searched project once the
 // search's reader has let go of its lock and before the statement of its page. That statement reads
-// meaning_vectors once more (meaningVectorArmFinds) and then finds no vector of the project. The
-// search's own session read none, so nothing holds the move off. The comment and the notes, each
-// found by a word and by meaning, keep the score that they had: the leg of their own windows adds
-// nothing to the leg of their arm.
+// meaning_vectors once more (meaningVectorArmFinds) and then finds no vector of the project, so the
+// comment and the notes, which their arm has found, get the leg of their own windows too. The
+// search's own session read no vector, so nothing holds the move off. Both keep the score that they
+// had, because the page takes one leg of each list for an item (searchBM25FusedAs).
 func TestAMoveBeforeThePageCountsNoItemTwice(t *testing.T) {
 	t.Parallel()
 	const query = "varnish or almanac"

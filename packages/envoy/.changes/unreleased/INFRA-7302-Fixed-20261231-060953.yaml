@@ -8,8 +8,6 @@ body: |-
   and the first build of its graphs. It leaves an owner queued while the project's partition stands
   detached, and so does the marking before the first graph build, which then builds no graph of that
   partition. A window that is embedded again to the vector that it had queues its owner too.
-  A move that commits just before a search reads its page no longer counts an item twice that the
-  search found by meaning.
 time: 2026-12-31T06:09:53Z
 custom:
   Issue: INFRA-7302
