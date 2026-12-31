@@ -1,0 +1,76 @@
+name: Hub file restart kind proof (tester)
+
+on:
+  push:
+    branches: [scratch/INFRA-9582-tester-hub-file-kind-14]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  merged:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: proof, test: TestHubFileOnKubernetes, break: none}
+          - {name: whole, test: TestZZTesterWhole, break: none}
+          - {name: order, test: TestZZTesterOrder, break: none}
+          - {name: held-first-roll, test: TestZZTesterHubFile, break: none}
+          - {name: held-later-roll, test: TestZZTesterLaterRoll, break: none}
+          - {name: order-turned-round, test: TestZZTesterOrder, break: .github/zz-order.patch}
+    env:
+      HEAD_UNDER_TEST: 876798b8cd1a78d4be8cfbd4b6baf607f25344cd
+      BASE_UNDER_TEST: 0cbfabe62a00c5fe3524dfb1b7da5e5eb5576cda
+      TREE_UNDER_TEST: 2f48a71f8f461dd531bfdb23e1ceba0e6015ec23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Merge the base into the head and hold the tree
+        run: |
+          drivers=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$HEAD_UNDER_TEST"
+          git checkout -q --detach "$HEAD_UNDER_TEST"
+          git config user.name example && git config user.email example@example.invalid
+          git merge -q --no-ff -m merged "$BASE_UNDER_TEST"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE_UNDER_TEST"
+          echo "tree $(git rev-parse 'HEAD^{tree}')"
+          if [ "${{ matrix.test }}" != TestHubFileOnKubernetes ]; then
+            git checkout "$drivers" -- 'packages/envoy/infra/gcp/clusteredhub_zz_*_test.go'
+            git show "$drivers:.github/zz-await.patch" | git apply
+            sed -i "s/'^TestHubFileOnKubernetes\$'/'^${{ matrix.test }}\$'/; s/-test.timeout 60m/-test.timeout 105m/" scripts/e2e/hub-file-restart-kind.sh
+            grep -n 'test.run' scripts/e2e/hub-file-restart-kind.sh | grep '${{ matrix.test }}' | grep 105m
+          fi
+          case "${{ matrix.break }}" in
+            none) ;;
+            .github/*) git show "$drivers:${{ matrix.break }}" | git apply ;;
+            *) git apply "${{ matrix.break }}" ;;
+          esac
+          git status --short
+          git diff --stat
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          go-download-base-url: https://go.dev/dl
+          cache: false
+          token: ''
+      - name: Run the proof
+        env:
+          HUB_FILE_RESTART_EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: bash scripts/e2e/hub-file-restart-kind.sh
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/evidence
