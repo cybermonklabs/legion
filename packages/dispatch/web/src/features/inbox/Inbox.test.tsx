@@ -1966,7 +1966,7 @@ test.each([false, true])(
       });
       await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
       await act(async () => {
-        refusal.reject(new ApiError(409, { code: "ASK_CLOSED", error: "This ask is answered." }));
+        refusal.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "This ask is answered." }));
         await refusal.promise.catch(() => undefined);
       });
       expect(await within(dialog).findByRole("alert")).toHaveTextContent("This ask is answered.");
@@ -3162,8 +3162,6 @@ test.each([
   }
 );
 
-// Both of Done's reads answer with no row for the filter. Where one of them failed, Done cannot
-// say that nothing matches, since the page it did not read may hold a match.
 test.each([
   {
     answers: "empty",
@@ -3345,7 +3343,6 @@ async function searchProjects(user: UserEvent, text: string): Promise<HTMLElemen
   return listbox;
 }
 
-/** That list once its search has matched nothing. */
 async function searchProjectsForNone(user: UserEvent, text: string): Promise<HTMLElement> {
   const listbox = await searchProjects(user, text);
   await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
@@ -3480,8 +3477,6 @@ test.each(["held", "refused"] as const)(
   }
 );
 
-/** The pointer travelling on over the list while it draws rows, as its motion hold hears it
- *  (`useMotionHold`). Where the list draws no rows it has none to hold. */
 function travelOnRows(): void {
   if (screen.queryByTestId("inbox-list")?.querySelector("ul") != null) travel();
 }
@@ -11980,7 +11975,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     expect(within(shortRow("ask-a")).getByText("Declining…")).toBeTruthy();
 
     await act(async () => {
-      refusal.reject(new ApiError(409, { code: "ASK_CLOSED", error: "This ask is closed." }));
+      refusal.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "This ask is closed." }));
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() =>
@@ -12004,8 +11999,8 @@ test("a decline from the column's card keeps its row while it is out after the s
 
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(declineAsk.mock.calls.map(([askId, input]) => [askId, input])).toEqual([
-      ["ask-a", { note: "Not mine to say." }],
-      ["ask-a", { note: "Not mine to say." }],
+      ["ask-a", { reason: "Not mine to say." }],
+      ["ask-a", { reason: "Not mine to say." }],
     ]);
   } finally {
     unmount();
@@ -13029,8 +13024,6 @@ async function renderPhoneInbox(): Promise<() => void> {
   };
 }
 
-/** Testing Library's own `asyncUtilTimeout`, which `__tests__/setup.ts` raises to the time left in
- *  the row: the phone bar's New message opens its dialog inside this wait, with no code to fetch. */
 const LIBRARY_WAIT_MS = 1000;
 
 test("New message is the last control in the phone bar and returns focus on close", async () => {

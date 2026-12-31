@@ -269,7 +269,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0")).toBeTruthy();
     await act(async () => {
-      answer.reject(new ApiError(409, { code: "ASK_CLOSED", error: "This question is closed." }));
+      answer.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "This question is closed." }));
     });
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0").textContent).not.toBe("");

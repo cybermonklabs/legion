@@ -184,9 +184,18 @@ export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K
   return kind;
 }
 
+type Adopts = (kept: KeptWrite) => KeptWrite | undefined;
+
+const plainAdopters = new Set<Adopts>();
+
+export function adoptPlainWrites(adopts: Adopts): void {
+  plainAdopters.add(adopts);
+}
+
 function adoptedByItsKind(kept: KeptWrite): KeptWrite {
-  for (const kind of kinds.values()) {
-    const adopted = kind.adopts?.(kept);
+  const adopters = [...[...kinds.values()].map(({ adopts }) => adopts), ...plainAdopters];
+  for (const adopts of adopters) {
+    const adopted = adopts?.(kept);
     if (adopted !== undefined) return adopted;
   }
   return kept;

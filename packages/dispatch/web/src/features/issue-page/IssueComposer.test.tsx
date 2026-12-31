@@ -12,6 +12,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
+import { reloadWith } from "../../__tests__/reloaded-write";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
@@ -30,6 +31,7 @@ import type {
 } from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
+import { askKeptByTheEarlierPage } from "../conversation/held-sends-fixture";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -375,6 +377,45 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
   );
   expect(createAsk).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["is too old to resend, once its Retry asked for it under its key", undefined, 0],
+  ["arrived without its answer", 1_000, 1],
+] as const)(
+  "a question that the earlier page kept and that %s may have been posted: the box says so, and that a Retry may post it twice, and keeps the words",
+  async (_name, pressedAgo, sentByItself) => {
+    const words = "Is the box done?";
+    const { after, before, key, kept } = await askKeptByTheEarlierPage(
+      ["issue-composer", KEY],
+      { issueKey: KEY, kind: "issue" },
+      words
+    );
+    after.mockRejectedValue(
+      new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" })
+    );
+    const { client, writes } = reloadWith(key, kept, pressedAgo);
+    client.setDefaultOptions({
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    });
+    renderPage({}, outline(), client);
+    try {
+      const box = within(composerBox());
+      if (sentByItself === 0) {
+        const retry = await box.findByRole("button", { name: "Retry" });
+        expect(after).not.toHaveBeenCalled();
+        await userEvent.setup().click(retry);
+      }
+      expect(await box.findByText(COMPOSER_ANSWER_WORDS.stopped.doubted)).toBeVisible();
+      expect(writeField()).toHaveValue(words);
+      expect(after.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([key]);
+      expect(before).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      writes.clear();
+    }
+  }
+);
 
 test("under a view or a document the box is hidden until the reader asks to write, and its draft is kept", async () => {
   const user = userEvent.setup();

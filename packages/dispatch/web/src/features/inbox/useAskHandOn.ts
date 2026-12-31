@@ -59,7 +59,7 @@ interface HandOnPress extends AskPress {
   readonly askedOf: string;
 }
 
-const HAND_ON_METHOD: WriteMethod = "PUT";
+const HAND_ON_METHOD: WriteMethod = "PATCH";
 
 function handOnWrite(
   queryClient: QueryClient,

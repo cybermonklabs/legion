@@ -25,6 +25,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
+  retractAskRequest,
   UnreadableAnswerError,
   type UploadImplementation,
   type WriteBounds,
@@ -1188,7 +1189,7 @@ test("API client sends the documented method and JSON body for mutations", async
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/projects"],
     ["PATCH", "/api/v1/issues/CORE-1"],
-    ["POST", "/api/v1/asks/ask-1/answer"],
+    ["PUT", "/api/v2/asks/ask-1/state"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     actor: { id: "session-1", kind: "session" },
@@ -1199,8 +1200,75 @@ test("API client sends the documented method and JSON body for mutations", async
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
     expected_edited_at: "2026-09-12T12:00:00Z",
     selected: ["Ship"],
+    state: "answered",
     text: "Approved",
   });
+});
+
+test("API client writes each act on a question to /api/v2 under its key, and only a new question ends with its page", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+  const answer = { expected_edited_at: null, selected: ["Ship"], text: "Yes" };
+
+  await api.createAsk("CORE-1", { question: "Ship?" }, keyed("press-1"));
+  await api.createArtifactAsk("artifact-1", { question: "Ship?" }, keyed("press-2"));
+  await api.answerAsk("ask/1", answer, keyed("press-3"));
+  await api.declineAsk("ask/1", { reason: "Not mine to say." }, keyed("press-4"));
+  await api.declineAsk("ask/1", {}, keyed("press-5"));
+  await api.send(retractAskRequest("ask/1", "Taken back."), keyed("press-6"));
+  await api.handAskTo("ask/1", "bob@example.com", keyed("press-7"));
+
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(body as string),
+      keepalive: init?.keepalive,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      to: `${init?.method} ${path}`,
+    }))
+  ).toEqual([
+    {
+      body: { question: "Ship?" },
+      keepalive: undefined,
+      key: "press-1",
+      to: "POST /api/v2/issues/CORE-1/asks",
+    },
+    {
+      body: { question: "Ship?" },
+      keepalive: undefined,
+      key: "press-2",
+      to: "POST /api/v2/artifacts/artifact-1/asks",
+    },
+    {
+      body: { ...answer, state: "answered" },
+      keepalive: true,
+      key: "press-3",
+      to: "PUT /api/v2/asks/ask%2F1/state",
+    },
+    {
+      body: { reason: "Not mine to say.", state: "declined" },
+      keepalive: true,
+      key: "press-4",
+      to: "PUT /api/v2/asks/ask%2F1/state",
+    },
+    {
+      body: { state: "declined" },
+      keepalive: true,
+      key: "press-5",
+      to: "PUT /api/v2/asks/ask%2F1/state",
+    },
+    {
+      body: { reason: "Taken back.", state: "retracted" },
+      keepalive: true,
+      key: "press-6",
+      to: "PUT /api/v2/asks/ask%2F1/state",
+    },
+    {
+      body: { asked_of: "bob@example.com" },
+      keepalive: true,
+      key: "press-7",
+      to: "PATCH /api/v2/asks/ask%2F1",
+    },
+  ]);
 });
 
 test("API client saves a comment's body held to its ETag, and sends the reopen with no body at all", async () => {
@@ -1687,7 +1755,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
-    ["POST", "/api/v1/artifacts/artifact-1/asks"],
+    ["POST", "/api/v2/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
     ["GET", "/api/v1/artifacts/artifact-1/blocks"],
@@ -2157,7 +2225,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
-    ["POST", "/api/v1/issues/CORE-1/asks"],
+    ["POST", "/api/v2/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
@@ -2562,6 +2630,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-6"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -2585,9 +2654,9 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
     },
     {
       keepalive: true,
-      key: null,
+      key: "press-3",
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v2/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -2596,6 +2665,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       method: "DELETE",
       path: "/api/v2/me/agent-tokens/token-1",
     },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v1/issues/CORE-1/claim" },
   ]);
 });
 

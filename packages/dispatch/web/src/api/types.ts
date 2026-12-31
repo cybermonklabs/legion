@@ -8,7 +8,6 @@ export type {
   AgentStateRow,
   Anchor,
   AnchorInput,
-  AnswerAskInput,
   ApprovalGateLine,
   ApproverGrantResp,
   ApproverGrantsResponse,
@@ -311,6 +310,9 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { AnswerAskStateInput } from "@legion/contracts/dispatch-api-v2";
+
+export type AnswerAskInput = Omit<AnswerAskStateInput, "state">;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;

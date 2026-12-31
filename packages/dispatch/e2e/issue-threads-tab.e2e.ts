@@ -3065,7 +3065,7 @@ test("an ask's head names its urgency only while the ask is open: an answered, d
   const answered = await ask(issue.key, "Keep the old writer for a week?");
   await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "One week." });
   const declined = await ask(issue.key, "Who signs the release?");
-  await declineAsk(declined.id, { note: "Ask the release owner." });
+  await declineAsk(declined.id, { reason: "Ask the release owner." });
   const retracted = await ask(issue.key, "Is the mirror the ledger?");
   await resolveAsk(retracted.id, { kind: "retracted", reason: "Superseded." }, asSession());
   const resolved = await ask(issue.key, "Should the catch-up window close?");

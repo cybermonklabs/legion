@@ -17,9 +17,9 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
+import { SAME_KEY_CHANGE_NOTE, SECOND_CHANGE_NOTE } from "../writes/write-words";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
@@ -52,10 +52,7 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
     await unfollowFirst(page.user, true);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the unfollow", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      `Dispatch has not confirmed the unfollow: it may have been made. ${SAME_KEY_CHANGE_NOTE}`
     );
   } finally {
     realClock();
@@ -64,7 +61,7 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
   }
 });
 
-test("AskRecipients and Pending changes say that an unfollow whose repeat was refused may have been made, also once no follower is left", async () => {
+test("AskRecipients and Pending changes say that an unfollow whose repeat was refused before its key may have been made, also once no follower is left", async () => {
   let sends = 0;
   const page = await renderRecipients({
     removeFollower: (askId, sessionId, bounds) => {
@@ -73,7 +70,13 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       return Promise.reject(
         sends === 1
           ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
-          : new ApiError(403, { code: "SESSION_SCOPE", error: "not yours to unfollow" })
+          : new ApiError(
+              403,
+              { code: "SESSION_SCOPE", error: "not yours to unfollow" },
+              undefined,
+              undefined,
+              true
+            )
       );
     },
   });
@@ -82,7 +85,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
     await tick(5_000);
     expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+      `Dispatch has not confirmed the unfollow: it may have been made. ${SECOND_CHANGE_NOTE}`
     );
     const pending = render(
       <QueryClientProvider client={page.queryClient}>
@@ -90,7 +93,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       </QueryClientProvider>
     );
     expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
-      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry can make this change a second time/u
     );
     pending.unmount();
 
@@ -264,7 +267,7 @@ test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND
   }
 });
 
-test("AskRecipients and Pending changes keep an unfollow that got no answer when its repeat says the question is gone, also after a reload", async () => {
+test("AskRecipients and Pending changes keep an unfollow that got no answer when its repeat says before its key that the question is gone, also after a reload", async () => {
   let sends = 0;
   const open = () =>
     renderRecipients({
@@ -275,7 +278,13 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
         return Promise.reject(
           sends === 1
             ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
-            : new ApiError(404, { code: "ASK_NOT_FOUND", error: "ask not found" })
+            : new ApiError(
+                404,
+                { code: "ASK_NOT_FOUND", error: "ask not found" },
+                undefined,
+                undefined,
+                true
+              )
         );
       },
     });

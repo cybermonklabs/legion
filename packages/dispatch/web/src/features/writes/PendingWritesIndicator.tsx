@@ -11,8 +11,8 @@ import {
 
 import {
   ApiError,
-  alwaysUnderKey,
   apiErrorMessage,
+  keptOnce,
   NETWORK_ERROR_MESSAGE,
   type WriteRequest,
 } from "../../api/client";
@@ -28,6 +28,7 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { askStateText } from "../ask-body/ask-state-write";
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
@@ -69,7 +70,7 @@ function checkFailure(refusal: Error): string {
 }
 
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
-  const change = request !== undefined && !alwaysUnderKey(request.method);
+  const change = request !== undefined && !keptOnce(request.method, request.path);
   const words = retryWords(row);
   if (refusal instanceof SendInterruptedError) {
     return notSentRowNote({ ...row, change, words }, refusal);
@@ -239,7 +240,11 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
     checking !== undefined &&
     row.status === "refused" &&
     row.refusal instanceof KeptEditNotHeldError;
-  const draft = checking?.draft.draft.body ?? writeDraft(row);
+  const request = row.status === "refused" ? writes.requestOf(row.id) : undefined;
+  const draft =
+    checking?.draft.draft.body ??
+    writeDraft(row) ??
+    (request === undefined ? undefined : askStateText(request));
   return (
     <li
       className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
@@ -252,7 +257,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               ? notHeld
                 ? KEPT_EDIT_WORDS.notHeldInPending
                 : checkFailure(row.refusal)
-              : refusedLine(row, row.refusal, writes.requestOf(row.id))}
+              : refusedLine(row, row.refusal, request)}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           {!isConflict(row.refusal) && !notHeld ? (

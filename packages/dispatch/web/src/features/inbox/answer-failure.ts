@@ -1,5 +1,6 @@
 import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { mayStandUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 
 export interface AskAnswerFailure {
@@ -23,11 +24,18 @@ export function answerFailure(
   },
   findingsSend: string = ASK_FORM_WORDS.answer
 ): AskAnswerFailure {
-  const stopped = stoppedNote(answer, "your answer", "saved");
+  const { answer: what, answer_done: made } = ASK_FORM_WORDS.stopped;
+  const stopped = stoppedNote(answer, what, made);
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
   }
   const { error } = answer;
+  if (mayStandUnderItsKey(error)) {
+    return {
+      message: stoppedWriteNote(what, made, { method: "PUT", stopped: error }),
+      retryable: true,
+    };
+  }
   if (error instanceof ApiError) {
     switch (error.code) {
       case "ASK_ANSWER_CHANGED":
@@ -45,7 +53,7 @@ export function answerFailure(
           message: "An approval is a review; record a new review on the document.",
           retryable: false,
         };
-      case "ASK_CLOSED":
+      case "ASK_ANSWERED":
         return {
           message: "This ask was already answered, so your answer was not saved.",
           retryable: false,

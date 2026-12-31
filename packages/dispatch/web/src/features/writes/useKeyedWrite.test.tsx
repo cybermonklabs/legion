@@ -490,7 +490,7 @@ test("a write answered KEY_COMMITTED succeeds with null: no error and no rollbac
 
 test("a write whose replayed answer Dispatch kept no copy of succeeds with null: no error and no rollback", async () => {
   const tab = keptTab();
-  const answerPath = "/api/v1/asks/ask-1/answer";
+  const answerPath = "/api/v2/asks/ask-1/state";
   const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
     input: RequestInfo | URL
   ) =>
@@ -535,7 +535,7 @@ test("a write pressed offline is attempted and goes late", async () => {
   jest.useFakeTimers();
   const online = onlineManager.isOnline();
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
-    new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
   );
   const { client, hook } = renderAnswerWrite();
   try {
@@ -958,7 +958,7 @@ test("a surface shows a kept stopped write of its subject without claiming it, a
 
     try {
       await waitFor(() => expect(first.result.current.kept).toBeDefined());
-      expect(first.result.current.kept?.method).toBe("POST");
+      expect(first.result.current.kept?.method).toBe("PUT");
       expect(first.result.current.kept?.refusal).toBeInstanceOf(SendStoppedError);
       expect(first.result.current.kept?.alert).toBe(false);
       expect(afterWrites.rows()).toMatchObject([{ claimed: false, status: "refused" }]);
@@ -1027,7 +1027,7 @@ test("a stopped press stays unclaimed on the shell's line, the surface's Retry r
     await tick(SEND_DEADLINE_MS);
     act(() => hook.result.current.stop());
     await act(async () => {
-      first.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
+      first.reject(new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch")));
     });
     await tick(0);
     expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
@@ -1046,7 +1046,7 @@ test("a stopped press stays unclaimed on the shell's line, the surface's Retry r
     act(() => hook.result.current.stop());
     await act(async () => {
       retried.reject(
-        new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
       );
     });
     await tick(0);
@@ -1359,7 +1359,7 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
     await tick(SEND_DEADLINE_MS);
     act(() => hook.result.current.stop());
     await act(async () => {
-      first.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
+      first.reject(new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch")));
     });
     await tick(0);
 
@@ -1586,7 +1586,7 @@ test("of two surfaces drawn for one subject after a reload, both show the kept w
       act(() => drawn.get("turn")?.stop());
       await act(async () => {
         retried.reject(
-          new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+          new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
         );
       });
       await tick(0);
@@ -1620,7 +1620,7 @@ test("a surface's own stopped press is said by its own error, and another surfac
     const [row] = writes.rows();
     expect(row).toMatchObject({ claimed: false, status: "refused", subject: "answer:ask-1" });
     expect(drawn.get("pressing")?.error).toBeInstanceOf(SendStoppedError);
-    expect(drawn.get("pressing")?.method).toBe("POST");
+    expect(drawn.get("pressing")?.method).toBe("PUT");
     expect(drawn.get("pressing")?.kept).toBeUndefined();
     expect(drawn.get("other")?.kept?.id).toBe(row?.id);
     expect(drawn.get("other")?.kept?.alert).toBe(false);
@@ -1661,7 +1661,7 @@ test("keptPending holds on every surface drawn for a subject while any non-own w
       act(() => drawn.get("turn")?.stop());
       await act(async () => {
         retried.reject(
-          new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+          new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
         );
       });
       await tick(0);
@@ -1693,7 +1693,7 @@ test("keptPending holds on every surface drawn for a subject while any non-own w
       act(() => drawn.get("turn")?.stop());
       await act(async () => {
         freshPress.reject(
-          new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+          new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
         );
       });
       await tick(0);
@@ -1774,7 +1774,7 @@ test("a write a reload resumed goes late on every surface drawn for its subject 
       expect(drawn.get("margin")?.late).toEqual({ live: false, stopping: true });
       await act(async () => {
         resent.reject(
-          new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+          new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
         );
       });
       await tick(0);
@@ -1836,6 +1836,7 @@ test("a kept stopped write the store holds no request of is no kept write of the
 });
 
 test("a kept write's Retry that Dispatch refuses for anything but a conflict leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
+  const answered = new ApiError(409, { code: "ASK_ANSWERED", error: "the ask is answered" });
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise
@@ -1872,10 +1873,10 @@ test("a kept write's Retry that Dispatch refuses for anything but a conflict lea
       act(() => saying.result.current.kept?.retry());
       await tick(0);
       await act(async () => {
-        sayingRefused.reject(verdict);
+        sayingRefused.reject(answered);
       });
       await tick(0);
-      expect(told).toEqual([verdict]);
+      expect(told).toEqual([answered]);
       expect(writes.rows().filter((row) => row.subject === "answer:ask-1")).toEqual([]);
 
       const leavingRefused = Promise.withResolvers<never>();
@@ -1883,11 +1884,11 @@ test("a kept write's Retry that Dispatch refuses for anything but a conflict lea
       act(() => leaving.result.current.kept?.retry());
       await tick(0);
       await act(async () => {
-        leavingRefused.reject(verdict);
+        leavingRefused.reject(answered);
       });
       await tick(0);
       expect(writes.rows()).toMatchObject([
-        { claimed: false, refusal: verdict, status: "refused", subject: "answer:ask-3" },
+        { claimed: false, refusal: answered, status: "refused", subject: "answer:ask-3" },
       ]);
     } finally {
       saying.unmount();

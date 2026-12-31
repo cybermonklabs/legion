@@ -767,10 +767,20 @@ test("the dialog that unfollows an agent says that answers may still reach it un
   });
 });
 
-const UNFOLLOW_LOST =
-  "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
+const UNFOLLOW_LOST = "Dispatch has not confirmed the unfollow: it may have been made.";
 
-for (const ending of ["its repeat is refused", "the reader stops it"] as const) {
+for (const { ending, retry } of [
+  {
+    ending: "its repeat is refused",
+    retry:
+      "A Retry can make this change a second time, so check first that nobody has made a newer change.",
+  },
+  {
+    ending: "the reader stops it",
+    retry:
+      "Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.",
+  },
+] as const) {
   // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
   test(`an unfollow of a question's one follower that got no answer says that it may have been made once ${ending}, also after a reload, until its Retry`, async ({
     browser,
@@ -780,7 +790,7 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
     await withAlice(browser, async (page) => {
       const statuses: number[] = [];
       await page.route(
-        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+        (url) => url.pathname === `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
         async (route) => {
           if (route.request().method() !== "DELETE") return route.fallback();
           if (statuses.length > 0 && ending === "its repeat is refused") {
@@ -806,11 +816,11 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
         await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
         list = await openQuestionPanel(page, seeded);
       }
-      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(list.getByRole("alert")).toContainText(`${UNFOLLOW_LOST} ${retry}`);
       await expect(list.getByRole("button", { exact: true, name: "Unfollow" })).toHaveCount(0);
 
       ({ list } = await openQuestion(page, seeded));
-      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(list.getByRole("alert")).toContainText(`${UNFOLLOW_LOST} ${retry}`);
       await expect(pendingWrites(page).getByRole("listitem")).toHaveCount(1);
 
       await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -875,7 +885,7 @@ test("a Retry of a refused unfollow counts as done once the question's one follo
   await setInterests([]);
   await withAlice(browser, async (page) => {
     await page.route(
-      (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
       async (route) => {
         if (route.request().method() !== "DELETE") return route.fallback();
         expect((await route.fetch()).status(), "the follower stopped following").toBe(204);
@@ -908,7 +918,7 @@ test("a question keeps the text and the Retry of a refused unsubscribe once its 
   const seeded = await seedQuestion();
   await withAlice(browser, async (page) => {
     const unfollowed = await page.request.delete(
-      `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
       { headers: { Origin: dashboardOrigin } }
     );
     expect(unfollowed.status(), "the asker no longer follows its question").toBe(204);

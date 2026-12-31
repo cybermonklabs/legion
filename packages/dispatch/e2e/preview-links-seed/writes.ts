@@ -70,6 +70,10 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  ask(issue: string, body: object): Promise<unknown> {
+    return this.request("POST", `/api/v2/issues/${issue}/asks`, body);
+  }
+
   private async request(method: string, route: string, body?: object): Promise<unknown> {
     const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -282,7 +286,7 @@ export async function writePlan(
           from
         ) as [string, ...string[]];
         const where = await on();
-        await preview.send("POST", `issues/${where}/asks`, {
+        await preview.ask(where, {
           options: options.map((label) => ({ label })),
           question: `A seeded question. ${question}`,
         });
@@ -376,13 +380,6 @@ export async function documentCounts(
   return counts;
 }
 
-/**
- * The documents of the private stand-in project that a whole read of the stand-in lists citing it
- * from a block whose excerpt names that block. No read serves the stored excerpt of a document's
- * mention that the document's blocks hold, so these stand for it: the version write that indexes a
- * document's blocks stores, in the same transaction, the excerpt of each of its mentions, cut from
- * the block that holds the target's first link.
- */
 export function privateExcerptMentions(edges: readonly GraphEdge[]): number {
   const documents = new Set<string>();
   for (const edge of edges) {

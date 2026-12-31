@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import type { AskUrgency } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Result } from "../../web/src/api/paths";
 import type { Actor } from "../../web/src/api/types";
@@ -367,7 +368,7 @@ async function copyIssue(key: string): Promise<void> {
               label: option.label,
             })),
             question: rewrite(ask.question),
-            urgency: ask.urgency,
+            urgency: ask.urgency as AskUrgency,
           };
           const document = ask.artifact_id ? copyOf.get(ask.artifact_id)?.id : undefined;
           if (ask.artifact_id && document === undefined)
@@ -431,14 +432,20 @@ async function copyIssue(key: string): Promise<void> {
         const writer = writerOf(resolution.actor);
         const sent =
           resolution.kind === "declined"
-            ? await written(key, "resolution", { note: resolution.reason ?? "" }, writer, (b, w) =>
-                api.declineAsk(copy, b, w)
+            ? await written(
+                key,
+                "resolution",
+                { reason: resolution.reason ?? "" },
+                writer,
+                (b, w) => api.declineAsk(copy, b, w)
               )
             : await written(
                 key,
                 "resolution",
                 {
-                  kind: resolution.kind === "withdrawn" ? "retracted" : resolution.kind,
+                  kind: (resolution.kind === "withdrawn" ? "retracted" : resolution.kind) as
+                    | "resolved"
+                    | "retracted",
                   reason: rewrite(resolution.reason ?? ""),
                 },
                 writer,

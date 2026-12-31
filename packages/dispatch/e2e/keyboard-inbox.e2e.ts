@@ -35,7 +35,7 @@ import {
   distinctKeys,
   dropFirstAnswer,
   runClockUntil,
-  watchWritesUnder,
+  watchStoredWrites,
 } from "./keyed-writes";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
@@ -414,7 +414,7 @@ test.describe("inbox selection", () => {
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
       const path = `/api/v2/me/marks/ask/${live.id}`;
       const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
-      const writes = watchWritesUnder(page, ["/api/v2/me/marks/ask"]);
+      const writes = await watchStoredWrites(page, "PATCH", "**/api/v2/me/marks/ask/*");
 
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
@@ -459,7 +459,7 @@ test.describe("inbox selection", () => {
         await held.promise;
         return route.fallback();
       });
-      const writes = watchWritesUnder(page, ["/api/v2/me/marks/ask"]);
+      const writes = await watchStoredWrites(page, "PATCH", "**/api/v2/me/marks/ask/*");
 
       await markFromKeyboard(page, 2);
       const bar = page.getByRole("toolbar", { name: "Selected rows" });

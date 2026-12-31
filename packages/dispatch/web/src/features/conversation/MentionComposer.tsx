@@ -86,6 +86,7 @@ import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/
 import {
   endedWithoutVerdict,
   mayStandUnderAnotherKey,
+  mayStandUnderItsKey,
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
@@ -281,7 +282,7 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function stoppedSendNote(stopped: SendStoppedError, request: SentRequest): string {
+function stoppedSendNote(stopped: Error, request: SentRequest): string {
   const words = SEND_KIND_WORDS[sendKind(request)];
   return stoppedWriteNote(words.what, words.made, { method: sendMethod(request), stopped });
 }
@@ -298,7 +299,7 @@ function refusalMessage(
   }
   if (
     request !== undefined &&
-    refusal instanceof SendStoppedError &&
+    (refusal instanceof SendStoppedError || mayStandUnderItsKey(refusal)) &&
     !(refusal instanceof SendMovedError)
   ) {
     return stoppedSendNote(refusal, request);
@@ -350,6 +351,7 @@ export interface OutlineAnswers {
   readonly refusals: ComposerWords["refusals"];
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
   readonly stopped: {
+    readonly doubted: string;
     readonly expired: string;
     readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
     readonly moved: Readonly<
@@ -393,6 +395,7 @@ function outlineRefusalMessage(
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
+  if (mayStandUnderItsKey(refusal)) return answers.stopped.doubted;
   if (refusal instanceof SendStoppedError) {
     const { after, before } = answers.stopped.unconfirmed;
     return `${before}${KEY_HOURS}${after}`;

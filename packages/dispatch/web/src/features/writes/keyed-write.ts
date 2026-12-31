@@ -9,13 +9,13 @@ import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import {
   AnswerNotKeptError,
   ApiError,
-  alwaysUnderKey,
   busyRetryAfterMs,
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
   isUnauthorized,
+  keptOnce,
   NetworkError,
   RequestTimeoutError,
   requestTimeoutMessage,
@@ -74,7 +74,7 @@ export class SendStoppedError extends Error {
 const UNCONFIRMED_CHANGE = notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made);
 
 export function stoppedErrorFor(request: SentRequest | null): SendStoppedError {
-  if (request === null || alwaysUnderKey(request.method)) return new SendStoppedError();
+  if (request === null || keptOnce(request.method, request.path)) return new SendStoppedError();
   if (!goesUnderKey(request)) {
     return new SendStoppedError(`${UNCONFIRMED_CHANGE} ${UNKEYED_RETRY_NOTE}`);
   }
@@ -100,7 +100,7 @@ export class SendAnewError extends SendStoppedError {
 
 export class SendExpiredError extends SendAnewError {
   constructor(request: SentRequest | null = null) {
-    if (request === null || alwaysUnderKey(request.method)) {
+    if (request === null || keptOnce(request.method, request.path)) {
       super(expiredRetryNote(STOPPED_SEND_WORDS.made));
     } else super(EXPIRED_CHANGE_NOTE, UNCONFIRMED_CHANGE);
     this.name = "SendExpiredError";
@@ -131,7 +131,7 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
 export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
-const endedUnderKey = new WeakSet<Error>();
+const endedUnderKey = new WeakMap<Error, SentRequest>();
 
 export function isKeyOfAnotherRequest(error: unknown): boolean {
   return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
@@ -150,7 +150,7 @@ export function endingOf<E>(ending: E, unseen: Unseen | undefined, request: Sent
 }
 
 export function endingOfRequest<E extends Error>(ending: E, request: SentRequest | null): E {
-  if (request !== null && goesUnderKey(request)) endedUnderKey.add(ending);
+  if (request !== null && goesUnderKey(request)) endedUnderKey.set(ending, request);
   return ending;
 }
 
@@ -163,6 +163,10 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   return (
     refusal instanceof SendStoppedError || (refusal instanceof Error && unseenBefore.has(refusal))
   );
+}
+
+export function mayStandUnderItsKey(refusal: unknown): refusal is ApiError {
+  return isKeyOfAnotherRequest(refusal) && endedWithoutVerdict(refusal);
 }
 
 export function mayStandUnderAnotherKey(refusal: Error): boolean {
@@ -216,9 +220,9 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
     return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
-  const change = !alwaysUnderKey(control.method);
-  const keyed =
-    !change || control.stopped instanceof SendExpiredError || endedUnderKey.has(control.stopped);
+  const request = endedUnderKey.get(control.stopped);
+  const change = !keptOnce(control.method, request?.path);
+  const keyed = !change || control.stopped instanceof SendExpiredError || request !== undefined;
   const note = retryNote(keyed, control.stopped, made, undefined, change);
   return `${lead}${pressed} ${note}`;
 }

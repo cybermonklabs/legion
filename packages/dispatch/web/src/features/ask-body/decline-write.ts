@@ -1,3 +1,4 @@
+import { shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites, type Write, type Writes } from "../writes/write-store";
 
 export function declineSubject(askId: string): string {
@@ -23,10 +24,11 @@ function newestOf(
   return undefined;
 }
 
+const declined = shape.record({ reason: shape.optional(shape.string) });
+
 function noteOf(writes: Writes, row: Write): string {
   const body = writes.requestOf(row.id)?.body;
-  const note = typeof body === "object" && body !== null && "note" in body ? body.note : "";
-  return typeof note === "string" ? note : "";
+  return declined(body) ? (body.reason ?? "") : "";
 }
 
 export function useHeldDecline(askId: string): HeldDecline | undefined {
