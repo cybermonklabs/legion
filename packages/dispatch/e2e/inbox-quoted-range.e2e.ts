@@ -270,3 +270,49 @@ test("block reference buttons cover no document text in the Inbox pane or on the
     await alice.close();
   }
 });
+
+test("a thread opened in its document in the Inbox keeps its place and width when the counts beside the document's blocks arrive, at 1440 and 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "MIRROR", name: "Mirror" });
+  const issue = await createIssue({
+    project: "MIRROR",
+    spec: `During a cold start, ${SPEC_QUOTE} before it takes a write.\n`,
+    title: "Replay checkpoint",
+  });
+  const root = await seedIssueThread(issue.key, SPEC_QUOTE, "Does the read wait for the pause?");
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      await holdReadMarks(page);
+      const release = Promise.withResolvers<void>();
+      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      await page.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
+      const document = inboxPane(page).getByRole("article", { exact: true, name: "Document" });
+      const thread = document.locator("[data-inbox-thread-body]");
+      const count = document.locator("[data-block-references]");
+      await expect(thread).toContainText("The last one before the lease ends.");
+      await expect(count).toHaveCount(0);
+      const sides = () =>
+        thread.evaluate((element) => {
+          const { left, right } = element.getBoundingClientRect();
+          return { left, right };
+        });
+      const before = await sides();
+      release.resolve();
+      await expect(count).toBeVisible();
+      expect(await sides(), `the thread at ${width} px`).toEqual(before);
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+});

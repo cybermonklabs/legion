@@ -43,7 +43,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			database := history.open(t)
 			if history.firstText {
 				before := qmRecordedMigrations(t, database)
-				err := database.MigrateSet(ctx, qmMigrationsWithoutReplaces(t))
+				err := storetest.MigrateSet(ctx, database, qmMigrationsWithoutReplaces(t))
 				if err == nil || !strings.Contains(err.Error(), strconv.Itoa(qmRevisionVersion)) {
 					t.Fatalf("boot without the replaces line: %v, want a refusal naming %d", err, qmRevisionVersion)
 				}
@@ -108,13 +108,13 @@ func qmRecordedMigrations(t *testing.T, database *store.Store) []pgmigrate.Recor
 
 func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {
 	t.Helper()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{Store: database})
-	issueA := qmCreateIssue(t, srv.handler, database, "QMH1", "Message starts here", "# Spec A")
-	issueB := qmCreateIssue(t, srv.handler, database, "QMH1", "Message moves here", "# Spec B")
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{Store: database})
+	issueA := testserver.QmCreateIssue(t, srv.Handler, database, "QMH1", "Message starts here", "# Spec A")
+	issueB := testserver.QmCreateIssue(t, srv.Handler, database, "QMH1", "Message moves here", "# Spec B")
 	message := uuid.NewString()
 	apitest.SeedExec(t, database, "kind message on A", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, message, issueA.Key)
-	document := qmNewDocument(t, srv.handler, database, issueA.Key, "history-questions")
-	qmInsertVersion(t, database, document, "# Questions\n\n"+apitest.QuestionBlockText("before", "Before the upgrade?"))
+	document := qmNewDocument(t, srv.Handler, database, issueA.Key, "history-questions")
+	apitest.QmInsertVersion(t, database, document, "# Questions\n\n"+apitest.QuestionBlockText("before", "Before the upgrade?"))
 	beforeAsk := uuid.NewString()
 	apitest.SeedExec(t, database, "question of the first document version", `
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
@@ -132,7 +132,7 @@ func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {
 	apitest.SeedExec(t, database, "delete kind message", `delete from messages where id = $1::uuid`, message)
 	requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message deleted", http.StatusNotFound, questionMapAnswer{}, nil, false)
 
-	qmInsertVersion(t, database, document, "# Questions\n\n"+apitest.QuestionBlockText("after", "After the upgrade?"))
+	apitest.QmInsertVersion(t, database, document, "# Questions\n\n"+apitest.QuestionBlockText("after", "After the upgrade?"))
 	afterAsk := uuid.NewString()
 	apitest.SeedExec(t, database, "question of the new document version", `
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)

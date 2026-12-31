@@ -679,7 +679,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		if held, inside, err = heldKeptRoleCopy(ctx, cfg, role, seq); err != nil {
 			return false, fmt.Errorf("the role %s message under %s: %w", role, msgID, err)
 		}
-		return inside, nil
+		return inside && !underAnothersKey(cfg, held.item, item), nil
 	})
 	switch {
 	case err != nil:

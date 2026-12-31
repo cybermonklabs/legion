@@ -61,6 +61,20 @@ func newHolderRig(t *testing.T) *holderRig {
 	return rig
 }
 
+func newHolderRigToldOfALoss(t *testing.T) *holderRig {
+	t.Helper()
+	expiry := expiryRigOn(t, expiryRelay(t))
+	expiry.join(t, mailHolder)
+	lost := expiry.store(t, expiry.inbox())
+	expiry.pass(t, walkedAge)
+	expiry.ageOut(t, lost)
+	expiry.requireLoss(t, "after the loss", expiryReturn{resume: &expiry.resume}, lost)
+	rig := &holderRig{relayRig: expiry.relayRig, service: holdermailtest.New(mailHolder, 7)}
+	rig.mail = rig.reads(t, rig.relays)
+	rig.relays.setOwned(true)
+	return rig
+}
+
 func (r *holderRig) onAnEdge(t *testing.T) {
 	t.Helper()
 	grant, err := newEdgeGrant("test-machine", []string{"ACME"}, metrics.New())
@@ -183,23 +197,34 @@ func TestAListenerThatKnowsNoCopyGivesOutWhatAnEarlierOneStored(t *testing.T) {
 
 func TestAnUnansweredReceiptIsSentAgainAndTheMessageIsNot(t *testing.T) {
 	t.Parallel()
-	rig := newHolderRig(t)
-	rig.keeps(t, 1, "a", "")
-	standIn := rig.attach(t, func(frame relayedFrame) []string {
-		if frame.item.EventID == "a" {
-			rig.service.Does(func() { rig.service.Unsettled = true })
-		}
-		return answerDone(frame)
-	})
-	rig.mail.reader.Push(rig.word(7))
-	standIn.receive(t, 1)
-	rig.noneThroughMarker(t, standIn, mailHolder)
-	require.Empty(t, rig.service.Receipts())
+	for _, row := range []struct {
+		name string
+		rig  func(*testing.T) *holderRig
+	}{
+		{"a session", newHolderRig},
+		{"a session whose record has to take the answer first", newHolderRigToldOfALoss},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := row.rig(t)
+			rig.keeps(t, 1, "a", "")
+			standIn := rig.attach(t, func(frame relayedFrame) []string {
+				if frame.item.EventID == "a" {
+					rig.service.Does(func() { rig.service.Unsettled = true })
+				}
+				return answerDone(frame)
+			})
+			rig.mail.reader.Push(rig.word(7))
+			standIn.receive(t, 1)
+			rig.noneThroughMarker(t, standIn, mailHolder)
+			require.Empty(t, rig.service.Receipts())
 
-	rig.service.Does(func() { rig.service.Unsettled = false })
-	rig.awaitReceipts(t, "copy-a")
-	marker := rig.noneThroughMarker(t, standIn, mailHolder)
-	awaitAcked(t, rig.consumers, mailHolder, marker.seq)
+			rig.service.Does(func() { rig.service.Unsettled = false })
+			rig.awaitReceipts(t, "copy-a")
+			marker := rig.noneThroughMarker(t, standIn, mailHolder)
+			awaitAcked(t, rig.consumers, mailHolder, marker.seq)
+		})
+	}
 }
 
 func TestTheNextHolderOfARoleGetsWhatTheLastOneDidNotTake(t *testing.T) {

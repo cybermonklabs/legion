@@ -8,6 +8,9 @@ import type { OrderLibrary } from "./world";
 
 const START_MS = 1_800_000_000_000;
 const PLAY_MS = 10 * 60_000;
+const GIVEN_UP_PLAY_MS = 33 * 60_000;
+const QUICK_LOOKS_MS = 12 * 60_000;
+const SLOW_LOOK_MS = 5 * 60_000;
 const HEARTBEAT_MS = 90_000;
 const GIVES_WAY_MS = 5_000;
 const QUESTION_MS = 1_000;
@@ -192,6 +195,19 @@ interface Played {
   readonly claims: readonly number[];
 }
 
+interface Look {
+  readonly at: number;
+  isAnswered: boolean;
+}
+
+interface GivenUp {
+  readonly looks: readonly Look[];
+  readonly beats: readonly number[];
+  readonly calls: readonly Went[];
+  readonly claims: readonly Went[];
+  readonly heardAt: readonly number[];
+}
+
 interface Out {
   readonly verb: Verb;
   readonly from: number;
@@ -247,6 +263,29 @@ function havePauses(claims: readonly Went[], isFree: (claim: Went) => boolean): 
   return readings.length > 0;
 }
 
+function faultsOfSlowLooks({ looks, beats, calls, claims, heardAt }: GivenUp): readonly string[] {
+  const from = (claims.at(-1)?.at ?? Number.POSITIVE_INFINITY) + QUICK_LOOKS_MS;
+  const last = looks.find(({ at, isAnswered }) => isAnswered && at >= from);
+  if (last === undefined || calls.some(({ at }) => at >= last.at)) return [];
+  const slow = looks.filter(({ at }) => at > last.at);
+  const answeredBefore = (now: number) =>
+    looks.filter(({ at, isAnswered }) => isAnswered && at < now).at(-1)?.at ?? now;
+  const isOfBeat = (at: number, beat: number) => at >= beat && at < beat + GIVES_WAY_MS;
+  const isEarly = ({ at }: Look) =>
+    at - answeredBefore(at) < SLOW_LOOK_MS || !beats.some((beat) => isOfBeat(at, beat));
+  const isOwed = (beat: number) =>
+    beat > last.at &&
+    beat - answeredBefore(beat) >= SLOW_LOOK_MS &&
+    slow.filter(({ at }) => isOfBeat(at, beat)).length !== 1;
+  return [
+    ...(slow.some(isEarly) ? ["a slow look goes before its time"] : []),
+    ...(beats.some(isOwed) ? ["not one slow look goes with a heartbeat that owes it"] : []),
+    ...(heardAt.some((at) => at > last.at + GIVES_WAY_MS)
+      ? ["the host hears something of a role that it has given up"]
+      : []),
+  ];
+}
+
 export function playSteady(library: OrderLibrary, steady: Steady): Played {
   const { start, delay, random, questions, word } = steady;
   const { words, first } = STARTS[start] ?? { words: [] };
@@ -260,6 +299,9 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
   const named = new Set<bigint>();
   const foundAt: number[] = [];
   const heard: string[] = [];
+  const heardAt: number[] = [];
+  const looks: Look[] = [];
+  const beats: number[] = [];
   const outs: Out[] = [];
   const timers = new Set<Timer>();
   const draw = scatteredFrom(7);
@@ -319,6 +361,8 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
     before.push({ at: now, epoch: epochOfCall, isRepeat, isOfNewEpoch, isPending, isLastOpen });
     openTry.add(verb);
     isMissing.add(verb);
+    const look = { at: now, isAnswered: false };
+    if (verb === "read") looks.push(look);
     const isOfHolder = verb === "claim" || verb === "read" || verb === "release";
     const out = { verb, from: now, until: verb === "claim" ? Infinity : now + GIVES_WAY_MS };
     if (isOfHolder) outs.push(out);
@@ -340,6 +384,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
       if (isOurs && !named.has(given.holder_epoch)) foundAt.push(now);
       if ("holder_epoch" in given) named.add(given.holder_epoch);
       if (given.result === "unavailable") pausedUntil.set(verb, now + given.retry_after_ms);
+      else look.isAnswered = true;
       answer(given);
     });
   };
@@ -357,6 +402,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
       },
       tell: (_, { kind }) => {
         heard.push(kind);
+        heardAt.push(now);
         if (kind !== "silent" && kind !== "answers") isPending = kind === "pending";
       },
       tellSession: () => {},
@@ -423,6 +469,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
   for (const step of otherWords) says(step);
   every(HEARTBEAT_MS, () => {
     asks += 1;
+    beats.push(now);
     actor.on({ kind: "beat" });
   });
   if (questions === "a question each second") {
@@ -432,9 +479,18 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
     });
   }
   runTo(from + PLAY_MS);
+  const claims = went.get("claim") ?? [];
+  const lastHeard = heard.filter((kind) => kind !== "silent" && kind !== "answers").at(-1);
+  const isGivenUp = words.at(-1) === "release" || ["lost", "not-allowed"].includes(lastHeard ?? "");
+  if (isGivenUp && questions === "no questions") {
+    runTo(from + GIVEN_UP_PLAY_MS);
+    const calls = [...went].flatMap(([verb, all]) => (verb === "read" ? [] : all));
+    for (const fault of faultsOfSlowLooks({ looks, beats, calls, claims, heardAt })) {
+      faults.add(fault);
+    }
+  }
   for (const drop of actor.end()) drop();
 
-  const claims = went.get("claim") ?? [];
   const hasNewRights = words.includes("rights");
   const isOfBeat = ({ at }: Went) => {
     const beat = at - ((at - from) % HEARTBEAT_MS);

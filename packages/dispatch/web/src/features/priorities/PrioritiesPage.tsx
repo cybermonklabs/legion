@@ -124,11 +124,11 @@ export function PrioritiesPage(): ReactNode {
     if (tab !== "order" && priorities.isPending) preloadPriorityIssuesTable();
   }, [tab, priorities.isPending]);
   useKeymapScope("project");
-  const titles = usePriorityTitles(priorities.data?.priorities);
+  const titles = usePriorityTitles(priorities.data?.items);
   const canWrite = useIsHuman();
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
-  const hasPriorities = (priorities.data?.priorities?.length ?? 0) > 0;
+  const hasPriorities = (priorities.data?.items?.length ?? 0) > 0;
   const pendingLanding = useRef<AbortController | null>(null);
   const cancelLanding = useCallback(() => {
     pendingLanding.current?.abort();
@@ -168,7 +168,7 @@ export function PrioritiesPage(): ReactNode {
       />
     );
   const body = priorities.data;
-  const rows = body.priorities ?? [];
+  const rows = body.items ?? [];
   const panel = (id: PrioritiesTab, content: ReactNode) => (
     <div
       aria-labelledby={tabButtonId(TABS_ID, id)}

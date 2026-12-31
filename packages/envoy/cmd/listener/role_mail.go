@@ -290,7 +290,9 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 		m.logger.LogEvent(slog.LevelInfo, "listener gave a role's message back to the server: the role service does not say now whether its session still gets it", attrs...)
 		return roleFrameResult{handled: true, nakUntil: m.clk().Now().Add(delay)}
 	}
-	m.settleWithheld(sessionID, streamID, msg.StreamSeq)
+	if !m.settleWithheld(sessionID, streamID, msg) {
+		return roleFrameResult{handled: true}
+	}
 	if err := msg.Ack(); err != nil {
 		m.logger.LogEvent(slog.LevelWarn, relayUnacknowledgedLine, append(attrs, slog.String("error", err.Error()))...)
 		return roleFrameResult{handled: true}
@@ -299,11 +301,13 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 	return roleFrameResult{handled: true, ended: true}
 }
 
-func (m *sessionRelays) settleRoleCopy(parent context.Context, frame *relayFrame) time.Time {
+func (m *sessionRelays) sendRoleCopyReceipt(parent context.Context, frame *relayFrame) (comesAgain time.Time) {
 	if m.cfg.roleMail.done(parent, frame.run.sessionID, frame.roleCopy) {
-		m.acknowledgeAnswered(frame)
 		return time.Time{}
 	}
+	m.framesMu.Lock()
+	m.dropHeldAnswerLocked(frame.run.sessionID, frame.expiryKey())
+	m.framesMu.Unlock()
 	delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 	m.logger.Info("listener could not tell the role service that a session has taken a role's message; it tells it again and does not send the message again",
 		slog.String("session_id", frame.run.sessionID), slog.String("role", frame.roleCopy.held.Role), slog.String("copy", frame.roleCopy.id))

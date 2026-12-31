@@ -352,7 +352,7 @@ function renderV1(routes: Route[], declarations: readonly RouteDeclaration[]): s
   return [
     `\`/api/v1\` is deprecated. [HTTP API](/legion/dispatch/reference/api/) lists the \`/api/v2\` routes that replace it, which Dispatch serves from ${V2_FIRST_RELEASE}. From that release on, an \`/api/v1\` answer carries a \`Deprecation\` header (RFC 9745) and a \`Link\` header with \`rel="successor-version"\` that names the \`/api/v2\` route answering for it, or \`GET /api/v2\` for a post-freeze \`/api/v1\` route awaiting its \`/api/v2\` route.`,
     "",
-    "Its routes go one by one. A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`: its `error` names the request, points to `GET /api/v2` and says how to update the `dispatch` command.",
+    "Its routes go one by one. A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`: its `error` names the request, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells the person to reload the page.",
     "",
     `Dispatch serves ${routes.length} routes under \`/api/v1\`. A running server lists the same table at \`GET /api/v1\`, which needs no credential.`,
     "",

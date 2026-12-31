@@ -109,13 +109,14 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.PublicationID, event, role)
 		}
 	}
-	for _, row := range []struct{ id, role, says string }{
+	for _, row := range []struct{ id, marks, hears string }{
 		{"the lane is public and the mark is not", `,"role":"PRIV.reviewer"`, "the envelope's role is not role"},
-		{"a mark that stands twice", `,"role":"PRIV.reviewer","role":"ACME.reviewer"`, "the envelope states a field in two ways"},
+		{"the mark stands twice, the private one last", `,"role":"ACME.reviewer","role":"PRIV.reviewer"`, "the envelope's role is not role"},
+		{"the mark stands twice, the private one first", `,"role":"PRIV.reviewer","role":"ACME.reviewer"`, "the envelope states a field in two ways"},
 	} {
-		refused := r.asksToSend(r.dispatch, r.request(r.dispatch, reviewer, row.id, row.id, marked(row.role)))
-		if refused.Header.Get(micro.ErrorCodeHeader) != "400" || !strings.HasPrefix(refused.Header.Get(micro.ErrorHeader), row.says) || r.inMailbox() != 2 {
-			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 and 2", row.id, refused.Header, refused.Data, r.inMailbox())
+		refused := r.asksToSend(r.dispatch, r.request(r.dispatch, reviewer, row.id, row.id, marked(row.marks)))
+		if refused.Header.Get(micro.ErrorCodeHeader) != "400" || !strings.HasPrefix(refused.Header.Get(micro.ErrorHeader), row.hears) || r.inMailbox() != 2 {
+			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 with %q and 2", row.id, refused.Header, refused.Data, r.inMailbox(), row.hears)
 		}
 	}
 
