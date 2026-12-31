@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A task worker that the task roster admitted itself, and that holds an operator's task whose prompts start no turn, is now retired after its prompt failures and started again once, after its tree admits it.
+  Before, each retirement failed with an "unbound lifecycle epoch" error at every turn wait, and the worker was never retired or started again.
+time: 2026-12-31T05:51:17Z
+custom:
+  Issue: INFRA-10393

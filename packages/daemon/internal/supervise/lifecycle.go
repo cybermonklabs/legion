@@ -245,6 +245,34 @@ func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunc
 	return errors.Join(err, m.persist(ctx))
 }
 
+// bindToTree admits a claim its tree's lifecycle never bound (a task-only process, whose claim the task roster
+// admitted itself) to that lifecycle's current epoch (Store.AdmitClaim), as an operator's retry admits it (revive),
+// so that the launch check of its relaunch reads a bound claim. It is the decision's first write, made before the
+// decision plans any act, and it acts on nothing: what the decision then asks of the world waits for the decision's
+// own record (writefirst.go). A lifecycle that refuses it (its tree's cleanup reserved, say) refuses the relaunch as
+// the launch check refuses a bound claim's.
+func (m *Machine) bindToTree(ctx context.Context) error {
+	if until, waits := m.writesWait(); waits {
+		return fmt.Errorf("admit claim %s to the lifecycle of tree %s: its writes wait until %s after a refused write", m.claim.Token, m.claim.Tree, until)
+	}
+	if err := m.writeCarried(ctx); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.stored()
+	bound, err := m.deps.Store.AdmitClaim(ctx, c)
+	if err != nil {
+		return err
+	}
+	m.confirmWork(c.WorkAdvance)
+	m.rowState, m.claim.Over = bound.State, bound.Over
+	m.settleOwedWrite(ctx, "AdmitClaim")
+	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	return nil
+}
+
 const relaunchWaitLine = "supervise: the relaunch waits: the launch check holds it; trying it again at the probe interval"
 
 const relaunchRefusedLine = "supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval"
