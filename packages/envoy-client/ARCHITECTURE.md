@@ -536,6 +536,8 @@ A refusal keeps no number of its own: it goes under the number of its message in
 A message that a page only hides stays in the reading at its number.
 Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill and holds up no end.
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+While the program ends, a pause of the library's own for either is cut to one second before that end (`hurry`), so that one more try can still be answered, or the next program would get the message again.
+A wait that the service has named is not cut, and neither is the pause of a try that is still out, that of a receipt which was answered with a lower place, or one that would leave less than 250 ms between two tries.
 An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
@@ -544,6 +546,7 @@ An end for good goes after them, except on a connection without a page whose sig
 A list can stand under other rights than the program's own, since a second program of the session or the service can have stored it, and nobody can see which of the two rights are the newer ones.
 So the library keeps the rights of the list that it holds (`session-rights.ts`), and compares them with its own before each list that it sends, not only when an answer brings another list.
 Where they differ, a token that is asked for after that list decides: the step says `sign-in-again`, waits for `signed-in-again`, states its list alone, and then sends its own changes.
+That token is asked for at once, also while a pause still holds the list, and the list keeps its pause.
 A connection that comes back is no such sign-in, and neither are new rights alone, since nobody can tell when their token was asked for.
 Its own last list needs none: rights that change once bring one list.
 A list that waits for the host's topics keeps its rights, and whether they were other ones when its answer came, so rights that change in the meantime cost no second token.
