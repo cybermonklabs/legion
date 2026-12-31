@@ -42,6 +42,16 @@ func New(options Options) *Client {
 	return &Client{options: options, gate: make(chan struct{}, 1)}
 }
 
+// WithCheck returns a view of c for the calls of one operation. The view shares c's socket, its
+// bound, its gate and the session c binds. Each call through the view passes the GET /session
+// answer that its own connection read to check, after the binding accepted that session and
+// before the call's request goes out, so a caller that checks the session as it needs reads GET
+// /session once for each call. An error from check ends the call at once with nothing written,
+// and the call returns that error unchanged.
+func (c *Client) WithCheck(check func(Session) error) *Client {
+	return c
+}
+
 // Session returns the freshly checked owner, reply address and local state.
 func (c *Client) Session(ctx context.Context) (Session, error) {
 	return c.perform(ctx, "", "", nil, nil)

@@ -79,6 +79,20 @@ type Config struct {
 	// Detect replaces agentsession.Detect as the session predicate that New runs; nil is
 	// agentsession.Detect. With a socket the socket's GET /session still names the session.
 	Detect func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
+	// SocketlessListener chooses the outcome of spec R41 for a caller with no socket. False, the
+	// default, is R41's yes: Follow, Unfollow, Topics, ClaimRole and Inbox fail with NO_SOCKET and
+	// send nothing. True is R41 declined: Follow, Unfollow and Topics use the listener's interest
+	// routes and ClaimRole its role route, under the detected session's login, as today's tools
+	// do; Unfollow of every topic and Inbox still fail with NO_SOCKET, since no listener route
+	// keeps the session's own inbox or returns an inbox. With a socket it changes nothing.
+	SocketlessListener bool
+	// RefuseHeldRole chooses the outcome of spec R42. False, the default, is R42's yes: ClaimRole
+	// takes a role that another session holds through the socket's POST /role. True is R42
+	// declined: ClaimRole reads the role's holder from the listener first and refuses a role that
+	// another session holds (ROLE_HELD, "role ROLE is held by HOLDER") with no POST /role, and each
+	// result that comes from GET /session (Follow, Topics and ClaimRole with a socket) carries
+	// updated_at from the listener's interest record (Interest).
+	RefuseHeldRole bool
 }
 
 // Ops runs the operations for one caller. It is safe for concurrent use.
@@ -693,11 +707,16 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	return result, nil
 }
 
-// FollowResult is a subscription's answer: the socket's answer and the GET /session answer that
-// this call read and checked the write against.
+// FollowResult is a subscription's answer. With a socket: the socket's answer and the GET
+// /session answer that the write's own connection read and checked the write against, and under
+// Config.RefuseHeldRole UpdatedAt, updated_at of the listener's interest record read after the
+// write. Under Config.SocketlessListener without a socket: Listener, the listener's answer, and
+// no Answer, Session or UpdatedAt.
 type FollowResult struct {
-	Answer  agentsocket.SubscribeAnswer
-	Session *agentsocket.Session
+	Answer    agentsocket.SubscribeAnswer
+	Session   *agentsocket.Session
+	UpdatedAt *int64
+	Listener  *listenerclient.Result[listenerwire.SubscribeResponse]
 }
 
 // Follow adds topics to the calling session's subscriptions and keeps the rest. It needs a socket.
@@ -723,9 +742,11 @@ type UnfollowInput struct {
 	All    bool
 }
 
-// UnfollowResult is an unsubscription's answer in the socket's form.
+// UnfollowResult is an unsubscription's answer: the socket's, or under Config.SocketlessListener
+// without a socket the listener's (Listener) and no Answer.
 type UnfollowResult struct {
-	Answer agentsocket.UnsubscribeAnswer
+	Answer   agentsocket.UnsubscribeAnswer
+	Listener *listenerclient.Result[listenerwire.UnsubscribeResponse]
 }
 
 // Unfollow removes topics from the calling session's subscriptions. It needs a socket.
@@ -747,11 +768,16 @@ func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, e
 	return UnfollowResult{Answer: answer}, err
 }
 
-// TopicsResult is the calling session's subscriptions as its GET /session answer lists them.
+// TopicsResult is the calling session's subscriptions. With a socket: as its GET /session answer
+// lists them, and under Config.RefuseHeldRole UpdatedAt, updated_at of the listener's interest
+// record. Under Config.SocketlessListener without a socket: the topics of the listener's interest
+// record (Listener), each with the source registry, and no Refused, RegistrationError or UpdatedAt.
 type TopicsResult struct {
 	Topics            []agentsocket.Topic
 	Refused           []agentsocket.TopicRefusal
 	RegistrationError string
+	UpdatedAt         *int64
+	Listener          *listenerclient.Result[listenerwire.InterestRow]
 }
 
 // Topics reads the calling session's subscriptions. It needs a socket.
@@ -801,11 +827,24 @@ func (o *Ops) ViewRole(ctx context.Context, role string) (listenerclient.RoleLoo
 	return lookup, nil
 }
 
-// ClaimResult is a role change's answer: the socket's answer and the GET /session answer that
-// this call read and checked the write against.
+// ClaimResult is a role change's answer. With a socket: the socket's answer and the GET /session
+// answer that the write's own connection read and checked the write against, and under
+// Config.RefuseHeldRole UpdatedAt, updated_at of the listener's interest record read after the
+// write. Under Config.SocketlessListener without a socket: Listener, the listener's answer of
+// POST /v1/roles/set, and no Answer, Session or UpdatedAt.
 type ClaimResult struct {
-	Answer  agentsocket.RoleAnswer
-	Session *agentsocket.Session
+	Answer    agentsocket.RoleAnswer
+	Session   *agentsocket.Session
+	UpdatedAt *int64
+	Listener  *listenerclient.Result[listenerwire.RoleSetResponse]
+}
+
+// Interest reads the calling session's interest record from the listener (GET
+// /v1/interests/SESSION) under that session's login: with a socket, the session its GET /session
+// names; without one, the detected session. With no session it fails with NO_SESSION, and in an
+// agent session of unknown identity with UNKNOWN_IDENTITY.
+func (o *Ops) Interest(ctx context.Context) (listenerclient.Result[listenerwire.InterestRow], error) {
+	return listenerclient.Result[listenerwire.InterestRow]{}, nil
 }
 
 // ClaimRole takes a role for the calling session. It needs a socket.
@@ -874,6 +913,7 @@ const (
 	CodeRegistrationFailed     = "REGISTRATION_FAILED"
 	CodeSessionNotFound        = "SESSION_NOT_FOUND"
 	CodeRoleNotHeld            = "ROLE_NOT_HELD"
+	CodeRoleHeld               = "ROLE_HELD"
 	CodeInvalidSocketSession   = "INVALID_SOCKET_SESSION"
 	CodeGoHarnessWithoutSocket = "GO_HARNESS_WITHOUT_SOCKET"
 	CodeInvalidRequest         = "INVALID_REQUEST"

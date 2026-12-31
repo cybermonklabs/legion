@@ -203,23 +203,39 @@ var localWriteCalls = map[string][]string{
 	"/role":        {"role", "claim", "example-lead", "--json"},
 }
 
+// A session change during the inbox read (the first connection reads A and loses the read; the
+// next reads B) returns none of B's messages.
 func TestCommandSessionChange(t *testing.T) {
-	t.Run("inbox", func(t *testing.T) {
-		r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-		r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
-		expectFailure(t, rigEnvoy(t, r, "omp", "", "inbox", "view", "--json"), 1, "SESSION_CHANGED")
-		if got := r.SocketRequests("/inbox"); len(got) != 0 {
-			t.Errorf("%d inbox reads; want none", len(got))
-		}
-	})
-	for _, route := range agentsockettest.LocalWrites {
+	r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
+	expectFailure(t, rigEnvoy(t, r, "omp", "", "inbox", "view", "--json"), 1, "SESSION_CHANGED")
+	if got := r.SocketRequests("/inbox"); len(got) != 1 {
+		t.Errorf("%d inbox reads; want one, none on B's connection", len(got))
+	}
+}
+
+// Each local operation reads GET /session once (spec R17 P1): the socket's next answer would show
+// another session, and the command still sees only the first.
+func TestCommandLocalOperationReadsTheSessionOnce(t *testing.T) {
+	calls := map[string][]string{"/session": {"topic", "list", "--json"}, "/inbox": {"inbox", "view", "--json"}}
+	for route, args := range localWriteCalls {
+		calls[route] = args
+	}
+	for route, args := range calls {
 		t.Run(route, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{}`})
-			expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls[route]...), 1, "SESSION_CHANGED")
-			if got := r.SocketRequests(route); len(got) != 0 {
-				t.Errorf("%d writes to %s; want none", len(got), route)
+			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{"added":[],"already":[],"refused":[],"warnings":[],"removed":[],"kept":[],"role":"example-lead"}`})
+			r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+			if c := rigEnvoy(t, r, "omp", "", args...); c.exit != 0 {
+				t.Fatalf("exit %d, %q", c.exit, c.stderr)
 			}
+			if got := r.SocketRequests("/session"); len(got) != 1 {
+				t.Errorf("%d session reads; want one", len(got))
+			}
+			if got := r.SocketRequests(route); route != "/session" && len(got) != 1 {
+				t.Errorf("%d requests to %s; want one", len(got), route)
+			}
+			expectNothingSent(t, r)
 		})
 	}
 }
@@ -228,9 +244,14 @@ func TestCommandFirstBinding(t *testing.T) {
 	r := envoyopstest.New(t).WithSocket(t, "", agentsockettest.FirstBindingStarts()[0], envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["` + topic + `"],"already":[],"refused":[],"warnings":[]}`})
 	expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...), 1, "no_session")
-	expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...), 1, "SESSION_CHANGED")
 	if got := r.SocketRequests("/subscribe"); len(got) != 0 {
-		t.Errorf("%d writes; want none", len(got))
+		t.Errorf("%d writes after the refused start; want none", len(got))
+	}
+	if c := rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...); c.exit != 0 {
+		t.Fatalf("the first valid session: exit %d, %q", c.exit, c.stderr)
+	}
+	if got := r.SocketRequests("/subscribe"); len(got) != 1 {
+		t.Errorf("%d writes; want one, under the first valid session", len(got))
 	}
 }
 
@@ -268,7 +289,7 @@ func TestCommandGoHarnessLocalWrites(t *testing.T) {
 			writes     int
 		}{
 			{"a message turn", "refused", []agentsockettest.Answer{message}, 0},
-			{"the turn ends after the first read", "turn_over", []agentsockettest.Answer{assigned, over}, 0},
+			{"an ended turn", "turn_over", []agentsockettest.Answer{over}, 0},
 			{"an assigned turn", "", []agentsockettest.Answer{assigned}, 1},
 		} {
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
