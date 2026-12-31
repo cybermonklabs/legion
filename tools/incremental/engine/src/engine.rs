@@ -3763,10 +3763,13 @@ impl<'a> Engine<'a> {
         };
         // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
         // kills this program after.
-        if !puts.is_empty()
-            && let Some(plugin) = self.plugin.as_deref_mut()
-        {
-            plugin.outputs_come_back(unit)?;
+        if !puts.is_empty() && self.plugin.is_some() {
+            let beside = self.plugin.as_deref().map(|plugin| plugin.writes_beside(unit)).unwrap_or_default();
+            let writes: Vec<Write> = beside.iter().map(|at| self.writes_at(at)).collect();
+            if let Some(plugin) = self.plugin.as_deref_mut() {
+                plugin.outputs_come_back(unit)?;
+            }
+            writes.into_iter().for_each(|write| self.world.wrote(write));
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         let mut before: Vec<(PathBuf, String)> = Vec::new();
@@ -3798,8 +3801,12 @@ impl<'a> Engine<'a> {
                 Ok(Some(outcome)) => {
                     self.world.wrote(write);
                     outcome.beside.iter().for_each(|beside| tell_beside(self.world.root(), &at, beside));
+                    let put = self.store.stamps_put();
+                    if let Some([(_, stamp)]) = put.as_deref() {
+                        self.world.knows_put(&at, *stamp, &content);
+                    }
                     before.push((at.clone(), content));
-                    back.push((name.clone(), at, self.store.stamps_put()));
+                    back.push((name.clone(), at, put));
                     names.push(name);
                 }
                 Ok(None) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),

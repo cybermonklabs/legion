@@ -144,6 +144,13 @@ pub trait Plugin {
     fn outputs_come_back(&mut self, _unit: &str) -> Result<()> {
         Ok(())
     }
+    /// The files that [`Plugin::outputs_come_back`] writes for this unit, each by its whole path. It comes right before that.
+    /// What is at these places after it, with each directory made for them, is the engine's own side's. All else that is
+    /// written there counts as somebody else's, and all is decided once more for it where the host looks back
+    /// ([`crate::engine::Engine::look_back`]).
+    fn writes_beside(&self, _unit: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
     /// What it says of each output of `unit` that the run would put back in its place, in their order, which is that of
     /// `puts`: [`PutAnswer::Put`], or [`PutAnswer::Refuse`] with its words, where what stands there or beside it is
     /// somebody's that the plug-in keeps, or [`PutAnswer::Leave`]. The engine asks it before anything of the unit is

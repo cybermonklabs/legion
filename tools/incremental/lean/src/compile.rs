@@ -187,6 +187,12 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms: millis(start) })
 }
 
+/// Where Lake keeps the setup file of the module at `node`: the one file that [`write_setup`] writes.
+pub fn setup_file(project: &Project, graph: &Graph, node: usize) -> Option<PathBuf> {
+    let module = &project.modules[graph.nodes.get(node)?.module?];
+    Some(Files::of(project.lib(module), module).setup)
+}
+
 /// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
 /// outputs were put back. Lake writes that file with each compile, and `lake build` from nothing therefore leaves one
 /// for every module; outputs that come from the store bring none, and the file of an earlier compile in this directory

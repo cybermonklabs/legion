@@ -2413,6 +2413,21 @@ impl World {
         })
     }
 
+    /// Notes the content of a file that the store has just put at this path, with the stamp that its own write left there
+    /// ([`crate::store::Store::stamps_put`]). The digest is that of the bytes that it wrote, so nobody has to read them again to
+    /// know it, neither in this run nor in the next one.
+    ///
+    /// Only where a write of somebody else can not leave this stamp. In the tick of the clock in which the file came to its place it
+    /// would leave the time of the last change as it is, and so the time of the content has to be from before that tick
+    /// ([`crate::clock::right_before`]): each write moves that one.
+    pub fn knows_put(&self, path: &Path, stamp: Stamp, content: &str) {
+        let is_file = matches!(kind_of(content).0, Kind::File | Kind::Program);
+        if is_file && crate::clock::is_right_before(stamp.modified, stamp.changed) {
+            self.seen.borrow_mut().files.insert(path.to_owned(), Known::content(stamp, content.to_owned()));
+            self.learned.set(true);
+        }
+    }
+
     /// Notes this look at a file in [`World::first`].
     fn see_first(&self, path: &Path, stamp: &Stamp, links: u64) {
         if stamp.mode & 0o222 != 0 {

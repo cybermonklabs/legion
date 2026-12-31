@@ -65,6 +65,19 @@ pub fn read_for<T>(path: &Path, changed: (i64, i64), read: impl FnOnce() -> T) -
     (read(), tells)
 }
 
+/// The time right before `written`, at which a file was written. A file whose content gets it tells each later write by it, also one in
+/// the same tick of the clock, which leaves the time of the last change as it is. It is the smallest step, so nobody else who compares
+/// the times of files finds another order.
+pub fn right_before(written: SystemTime) -> SystemTime {
+    written - Duration::from_nanos(1)
+}
+
+/// Whether each write from now on gives another time of the content than this file has, if nothing but [`right_before`] can have made that
+/// one the smaller one.
+pub fn is_right_before(modified: (i64, i64), changed: (i64, i64)) -> bool {
+    modified < changed
+}
+
 /// Whether the `write` that gave a file of this size this time can still go on at `looked`. A file gets its time as a write
 /// begins. One call writes 2 GiB at most, and here it gets ten seconds and one more for each 4 MB of the file.
 pub fn can_go_on(changed: (i64, i64), size: u64, looked: SystemTime) -> bool {

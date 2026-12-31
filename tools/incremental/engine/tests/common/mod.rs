@@ -115,6 +115,7 @@ type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
+type ComesBack<'a> = Box<dyn FnMut(&str) + 'a>;
 
 /// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
 /// came before.
@@ -175,6 +176,10 @@ pub struct Closures<'a> {
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
     /// Each unit that [`Plugin::outputs_come_back`] named, in turn.
     pub come_back: RefCell<Vec<String>>,
+    /// What it does when the outputs of a unit come back.
+    pub comes_back: Option<ComesBack<'a>>,
+    /// The files that it says it writes then ([`Plugin::writes_beside`]).
+    pub beside: BTreeMap<String, Vec<PathBuf>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -223,6 +228,8 @@ impl<'a> Closures<'a> {
             before_put: None,
             puts_asked: RefCell::default(),
             come_back: RefCell::default(),
+            comes_back: None,
+            beside: BTreeMap::new(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -414,7 +421,12 @@ impl Plugin for Closures<'_> {
 
     fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
         self.come_back.borrow_mut().push(unit.to_owned());
+        self.comes_back.iter_mut().for_each(|does| does(unit));
         Ok(())
+    }
+
+    fn writes_beside(&self, unit: &str) -> Vec<PathBuf> {
+        self.beside.get(unit).cloned().unwrap_or_default()
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {

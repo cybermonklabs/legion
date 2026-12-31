@@ -1449,7 +1449,12 @@ impl Store {
         if kind != Kind::Tree {
             let same = world::copy(&object, Some(path)).map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
-            fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
+            // Nobody else knows the file yet. Whoever writes in it once it is in its place moves the time of its content.
+            let finish = |file: fs::File| {
+                file.set_modified(crate::clock::right_before(file.metadata()?.modified()?))?;
+                file.set_permissions(fs::Permissions::from_mode(mode))
+            };
+            fs::File::open(path).and_then(finish).map_err(at)?;
             return Ok(same);
         }
         let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;

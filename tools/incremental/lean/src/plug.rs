@@ -30,6 +30,7 @@ use incremental::views;
 use incremental::{Error, On as _, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
@@ -815,6 +816,11 @@ impl Plugin for Lake {
             eprintln!("leanplug: {unit} has no setup file: {why}");
         }
         Ok(())
+    }
+
+    fn writes_beside(&self, unit: &str) -> Vec<PathBuf> {
+        let file = |node| crate::compile::setup_file(&self.shared.project, &self.shared.graph, node);
+        self.shared.node(unit).and_then(file).into_iter().collect()
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {

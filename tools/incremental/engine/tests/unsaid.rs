@@ -6,13 +6,15 @@ mod common;
 use common::*;
 use incremental::aside::tell_by;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Given, Own, Question, Ran, Seen, Unit, Used, Why};
+use incremental::message::{
+    Answer, Asked, Complete, Ended, Given, Own, PutAnswer, Question, Ran, Seen, Unit, Used, Why,
+};
 use incremental::place::Below;
 use incremental::world::World;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Duration;
@@ -392,6 +394,107 @@ fn who_writes_over_an_output_that_was_just_put_back_is_found_in_that_run() {
         assert_eq!(scratch.read("out/a"), made, "{name}: {ends:?}");
         let mode = fs::metadata(scratch.path("out/a")).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0, "{name}: {ends:?}");
+    }
+}
+
+/// What a plug-in or somebody else does while the outputs of a unit come back.
+type Does<'a> = &'a dyn Fn(&Scratch, &str);
+
+/// `a` and `b` each have a file in `made/of`, which is gone, and the plug-in writes another file beside it as it comes back.
+/// `reads` was decided before that, and found `made/of/more` not there. `first` is done as the outputs of a unit are about to come
+/// back, before the plug-in is asked what it writes. Gives how often all was decided once more, and how each unit ended.
+fn writes_beside(names: bool, first: Does<'_>) -> (Scratch, usize, BTreeMap<String, End>) {
+    let scratch = Scratch::new();
+    ["a.src", "b.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let run = |name: &str| {
+        if name == "reads" {
+            return asks(&scratch, name, &file("made/of/more"));
+        }
+        let ran = asks(&scratch, name, &file(&format!("{name}.src")));
+        scratch.write(&format!("made/of/{name}"), "made");
+        with_path(ran, "made", &format!("made/of/{name}"))
+    };
+    let units = vec![unit("reads"), needs("a", &["reads"]), needs("b", &["a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    looks_back(&scratch, &mut plugin);
+    later();
+    looks_back(&scratch, &mut plugin);
+    fs::remove_dir_all(scratch.path("made")).unwrap();
+    later();
+    plugin.before_put = Some(Box::new(|name, puts| {
+        first(&scratch, name);
+        vec![PutAnswer::Put; puts.len()]
+    }));
+    plugin.comes_back = Some(Box::new(|name| scratch.write(&format!("made/of/{name}.beside"), "beside")));
+    if names {
+        let beside = |name: &str| (name.to_owned(), vec![scratch.path(&format!("made/of/{name}.beside"))]);
+        plugin.beside = ["a", "b"].map(beside).into();
+    }
+    let (rounds, ends) = rounds(&scratch, &mut plugin);
+    drop(plugin);
+    (scratch, rounds, ends)
+}
+
+/// What the plug-in writes as outputs come back, and says before, is no write of somebody else, and nor is the directory that is
+/// made for it. Where it does not say so, nobody can tell, and all is decided once more.
+#[test]
+fn what_the_plug_in_says_that_it_writes_beside_an_output_starts_no_other_round() {
+    for (names, expected) in [(true, 0), (false, 1)] {
+        let (scratch, rounds, ends) = writes_beside(names, &|_, _| ());
+        assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Restored(_))), "{names}: {ends:?}");
+        assert_eq!((rounds, &ends["reads"]), (expected, &KEPT), "{names}: {ends:?}");
+        assert_eq!(scratch.read("made/of/b.beside"), "beside");
+    }
+}
+
+/// Only the named file is the plug-in's. Who makes the directory before it does, or writes into it in between, is found.
+#[test]
+fn what_somebody_else_writes_where_the_plug_in_writes_beside_an_output_is_found_in_that_run() {
+    let makes = |scratch: &Scratch, name: &str| {
+        if name == "a" {
+            fs::create_dir_all(scratch.path("made/of")).unwrap();
+            later();
+        }
+    };
+    let writes = |scratch: &Scratch, name: &str| {
+        if name == "b" {
+            scratch.write("made/of/more", "somebody's");
+            later();
+        }
+    };
+    let (_, rounds, ends) = writes_beside(true, &makes);
+    assert_eq!(rounds, 1, "who makes the directory first: {ends:?}");
+    let (scratch, rounds, ends) = writes_beside(true, &writes);
+    assert_eq!(rounds, 1, "who writes a file into it: {ends:?}");
+    let now = World::new(scratch.path("")).answer(&file("made/of/more")).unwrap();
+    assert_eq!(scratch.read("out/reads"), format!("{now:?}"), "the unit that had read there ran again: {ends:?}");
+}
+
+/// Who writes into an output right after it came back is found by the time of its content, also in the same tick of the clock and
+/// with as many bytes: the unit runs, or all is decided once more. Nothing that was put back has to be read again, in this run or
+/// in the next one.
+#[test]
+fn who_writes_into_an_output_right_after_it_came_back_is_found() {
+    for turn in 0..20 {
+        let (scratch, rounds, ends) = writes_beside(true, &|scratch, name| {
+            if name == "b" {
+                fs::write(scratch.path("made/of/a"), "over").unwrap();
+            }
+        });
+        assert!(rounds > 0 || matches!(ends["a"], End::Ran(..)), "{turn}: {ends:?}");
+        assert_eq!(scratch.read("made/of/a"), "made", "{turn}: {ends:?}");
+    }
+    let (scratch, ..) = writes_beside(true, &|_, _| ());
+    let stamps = scratch.store().stamps().unwrap();
+    for name in ["a", "b"] {
+        let path = scratch.path(&format!("made/of/{name}"));
+        let (known, there) = (stamps.files.get(&path).expect("what came back is known"), fs::metadata(&path).unwrap());
+        assert_eq!(
+            (known.stamp.file.1, known.stamp.changed),
+            (there.ino(), (there.ctime(), there.ctime_nsec())),
+            "{name}"
+        );
+        assert!(known.content.is_some(), "{name}");
     }
 }
 
