@@ -228,12 +228,14 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	if status, answer, ok := s.RequestApproval(w, r, input, nil); ok {
+	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
 		core.WriteJSON(w, status, answer)
 	}
 }
 
-func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, readBack asking.ReadBack) (
+// RequestApproval asks a person to approve the document that r names. document is its row where the
+// caller has read it already, or nil.
+func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, document *model.Artifact, readBack asking.ReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
 	summary, err := ApprovalSummaryOf(input.Summary)
@@ -250,11 +252,15 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if document == nil {
+		loaded, err := s.LoadArtifact(r.Context(), pool, r.PathValue("id"))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		document = &loaded
 	}
+	coverage, coverageUnread := s.approvalCoverage(r.Context(), pool, actor, *document)
 
 	var held requestedDocuments
 	var waitingOnPerson string
