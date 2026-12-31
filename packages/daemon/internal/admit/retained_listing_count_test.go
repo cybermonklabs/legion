@@ -17,8 +17,6 @@ const (
 	countedListingDroppedMsg = "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again"
 )
 
-// countRig holds one issue's retained listings and ends owed passes over them as a committed pass does
-// (clearRetainedListings), each pass failing the listing it took.
 type countRig struct {
 	t         *testing.T
 	admission *Admission
@@ -43,20 +41,17 @@ func newCountRig(t *testing.T) *countRig {
 	return r
 }
 
-// list queues the issue's listing at seq, as a listing pass does.
 func (r *countRig) list(seq int64) {
 	r.admission.QueueRetainedListings(context.Background(), []intake.DispatchIssue{{Key: countedKey, ResolvedRepo: "acme/widgets", Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: countedKey, StatusChanged: true}})
 }
 
-// take is the listing an owed pass takes when it begins.
 func (r *countRig) take() heldSummary {
 	r.admission.mu.Lock()
 	defer r.admission.mu.Unlock()
 	return r.admission.retainedListings[countedKey]
 }
 
-// fail ends a committed owed pass that took taken and failed it.
 func (r *countRig) fail(taken heldSummary) {
 	r.admission.clearRetainedListings(map[string]heldSummary{countedKey: taken}, map[string]error{countedKey: errCountedRefusal})
 }
@@ -105,6 +100,25 @@ func TestANewerRetainedListingStartsItsFailuresInARowAtNone(t *testing.T) {
 	}
 	if count, seq, found := r.counted(); count != 1 || seq != 3 || !found {
 		t.Fatalf("after its first failure the listing is at seq %d (retained %t) with %d failures in a row, want seq 3, retained, 1", seq, found, count)
+	}
+}
+
+func TestAPassThatAppliedAReplacedListingKeepsTheNewerListingsCount(t *testing.T) {
+	t.Parallel()
+	r := newCountRig(t)
+	r.list(2)
+	for range 3 {
+		r.fail(r.take())
+	}
+	taken := r.take()
+	r.list(2)
+	if r.take().stamp == taken.stamp {
+		t.Fatal("UNKNOWN: the second listing at seq 2 did not replace the one the pass took")
+	}
+	r.admission.clearRetainedListings(map[string]heldSummary{countedKey: taken}, nil)
+	if count, seq, found := r.counted(); count != 3 || seq != 2 || !found {
+		t.Fatalf("after the pass applied the replaced listing, the retained listing is at seq %d (retained %t) with %d failures in a row, want seq 2, retained, 3",
+			seq, found, count)
 	}
 }
 

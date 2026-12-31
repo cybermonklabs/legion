@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -38,8 +39,6 @@ type relistEvent struct {
 	raw     json.RawMessage
 }
 
-// relistBoard is the fake Dispatch of the whole-daemon relist tests: the project's listing, each listed issue's row and
-// workflow read, and each issue's numbered event log. It counts the reads of each issue's row.
 type relistBoard struct {
 	project string
 	mu      sync.Mutex
@@ -83,6 +82,12 @@ func (b *relistBoard) serve(t *testing.T) string {
 			case v1 != path && strings.HasSuffix(v1, "/events"):
 				if key := strings.TrimSuffix(v1, "/events"); b.row(key) != nil {
 					body = b.page(key, r.URL.Query())
+				}
+			case path == "/api/v2/issues":
+				body = dispatchtest.Page(r.URL.Query(), b.rows)
+			case v2 != path && strings.HasSuffix(v2, "/events"):
+				if key := strings.TrimSuffix(v2, "/events"); b.row(key) != nil {
+					body = dispatchtest.Page(r.URL.Query(), b.page(key, r.URL.Query()))
 				}
 			case v2 != path && strings.HasSuffix(v2, "/workflow"):
 				if row := b.row(strings.TrimSuffix(v2, "/workflow")); row != nil {
@@ -163,8 +168,6 @@ func (b *relistBoard) page(key string, query url.Values) []json.RawMessage {
 	return out
 }
 
-// relistIssueUpdated is an issue.updated event as Dispatch writes it: the payload carries the issue's parent (null for a
-// root), its labels and the fields the change changed.
 func relistIssueUpdated(project, key string, id, seq int64, status, rank, parent string, changed ...string) relistEvent {
 	var under any
 	if parent != "" {
@@ -188,12 +191,6 @@ type relistDaemonRig struct {
 	root, moved string
 }
 
-// newRelistDaemonRig runs the whole daemon (a real PostgreSQL, a real NATS JetStream, a fake Dispatch over HTTP) on one
-// Dispatch change it missed. root is a live root admitted in its own tree (todo, generation 1, a slot, Dispatch seq 1);
-// moved is a done root of its own tree (generation 2, Dispatch seq 2). Dispatch's change at moved's seq 3 put moved under
-// root and moved it to todo, so the boot's listing pass lists it and retains it for the owed pass. A trigger in the test
-// database refuses the first refused writes of that move. The daemon lists a dropped listing's issue again 3 s after the
-// drop.
 func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
 	t.Helper()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -268,7 +265,6 @@ end $$`, refused),
 	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved}
 }
 
-// await polls holds every 100 ms for up to within, and fails the test with what and the log if it never holds.
 func (r relistDaemonRig) await(t *testing.T, what string, within time.Duration, holds func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)

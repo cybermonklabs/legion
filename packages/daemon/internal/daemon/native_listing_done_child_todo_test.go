@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// listAt is one roster pass that lists writeChild under writeRoot at status and seq: the listing, the issue worker's
-// reads it hands on, and the owed pass after it.
 func (r listedProofRig) listAt(seq int64, status string, handed bool) error {
 	r.t.Helper()
 	r.snaps.mu.Lock()
@@ -101,7 +99,6 @@ func TestADoneRootThatDispatchMovesUnderALiveRootAndBackToTodoTakesTheMove(t *te
 		listedProofMove(3, listedProofPerson, "todo", true, "status", "parent"),
 	}
 	r := newListedProofRig(t, log, done, liveProofRoot())
-	// Dispatch's row of writeRoot, which the listing's preparation reads to walk the moved issue's new ancestry.
 	client := r.w.dispatch.(listedProofLog).eventLogDispatch
 	client.issues = map[string]dispatch.Issue{writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot, Status: "in_progress",
 		Rank: "A", Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/widgets"}}

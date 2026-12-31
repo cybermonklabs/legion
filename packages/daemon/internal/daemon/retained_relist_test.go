@@ -33,7 +33,6 @@ func newRelistRig(t *testing.T) relistRig {
 	return r
 }
 
-// drop tells the loop of a drop, as admission does after the commit, and waits for the loop to take its wake.
 func (r relistRig) drop(keys ...string) {
 	r.t.Helper()
 	r.w.retainedRelist.dropped(keys)
@@ -50,7 +49,6 @@ func (r relistRig) armedAt(what string, at time.Time) {
 	}
 }
 
-// reconciled answers the issues the issue reconcile was asked to read, once it was asked for n of them, and clears them.
 func (r relistRig) reconciled(what string, n int) []string {
 	r.t.Helper()
 	keys := testwait.Until(r.t, what, func() ([]string, bool) {

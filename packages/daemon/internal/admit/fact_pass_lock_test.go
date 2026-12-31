@@ -78,7 +78,7 @@ func TestAFactAndAPassOfAdmissionDoNotWaitForEachOther(t *testing.T) {
 				ended := make(chan error, 1)
 				go func() {
 					ended <- store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
-						admission.ReconcileRetainedTrees(Handlers(record.NewStore(), testProject, admission.engine, admission)...))
+						admission.ReconcileRetainedTrees(admission))
 				}()
 				return ended
 			}, pass: admits},
