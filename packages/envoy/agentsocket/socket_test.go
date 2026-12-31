@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
@@ -301,4 +302,57 @@ func TestReplyAddressPreservesNull(t *testing.T) {
 			t.Fatalf("%s: session = %+v, %v", tc.Name, s, err)
 		}
 	}
+}
+
+// Spec R7 and c-socket part (3): the UUID test of a session variable applies to the session of a
+// successful GET /session. A session that is not a UUID is agentsession.ErrInvalidSocketSession,
+// which the command gives as INVALID_SOCKET_SESSION, and no *Error of the socket's own: the
+// socket's invalid refusal keeps its code. Such an answer binds nothing and writes nothing, so
+// the next answer with a UUID binds and writes once. A reply_address is not put to the test.
+func TestASocketSessionThatIsNotAUUIDIsAnInvalidSocketSession(t *testing.T) {
+	t.Parallel()
+	for _, session := range []string{"", "  ", "with space", "bad-session"} {
+		t.Run(fmt.Sprintf("%q", session), func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.New(t)
+			fixture.Script(http.MethodGet, "/session", agentsockettest.Session(session, ""), agentsockettest.Session(agentsessiontest.SessionA, ""))
+			fixture.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{}`})
+			c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
+			err := localWrite(t, c, "/subscribe")
+			var socket *agentsocket.Error
+			if !errors.Is(err, agentsession.ErrInvalidSocketSession) || errors.As(err, &socket) {
+				t.Fatalf("error = %#v; want agentsession.ErrInvalidSocketSession and no refusal of the socket", err)
+			}
+			if got := paths(fixture.Requests()); !slices.Equal(got, []string{"/session"}) || fixture.Dials() != 1 || len(fixture.Effects()) != 0 {
+				t.Fatalf("requests %q on %d connections, %d effects; want one GET /session on one, and nothing written", got, fixture.Dials(), len(fixture.Effects()))
+			}
+			if err := localWrite(t, c, "/subscribe"); err != nil {
+				t.Fatalf("the next answer, session A: %v; want the write, since the malformed answer bound nothing", err)
+			}
+			if got := len(fixture.Effects()); got != 1 {
+				t.Fatalf("%d writes; want one, under A", got)
+			}
+		})
+	}
+	t.Run("the socket's invalid refusal", func(t *testing.T) {
+		t.Parallel()
+		fixture := agentsockettest.New(t)
+		fixture.Script(http.MethodGet, "/session", agentsockettest.Answer{Status: http.StatusBadRequest, Body: `{"code":"invalid","error":"the socket refuses this read"}`})
+		err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), "/subscribe")
+		if e := code(t, err, "invalid"); e.Status != http.StatusBadRequest || errors.Is(err, agentsession.ErrInvalidSocketSession) {
+			t.Fatalf("error %+v; want the socket's own invalid, 400", e)
+		}
+		if got := paths(fixture.Requests()); !slices.Equal(got, []string{"/session"}) {
+			t.Fatalf("requests %q; want one GET /session", got)
+		}
+	})
+	t.Run("a UUID session with a reply address that is not a UUID", func(t *testing.T) {
+		t.Parallel()
+		fixture := agentsockettest.New(t)
+		fixture.Script(http.MethodGet, "/session", agentsockettest.Session(agentsessiontest.SessionA, `,"reply_address":"subagent~QQ~task"`))
+		fixture.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{}`})
+		if err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), "/subscribe"); err != nil || len(fixture.Effects()) != 1 {
+			t.Fatalf("write = %v with %d effects; want one write", err, len(fixture.Effects()))
+		}
+	})
 }
