@@ -74,9 +74,9 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 			}
 			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": at.runs}
 			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": at.statuses}
-			for range 3 {
-				r.step(t)
-			}
+			// Two steps start and judge the staging; then the landing merges one unit a step, once
+			// the window has read the base that the unit before it made (landSteps).
+			r.landSteps(t, g, 6)
 			if staging := r.first(t); staging.Tester != mergebot.TesterGitHub || staging.StartedMode != mergebot.ModeLand || staging.EndedMode != mergebot.ModeLand {
 				t.Fatalf("staging = %+v; want a GitHub staging that started and ended in land mode", staging)
 			}
