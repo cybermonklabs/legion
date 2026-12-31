@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
@@ -130,6 +131,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/merge-bot/groups": {
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+	},
+	"GET /api/v2/merge-window/tail": {
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+		{Name: "a repo the merge window does not serve", Change: refusalQueryReplaced("repo", "another/repo"), Code: apicode.NotFound},
 	},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
@@ -369,6 +374,33 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
 		{Name: "exclude_types naming an unknown type", Change: refusalQuery("exclude_types", "not.a.type"), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/issues/{key}/handoffs/bodies": {
+		{Name: "an empty id", Change: refusalQueryReplaced("ids", ","), Code: apicode.InvalidQuery},
+		{Name: "an id that is no uuid", Change: refusalQueryReplaced("ids", "not-a-uuid"), Code: apicode.HandoffIDInput},
+	},
+	"GET /api/v2/projects/{key}/spec-check-results": {
+		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/projects/{key}/spec-check-run-reads": {
+		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/projects/{key}/spec-check-results": {
+		{Name: "a person", Change: refusalByAlice, Code: apicode.ResultsScopeRequired},
+		{Name: "a verdict that is no verdict", Change: refusalBody("verdict", "maybe"), Code: apicode.ResultInput},
+		{Name: "a commit that is not the run's", Change: refusalBody("commit", apitest.ShaOne), Code: apicode.CommitNotTheRuns},
+		{Name: "a run of another repository", Change: refusalRunOfAnotherRepository, Code: apicode.RepositoryNotTheProjects},
+		{Name: "a check the spec files do not hold", Change: refusalBody("check", "no-such-check"), Code: apicode.CheckNotInFiles},
+		{Name: "a check of another job", Change: refusalBody("check", "second-probe-passes"), Code: apicode.CheckNotThisJobs},
+		{Name: "a check run at another commit", Change: refusalSpecRun(func(github *apitest.SpecGitHub) {
+			github.CheckRuns[apitest.SpecResultsCheckRun] = apitest.SpecCheckRunAnswer{Name: "go-checks", HeadSHA: apitest.ShaOne}
+		}), Code: apicode.CheckRunNotTheRuns},
+		{Name: "a check run GitHub does not show", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.CheckRunStatus = http.StatusNotFound }), Code: apicode.CheckRunNotShown},
+		{Name: "spec files GitHub does not answer", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.FilesStatus = http.StatusBadGateway }), Code: apicode.GitHubUnreadable},
+		{Name: "spec files with a problem", Change: refusalSpecRun(func(github *apitest.SpecGitHub) {
+			github.Files[apitest.SpecResultsCommit] = map[string]string{"broken.yaml": "---\ntype: requirement\n"}
+		}), Code: apicode.SpecFilesRefused},
+		{Name: "a workflow file GitHub does not show", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.WorkflowStatus = http.StatusNotFound }), Code: apicode.WorkflowNotShown},
+	},
 	"POST /api/v2/issues/{key}/handoffs": {
 		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
 	},
@@ -587,6 +619,26 @@ func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request tes
 	return request
 }
 
+func refusalByAlice(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.As = testserver.TourPerson("alice")
+	return request
+}
+
+func refusalRunOfAnotherRepository(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	apitest.SeedExec(t, tour.Database, "another default repository", `update projects set default_repo = 'tour/another' where key = $1`, request.Path["key"])
+	return request
+}
+
+func refusalSpecRun(change func(*apitest.SpecGitHub)) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		github := apitest.NewSpecGitHub()
+		change(github)
+		return tour.SpecRun(t, github)
+	}
+}
+
 func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
@@ -743,9 +795,13 @@ func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue ap
 func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
 	}, inserted)
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	storeInOneUpdate(t, tour.Database, plan.ID)
+	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	suggestion := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{
 		"body": "Add this step.", "anchor": map[string]string{"artifact": plan.Slug, "mark_id": mark},
 		"suggestion": map[string]string{"replace_with": inserted},

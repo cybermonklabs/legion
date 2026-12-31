@@ -26,15 +26,14 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 	}
 	put, patch, del := http.MethodPut, http.MethodPatch, http.MethodDelete
 	ok, gone := http.StatusOK, http.StatusNoContent
-	ownerWrite := func(t *testing.T, path string, input any) {
-		t.Helper()
-		res := f.Send(t, put, path, input, apitest.AccessOwner)
-		if res.Code != ok {
-			t.Fatalf("seed %s: %d %s", path, res.Code, res.Body.String())
+	seedBy := func(method string, input any) func(*testing.T, string, string) {
+		return func(t *testing.T, path, _ string) {
+			t.Helper()
+			res := f.Send(t, method, path, input, apitest.AccessOwner)
+			if res.Code != ok {
+				t.Fatalf("seed %s: %d %s", path, res.Code, res.Body.String())
+			}
 		}
-	}
-	seedByPutting := func(input any) func(*testing.T, string, string) {
-		return func(t *testing.T, path, _ string) { ownerWrite(t, path, input) }
 	}
 	branch := map[string]any{"branch": "main"}
 	daemon := map[string]any{"state_url": "https://daemon.example.com"}
@@ -44,24 +43,21 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 			(project_key, session, written_at) values ($1, 'controller-session', now())`, project)
 	}
 	writes := []settingWrite{
-		{"default-assignee", "v1", put, "/default-assignee", map[string]any{"assignee": apitest.AccessFull}, ok, nil},
-		{"default-repository", "v1", put, "/default-repository", map[string]any{"repo": repo}, ok, nil},
 		{"gated-steps", "v1", put, "/gated-steps", map[string]any{"steps": []string{"criteria"}}, ok, nil},
-		{"enable-proven-sessions", "v1", put, "/proven-sessions", nil, ok, nil},
-		{"disable-proven-sessions", "v1", del, "/proven-sessions", nil, ok, seedByPutting(nil)},
 		{"patch-default-assignee", "v2", patch, "", map[string]any{"default_assignee": apitest.AccessFull}, ok, nil},
 		{"patch-default-repository", "v2", patch, "", map[string]any{"default_repository": repo}, ok, nil},
 		{"patch-gated-steps", "v2", patch, "", map[string]any{"gated_steps": []string{"criteria"}}, ok, nil},
 		{"patch-proven-sessions", "v2", patch, "", map[string]any{"proven_sessions": true}, ok, nil},
+		{"patch-proven-sessions-off", "v2", patch, "", map[string]any{"proven_sessions": false}, ok, seedBy(patch, map[string]any{"proven_sessions": true})},
+		{"add-architecture-source", "v2", put, "/architecture-sources/" + repo, branch, ok, nil},
+		{"remove-architecture-source", "v2", del, "/architecture-sources/" + repo, nil, gone, seedBy(put, branch)},
 	}
 	for _, version := range []string{"v1", "v2"} {
 		writes = append(writes,
-			settingWrite{"add-architecture-source", version, put, "/architecture-sources/" + repo, branch, ok, nil},
-			settingWrite{"remove-architecture-source", version, del, "/architecture-sources/" + repo, nil, gone, seedByPutting(branch)},
 			settingWrite{"add-spec-source", version, put, "/spec-sources/" + repo, branch, ok, nil},
-			settingWrite{"remove-spec-source", version, del, "/spec-sources/" + repo, nil, gone, seedByPutting(branch)},
+			settingWrite{"remove-spec-source", version, del, "/spec-sources/" + repo, nil, gone, seedBy(put, branch)},
 			settingWrite{"set-daemon", version, put, "/legion/daemon", daemon, ok, nil},
-			settingWrite{"clear-daemon", version, del, "/legion/daemon", nil, gone, seedByPutting(daemon)},
+			settingWrite{"clear-daemon", version, del, "/legion/daemon", nil, gone, seedBy(put, daemon)},
 			settingWrite{"clear-controller", version, put, "/controller", map[string]any{"session": nil}, ok, seedController},
 		)
 	}
@@ -85,12 +81,11 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 				t.Run(caller, func(t *testing.T) {
 					project := fmt.Sprintf("SET%dX%d", i, a)
 					f.Project(t, project)
-					base := "/api/" + row.version + "/projects/" + project
-					path := base + row.suffix
+					path := "/api/" + row.version + "/projects/" + project + row.suffix
 					if row.seed != nil {
 						row.seed(t, path, project)
 					}
-					if listed := f.Send(t, put, base+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
+					if listed := f.Send(t, put, "/api/v2/projects/"+project+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
 						t.Fatalf("list limited member: %d %s", listed.Code, listed.Body.String())
 					}
 					f.MakePrivate(t, project)
@@ -106,17 +101,13 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 					case "sign-in":
 						response = f.Send(t, row.method, path, row.body, apitest.AccessRestricted)
 					case "agent-token":
-						input := row.body
-						if row.name != "default-assignee" {
-							fields := map[string]any{"actor": apitest.SessionActor()}
-							if original, ok := row.body.(map[string]any); ok {
-								for k, v := range original {
-									fields[k] = v
-								}
+						fields := map[string]any{"actor": apitest.SessionActor()}
+						if original, ok := row.body.(map[string]any); ok {
+							for k, v := range original {
+								fields[k] = v
 							}
-							input = fields
 						}
-						response = apitest.AgentRequest(t, f.Handler, row.method, path, input, token)
+						response = apitest.AgentRequest(t, f.Handler, row.method, path, fields, token)
 					}
 					after := projectSettingsSnapshot(t, f, project)
 					if caller == "owner" {
@@ -136,7 +127,7 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 	}
 	const scopeProject = "NOCFG"
 	f.Project(t, scopeProject)
-	if listed := f.Send(t, put, "/api/v1/projects/"+scopeProject+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
+	if listed := f.Send(t, put, "/api/v2/projects/"+scopeProject+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
 		t.Fatalf("list limited member for scope control: %d %s", listed.Code, listed.Body.String())
 	}
 	f.MakePrivate(t, scopeProject)
@@ -150,8 +141,8 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		t.Run(row.login+" without settings scope", func(t *testing.T) {
 			token := mint(t, row.login, scopeProject, model.ScopeP0)
 			before := projectSettingsSnapshot(t, f, scopeProject)
-			response := apitest.AgentRequest(t, f.Handler, put, "/api/v1/projects/"+scopeProject+"/default-assignee",
-				map[string]any{"assignee": apitest.AccessFull}, token)
+			response := apitest.AgentRequest(t, f.Handler, patch, "/api/v2/projects/"+scopeProject,
+				map[string]any{"default_assignee": apitest.AccessFull}, token)
 			apitest.WantAccess(t, "write without settings scope", response, http.StatusForbidden, row.code)
 			if after := projectSettingsSnapshot(t, f, scopeProject); after != before {
 				t.Error("the token without settings scope changed the project")

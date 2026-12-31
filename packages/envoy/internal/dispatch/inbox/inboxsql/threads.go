@@ -182,3 +182,28 @@ func MyRepliesPageRestFor(param string) string {
 func ThreadVisible(project, viewer string) string {
 	return access.ProjectClause(project, viewer)
 }
+
+// SeenConversations is the relation seen_conversations: those of roots, a set of a person's direct
+// messages to agents' sessions, that access.ConversationClause passes. None of them belongs to an issue
+// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties, which this asks
+// once for each set of parties: a person writes to one agent many times, and the clause reads several
+// tables for each agent. roots holds every conversation that the statement asks ConversationSeen
+// about: one that it lacks is answered as not seen.
+func SeenConversations(roots, viewer string) string {
+	return `seen_conversations as materialized (
+		` + roots + `,
+		held as materialized (
+			select array_agg(r.root_id) as root_ids, r.parties
+			from (select root_id, ` + access.ConversationPartiesSQL("root_id::text") + ` as parties from roots) r
+			group by r.parties
+		)
+		select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+	)`
+}
+
+// ConversationSeen limits a person's direct messages to an agent's session to those that the
+// statement's SeenConversations holds. A viewer that sees every row reads nothing of it.
+func ConversationSeen(root, viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then true
+			else ` + root + ` in (select c.root_id from seen_conversations c) end`
+}

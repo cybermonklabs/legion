@@ -21,6 +21,8 @@ var (
 	specSourceMissingRefusal         = apicode.Refusal{Condition: apicode.SpecSourceMissing, Code: apicode.SourceNotFound}
 	projectHasNoSourceRefusal        = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
 
+	specReadCommitInvalidRefusal = apicode.Refusal{Condition: apicode.SpecReadCommitInvalid, Code: apicode.InvalidQuery}
+
 	sourceUnreadableRefusal = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 )
 

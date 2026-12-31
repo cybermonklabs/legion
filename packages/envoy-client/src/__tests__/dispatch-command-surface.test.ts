@@ -148,7 +148,7 @@ function answerFor(
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
     case "POST /api/v1/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
-    case "GET /api/v1/priorities":
+    case "GET /api/v2/priorities":
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
@@ -226,7 +226,7 @@ function answerFor(
     if (rest === "answers") {
       return response({ session_id: SESSION, since: AT, total: 0, items: [] });
     }
-    if (rest === "messages" && method === "POST") {
+    if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(
         { ...messageBody(), issue_key: null, deliveries: [{ delivery: "aside", state: "sent" }] },
         201
@@ -286,7 +286,9 @@ function answerFor(
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);
     if (rest === "comments") return response([]);
-    if (rest === "messages" && method === "POST") return response(messageBody(), 201);
+    if (segments[1] === "v2" && rest === "messages" && method === "POST") {
+      return response(messageBody(), 201);
+    }
     if (rest === "artifacts" && method === "POST") {
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
@@ -324,7 +326,10 @@ function answerFor(
     if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
       return response(premortemReportBody());
     }
-    if (rest === "steps") return response(stepsBody());
+    if (rest === "step-tasks") {
+      const items = stepsBody().tasks;
+      return response({ items, limit: 200, offset: 0, total: items.length });
+    }
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
@@ -667,6 +672,10 @@ const writeVariants = [
       artifact: "guide",
       ops: [{ op: "replace", find: "Spec", with: "Guide" }],
     },
+  },
+  {
+    tool: "dispatch_review",
+    args: { project: "DSP", artifact: "guide", version: 2, verdict: "approved" },
   },
   { tool: "dispatch_result", args: { retract: UUID, reason: "Superseded." } },
   {
@@ -1113,6 +1122,11 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_doc_read",
     call: "version beside a ref naming another version",
     args: { ref: versionRef, version: 3 },
+  },
+  {
+    tool: "dispatch_review",
+    call: "project with no artifact",
+    args: { project: "CORE", version: 2, verdict: "approved" },
   },
   {
     tool: "dispatch_issues",

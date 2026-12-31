@@ -41,6 +41,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A collateral line names waits alone, never a test that spent the time on work and passed.
   So where several tests of a run give up together, read the durations of its `--- PASS` lines too, first those of the tests with no `t.Parallel()`, which all run before the parallel ones.
   The repair is less work in such a test, not a longer limit for the tests that gave up.
+  Where the work of such a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own instead, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip three such tests, which run as `delivery_window_reads_test`, `delivery_window_census_test` and `delivery_unique_strings_test`.
   A loop that is not a wait-for keeps its body:
   one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
   In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
@@ -159,7 +160,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `quiet` fits a caller whose own standard error is part of what it answers, such as the skill-scenario rig's panes, and gives up what this rule is for: a download that stalls shows nothing until go exits.
 
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
-  No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
+  `Start` provisions the operator-managed buckets with `Provision`, as `envoy-infra buckets` does before a deployment's first listener.
+  `Options.Unprovisioned` starts the listener on the server as the test left it.
   `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
   `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
   `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
@@ -210,7 +212,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - Three listeners keep their own addresses, each for its own reason.
   Outside Bazel, `internal/smoke`'s NATS and listener containers run on a Docker network of the test's own and publish no port:
-  the listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`).
+  The listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) to provision the operator-managed buckets with `bustest.ProvisionURL` before `startSmoke` starts the listener.
   The Bazel suite takes its address from the declared JetStream service on loopback.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
@@ -241,6 +243,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
 - A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
+  It gives that server another configuration with `ReloadOptions` or `ReloadFile`, not with nats-server's own `Reload`: a reload reads the flags that nats-server keeps of the last command line it read, and `testnats` reads one for each server of `Start`.
   A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`.

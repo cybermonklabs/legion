@@ -180,7 +180,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	testcleanup.Add(t, background.Wait)
 	f.handler = mux
 	f.relay = background.RelayIntent
-	f.write(t, "/api/v1/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
+	f.write(t, "/api/v2/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
 	issue := f.write(t, "/api/v1/issues", map[string]any{"project": "RECIP", "title": "Delivery audience", "spec": "# Example\n\nbefore\n"}, false)
 	f.issue, _ = issue["key"].(string)
 	f.document, _ = issue["primary_artifact_id"].(string)
@@ -649,7 +649,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
-	empty := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	empty := audienceOf(t, f.request(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "EMPTY", "name": "Empty audience", "default_assignee": "alice",
 	}, false, uuid.NewString(), false))
 	if !empty.Known || len(empty.Items) != 0 {
