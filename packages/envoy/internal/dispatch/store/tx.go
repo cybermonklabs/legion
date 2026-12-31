@@ -107,6 +107,13 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
+// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+// It leaves the fence's step (WithFenceStep) too.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = WithBeforeWrite(ctx, nil)
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+}
+
 // WithBeforeCommit returns ctx carrying step, which every transaction a Pool opens under ctx, or a
 // context derived from it, takes before it commits, but a ReadSnapshot, which is read-only and takes
 // none. A transaction takes its steps only where its record holds a write (Write, Copy) that no
@@ -121,6 +128,23 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// transaction that writes none of the request's own work, and whose commit leaves the limit on the
+// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
+// the request's write, a crash between the two must leave the key for the repeat to run rather
+// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+// of the request's write and no part of that write, so its transaction must not take the step
+// that marks the request's key committed.
+// The records of a write's related checks and suggestions (api's insertRelatedChecks and
+// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
+// It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
+// request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
+// The writing-check log uses a detached context without the request's fence.
+func WithoutBeforeCommit(ctx context.Context) context.Context {
+	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
 type commitCheckKey struct{}

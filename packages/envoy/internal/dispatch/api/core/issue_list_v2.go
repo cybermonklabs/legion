@@ -1720,6 +1720,12 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.billingOwner && !read.steps, "")
 }
 
+var ReadOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+func (s *Server) InReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, read)
+}
+
 const plainReadWorkMem = "32MB"
 
 const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
