@@ -1723,6 +1723,8 @@ files and configuration that its servers will use:
    For a merge bot in stage, land or drain mode it names the GitHub App settings and the broker settings that are missing.
    For `DISPATCH_MERGE_WINDOW_CI_GATE` beside a GitHub App key it names the missing broker settings.
    It names the broker settings whatever `DISPATCH_ROLES` says, although a server whose roles leave out `worker` starts without them.
+   It passes a missing `DISPATCH_BROKER_SERVICE_ACCOUNT`, which `gcp:Dispatch` sets on the serving pods and not on the migrate Job.
+   A server that runs the merge window with the GitHub App key and a broker does not start without it.
    It passes a retired setting, which the server's start warns of.
    As the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration

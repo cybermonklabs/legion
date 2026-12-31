@@ -1150,6 +1150,7 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 	broker := map[string]string{
 		"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "http://secrets.internal.example:3128", "DISPATCH_BROKER_CA_FILE": ca,
 	}
+	account := map[string]string{"DISPATCH_BROKER_SERVICE_ACCOUNT": "dispatch@example.iam.gserviceaccount.com"}
 	accessTokens := map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "read-on-use"}
 	printing := map[string]string{modes: repo + "=print"}
 	together := func(parts ...map[string]string) map[string]string {
@@ -1198,7 +1199,8 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			writing := map[string]string{modes: repo + "=" + mode, processRoles: roles}
 			name := fmt.Sprintf("a merge bot in %s mode in the roles %q, ", mode, roles)
 			rows = append(rows,
-				row{name + "with the App key and the broker", stagingWith(writing, app, broker), nil},
+				row{name + "with the App key, the broker and its service account", stagingWith(writing, app, broker, account), nil},
+				row{name + "with the App key, the broker and no service account", stagingWith(writing, app, broker), nil},
 				row{name + "with the App key in app.json and the broker", stagingWith(writing, fileOf(pem), broker), nil},
 				row{name + "with no App", stagingWith(writing, broker), noApp},
 				row{name + "with no broker", stagingWith(writing, app), noBroker},
