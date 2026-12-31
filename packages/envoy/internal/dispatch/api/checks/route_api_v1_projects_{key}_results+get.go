@@ -17,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).listSpecCheckResults(arg0, arg1)
 	},
 
-	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/spec-check-results"),
+	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/spec-check-results?commit={commit}"),
 
 	Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
