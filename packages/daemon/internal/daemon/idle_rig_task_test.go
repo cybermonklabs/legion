@@ -660,8 +660,6 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 func (w *idleRigTaskWork) readWorkflow(key string, req *http.Request) (dispatch.WorkflowSnapshot, []string, *httptest.ResponseRecorder, error) {
 	answered := httptest.NewRecorder()
 	var snapshot dispatch.WorkflowSnapshot
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.rig.board.ServeHTTP(answered, req)
 	if answered.Code != http.StatusOK {
 		return snapshot, nil, answered, nil
@@ -669,7 +667,7 @@ func (w *idleRigTaskWork) readWorkflow(key string, req *http.Request) (dispatch.
 	if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil {
 		return snapshot, nil, answered, err
 	}
-	return snapshot, w.foldTasksLocked(key, &snapshot), answered, nil
+	return snapshot, w.foldTasks(key, &snapshot), answered, nil
 }
 
 func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) []string {
