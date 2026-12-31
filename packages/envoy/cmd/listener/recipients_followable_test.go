@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -163,19 +165,6 @@ func countOrNone(p *int) int {
 		return -1
 	}
 	return *p
-}
-
-func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
-	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	config := info.Config
-	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
-	if _, err := js.UpdateStream(&config); err != nil {
-		t.Fatalf("retire %s: %v", subject, err)
-	}
 }
 
 func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption) *bus.Client {
