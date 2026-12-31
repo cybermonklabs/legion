@@ -122,6 +122,6 @@ func ItemValueLockMigration() RowSecurityMigration {
 set local lock_timeout = '500ms';
 lock table public.` + strings.Join(parents, ", public.") + ` in share row exclusive mode nowait;
 ` + triggers,
-		Down: "set local lock_timeout = '500ms';\n" + down.String(),
+		Down: "set local lock_timeout = '500ms';\n" + down.String() + forgetsVersion(itemValueLocks),
 	}
 }

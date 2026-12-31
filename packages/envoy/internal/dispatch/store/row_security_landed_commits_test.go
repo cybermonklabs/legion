@@ -487,6 +487,30 @@ var (
 	landingTrigger = regexp.MustCompile(`(?m)^create trigger (\w+)_landed after [^;]* on public\.(\w+)\s`)
 )
 
+// TestALandingThatFailsHoldsUpNoOther: the stamps of the first landed commit fail each time. The commit behind it opens its
+// rows in the same pass, and the pass names the one that failed.
+func TestALandingThatFailsHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	database := openUnknownCommits(t)
+	failing, behind := commitNumber(300), commitNumber(301)
+	for _, commit := range []string{failing, behind} {
+		commitRowsOf(t, database, commit)
+	}
+	changeRow(t, database, `create function refuse_landing() returns trigger language plpgsql as $$ begin raise exception 'refused landing'; end $$;
+		create trigger zzz_refuse_landing before update on ci_workflow_runs for each row when (old.head_sha = '`+failing+`') execute function refuse_landing()`)
+	storeKnownCommit(t, database, failing)
+	storeKnownCommit(t, database, behind)
+	left, err := database.SettleLandedCommits(t.Context())
+	if left != 0 || err == nil || !strings.Contains(err.Error(), "1 landed commits stay open") || !strings.Contains(err.Error(), failing) || !strings.Contains(err.Error(), "refused landing") {
+		t.Errorf("the pass left %d commits and answered %v, want none left and the commit that failed", left, err)
+	}
+	for commit, open := range map[string]bool{failing: false, behind: true} {
+		if waiting := rowsAsStored(t, database, rowsOfCommitSQL(commit, "words_unread")); (len(waiting) == 0) != open {
+			t.Errorf("the rows of %s that wait are %q, want none: %t", commit, waiting, open)
+		}
+	}
+}
+
 // TestEveryRecordOfTheDefaultBranchLeavesAMark: whatever says that a commit is on the default branch has to leave the mark
 // that opens the rows of the commit.
 func TestEveryRecordOfTheDefaultBranchLeavesAMark(t *testing.T) {
@@ -628,7 +652,7 @@ func TestAGroupAndTheRunOfItsCommitMeetWhicheverIsStoredFirst(t *testing.T) {
 		"merge_window_merge_groups": `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
 			values ('acme/default', '` + commitNumber(300) + `', 'refs/heads/gh-readonly-queue/main/pr-51-x', '` + commitNumber(1) + `')`,
 		"merge_bot_stagings": `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
-			values ('acme/default', gen_random_uuid(), gen_random_uuid(), '` + commitNumber(1) + `', '[{"number":51,"lower":[]}]', '` + commitNumber(300) + `', '[]')`,
+			values ('acme/default', gen_random_uuid(), gen_random_uuid(), '` + commitNumber(1) + `', '[{"number":51}]', '` + commitNumber(300) + `', '[]')`,
 	}
 	run := `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at,
 			first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)

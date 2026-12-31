@@ -236,6 +236,6 @@ drop function public.branch_commits_default();
 drop table public.landed_commits;
 alter table public.branch_commits drop column on_default_branch;
 drop function public.landed_commits_notify();
-`,
+` + forgetsVersion(landedCommits),
 	}, nil
 }

@@ -44,8 +44,8 @@ func TestTheWindowLocksItsPullRequestsBeforeItsRows(t *testing.T) {
 		}},
 		"a stack lending": {wants: `select 1 from merge_window_stack_lending where repo = 'o/r' for update`, prepare: func(t *testing.T, pool *store.Pool) func(ctx context.Context) error {
 			lending := []deliveryrank.StackLending{{
-				Issue: "HUB-1", PullRequest: deliveryrank.PullRequestRef{Repo: repo, Number: 1},
-				Lender: "HUB-2", LenderPullRequest: deliveryrank.PullRequestRef{Repo: repo, Number: 2},
+				Issue: "HUB-1", PullRequest: deliveryrank.PullRequestRef{Repository: repo, Number: 1},
+				Lender: "HUB-2", LenderPullRequest: deliveryrank.PullRequestRef{Repository: repo, Number: 2},
 				Stack: deliveryrank.StackRef{Number: 9, Trunk: "main"},
 			}}
 			pass := func(ctx context.Context) error {

@@ -155,6 +155,10 @@ func changedObjects(names []string, texts map[string]string, installed map[strin
 	return changed.String(), strings.Join(restored, "")
 }
 
+func forgetsVersion(migration string) string {
+	return "delete from public.schema_migrations where version = " + migration[:len(migrationVersion)] + ";\n"
+}
+
 var droppedTrigger = regexp.MustCompile(`(?m)^drop trigger [^;]*;\n`)
 
 func stampMigrations(ahead, stage, header, up, down string) []RowSecurityMigration {
@@ -239,5 +243,8 @@ func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	changed, restored := changedObjects(names, texts, installed)
 	migrations := stampMigrations(joinedFunctions, joinedRowSecurity, joinedRowSecurityHeader, changed+windowCheckVersionsSQL, windowCheckVersionsDownSQL+restored)
 	migrations[len(migrations)-1].Up += "insert into public.backlink_pending (kind, key) values ('everything', '');\n"
+	for index := range migrations {
+		migrations[index].Down += forgetsVersion(migrations[index].Name)
+	}
 	return migrations, nil
 }

@@ -21,7 +21,6 @@ var relationshipRelations = []string{
 	"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
 }
 
-// policyLater is why requests still reach every row of the relations that take a policy after their rows store their keys.
 const policyLater = "their rows store whose they are, and no policy asks for it yet"
 
 func init() {

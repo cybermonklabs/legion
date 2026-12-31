@@ -246,7 +246,7 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 	const link = `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'KEYCASE-1', $1, $2)`
 	for _, item := range []struct{ table, kind, id, insert string }{
 		{"issues", "issue", "KEYCASE-9", `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'late', 'V', '{"kind":"user","id":"dave"}')`},
-		{"artifacts", "artifact", "KEYCASE-2/late", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('KEYCASE-2', 'SEEDB', 'late', 'late.md', 'document', '{"kind":"user","id":"dave"}')`},
+		{"artifacts", "artifact", "KEYCASE-2/late", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('KEYCASE-2', 'SEEDB', 'late', 'late.md', 'doc', '{"kind":"user","id":"dave"}')`},
 		{"components", "component", "SEEDB/late", `insert into components (project_key, id, title, prose, snapshot_id, source_id) select 'SEEDB', 'late', 'Late', '', 900, id from architecture_sources`},
 	} {
 		for _, linkFirst := range []bool{true, false} {

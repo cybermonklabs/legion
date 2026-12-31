@@ -123,8 +123,6 @@ func RowSecurityRepositoryItemMigrations(columns, columnsDown map[string]string,
 	return append(added, stampMigrations(repositoryItemClaims, repositoryItemTriggers, repositoryItemTriggersHeader, claims+keys, keysDown+claimsDown)...), nil
 }
 
-// itemClaimFills settle the pull requests that were stored before the tables of the items. Each takes the locks of
-// every value that its pull requests name before it settles the first of them, as any other writer of several does.
 func itemClaimFills() []keyFill {
 	fills := make([]keyFill, len(pullRequestClaimRoots))
 	for index, root := range pullRequestClaimRoots {

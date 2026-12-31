@@ -18,17 +18,15 @@ func RunItemClaimMarks(ctx context.Context, database *store.Store, wake <-chan s
 	c := clock.Real()
 	retry := duty.Backoff{First: time.Second, Max: time.Minute}
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, Clock: c, Pass: func(ctx context.Context) time.Time {
-		if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
-			if ctx.Err() == nil {
-				slog.Error("dispatch: pull request item repair marks remain for the worker's retry", "error", err)
-			}
-			return c.Now().Add(retry.Next())
+		marks := database.SettleItemClaimMarks(ctx, "")
+		if marks != nil && ctx.Err() == nil {
+			slog.Error("dispatch: pull request item repair marks remain for the worker's retry", "error", marks)
 		}
-		left, err := database.SettleLandedCommits(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Error("dispatch: the rows of landed commits remain for the worker's retry", "error", err)
-			}
+		left, landed := database.SettleLandedCommits(ctx)
+		if landed != nil && ctx.Err() == nil {
+			slog.Error("dispatch: the rows of landed commits remain for the worker's retry", "error", landed)
+		}
+		if marks != nil || landed != nil {
 			return c.Now().Add(retry.Next())
 		}
 		retry.Reset()
