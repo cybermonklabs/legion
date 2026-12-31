@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -104,7 +105,7 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // that walked nothing fails.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	walked, listed, introspection := 0, 0, 0
 	walking := testserver.ReadOnlyWalkToken{Name: "the approve-only token", Token: rig.ApproveOnly}
 	for _, route := range dispatchapi.ServerRoutesForTest(rig.Served) {
@@ -180,7 +181,7 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	const keys = "approve-only-state-"
 	sent, left := 0, 0
 	for _, route := range dispatchapi.ServerRoutesForTest(rig.Served) {

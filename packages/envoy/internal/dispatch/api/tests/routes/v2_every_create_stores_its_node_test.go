@@ -25,7 +25,11 @@ var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/c
 
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	createsStoreTheirNodes(t, v2CreateCalls, func(route core.ApiRouteForTest) bool {
+	everyV2CreateStoresItsNode(t, tableInventory(t, apptest.ReadOnlyTable()))
+}
+
+func everyV2CreateStoresItsNode(t *testing.T, inventory routeInventory) {
+	createsStoreTheirNodes(t, inventory, inventory.v2Creates, func(route core.ApiRouteForTest) bool {
 		return route.Method == http.MethodPost && route.Version == core.ApiV2ForTest || slices.Contains(v2CreatesBesidePosts, apptest.RouteName(route))
 	})
 }

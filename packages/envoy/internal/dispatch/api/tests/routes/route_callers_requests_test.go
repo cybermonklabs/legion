@@ -291,7 +291,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
-		w.tieReadSession(t, mount, send.target)
+		w.proveReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -486,19 +486,17 @@ func callerPathSession(target string) string {
 	return session
 }
 
-func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+// proveReadSession sends a broker token of the session that the read names, acting for alice, so that
+// the server itself ties the session to her, whoever a read before it proved the session for.
+func (w *callerWorld) proveReadSession(t *testing.T, mount callerMount, target string) {
 	t.Helper()
 	session := mount.pathValue(target, "{session_id}")
-	if session == "" {
+	if session == "" || slices.Contains(callerSessionAnswersMounts, mount.Name()) {
 		return
 	}
-	person := "alice"
-	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
-		person = apitest.DrivePerson
-	}
-	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
-		t.Fatalf("tie %s to %s: %v", session, person, err)
-	}
+	response := httptest.NewRecorder()
+	w.handler.ServeHTTP(response, w.brokered(t, callerSend{method: http.MethodGet, target: "/api/v2/me"}, w.personSessionToken(session, "alice", nil, false)))
+	apitest.WantStatus(t, "alice's broker token proves the session "+session, response, http.StatusOK)
 }
 
 func callerGET(drive apitest.RowDrive) callerRequest {
