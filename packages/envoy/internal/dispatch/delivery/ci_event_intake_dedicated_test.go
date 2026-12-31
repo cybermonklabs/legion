@@ -191,9 +191,9 @@ func testReceiptBatchWireBudget(t *testing.T, replacingConsumer bool) {
 			<-done
 		}
 	}
-	r.tuning.watched.Store(&watched)
-	r.tuning.afterFetch.Store(&afterFetch)
-	r.tuning.fetched.Store(&fetched)
+	setWatched(t, r.tuning, &watched)
+	setAfterFetch(t, r.tuning, &afterFetch)
+	setFetched(t, r.tuning, &fetched)
 	intake, _ := r.startLane(durable)
 	testwait.Receive(t, "the initial position watch to finish", bound)
 	infoSubject := "$JS.API.STREAM.INFO." + stream
@@ -288,7 +288,7 @@ func TestAReceiptCheckpointStopsBeforeAnUnacknowledgedReceipt(t *testing.T) {
 			}
 		}
 	}
-	r.tuning.fetched.Store(&fetched)
+	setFetched(t, r.tuning, &fetched)
 	intake, _ := r.startLane(durable)
 	testwait.Receive(t, "Dispatch to finish the nonempty receipt batch", batch)
 	info := testwait.Until(t, "Dispatch to acknowledge the later receipt while the first remains pending", func() (*natsgo.ConsumerInfo, bool) {
@@ -337,8 +337,8 @@ func TestAFailedReceiptCommitDoesNotAdvanceCoverage(t *testing.T) {
 			<-resume
 		}
 	}
-	r.tuning.beforeCommit.Store(&fail)
-	r.tuning.fetched.Store(&fetched)
+	setBeforeCommit(t, r.tuning, &fail)
+	setFetched(t, r.tuning, &fetched)
 	r.startLane(durable)
 	testwait.Receive(t, "record the failed receipt fetch outcome", finished)
 	var fetch, covered *time.Time
@@ -351,8 +351,8 @@ func TestAFailedReceiptCommitDoesNotAdvanceCoverage(t *testing.T) {
 	if fetch == nil || covered != nil || through != 0 || debts != 0 {
 		t.Errorf("after receipt %d rolled back: fetch=%v, covered=%v, through=%d, debts=%d", seq, fetch, covered, through, debts)
 	}
-	r.tuning.beforeCommit.Store(nil)
-	r.tuning.fetched.Store(nil)
+	setBeforeCommit(t, r.tuning, nil)
+	setFetched(t, r.tuning, nil)
 	unpause()
 	testwait.Eventually(t, "the successful retry to record receipt coverage", func() bool {
 		err := r.pool.QueryRow(t.Context(), `select covered_through_seq from ci_event_positions
