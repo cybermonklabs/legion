@@ -156,6 +156,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		daemonStop   bool
 		retried      bool
 		cluster      string
+		workingFirst bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "boot_wake_of_an_unfinished_release_restart", delivery: true, bootWake: true},
@@ -182,6 +183,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			retried: true, cluster: "same"},
 		{name: "daemon_stopped_left_sandbox_retried_and_deleted_on_another_cluster", laterDelete: true, daemonStop: true,
 			unproved: "elsewhere", cluster: "other"},
+		{name: "listed_working_by_a_release_then_stopped_and_deleted_by_the_next", delivery: true, workingFirst: true},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
 		{name: "deleted_sandbox_before_an_unrelated_release", delivery: true, release: "superseded"},
@@ -353,7 +355,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 			}
 			now := time.Now()
-			recordRelease := func(started, finished, ended time.Time, outcome api.ReleaseOutcome) {
+			recordRelease := func(started, finished, ended time.Time, outcome api.ReleaseOutcome, listed supervise.Claim) {
 				t.Helper()
 				release, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return started }, time.Minute)
 				if err != nil {
@@ -363,8 +365,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					result, err := json.Marshal(api.ProjectReleaseResult{
 						Sandboxes: []api.ReleasedSandbox{{Name: "old-issue-sandbox", Kind: runtime.ProjectSandboxIssue,
 							Issue: owner.Issue, Outcome: outcome}},
-						Claims: []api.ReleasedClaim{{Token: owner.Token, Issue: owner.Issue, Role: owner.Role,
-							Session: owner.Session, Ended: api.ReleasedClaimEndOf(owner), BootStarts: owner.ProjectReleased()}},
+						Claims: []api.ReleasedClaim{{Token: listed.Token, Issue: listed.Issue, Role: listed.Role,
+							Session: listed.Session, Ended: api.ReleasedClaimEndOf(listed), BootStarts: listed.ProjectReleased()}},
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -399,7 +401,12 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if tc.release != "" {
 					recordDeletedImportSandbox(t, st, r, current, tc.release)
 				} else {
-					recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted)
+					if tc.workingFirst {
+						working := owner
+						working.State, working.ProjectReleaseStopped = supervise.StateWorking, false
+						recordRelease(now.Add(-100*time.Minute), now.Add(-95*time.Minute), now.Add(-90*time.Minute), api.ReleaseLeft, working)
+					}
+					recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted, owner)
 					if tc.unproved == "elsewhere" || tc.retried {
 						worker := owner
 						worker.Token, worker.Role, worker.Session = mustClaimToken(t, owner.Issue, claim.RoleImplementer), claim.RoleImplementer, "ses-implementer"
