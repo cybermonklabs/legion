@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -45,17 +46,44 @@ func IssueAncestorsTerm(parent string) string {
 // TopIssueOf selects the issue without a parent that the issue with the key stands under, which is
 // the issue itself where it has none.
 func TopIssueOf(issue string) string {
+	return topIssue(issue, "", "parent_key", "parent.parent_key")
+}
+
+// TopIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
+// issue that the viewer does not read, as if the issue below it had no parent. Of an issue that the
+// viewer does not read it selects no key.
+func TopIssueSeen(viewerParam string) func(issue string) string {
+	parentKey := func(key string) string {
+		return `case when ` + access.ProjectClause(access.KeyProjectSQL(key), viewerParam) + ` then ` + key + ` end as parent_key`
+	}
+	return func(issue string) string {
+		return topIssue(issue, ` and `+access.ProjectClause("project_key", viewerParam), parentKey("parent_key"), parentKey("parent.parent_key"))
+	}
+}
+
+func topIssue(issue, and, parentOfIssue, parentOfParent string) string {
 	return `(with recursive ancestors as (
-  select key, parent_key from issues where key = ` + issue + `
-  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
+  select key, ` + parentOfIssue + ` from issues where key = ` + issue + and + `
+  union select parent.key, ` + parentOfParent + ` from issues parent join ancestors child on parent.key = child.parent_key
  ) select key from ancestors where parent_key is null)`
 }
 
 // IssuesUnder selects the keys of the issue with the key root and of every issue under it.
-func IssuesUnder(root string) string {
+func IssuesUnder(root string) string { return issuesUnder(root, "", "") }
+
+// IssuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
+// that the viewer does not read, and selects neither it nor an issue under it. So under a root that
+// the viewer does not read it selects no key, as under a key that no issue holds.
+func IssuesUnderSeen(viewerParam string) func(root string) string {
+	return func(root string) string {
+		return issuesUnder(root, ` and `+access.ProjectClause("project_key", viewerParam), ` and `+access.ProjectClause("child.project_key", viewerParam))
+	}
+}
+
+func issuesUnder(root, andRoot, andChild string) string {
 	return `(with recursive subtree as (
-   select key from issues where key = ` + root + `
-   union select child.key from issues child join subtree parent on child.parent_key = parent.key
+   select key from issues where key = ` + root + andRoot + `
+   union select child.key from issues child join subtree parent on child.parent_key = parent.key` + andChild + `
   ) select key from subtree)`
 }
 
@@ -264,24 +292,20 @@ func issueChainTermStepping(chain, from, parent string, seen func(alias string) 
 	)`
 }
 
-func IssueComponentOwnerTerms(chain string, byteOrder bool) string {
-	return issueComponentOwnerTermsReading(chain, byteOrder, `join issue_components ic on ic.issue_key = c.key`)
+func IssueComponentOwnerTerms(chain string) string {
+	return issueComponentOwnerTermsReading(chain, `c.start`, `join issue_components ic on ic.issue_key = c.key`)
 }
 
 // IssueComponentOwnerTermsByKey is IssueComponentOwnerTerms that reads each issue's row of
 // issue_components by the issue's key, as IssueChainTermByKey reads each parent. At a cut that
 // table is built from events, and a join could build it for every issue of the deployment.
-func IssueComponentOwnerTermsByKey(chain string, byteOrder bool) string {
-	return issueComponentOwnerTermsReading(chain, byteOrder, `cross join lateral (
+func IssueComponentOwnerTermsByKey(chain string) string {
+	return issueComponentOwnerTermsReading(chain, `c.start collate "C"`, `cross join lateral (
 			select one.mode, one.reason from issue_components one where one.issue_key = c.key offset 0
 		) ic`)
 }
 
-func issueComponentOwnerTermsReading(chain string, byteOrder bool, components string) string {
-	start := `c.start`
-	if byteOrder {
-		start = `c.start collate "C"`
-	}
+func issueComponentOwnerTermsReading(chain, start, components string) string {
 	return chain + `, comp_owner as (
 		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c ` + components + `
@@ -379,12 +403,24 @@ func errIssueRepoTooDeep(key string) error {
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 func IssuePriorityTermsOver(subjects, resolved string) string {
+	return issuePriorityTermsReading(resolved, `i.key, i.parent_key, i.priority`,
+		subjects+` s join issues i on i.key = s.key`, `join issues p on p.key = c.parent_key`)
+}
+
+// IssuePriorityTermsOverRows is IssuePriorityTermsOver for subjects that hold the parent_key and the
+// priority of each issue beside its key, and that takes each parent from parents, the join clauses that
+// add the issue c.parent_key under the name p.
+func IssuePriorityTermsOverRows(subjects, resolved, parents string) string {
+	return issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, parents)
+}
+
+func issuePriorityTermsReading(resolved, own, subjects, parents string) string {
 	return resolved + `_chain as (
-		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
-		from ` + subjects + ` s join issues i on i.key = s.key
+		select s.key as start, ` + own + `, 0 as depth
+		from ` + subjects + `
 		union all
 		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
-		from ` + resolved + `_chain c join issues p on p.key = c.parent_key
+		from ` + resolved + `_chain c ` + parents + `
 		where ` + issueRowNoPriority + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issuePriorityAnswer(resolved)
 }

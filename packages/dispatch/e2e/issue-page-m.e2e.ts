@@ -11,7 +11,6 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -24,6 +23,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
 import {
   agentRow,
   collaboratorRowNameSelector,
@@ -1644,68 +1644,101 @@ test("loading older keeps the reader's place on an upload run the older page ext
   }
 });
 
+async function expectShowMoreKeepsTheFocusInView(
+  page: Page,
+  { between, events, key, newestUpload }: Awaited<ReturnType<typeof seedRunAcrossPage>>
+): Promise<void> {
+  const created = events.find((event) => event.type === "issue.created");
+  if (created === undefined) throw new Error(`${key} recorded no issue.created`);
+  await newestHistoryEntry(page);
+  await readHistoryDown(
+    page,
+    key,
+    events.length,
+    (control) => control.dispatchEvent("click"),
+    "reads"
+  );
+  const run = historyPanel(page).locator("[data-history-uploads]");
+  await seededHistoryEntry(page, run, newestUpload.created_at);
+  await expect(run).toHaveCount(1);
+  const firstPage = Number(await run.getAttribute("data-history-uploads"));
+  expect(
+    firstPage > 0 && firstPage < 10,
+    `the log's first page holds ${firstPage} of the run's 10 uploads, so the run does not straddle the page and the row proves nothing`
+  ).toBe(true);
+  const betweenLine = historyPanel(page).locator(`[data-event-seq="${between.seq}"]`);
+  await seededHistoryEntry(page, betweenLine, between.created_at);
+  await expect(
+    betweenLine,
+    "the status move between the uploads is not drawn on the first page"
+  ).toHaveCount(1);
+  const lastBefore = await historyEntries(page).last().getAttribute("data-event-seq");
+  const showMore = historyNextPage(page);
+  await showMore.focus();
+  await nextFrames(page);
+  await page.keyboard.press("Enter");
+  await expect(run, "the older page did not extend the run").toHaveAttribute(
+    "data-history-uploads",
+    "10"
+  );
+  await seededHistoryEntry(
+    page,
+    historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
+    created.created_at
+  );
+  await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
+  await nextFrames(page);
+  await expect(
+    historyPanel(page).locator(`[data-event-seq="${lastBefore}"] + [data-event-seq] :focus`),
+    "Show more did not hand the focus to the first entry it added"
+  ).toHaveCount(1);
+  const clip = await historyViewport(page);
+  const focused = await page.evaluate(() => {
+    const box = document.activeElement?.getBoundingClientRect();
+    return box === undefined ? null : { bottom: box.bottom, top: box.top };
+  });
+  expect(focused, "Show more left the focus nowhere").not.toBeNull();
+  expect(
+    (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
+    `Show more handed the focus to a control out of Details' view (${Math.round(focused?.top ?? 0)} px, the view ${Math.round(clip.top)} to ${Math.round(clip.bottom)})`
+  ).toBe(true);
+}
+
 test("Show more by keyboard keeps the focus in view when the older page it reads extends a run above the entries under it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
-  const { between, events, key, newestUpload } = await seedRunAcrossPage(
-    "A run above a message",
-    20
-  );
-  const created = events.find((event) => event.type === "issue.created");
-  if (created === undefined) throw new Error(`${key} recorded no issue.created`);
-
+  const seeded = await seedRunAcrossPage("A run above a message", 20);
   const context = await reader(browser, "alice");
   try {
     const page = await context.newPage();
-    await gotoIssue(page, `/issues/${key}/activity`);
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    await expectShowMoreKeepsTheFocusInView(page, seeded);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): writes 200 events and reads the history down to its older page.
+test("Show more by keyboard keeps the focus in view on an issue the reader comes back to", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const seeded = await seedRunAcrossPage("A run read before", 20);
+  const context = await reader(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await newestHistoryEntry(page);
-    await readHistoryDown(
-      page,
-      key,
-      events.length,
-      (control) => control.dispatchEvent("click"),
-      "reads"
-    );
-    const run = historyPanel(page).locator("[data-history-uploads]");
-    await seededHistoryEntry(page, run, newestUpload.created_at);
-    await expect(run).toHaveCount(1);
-    const firstPage = Number(await run.getAttribute("data-history-uploads"));
-    expect(
-      firstPage > 0 && firstPage < 10,
-      `the log's first page holds ${firstPage} of the run's 10 uploads, so the run does not straddle the page and the row proves nothing`
-    ).toBe(true);
-    const betweenLine = historyPanel(page).locator(`[data-event-seq="${between.seq}"]`);
-    await seededHistoryEntry(page, betweenLine, between.created_at);
-    await expect(
-      betweenLine,
-      "the status move between the uploads is not drawn on the first page"
-    ).toHaveCount(1);
-    const showMore = historyNextPage(page);
-    await showMore.focus();
-    await nextFrames(page);
-    await page.keyboard.press("Enter");
-    await expect(run, "the older page did not extend the run").toHaveAttribute(
-      "data-history-uploads",
-      "10"
-    );
-    await seededHistoryEntry(
-      page,
-      historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
-      created.created_at
-    );
-    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await nextFrames(page);
-    const clip = await historyViewport(page);
-    const focused = await page.evaluate(() => {
-      const box = document.activeElement?.getBoundingClientRect();
-      return box === undefined ? null : { bottom: box.bottom, top: box.top };
-    });
-    expect(focused, "Show more left the focus nowhere").not.toBeNull();
-    expect(
-      (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
-      `Show more handed the focus to a control out of Details' view (${Math.round(focused?.top ?? 0)} px, the view ${Math.round(clip.top)} to ${Math.round(clip.bottom)})`
-    ).toBe(true);
+    await closeDetails(page);
+    await iconRail(page)
+      .getByRole("link", { name: /^Inbox/u })
+      .click();
+    await expect(historyPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(historyEntries(page).first()).toBeAttached();
+    await openDetails(page);
+    await expectShowMoreKeepsTheFocusInView(page, seeded);
   } finally {
     await context.close();
   }
@@ -2314,7 +2347,7 @@ const FILED_LATER = "LATE-1";
 const CITED_BY_REQUEST = "Cited by the approval request";
 
 // SLOW(>=2s): three issues, an approval request and 20 notes written, a sign-in, one load of the
-test("a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body", async ({
+test("a link Show more focused that a live update draws again with its words keeps the focus on the link's new copy and scrolls nothing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2387,7 +2420,19 @@ test("a link Show more focused that leaves the page as a live update draws its w
       "data-event-seq",
       String(opened.seq)
     );
-    await expectStillOnBody(page, offsets, before, "the words were drawn again");
+    await expect(
+      link,
+      "the focus did not stay on the cited issue's link as the words were drawn again"
+    ).toBeFocused();
+    await nextFrames(page);
+    await expect(
+      link,
+      "the focus left the cited issue's link a frame after the words were drawn again"
+    ).toBeFocused();
+    expect(
+      await offsets(),
+      "the page or a box in it scrolled as the words were drawn again"
+    ).toEqual(before);
   } finally {
     await context.close();
   }
@@ -3225,7 +3270,7 @@ test("the People section counts the subscribed agents and requests the unsubscri
 
       await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
       await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-      await expect(listed).toContainText("No released agent program can confirm this yet");
+      await expect(listed).toContainText("the agent's program has not confirmed it yet");
       await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>
@@ -3368,6 +3413,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
+        "/api/v2/reference-rows",
+        "/api/v2/reference-row-count",
       ]) {
         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
       }

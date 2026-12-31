@@ -15,23 +15,25 @@ A part takes no cap from its base.
 A wrapped Go test's inner is an executable, not a second test.
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
+rules_go's generated test main unsets it before any test runs, so a test that must know Bazel runs it reads `TEST_SRCDIR`, as `testdb.RequireUnderBazel` does.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.
 When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
 A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
-`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read a database or a server that the shell's environment names, which no input of a test target declares.
+`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read what no input of a test target declares: a database or a server that the shell's environment names, or a machine of a kind that no test runner is, such as a container with a memory limit or a real sudo rule.
 It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
 Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test` runs no target that is not a test, and `bazel run` gives the binary the shell's environment.
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
 The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
 Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
 With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`.
+`checkout.sh` puts a variable's value in the place of `${NAME}` in an argument, and fails when the variable is not set; a BUILD file writes `$${NAME}`, because Bazel expands a single `$`.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
 The service test starts the servers; when a deadline is set, the public test also bounds startup and cleanup.
 The tool names are the keys of `TOOLS` in `bazel/tools/defs.bzl`: each entry names the labels the wrapper puts first on `PATH` (`path`), the variables it sets to a runfile or to its directory (`files`, `dirs`), and the tool's other runfiles (`data`).
@@ -177,8 +179,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The Chromium launchers use those runfiles without changing what other test processes load.
   Every browser launcher that `bazel/chromium.bzl` writes, Firefox's and WebKit's included, unsets `FONTCONFIG_PATH` and `FONTCONFIG_SYSROOT` and sets `FONTCONFIG_FILE` to its repository's own `fonts.conf`, so a caller's fontconfig variables reach no browser and the build machine's fonts draw no page.
   Its one exception is `LEGION_BROWSER_FONTCONFIG_FILE`: a test that draws without the declared fonts, such as the Inbox test that draws each thread type's mark in a browser with no font installed (`packages/dispatch/e2e/inbox-thread-type.e2e.ts`), names its own fontconfig file in that variable in the environment it launches the browser with, and the launcher gives the browser that file.
+  The Dispatch browser tests launch that browser through one helper, `packages/dispatch/e2e/fontless.ts`.
   The name must be an absolute path to a readable file that is not empty; any other name is printed and stops the launcher with exit 2, because fontconfig given a missing, empty or relative name reads the machine's own configuration and fonts.
-  The launcher does not parse the file, and fontconfig falls back the same way on one it cannot parse, so a test that names a file also checks what its browser draws, as the Inbox test does with its probe word.
+  The launcher does not parse the file, and fontconfig falls back the same way on one it cannot parse, so a test that names a file also checks what its browser draws, as that helper does with its probe word.
   `bazel/chromium_launcher_test.py` (`//bazel:chromium_launcher_test`) runs the launcher of that template with a stub binary and holds both readings.
   Fetching the repository needs no libraries or fonts from the build machine.
   To run Chromium, the machine still supplies Linux and its glibc loader and runtime.
@@ -243,11 +246,11 @@ The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's res
 Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
 Without the patch, a change in insertion order alone would select unrelated Go targets.
 
-## Compiled types for the workflow source walk
+## Compiled types for the source walks
 
-`workflow_source_walk_test` reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`) instead of running a second Go build.
+`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so the test neither builds nor type-checks those dependencies again.
 Bazel supplies the manifest and archives as runfiles.
-The test uses those imports to type-check both the checked-in workflow source and the source with a planted fault.
+Each test uses those imports to type-check its package's checked-in source and the source with a planted fault.
 
 ## Go module proxy selection
 
@@ -255,6 +258,6 @@ The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy
 Repository setup writes only their generated `BUILD.bazel` files, while each generated `go_module_proxy` action still declares the exact manifests, checksum files and graph inputs it reads.
 `pinned_go_module_proxy` keeps its source-label attributes because repository setup reads those files directly.
 
-Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
+The selection step of both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` (`.github/scripts/ci-steps/select-affected-targets.sh`) passes `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
 That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
 Other external repositories keep their existing hashing.

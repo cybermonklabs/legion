@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -73,14 +73,14 @@ func roleHoldersTourSteps() []TourStep {
 	}
 }
 
-func (tour *RouteTour) PublishRoleHolders(t *testing.T, issue apitest.TourIssue, holders []api.IssueRoleHolderForTest) api.IssueRoleHoldersForTest {
+func (tour *RouteTour) PublishRoleHolders(t *testing.T, issue apitest.TourIssue, holders []issues.IssueRoleHolderForTest) issues.IssueRoleHoldersForTest {
 	t.Helper()
 	published := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
 		RoleHolderPublication(issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the role holders of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}
-	return apitest.DecodeBody[api.IssueRoleHoldersForTest](t, published)
+	return apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, published)
 }
 
 func (tour *RouteTour) AnswersWhileTheIssueLockIsHeld(t *testing.T, issueKey string, republished *http.Request) *httptest.ResponseRecorder {
@@ -109,7 +109,7 @@ func (tour *RouteTour) PublishRoleHolderSessionSet(t *testing.T, issue apitest.T
 	return apitest.DecodeBody[core.IssueRoleHolderSetForTest](t, published)
 }
 
-var TourHolders = []api.IssueRoleHolderForTest{
+var TourHolders = []issues.IssueRoleHolderForTest{
 	{Role: "implementer", Session: "ses-tour-implementer"},
 	{Role: "tester", Session: "ses-tour-tester"},
 }

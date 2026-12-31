@@ -196,7 +196,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			_, err := natscred.Identity(notJSON)
 			return err
 		}, []string{"the token is not a JWT"}},
-		{"a token that names no expiry (expiry.go, expiryOf)", func(t *testing.T) error {
+		{"a token that names no expiry (expiry.go, ExpiryOf)", func(t *testing.T) error {
 			_, err := natscred.ExpiryOf(noExpiry)
 			return err
 		}, []string{"the token names no expiry"}},
@@ -279,7 +279,7 @@ func TestACredentialPrintsNeitherItsSeedNorItsFilesPath(t *testing.T) {
 		names      []string
 	}{
 		{"a handed seed beside a service token file and an audience", natscred.Credential{
-			Seed: seed, SeedVariable: natscred.NkeySeedFileEnvVar, SeedSet: true,
+			Seed: seed, SeedVariable: natscred.NkeySeedFileEnvVar,
 			ServiceTokenFile: tokenFile, ServiceTokenFileSet: true,
 			ServiceGoogleAudience: "envoy-nats", ServiceGoogleAudienceSet: true,
 		}, []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedFileEnvVar}},

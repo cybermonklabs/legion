@@ -95,13 +95,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 81, 3},
+		{roles.Of(roles.API), 78, 0},
 		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 139, 49},
-		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 144, 52},
-		{roles.Of(roles.Rooms, roles.Worker), 139, 49},
-		{roles.All, 144, 52},
+		{roles.Of(roles.Worker), 140, 50},
+		{roles.Of(roles.API, roles.Rooms), 78, 0},
+		{roles.Of(roles.API, roles.Worker), 142, 50},
+		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
+		{roles.All, 142, 50},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -124,21 +124,24 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				{horizonPool, roles.Of(roles.API, roles.Worker)},
 				{outboxPool, roles.Of(roles.Worker)},
 				{textTreesPool, roles.Of(roles.Worker)},
-				{leasesPool, roles.All},
+				{leasesPool, roles.Of(roles.Worker)},
 			} {
 				row := poolTable[change.kind]
 				opened := tc.set&change.openedBy != 0
-				if size := *defaults.field(change.kind); (size != nil) != opened || size != nil && *size != row.DefaultFor(tc.set) {
-					t.Errorf("default for %s: %v, want size %d when open (%t), nil otherwise", row.Name, size, row.DefaultFor(tc.set), opened)
+				if size := *defaults.field(change.kind); (size != nil && *size > 0) != opened || size != nil && *size != row.DefaultFor(tc.set) {
+					t.Errorf("default for %s: %v, want size %d when open (%t), none otherwise", row.Name, size, row.DefaultFor(tc.set), opened)
 				}
 				const delta = 5
 				var override PoolSizes
 				*override.field(change.kind) = new(row.DefaultFor(tc.set) + delta)
-				want := tc.connections
-				if opened {
-					want += delta
+				if !opened {
+					checkPoolError(t, override.Check(tc.set), row.Setting, row.Name, "roles "+tc.set.String())
+					continue
 				}
-				if got := ConnectionsFor(tc.set, override); got != want {
+				if err := override.Check(tc.set); err != nil {
+					t.Errorf("increasing %s by %d was refused: %v", row.Name, delta, err)
+				}
+				if got, want := ConnectionsFor(tc.set, override), tc.connections+delta; got != want {
 					t.Errorf("ConnectionsFor after increasing %s by %d = %d, want %d", row.Name, delta, got, want)
 				}
 			}
@@ -161,10 +164,9 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
-// pool and that pool hold together the size the setting gives, so a worker process opens what it
-// opened before the builds had a pool of their own, 107 connections for a worker process that sets
-// 16. The control is a rule that keeps a set size as set, under which that process opens the six
-// beside it, 113.
+// pool and that pool hold together the size the setting gives, so a worker process that sets 16
+// opens 108 connections. The control is a rule that keeps a set size as set, under which that
+// process opens the six beside it, 114.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -191,8 +193,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 107 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 107", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 108 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 108", got)
 	}
 }
 
@@ -355,6 +357,8 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 	}{
 		{outboxPool, roles.Of(roles.API)},
 		{horizonPool, roles.Of(roles.Rooms)},
+		{leasesPool, roles.Of(roles.API)},
+		{leasesPool, roles.Of(roles.API, roles.Rooms)},
 	} {
 		row := poolTable[tc.kind]
 		t.Run(row.Name+" outside "+tc.set.String(), func(t *testing.T) {
@@ -381,8 +385,8 @@ func TestOpenRefusesAPoolSizeInTheURLAndNamesItsSetting(t *testing.T) {
 func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	api := roles.Of(roles.API)
-	callers := NewLeaseCallers(api)
+	worker := roles.Of(roles.Worker)
+	callers := NewLeaseCallers(worker)
 	leases, err := callers.For("search text versions fill")
 	if err != nil {
 		t.Fatalf("reserve a caller before opening the database: %v", err)
@@ -390,7 +394,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	declared := []string{"search text versions fill", "search text versions fill hold renewal"}
 	fill, err := callers.ForAll(declared[1:]...)
 	if err != nil {
-		t.Fatalf("reserve the API keyword fill's renewal caller: %v", err)
+		t.Fatalf("reserve the worker keyword fill's renewal caller: %v", err)
 	}
 	beforeOpen, err := leases.Acquire(ctx)
 	if err == nil {
@@ -403,16 +407,57 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	}
 
 	dsn := testDatabaseURL(t)
-	apiPool := openRolePoolStore(t, dsn, WithRoles(api), WithLeaseCallers(callers)).Pool
-	if got, err := apiPool.Leases(); got != callers || err != nil {
+	workerPool := openRolePoolStore(t, dsn, WithRoles(worker), WithLeaseCallers(callers)).Pool
+	if got, err := workerPool.Leases(); got != callers || err != nil {
 		t.Fatalf("Leases = %p, %v; want the original registry %p", got, err, callers)
 	}
-	if apiPool.leases != nil {
+	if workerPool.leases != nil {
 		t.Fatal("attaching a lease registry opened its database pool before first use")
 	}
-	if err := apiPool.UseLeaseCallers(NewLeaseCallers(roles.Of(roles.Rooms))); err == nil {
-		t.Fatal("an API pool accepted a rooms registry")
+	if err := workerPool.UseLeaseCallers(NewLeaseCallers(roles.Of(roles.Rooms))); err == nil {
+		t.Fatal("a worker pool accepted a rooms registry")
 	}
+	if _, err := workerPool.TextTrees(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workerPool.Outbox(); err != nil {
+		t.Fatal(err)
+	}
+	openTestPool(t, workerPool.Rooms)
+	openTestPool(t, workerPool.Horizon)
+	leaseConn, err := leases.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire after attaching the registry: %v", err)
+	}
+	leaseConn.Release()
+	if got, want := int(leases.Stat().MaxConns()), LeaseCallersFor(worker); got != want {
+		t.Errorf("worker lease pool has %d connections, want %d", got, want)
+	}
+	if err := callers.Complete(declared); err != nil {
+		t.Fatalf("the declared worker callers were refused: %v", err)
+	}
+	if _, err := callers.For("delivery resume"); err != nil {
+		t.Fatalf("reserve undeclared name for Complete to check: %v", err)
+	}
+	checkLeaseRefusal(t, callers.Complete(declared), worker, callers.Reserved(), declared, `undeclared: ["delivery resume"]`)
+	for _, set := range []roles.Set{roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.API, roles.Rooms)} {
+		pool := openRolePoolStore(t, dsn, WithRoles(set)).Pool
+		registry, err := pool.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reservation, err := registry.For("undeclared test caller")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = reservation.Acquire(ctx)
+		checkOutsideRoles(t, err, "lease", set)
+		if pool.leases != nil || pool.Sizes().Leases != 0 || poolTable[leasesPool].FloorFor(set) != 0 {
+			t.Errorf("%s opened a lease pool or has a nonzero lease default/floor", set)
+		}
+	}
+	api := roles.Of(roles.API)
+	apiPool := openRolePoolStore(t, dsn, WithRoles(api)).Pool
 	_, err = apiPool.TextTrees()
 	checkOutsideRoles(t, err, "display tree fill", api)
 	_, err = apiPool.Outbox()
@@ -420,23 +465,6 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.IndexBuilds()
 	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
-	openTestPool(t, apiPool.Rooms)
-	openTestPool(t, apiPool.Horizon)
-	leaseConn, err := leases.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire after attaching the registry: %v", err)
-	}
-	leaseConn.Release()
-	if got, want := int(leases.Stat().MaxConns()), LeaseCallersFor(api); got != want {
-		t.Errorf("API lease pool has %d connections, want %d", got, want)
-	}
-	if err := callers.Complete(declared); err != nil {
-		t.Fatalf("the declared API callers were refused: %v", err)
-	}
-	if _, err := callers.For("delivery resume"); err != nil {
-		t.Fatalf("reserve undeclared name for Complete to check: %v", err)
-	}
-	checkLeaseRefusal(t, callers.Complete(declared), api, callers.Reserved(), declared, `undeclared: ["delivery resume"]`)
 
 	rooms := roles.Of(roles.Rooms)
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool
@@ -445,8 +473,8 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	checkListenerOutsideRoles(t, roomsPool, RelayListenerApplicationName, "listener: event relay", rooms)
 	checkListenerOutsideRoles(t, roomsPool, DeliveryHubListenerApplicationName, "listener: delivery hub", rooms)
 
-	apiPool.Close()
-	if _, err := apiPool.Leases(); !errors.Is(err, ErrPoolClosed) {
+	workerPool.Close()
+	if _, err := workerPool.Leases(); !errors.Is(err, ErrPoolClosed) {
 		t.Errorf("Leases after Close = %v, want ErrPoolClosed", err)
 	}
 	if _, err := leases.Pool(); !errors.Is(err, ErrPoolClosed) {

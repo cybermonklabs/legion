@@ -64,7 +64,7 @@ type safety struct {
 }
 
 type hubServers struct {
-	first, count int32
+	first, count int
 	uid          string
 	generation   int64
 }
@@ -219,20 +219,15 @@ func readHubServers(ctx context.Context, req Request, deps dependencies) (hubSer
 	if err != nil {
 		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
 	}
-	servers := hubServers{count: 1, uid: string(statefulSet.UID), generation: statefulSet.Generation}
-	if statefulSet.Spec.Replicas != nil {
-		servers.count = *statefulSet.Spec.Replicas
-	}
-	if statefulSet.Spec.Ordinals != nil {
-		servers.first = statefulSet.Spec.Ordinals.Start
-	}
+	servers := hubServers{uid: string(statefulSet.UID), generation: statefulSet.Generation}
+	servers.first, servers.count = kubeclient.DeclaredRange(statefulSet)
 	if servers.count <= 0 {
 		return refuse("declared StatefulSet has no servers")
 	}
 	if statefulSet.Status.ObservedGeneration != statefulSet.Generation {
 		return refuse("the hub StatefulSet's controller has not observed its last change")
 	}
-	if statefulSet.Status.Replicas != servers.count {
+	if int(statefulSet.Status.Replicas) != servers.count {
 		return refuse(fmt.Sprintf("the hub StatefulSet declares %d servers and still counts %d pods", servers.count, statefulSet.Status.Replicas))
 	}
 	return servers, nil, nil
@@ -394,18 +389,8 @@ func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Po
 	return nil, nil
 }
 
-// DeclaredServers are the names of the servers that a hub's StatefulSet declares: count of them, from
-// the ordinal first on.
-func DeclaredServers(statefulSet string, first, count int) []string {
-	names := make([]string, count)
-	for i := range names {
-		names[i] = fmt.Sprintf("%s-%d", statefulSet, first+i)
-	}
-	return names
-}
-
 func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
-	declared := DeclaredServers(statefulSet, int(hub.first), int(hub.count))
+	declared := kubeclient.DeclaredServers(statefulSet, hub.first, hub.count)
 	for _, server := range reading.Servers {
 		at := slices.Index(declared, server.Name)
 		if at < 0 {

@@ -35,6 +35,20 @@ import { expectQueriesSettled, issueAskReads, watchApiRequests } from "./traffic
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
+async function expectOptions(options: Locator, rows: readonly string[]): Promise<void> {
+  await expect
+    .poll(() =>
+      options.evaluateAll((all) =>
+        all.map((option) =>
+          `${option.querySelector('svg[data-icon="check"]') === null ? "" : "✓"}${option.textContent ?? ""}`
+            .replace(/\s+/g, " ")
+            .trim()
+        )
+      )
+    )
+    .toEqual(rows);
+}
+
 test("database reset clears fake Envoy subscribers before the next issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const staleIssue = await createIssue({ project: "CORE", title: "Stale subscriber" });
@@ -1122,7 +1136,7 @@ test("a human can request an agent's unsubscribe from an issue and the session i
       subscribedAgents.getByText("Unsubscribe requested", { exact: true })
     ).toBeVisible();
     await expect(subscribedAgents.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-    await expect(subscribedAgents).toContainText("No released agent program can confirm this yet");
+    await expect(subscribedAgents).toContainText("the agent's program has not confirmed it yet");
 
     await expect
       .poll(async () =>
@@ -1654,7 +1668,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await expect(control).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
     await control.focus();
     await control.click();
-    await expect(people.getByRole("option")).toHaveText(["Unassigned", "alice", "✓bob"]);
+    await expectOptions(people.getByRole("option"), ["Unassigned", "alice", "✓bob"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1743,7 +1757,7 @@ test("issue header suggests its project's default repository, and a child resolv
     );
     await control.focus();
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1772,7 +1786,7 @@ test("issue header suggests its project's default repository, and a child resolv
     });
 
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓acme/gadgets",
@@ -1807,9 +1821,10 @@ test("issue header suggests its project's default repository, and a child resolv
       "placeholder",
       "owner/name"
     );
-    await expect(
-      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option")
-    ).toHaveText(["✓Inherit"]);
+    await expectOptions(
+      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option"),
+      ["✓Inherit"]
+    );
   } finally {
     await context.close();
   }
@@ -1834,7 +1849,7 @@ test("an open issue's header follows its project's default repository as it is s
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
     const listed = async (rows: string[], placeholder?: string): Promise<void> => {
       await control.click();
-      await expect(repositories.getByRole("option")).toHaveText(rows);
+      await expectOptions(repositories.getByRole("option"), rows);
       if (placeholder !== undefined) {
         await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
           "placeholder",
@@ -1895,7 +1910,7 @@ test("an issue takes a repository other than its project's default, and keeps it
       "acme/widgets, inherited or the project's default"
     );
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const written = page.waitForResponse(
       (response) =>
@@ -1912,7 +1927,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     await page.reload();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} other/elsewhere`);
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓other/elsewhere",
