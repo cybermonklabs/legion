@@ -163,12 +163,15 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 		t.Fatalf(`broker_member_kind_unchecked_total{kept="full"} after five reads of %s in a minute = %d; want 1`, keptAda, got)
 	}
 
-	for _, refused := range []struct{ person, kept string }{{keptBob, "restricted"}, {keptCarol, "none"}} {
+	for _, refused := range []struct {
+		person, kept string
+		want         error
+	}{{keptBob, "restricted", projectaccess.ErrKeptLimited}, {keptCarol, "none", projectaccess.ErrUnchecked}} {
 		for range 2 {
 			r.refused(t, refused.person, "while Dispatch is down, kept "+refused.kept)
 		}
-		if err := projectaccess.ListAllowed(t.Context(), r.client, refused.person, nil); !errors.Is(err, projectaccess.ErrUnchecked) {
-			t.Fatalf("ListAllowed(%s, no projects) while Dispatch is down, kept %s = %v; want ErrUnchecked, as with no keeper", refused.person, refused.kept, err)
+		if err := projectaccess.ListAllowed(t.Context(), r.client, refused.person, nil); !errors.Is(err, refused.want) {
+			t.Fatalf("ListAllowed(%s, no projects) while Dispatch is down, kept %s = %v; want %v", refused.person, refused.kept, err, refused.want)
 		}
 		if got := r.unchecked(t, refused.kept); got != 1 {
 			t.Fatalf(`broker_member_kind_unchecked_total{kept=%q} after reading %s five times in a minute = %d; want 1`, refused.kept, refused.person, got)
