@@ -561,8 +561,13 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	r.workspaceCache(&l)
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
-		if l.virtual != nil && l.microVM != nil && l.microVM.BlockWork.selectsIssue(spec.Issue) {
-			return launch{}, refuse("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a virtual workspace")
+		if l.microVM != nil && l.microVM.BlockWork.selectsIssue(spec.Issue) {
+			switch {
+			case l.virtual != nil:
+				return launch{}, refuse("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a virtual workspace")
+			case l.lattice != nil:
+				return launch{}, refuse("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a Lattice workspace")
+			}
 		}
 	}
 	if spec.KeepIssueVolume {
