@@ -10,12 +10,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -68,7 +70,28 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		w.readAdmittedTask(issue)
 		w.wakeAdmittedArchitect(issue)
 	})
-	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskAdmission(func(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+		snapshot, err := client.WorkflowSnapshot(ctx, issue)
+		if err != nil || snapshot.Parent == nil || snapshot.Status != "todo" || len(snapshot.Admission.BlockedBy) == 0 {
+			return snapshot, err
+		}
+		local, err := w.readLocalTaskIssueFacts(ctx, issue)
+		if err != nil || !local.admitted {
+			return snapshot, err
+		}
+		project, err := claim.ProjectToken(w.dispatchProject)
+		if err != nil {
+			return snapshot, err
+		}
+		worker, err := claim.NewToken(project, issue, claim.RolePlanner)
+		if err != nil {
+			return snapshot, err
+		}
+		_, err = w.outbox.supervisor.deps.Runtime.Spawn(ctx, runtime.SpawnSpec{
+			Issue: issue, Claim: worker, Role: claim.RolePlanner,
+		})
+		return snapshot, err
+	}, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
