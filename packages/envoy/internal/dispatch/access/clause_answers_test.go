@@ -26,6 +26,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"RoleClause over a role nobody holds":                     RoleClause("'reviewer'", "$1"),
 		"RoleProjectClause over a private key":                    RoleProjectClause("'PRIV'", "$1"),
 		"HiddenPrivateProjectClause over a private key":           HiddenPrivateProjectClause("'PRIV'", "$1"),
+		"HiddenSessionClause over a missing session":              HiddenSessionClause("null::text", "$1"),
+		"HiddenSessionClause over another session":                HiddenSessionClause("'session-of-nobody'", "$1"),
 		"PartyClause over no parties":                             PartyClause("null::text[]", "$1"),
 		"PartyClause over another's parties":                      PartyClause("array['person:dave@example.com', 'session:session-of-nobody']", "$1"),
 		"OpenClause":                                              OpenClause("$1"),

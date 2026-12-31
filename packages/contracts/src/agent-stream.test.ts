@@ -26,6 +26,7 @@ import {
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
   readAgentStreamEventKind,
+  readAgentStreamFailure,
   readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
@@ -142,6 +143,38 @@ test("an event's kind is one the contract names, and any other value reads as no
   expect(readAgentStreamEventKind("teammate")).toBeUndefined();
   expect(readAgentStreamEventKind("Notice")).toBeUndefined();
   expect(readAgentStreamEventKind(["notice"])).toBeUndefined();
+});
+
+test("a reply's failure is a title with optional words, and a malformed one reads as no failure", () => {
+  const { partChars } = AGENT_STREAM_LIMITS;
+  const longest = capAgentStreamText("w".repeat(partChars + 1), partChars);
+  expect(readAgentStreamFailure({ title: "Reply failed", words: "429" })).toEqual({
+    title: "Reply failed",
+    words: "429",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed" })).toEqual({ title: "Reply failed" });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: longest })).toEqual({
+    title: "Reply failed",
+    words: longest,
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: `${longest}x` })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: "" })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: 429 })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", stack: "x" })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: " ", words: "429" })).toBeUndefined();
+  expect(readAgentStreamFailure({ title: `${longest}x` })).toBeUndefined();
+  expect(readAgentStreamFailure({ words: "429" })).toBeUndefined();
+  expect(readAgentStreamFailure("Reply failed")).toBeUndefined();
+  expect(readAgentStreamFailure(null)).toBeUndefined();
+  expect(readAgentStreamFailure(undefined)).toBeUndefined();
 });
 
 describe("the parts of a card that delivers a Dispatch message", () => {
