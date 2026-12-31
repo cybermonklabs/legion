@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,16 +23,18 @@ type copyIndexSet struct {
 	table, step, kept, where string
 	partitions               bool
 	memoryGiB, workers       int
+	sessions                 int
+	countEvery               time.Duration
 }
 
 func copyIndexSets(opts copyOptions) (tuples, vectors copyIndexSet) {
 	tuples = copyIndexSet{
 		table: "graph_tuples", step: copyStepDropIndex + " graph_tuples", kept: copyScratchSchema + ".graph_tuples_indexes", where: "not x.indisprimary",
-		memoryGiB: cmp.Or(opts.TupleIndexMemoryGiB, copyDefaultTupleIndexMemoryGiB), workers: opts.TupleIndexWorkers,
+		memoryGiB: cmp.Or(opts.TupleIndexMemoryGiB, copyDefaultTupleIndexMemoryGiB), workers: opts.TupleIndexWorkers, sessions: opts.IndexBuilds,
 	}
 	vectors = copyIndexSet{
 		table: "embeddings", step: copyStepDropIndex, kept: copyScratchSchema + ".hnsw_indexes", where: "a.amname = 'hnsw'",
-		memoryGiB: cmp.Or(opts.VectorIndexMemoryGiB, copyDefaultVectorIndexMemoryGiB),
+		memoryGiB: cmp.Or(opts.VectorIndexMemoryGiB, copyDefaultVectorIndexMemoryGiB), sessions: opts.IndexBuilds,
 	}
 	return tuples, vectors
 }
@@ -133,26 +134,20 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 	if err != nil {
 		return err
 	}
+	if len(builds) > 0 && builds[0].set.sessions > 100 {
+		return mp.buildIndexesAtOnce(ctx, logger, endBy, builds, builds[0].set.sessions)
+	}
 	var took []time.Duration
 	for i, build := range builds {
 		began := time.Now()
 		if err := copyIndexEndCheck(builds, took, began, endBy); err != nil {
 			return err
 		}
-		if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+build.name, "", 0, func(tx pgx.Tx) error {
-			memory, workers, err := build.set.useLimits(ctx, tx)
-			if err != nil {
-				return err
-			}
-			logger.Printf("building the index %s of %s from %s with maintenance_work_mem %s and max_parallel_maintenance_workers %s; %d index builds left after it",
-				build.name, build.set.table, began.UTC().Format(time.RFC3339), memory, workers, len(builds)-i-1)
-			_, err = tx.Exec(ctx, build.definition)
+		spent, err := mp.buildIndex(ctx, logger, build, began, len(builds)-i-1)
+		if err != nil {
 			return err
-		}); err != nil {
-			return fmt.Errorf("build the index %s of %s: %w", build.name, build.set.table, err)
 		}
-		took = append(took, time.Since(began))
-		logger.Printf("built the index %s of %s in %s, from %s", build.name, build.set.table, took[i].Round(time.Millisecond), began.UTC().Format(time.RFC3339))
+		took = append(took, spent)
 		if err := mp.stopper.step(); err != nil {
 			return err
 		}
@@ -160,9 +155,19 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 	return nil
 }
 
+// useLimits also has the session's builds read their table from its first page on. With
+// synchronize_seqscans on, a build of a large table begins where another scan of it stands, and a
+// bm25 index built in that order can later leave a word out of a row's score. The server counts the
+// parallel workers of every session against the asking session's max_parallel_workers, so a build that
+// can have others beside it takes a limit that holds the workers of them all.
 func (s copyIndexSet) useLimits(ctx context.Context, tx pgx.Tx) (memory, workers string, err error) {
-	if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true)`,
-		fmt.Sprintf("%dGB", s.memoryGiB), strconv.Itoa(s.workers)).Scan(&memory, &workers); err != nil {
+	var together int
+	if s.sessions > 1 {
+		together = s.sessions * s.workers
+	}
+	if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true), set_config('synchronize_seqscans', 'off', true),
+			set_config('max_parallel_workers', greatest(current_setting('max_parallel_workers')::int, $3::int)::text, true)`,
+		fmt.Sprintf("%dGB", s.memoryGiB), strconv.Itoa(s.workers), together).Scan(&memory, &workers, nil, nil); err != nil {
 		return "", "", fmt.Errorf("set the session's memory and workers: %w", err)
 	}
 	return memory, workers, nil
@@ -242,30 +247,17 @@ func (s copyIndexSet) checkBuilt(ctx context.Context, tx pgx.Tx) error {
 }
 
 // copyIndexEndCheck stops the copy where the builds left would end it after endBy. took holds the times
-// of the builds that are done, the first of builds. Each build left is forecast from the size of its index
-// at the slowest time for a byte so far, and at the longest build so far where that is less or the index has
-// no recorded size: a small index can take long for its size, and would make a large one's forecast absurd.
+// of the builds that are done, the first of builds.
 func copyIndexEndCheck(builds []copyIndexBuild, took []time.Duration, now, endBy time.Time) error {
 	if endBy.IsZero() || len(took) == 0 {
 		return nil
 	}
-	longest, left := slices.Max(took), builds[len(took):]
-	var pace float64
-	slowest := "no index built has a recorded size"
-	for i, spent := range took {
-		if done := builds[i]; done.bytes > 0 && float64(spent)/float64(done.bytes) > pace {
-			pace = float64(spent) / float64(done.bytes)
-			slowest = fmt.Sprintf("%s was the slowest for its size, %s for %d bytes", done.name, spent.Round(time.Second), done.bytes)
-		}
-	}
+	left := builds[len(took):]
+	forecast := forecastIndexBuilds(builds[:len(took)], took, func(b copyIndexBuild) int64 { return b.bytes })
 	var need time.Duration
 	var bytes int64
 	for _, build := range left {
-		forecast := longest
-		if pace > 0 && build.bytes > 0 {
-			forecast = time.Duration(min(float64(longest), pace*float64(build.bytes)))
-		}
-		need += forecast
+		need += forecast.of(build.bytes)
 		bytes += build.bytes
 	}
 	end := now.Add(need)
@@ -273,5 +265,5 @@ func copyIndexEndCheck(builds []copyIndexBuild, took []time.Duration, now, endBy
 		return nil
 	}
 	return fmt.Errorf("the %d index builds left, of %d recorded bytes, need about %s (%s; the longest build took %s) and the multiply would end at about %s, after -end-by %s: the copy stops before the next index build",
-		len(left), bytes, need.Round(time.Second), slowest, longest.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
+		len(left), bytes, need.Round(time.Second), forecast.slowest, forecast.longest.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
 }
