@@ -876,7 +876,6 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 	r.g.noRuns = true
 	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)
 	tester.MainRunsAt = r.s.MainBuildRunsAt
-	tester.PredecessorRunAt = r.s.PredecessorBuildRunAt
 	publish := tester.PublishTargetReports
 	tester.PublishTargetReports = func(ctx context.Context, repo, run, commit string, body []byte) error {
 		if err := publish(ctx, repo, run, commit, body); err != nil {

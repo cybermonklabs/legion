@@ -510,8 +510,7 @@ That path passes Legion's base snapshot options to Bazel and records the staged 
 For a checkout without the hook, the command uses the configured Bazel options and records the base in the build event metadata.
 
 For a build-service staging, the bot can compare its failure with evidence it already accepted from a full build-service run at the exact base commit.
-An accepted run is either the recorded full run on that commit of `main` or the run of an explicitly linked predecessor that is still in flight.
-A checkout with no persisted predecessor link supplies no predecessor evidence.
+An accepted run is the recorded full run on that commit of `main`. Where more than one is accepted there, the bot uses none.
 Each failed part's file must be readable without an unknown cause.
 The bot matches the target and Bazel options across both runs.
 The target can be in a different part of the base run.
@@ -734,11 +733,14 @@ each unit not merged yet it:
    A pull request with the label `urgent-release`, in any capitals, gets a last line
    `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the message, in
    any capitals and with LF, CR or CRLF after it or nothing, so the title, a line with more words,
-   or a marker line that other lines follow does not count. The bot always sends its own
-   `commit_message`, so pull request text never reaches the message body, and the pull request
-   title, the first line, never counts. Such a push runs its release in `release.yaml`'s second
-   group, beside the release build under way. Planning, and each package's publication, Legion's
-   included, still run one release at a time across both groups.
+   or a marker line that other lines follow does not count. When the staging's last push has a
+   run, the bot sends its own `commit_message`, so pull request text never reaches the message
+   body, and the pull request title, the first line, never counts. Such a push runs its release
+   in `release.yaml`'s second group, beside the release build under way. Planning, and each
+   package's publication, Legion's included, still run one release at a time across both groups.
+   A push with no run gets no trailers: unless the pull request is urgent, the bot sends no
+   `commit_message`, logs that, and GitHub writes the message from the repository's squash
+   setting.
    The title follows the repository's squash setting. GitHub squashes onto the branch as it
    stands at the call, so the bot reads its squash commit's parent. Where it differs from the
    commit the bot read and the squash carries the unit's trailers (below), the merge is still the

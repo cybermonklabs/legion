@@ -57,6 +57,5 @@ func withBuildTester(bot *mergebot.Bot, boot bootConfig, journal *mergebotstore.
 		return
 	}
 	tester.MainRunsAt = journal.MainBuildRunsAt
-	tester.PredecessorRunAt = journal.PredecessorBuildRunAt
 	bot.BuildTester = tester
 }
