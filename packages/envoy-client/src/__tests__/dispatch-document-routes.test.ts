@@ -367,6 +367,10 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       dispatch.rejectSuggestion(commentId, actor),
     "an edit of a comment": editComment(commentId),
     "a delete of a comment": (dispatch: DispatchClient) => dispatch.deleteComment(commentId, actor),
+    "a follow of a thread": (dispatch: DispatchClient) =>
+      dispatch.followCommentThread(commentId, "session-1", actor),
+    "an unfollow of a thread": (dispatch: DispatchClient) =>
+      dispatch.unfollowCommentThread(commentId, "session-1", actor),
   };
   const refusals: (readonly [
     string,
@@ -601,6 +605,13 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       "a delete of a comment that is not there",
       commentWrites["a delete of a comment"],
       `DELETE /api/v2/comments/${commentId}`,
+      [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an unfollow of a thread that is not there",
+      commentWrites["an unfollow of a thread"],
+      `DELETE /api/v2/comments/${commentId}/followers/session-1`,
       [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
       "NOT_FOUND: not found",
     ],

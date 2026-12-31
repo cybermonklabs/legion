@@ -29,6 +29,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "deleteComment",
   "deleteMessage",
   "followAsk",
+  "followCommentThread",
   "rejectSuggestion",
   "reopenComment",
   "reportUnsubscribeRequest",
@@ -37,6 +38,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "resolveComment",
   "retractResult",
   "unfollowAsk",
+  "unfollowCommentThread",
   "writePersonWait",
 ] satisfies ClientMethod[];
 

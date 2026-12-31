@@ -2380,8 +2380,8 @@ describe("DispatchClient waits out Retry-After", () => {
     const client = retryClient(fetchImpl, writeRetry);
 
     await (method === "PUT"
-      ? client.followCommentThread("comment-1", "session-1", actor)
-      : client.unfollowCommentThread("comment-1", "session-1", actor));
+      ? client.sendRoute("PUT", "/api/v1/comments/comment-1", JSON.stringify({ actor }))
+      : client.releaseIssueClaim("DSP-1", { actor }));
 
     expect(requests.map((request) => request.init.method)).toEqual([method, method]);
     expect(keysOf(requests)).toEqual([undefined, undefined]);
@@ -2400,8 +2400,8 @@ describe("DispatchClient waits out Retry-After", () => {
 
     const error = await unsettled(
       method === "PUT"
-        ? client.followCommentThread("comment-1", "session-1", actor)
-        : client.unfollowCommentThread("comment-1", "session-1", actor)
+        ? client.sendRoute("PUT", "/api/v1/comments/comment-1", JSON.stringify({ actor }))
+        : client.releaseIssueClaim("DSP-1", { actor })
     );
     expect(error.attempts).toBe(1);
     expect(error.key).toBeUndefined();
@@ -2984,10 +2984,7 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test.each([
-    [
-      "a PUT",
-      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
-    ],
+    ["a DELETE", (client: DispatchClient) => client.releaseIssueClaim("DSP-1", { actor })],
     [
       "sendRoute's POST",
       (client: DispatchClient) =>
@@ -4234,8 +4231,8 @@ describe("a write that Dispatch made just before its kept connection broke", () 
       (client: DispatchClient) => client.releaseIssueClaim("DSP-2", { actor }),
     ],
     [
-      "PUT /api/v1/comments/c-2/followers/session-1",
-      (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),
+      "PUT /api/v1/comments/c-2",
+      (client: DispatchClient) => client.sendRoute("PUT", "/api/v1/comments/c-2", "{}"),
     ],
   ] as const)(
     "goes out once without a key, and its outcome is unknown: %s",

@@ -71,7 +71,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "related",
-    route: "POST /api/v1/projects/{key}/related",
+    route: "POST /api/v2/projects/{key}/related-searches",
     call: (client) => client.related("ACME", { title: "A title" }),
   },
   {
@@ -322,6 +322,16 @@ const CASES: readonly WriteRowCase[] = [
     method: "unfollowAsk",
     route: "DELETE /api/v2/asks/{id}/followers/{session_id}",
     call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
+  },
+  {
+    method: "followCommentThread",
+    route: "PUT /api/v2/comments/{id}/followers/{session_id}",
+    call: (client) => client.followCommentThread("comment-1", "session-1", actor),
+  },
+  {
+    method: "unfollowCommentThread",
+    route: "DELETE /api/v2/comments/{id}/followers/{session_id}",
+    call: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
   },
   {
     method: "resolveComment",

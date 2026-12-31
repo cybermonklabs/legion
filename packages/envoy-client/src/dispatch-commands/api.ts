@@ -61,10 +61,10 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["resolve-comment", "reopen-comment", "accept-suggestion", "reject-suggestion"],
     showAllProxyCommands: true,
   },
-  { method: "PUT", pattern: "/api/v1/comments/{id}/followers/{session}", commands: ["follow"] },
+  { method: "PUT", pattern: "/api/v2/comments/{id}/followers/{session}", commands: ["follow"] },
   {
     method: "DELETE",
-    pattern: "/api/v1/comments/{id}/followers/{session}",
+    pattern: "/api/v2/comments/{id}/followers/{session}",
     commands: ["unfollow"],
   },
   { method: "PATCH", pattern: "/api/v2/comments/{id}", commands: ["edit-comment"] },
@@ -145,7 +145,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/artifacts/{id}/restores", commands: ["artifact-restore"] },
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/related-searches", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {

@@ -429,7 +429,11 @@ function answerFor(
       return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
     }
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
-    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
+    if (rest.startsWith("followers")) {
+      return method === "PUT"
+        ? response({ session_id: SESSION, how: "explicit" })
+        : new Response(null, { status: 204 });
+    }
   }
   if (segments[2] === "messages" && segments.length >= 4) {
     if (rest === "reply" && method === "POST") {
@@ -456,7 +460,7 @@ function answerFor(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
       );
-    if (rest === "related") {
+    if (rest === "related-searches") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
     if (rest === "legion/daemon")
@@ -716,7 +720,7 @@ test("every write reports recipients", async () => {
         const records =
           method !== "GET" &&
           !pathname.includes("/markdown-") &&
-          !pathname.endsWith("/related") &&
+          !pathname.endsWith("/related-searches") &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;

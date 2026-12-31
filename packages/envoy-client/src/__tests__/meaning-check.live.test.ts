@@ -97,7 +97,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await until(`a search of ${project} finds the place of the question`, async () => {
         const { related } = await asPerson<Suggestions>(
           "POST",
-          `/api/v1/projects/${project}/related`,
+          `/api/v2/projects/${project}/related-searches`,
           { text: SAME_AS_A_QUESTION, keywords_only: true }
         );
         return related?.some(({ owner }) => own(owner)) === true;

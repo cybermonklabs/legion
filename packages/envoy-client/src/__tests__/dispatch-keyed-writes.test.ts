@@ -349,8 +349,8 @@ describe("DispatchClient's writes", () => {
     await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
     await dispatch.getIssue("DSP-1");
-    await dispatch.followCommentThread("comment-1", "session-1", actor);
-    await dispatch.unfollowCommentThread("comment-1", "session-1", actor);
+    await dispatch.sendRoute("PUT", "/api/v1/comments/comment-1", "{}");
+    await dispatch.releaseIssueClaim("DSP-1", { actor });
 
     const keys = sent.map((request): string | undefined => request.headers["Idempotency-Key"]);
     expect(sent.map((request) => request.method)).toEqual([
@@ -411,6 +411,7 @@ describe("DispatchClient's writes", () => {
       "deleteComment",
       "deleteMessage",
       "followAsk",
+      "followCommentThread",
       "rejectSuggestion",
       "reopenComment",
       "reportUnsubscribeRequest",
@@ -420,6 +421,7 @@ describe("DispatchClient's writes", () => {
       "retractResult",
       "sendRoute",
       "unfollowAsk",
+      "unfollowCommentThread",
       "writePersonWait",
     ]);
     expect(changes.filter(({ key }) => key === null)).toEqual(
@@ -1154,7 +1156,7 @@ describe("DispatchClient's writes", () => {
       ],
       [
         (dispatch: DispatchClient) => dispatch.related("DSP", { title: "Retry webhooks" }),
-        "http://dispatch.test/api/v1/projects/DSP/related",
+        "http://dispatch.test/api/v2/projects/DSP/related-searches?include=other_projects",
         checked,
         checked,
       ],
@@ -1330,32 +1332,26 @@ describe("DispatchClient's writes", () => {
   );
 
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
-    const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
-      failure(
-        client(fetchImpl, pacing().retry, signal).followCommentThread(
-          "comment-1",
-          "session-1",
-          actor
-        )
-      );
-    const put = "PUT http://dispatch.test/api/v1/comments/comment-1/followers/session-1";
+    const release = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
+      failure(client(fetchImpl, pacing().retry, signal).releaseIssueClaim("DSP-1", { actor }));
+    const sent = "DELETE http://dispatch.test/api/v1/issues/DSP-1/claim";
 
     const dropped = scripted([new TypeError("fetch failed")]);
-    const transport = await follow(dropped.fetchImpl);
+    const transport = await release(dropped.fetchImpl);
     expect(transport).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((transport as DispatchWriteUnsettledError).key).toBeUndefined();
-    expect(dropped.sent.map((request) => `${request.method} ${request.url}`)).toEqual([put]);
+    expect(dropped.sent.map((request) => `${request.method} ${request.url}`)).toEqual([sent]);
 
-    const unreached = await follow(scripted([refused()]).fetchImpl);
+    const unreached = await release(scripted([refused()]).fetchImpl);
     expect(unreached).toBeInstanceOf(DispatchUnreachableError);
 
     const tunnelRefused = Object.assign(
       new Error("Proxy refused to open a tunnel: 407 Proxy Authentication Required"),
       { code: "ERR_PROXY_TUNNEL" }
     );
-    const tunnel = await follow(scripted([tunnelRefused]).fetchImpl);
+    const tunnel = await release(scripted([tunnelRefused]).fetchImpl);
     expect(tunnel).toBeInstanceOf(AirlockTunnelRefusedError);
-    const unchecked = await follow(
+    const unchecked = await release(
       scripted([refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")])
         .fetchImpl
     );
@@ -1370,12 +1366,12 @@ describe("DispatchClient's writes", () => {
         return answer;
       },
     ]);
-    const deadline = await follow(hung.fetchImpl, bound.signal);
+    const deadline = await release(hung.fetchImpl, bound.signal);
     expect(deadline).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((deadline as DispatchWriteUnsettledError).last.name).toBe("TimeoutError");
 
     const failed = scripted([refusal(500, "INTERNAL", "internal server error")]);
-    const internal = await follow(failed.fetchImpl);
+    const internal = await release(failed.fetchImpl);
     expect(internal).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((internal as DispatchWriteUnsettledError).last).toMatchObject({
       code: "INTERNAL",
@@ -1383,10 +1379,10 @@ describe("DispatchClient's writes", () => {
     });
     expect(failed.sent).toHaveLength(1);
 
-    const gateway = await follow(scripted([page(502, "Bad Gateway")]).fetchImpl);
+    const gateway = await release(scripted([page(502, "Bad Gateway")]).fetchImpl);
     expect(gateway).toBeInstanceOf(DispatchGatewayError);
     expect(gateway).toMatchObject({ mayHaveReachedDispatch: true });
-    const refusedAsk = await follow(
+    const refusedAsk = await release(
       scripted([refusal(409, "ASK_RESOLVED", "the ask is resolved")]).fetchImpl
     );
     expect(refusedAsk).toBeInstanceOf(DispatchServiceError);
@@ -1400,7 +1396,7 @@ describe("DispatchClient's writes", () => {
         return answer;
       },
     ]);
-    expect((await follow(cancelled.fetchImpl, controller.signal)).name).toBe("AbortError");
+    expect((await release(cancelled.fetchImpl, controller.signal)).name).toBe("AbortError");
 
     const unread = scripted([new TypeError("fetch failed"), new TypeError("fetch failed")]);
     const read = await failure(client(unread.fetchImpl, pacing().retry).getAsk("ask-1"));

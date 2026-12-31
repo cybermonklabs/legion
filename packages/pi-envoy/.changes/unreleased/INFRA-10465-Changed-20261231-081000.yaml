@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch follow --comment`, `dispatch unfollow --comment`, `dispatch followers --comment` and
+  `dispatch related` call Dispatch's `/api/v2` routes. A follow or unfollow of a thread whose answer is
+  lost is sent again under the same key, and Dispatch makes it once. For a comment whose thread
+  reaches no first comment, follow and unfollow print the code `THREAD_ROOTLESS` in place of `INVALID_COMMENT`.
+time: 2026-12-31T08:10:00Z
+custom:
+  Issue: INFRA-10465

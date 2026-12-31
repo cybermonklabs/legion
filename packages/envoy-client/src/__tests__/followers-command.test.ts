@@ -15,7 +15,7 @@ const config = {
 const COMMENT = "3f0c8a52-6d1e-4b7a-9c2d-4e8f1a6b7c90";
 const PREFIX = "3f0c8a52";
 
-const THREAD_FOLLOWERS = `/api/v1/comments/${COMMENT}/followers`;
+const THREAD_FOLLOWERS = `/api/v2/comments/${COMMENT}/followers`;
 const ISSUE_SUBSCRIBERS = "/api/v2/issues/LEG-1/subscribers";
 
 const writer: CommentThreadFollower = {
