@@ -615,7 +615,8 @@ async function openWaiting(input: {
   const claude = modSession({
     link: {
       connected: () => true,
-      request: async (_, args) => {
+      request: async (_, args, requestOptions) => {
+        requestOptions?.taken?.(0)
         const { message } = args as ModCallArguments["session.message"]
         const uuid = `row-${written.push(args)}`
         if (written.length === 1) await input.firstAnswer

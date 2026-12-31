@@ -37,6 +37,7 @@ import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { comesWithinAMinute, heldClock, holdsRequest, losesOnePost, startMod } from "./started-mod"
 
 const scratch: string[] = []
 const links: ModLink[] = []
@@ -537,6 +538,54 @@ test("events reach the owner in the order the mod posted them", async () => {
   })
   await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: second })
   expect(await readEvents(link, 4)).toEqual([...first, ...second])
+})
+
+test("a server that reads its events late reads the oldest one that a mod kept for it", async () => {
+  const link = await start(await directory(), "s12")
+  const named: ModEvent = { kind: "session-id", sessionId: "s12" }
+  const kept = Array.from(
+    { length: 2_048 },
+    (_, turn): ModEvent => ({ kind: "turn-start", turnId: `turn-${turn}` }),
+  )
+  for (const events of [[named], kept]) {
+    await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events })
+  }
+  expect(await readEvents(link, 1)).toEqual([named])
+})
+
+test("a request that a server makes while the mod posts what it kept is answered after it", async () => {
+  const { clock, passes } = heldClock()
+  const { directory: cwd, engine, events, run, server } = await startMod({ clock })
+  await run("session.start", { cwd, isInteractive: true })
+  await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
+  losesOnePost(engine)
+  const look = holdsRequest(engine, MOD_ROUTE_HEALTH, server.socketPath)
+  await run("turn.start", { text: "go", turnId: "lost" })
+  await until("the look after the lost post", look.isHeld)
+  const post = holdsRequest(engine, MOD_ROUTE_EVENTS, server.socketPath, "kept")
+  await run("turn.start", { text: "go", turnId: "kept" })
+  look.goesOn()
+  await until("the post of what the mod kept", post.isHeld)
+  let isAnswered = false
+  const answer = server.request("session.state", undefined).finally(() => {
+    isAnswered = true
+  })
+  const isEarly = await comesWithinAMinute(passes, () => isAnswered)
+  post.goesOn()
+  const { turnId } = await settled("the mod's state", answer)
+  expect({ isEarly, turnId }).toEqual({ isEarly: false, turnId: "kept" })
+})
+
+test("a mod whose session ends while it asks for a server posts nothing there", async () => {
+  const { clock, passes } = heldClock()
+  const { directory: cwd, engine, run, server } = await startMod({ clock })
+  const look = holdsRequest(engine, MOD_ROUTE_HEALTH, server.socketPath)
+  await run("session.start", { cwd, isInteractive: true })
+  await until("the look for the server", look.isHeld)
+  await run("session.end", { reason: "logout" })
+  look.goesOn()
+  const isTold = await comesWithinAMinute(passes, () => server.sessionId() !== undefined)
+  expect(isTold).toBe(false)
 })
 
 test("the owner reads the session id the mod reports and is told when a clear moves it", async () => {

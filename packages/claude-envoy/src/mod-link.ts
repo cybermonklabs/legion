@@ -46,7 +46,7 @@ const MOD_PROBE_TIMEOUT_MS = 1_000
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
 
-const MOD_EVENT_BUFFER = 2_048
+const MOD_EVENT_BUFFER = 4_096
 
 const MOD_HOST = new URL(MOD_URL_BASE).host
 
@@ -62,13 +62,18 @@ export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
 
+interface ModRequestOptions {
+  readonly timeoutMs?: number
+  readonly taken?: (olderEnds: number) => void
+}
+
 export interface ModLink {
   readonly socketPath: string
   readonly events: AsyncIterableIterator<ModEvent>
   readonly request: <N extends ModCallName>(
     call: N,
     args: ModCallArguments[N],
-    options?: { readonly timeoutMs?: number },
+    options?: ModRequestOptions,
   ) => Promise<ModCallResults[N]>
   readonly sessionId: () => string | undefined
   readonly onSessionId: (listener: (sessionId: string) => void) => void
@@ -93,12 +98,14 @@ interface HeldPoll {
 interface PendingRequest {
   readonly call: ModCallName
   readonly settle: PromiseWithResolvers<ModResultValue>
+  readonly taken: ModRequestOptions["taken"]
   readonly timer: ReturnType<typeof setTimeout>
 }
 
 interface ModEventStream {
   readonly iterator: AsyncIterableIterator<ModEvent>
   readonly push: (event: ModEvent) => void
+  readonly unread: () => readonly ModEvent[]
   readonly end: () => void
 }
 
@@ -222,6 +229,7 @@ function createEventStream(limit: number): ModEventStream {
       buffered.push(event)
       if (buffered.length > limit) buffered.splice(0, buffered.length - limit)
     },
+    unread: () => buffered,
     end(): void {
       if (ended) return
       ended = true
@@ -318,12 +326,18 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     for (const listener of sessionIdListeners) listener(sessionId)
   }
 
+  const takeQueued = (): readonly ModRequest[] => {
+    const olderEnds = stream.unread().filter(({ kind }) => kind === "session-end").length
+    for (const { id } of queued) pending.get(id)?.taken?.(olderEnds)
+    return queued.splice(0, queued.length)
+  }
+
   const wake = (): void => {
     const [poll] = held
     if (poll === undefined || queued.length === 0) return
     held.delete(poll)
     clearTimeout(poll.timer)
-    poll.answer(queued.splice(0, queued.length))
+    poll.answer(takeQueued())
   }
 
   const turnEnded = (): void => {
@@ -444,9 +458,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     heard()
     if (queued.length > 0 || closed) {
-      answerJson(response, 200, {
-        requests: queued.splice(0, queued.length),
-      } satisfies ModRequestsBody)
+      answerJson(response, 200, { requests: takeQueued() } satisfies ModRequestsBody)
       return
     }
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
@@ -520,7 +532,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     request<N extends ModCallName>(
       call: N,
       args: ModCallArguments[N],
-      requestOptions?: { readonly timeoutMs?: number },
+      requestOptions?: ModRequestOptions,
     ): Promise<ModCallResults[N]> {
       if (closed) return Promise.reject(new ModRequestNotSentError("the mod link is closed"))
       const timeoutMs = requestOptions?.timeoutMs ?? MOD_REQUEST_TIMEOUT_MS
@@ -540,7 +552,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         )
       }, timeoutMs)
       timer.unref()
-      pending.set(id, { call, settle, timer })
+      pending.set(id, { call, settle, taken: requestOptions?.taken, timer })
       queued.push(request)
       wake()
       return settle.promise as Promise<ModCallResults[N]>

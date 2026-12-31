@@ -1,6 +1,7 @@
 import { onTestFinished, spyOn } from "bun:test"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
+import { until } from "@legion/test-fixtures/wait"
 import type {
   EngineInterface,
   HookStream,
@@ -20,6 +21,7 @@ import type {
 import type { register } from "../hooks/mod"
 import {
   MOD_PLUGIN_NAME,
+  MOD_ROUTE_EVENTS,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModEvent,
 } from "../hooks/mod-protocol"
@@ -143,6 +145,54 @@ export function heldClock() {
       for (const { stop } of broken) stop(new Error("the turn was aborted"))
     },
   }
+}
+
+export const A_SECOND_MS = 1_000
+export const A_MINUTE_MS = 60_000
+
+export async function comesWithinAMinute(
+  passes: (ms: number) => void,
+  isThere: () => boolean,
+): Promise<boolean> {
+  let left = A_MINUTE_MS
+  await until("a minute of the mod's time", () => {
+    passes(A_SECOND_MS)
+    left -= A_SECOND_MS
+    return isThere() || left <= 0
+  })
+  return isThere()
+}
+
+export function losesOnePost({ http }: EngineInterface): () => boolean {
+  const { fetch } = http
+  let isLost = false
+  http.fetch = async (url, init) => {
+    if (isLost || !url.endsWith(MOD_ROUTE_EVENTS)) return await fetch(url, init)
+    isLost = true
+    throw new Error("the server does not answer")
+  }
+  return () => isLost
+}
+
+export function holdsRequest(
+  { http }: EngineInterface,
+  route: string,
+  socketPath: string,
+  carries = "",
+) {
+  const { fetch } = http
+  const { promise, resolve } = Promise.withResolvers<void>()
+  let isHeld = false
+  http.fetch = async (url, init = {}) => {
+    const { body = "" } = init
+    const isMeant = url.endsWith(route) && init.socketPath === socketPath && body.includes(carries)
+    if (!isHeld && isMeant) {
+      isHeld = true
+      await promise
+    }
+    return await fetch(url, init)
+  }
+  return { isHeld: () => isHeld, goesOn: () => resolve() }
 }
 
 const OWN = { kind: "plugin", name: MOD_PLUGIN_NAME } as const
