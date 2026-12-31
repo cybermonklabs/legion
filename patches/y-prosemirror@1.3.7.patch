@@ -444,6 +444,17 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
+@@ -1037,8 +1224,8 @@ const equalYTextPText = (ytext, ptexts) => {
+       object__namespace.keys(d.attributes || {}).length === ptexts[i].marks.length &&
+       object__namespace.every(d.attributes, (attr, yattrname) => {
+         const markname = yattr2markname(yattrname);
+-        const pmarks = ptexts[i].marks;
+-        return equalAttrs(attr, pmarks.find(/** @param {any} mark */ mark => mark.type.name === markname)?.attrs)
++        const pmark = ptexts[i].marks.find(/** @param {any} mark */ mark => mark.type.name === markname);
++        return pmark !== undefined && equalAttrs(attr, pmark.attrs)
+       })
+     )
+ };
 @@ -1418,12 +1605,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
@@ -1004,6 +1015,17 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
 +    this.doc.off('beforeTransaction', this._beforeTransaction)
      this.doc.off('afterAllTransactions', this.afterAllTransactions)
    }
+ }
+@@ -963,8 +1150,8 @@ const equalYTextPText = (ytext, ptexts) => {
+       object.keys(d.attributes || {}).length === ptexts[i].marks.length &&
+       object.every(d.attributes, (attr, yattrname) => {
+         const markname = yattr2markname(yattrname)
+-        const pmarks = ptexts[i].marks
+-        return equalAttrs(attr, pmarks.find(/** @param {any} mark */ mark => mark.type.name === markname)?.attrs)
++        const pmark = ptexts[i].marks.find(/** @param {any} mark */ mark => mark.type.name === markname)
++        return pmark !== undefined && equalAttrs(attr, pmark.attrs)
+       })
+     )
  }
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
 index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff2787431a 100644
