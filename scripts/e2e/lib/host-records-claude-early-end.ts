@@ -5719,17 +5719,19 @@ export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, 
  * does for a person. The row tells whether the plugin and its server are new afterwards, and whether messages show. In the third case the plugin's file
  * changes first, as an update changes it.
  */
-type Reload = "in-the-first-session" | "after-a-clear" | "with-a-changed-plugin";
+type Reload = "in-the-first-session" | "after-a-clear" | "with-a-changed-plugin" | "with-a-changed-plugin-after-a-clear";
+/** `changed` leaves out the two cases in which Claude Code keeps the plugin that it has. */
+const RELOADS = process.env.HOST_RECORDS_RELOADS ?? "all";
 
 async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload): Promise<void> {
   const { model, relay } = scenarios;
-  const isAfterAClear = which === "after-a-clear";
+  const isAfterAClear = which.endsWith("after-a-clear");
   const own = join(dir, which);
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
   host.startsOwnServer = true;
   reportsItsSessions(host, own);
-  const plugin = which === "with-a-changed-plugin" ? join(host.root, "plugin-of-its-own") : scenarios.rig.plugin;
+  const plugin = which.startsWith("with-a-changed-plugin") ? join(host.root, "plugin-of-its-own") : scenarios.rig.plugin;
   if (plugin !== scenarios.rig.plugin) cpSync(scenarios.rig.plugin, plugin, { recursive: true });
   const serversNow = (): Json[] =>
     serversOf(host).map(({ pid, started, exe, argv }) => ({ pid, started, exe, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
@@ -5833,7 +5835,9 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
 
 export async function claudePluginsReloaded(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
-  await sideBySide((["in-the-first-session", "after-a-clear", "with-a-changed-plugin"] as const).map((which) => () => pluginsReloaded(scenarios, dir, which)), 1);
+  if (!["all", "changed"].includes(RELOADS)) throw new Refusal(`HOST_RECORDS_RELOADS names no cases of this row: ${RELOADS}`);
+  const cases: readonly Reload[] = [...(RELOADS === "all" ? (["in-the-first-session", "after-a-clear"] as const) : []), "with-a-changed-plugin", "with-a-changed-plugin-after-a-clear"];
+  await sideBySide(cases.map((which) => () => pluginsReloaded(scenarios, dir, which)), 1);
 }
 
 const SLEEPS_MS = 12_000;
