@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
 var (
@@ -233,17 +233,17 @@ type BrokerRefusalV2 struct {
 }
 
 func (s *Server) RelayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, call BrokerCall) {
-	var brokerErr *cipher.Error
+	var brokerErr *ciphercontrol.RefusedError
 	if !errors.As(err, &brokerErr) {
 		s.WriteBrokerUnanswered(w, r, err)
 		return
 	}
 	kept := KeptBrokerMembers(brokerErr.Body)
-	code, declared := call.Code(brokerErr.Status, brokerErr.Code)
+	code, declared := call.Code(brokerErr.Status, brokerErr.Refusal.Code)
 	message := BrokerFixedMessages[code]
 	if !declared {
 		code = apicode.AgentSecretsRefusalUndeclared
-		message = BrokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
+		message = BrokerUndeclaredMessage(brokerErr.Status, brokerErr.Refusal.Code)
 	}
 	name, status, _ := apirefusal.VersionPair(RequestRefusalForm(r), code)
 	s.Log().WarnContext(r.Context(), "dispatch: converted the secrets broker's refusal", RefusalConversionFields(r, err, name, status)...)
@@ -255,15 +255,15 @@ func (s *Server) RelayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, er
 	})
 }
 
-func WriteBrokerPage[Answer, Item any](s *Server, w http.ResponseWriter, r *http.Request, body json.RawMessage, err error, call BrokerCall, items func(Answer) []Item) {
+func WriteBrokerPage[List, Item any](s *Server, w http.ResponseWriter, r *http.Request, answer ciphercontrol.Answer[List], err error, call BrokerCall, items func(List) []Item) {
 	if err != nil {
 		s.RelayBrokerRefusalV2(w, r, err, call)
 		return
 	}
-	var answer Answer
-	if err := json.Unmarshal(body, &answer); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the secrets broker's list: %w", err))
+	list, err := answer.Read()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, PageOf(items(answer), V2Query[BrokerListV2Query](r).PageQuery))
+	WriteJSON(w, http.StatusOK, PageOf(items(list), V2Query[BrokerListV2Query](r).PageQuery))
 }

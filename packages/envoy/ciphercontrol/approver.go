@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -55,6 +56,18 @@ type RefusedError struct {
 
 func (e *RefusedError) Error() string {
 	return strings.TrimSpace(fmt.Sprintf("the broker answered %d %s", e.Status, e.Refusal.Code))
+}
+
+var codeShape = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// RefusalLogFields is the part of a refusal that a log line may hold. A code in another form than a
+// code's is left out, since whatever answered in the broker's place can put a caller's words there.
+func (e *RefusedError) RefusalLogFields() []any {
+	fields := []any{"upstream_status", e.Status}
+	if codeShape.MatchString(e.Refusal.Code) {
+		fields = append(fields, "upstream_code", e.Refusal.Code)
+	}
+	return fields
 }
 
 // Page is the part of a list to answer: at most Limit rows, after the page whose NextAfter was After.
