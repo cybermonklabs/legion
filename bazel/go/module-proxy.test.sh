@@ -204,7 +204,7 @@ run_graph() {
     exec 2>&1
     GRAPH_TEST_EDIT=$edit TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" \
       "$case_dir/tree" "$case_dir/out" module_proxy_test graph "$case_dir/skeleton" "$case_dir/drops" || exit
-    cd "$case_dir/committed" && bash "$check" "$case_dir/out" "$case_dir/drops"
+    cd "$case_dir/committed" && bash "$check" "$case_dir/out" "$case_dir/drops" || exit 3
   ) || status=$?
   if [ "$status" != "$want" ] || [[ $out != *"$text"* ]]; then
     echo "FAIL: $name: exit $status, want $want and '$text'; output: $out"
@@ -218,23 +218,23 @@ run_graph() {
 {
   run_graph "graph: committed files that no command changes pass" 0 "" \
     '[ "$command" != "mod tidy -diff" ] || [ "$GOWORK:$(cat a.go)" = "off:package a" ] || [ "${PWD##*/}" = unused ]'
-  run_graph "graph: a checksum that the root workspace lacks is named" 1 "+example.com/n v1.0.0 h1:x=" \
+  run_graph "graph: a checksum that the root workspace lacks is named" 3 "+example.com/n v1.0.0 h1:x=" \
     '[ "$command" != "mod download all" ] || ! grep -q "use ./b" go.work || echo "example.com/n v1.0.0 h1:x=" >> go.work.sum'
-  run_graph "graph: a checksum that only the worker image workspace lacks is named" 1 "go.work.sum (worker image workspace)" \
+  run_graph "graph: a checksum that only the worker image workspace lacks is named" 3 "go.work.sum (worker image workspace)" \
     '[ "$command" != "mod download all" ] || [ ! -f go.work ] || grep -q "use ./b" go.work || echo "example.com/n v1.0.0 h1:x=" >> go.work.sum'
-  run_graph "graph: a module that is not tidy is named with its diff" 1 $'-require example.com/n v1.0.0\n./a: GOWORK=off go mod tidy' \
+  run_graph "graph: a module that is not tidy is named with its diff" 3 $'-require example.com/n v1.0.0\n./a: GOWORK=off go mod tidy' \
     '[ "$command" != "mod tidy -diff" ] || { echo "-require example.com/n v1.0.0"; exit 1; }'
   run_graph "graph: a tidy that fails with no diff fails the action" 1 "go mod tidy -diff in ./a failed with no diff" \
     '[ "$command" != "mod tidy -diff" ]'
   run_graph "graph: a module that go.work does not use fails the action where its tidy fails" 1 "go mod tidy -diff in ./unused failed" \
     '[ "$command" != "mod tidy -diff" ] || [ "${PWD##*/}" != unused ]'
-  run_graph "graph: a go.mod that go work sync changes is named" 1 "b/go.mod: go work sync changed this file" \
+  run_graph "graph: a go.mod that go work sync changes is named" 3 "b/go.mod: go work sync changed this file" \
     '[ "$command" != "work sync" ] || echo "require example.com/n v1.0.0" >> b/go.mod'
   run_graph "graph: a go work sync that fails fails the action" 1 "go work sync could not finish" \
     '[ "$command" != "work sync" ]'
-  run_graph "graph: a download that fails fails the action" 1 "go mod download all could not finish" \
-    '[ "$command" != "mod download all" ]'
-  run_graph "graph: a -dropuse flag that names no used module is refused" 1 "a -dropuse flag did not remove a module" "" -dropuse=./c
+  run_graph "graph: a download that fails fails the action" 1 "go mod download all could not finish in the root workspace" \
+    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || [ ! -f b/go.mod ]'
+  run_graph "graph: a -dropuse flag that names no used module is refused" 3 "a -dropuse flag did not remove a module" "" -dropuse=./c
   run_graph "graph: a dropped module that a module of the worker image needs fails the action" 1 "could not finish in the worker workspace" \
     '[ "$command" != "mod download all" ] || [ ! -f go.work ] || [ -f b/go.mod ]'
   run_graph "graph: a module that go.work does not use fails the action where its own download fails" 1 "GOWORK=off go mod download all could not finish in ./unused" \
