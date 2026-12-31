@@ -856,9 +856,6 @@ func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fen
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errPolicyHeadBusy
 	}
-	if err == nil {
-		err = m.fence(ctx, tx, set, true)
-	}
 	if err != nil {
 		return nil, err
 	}
