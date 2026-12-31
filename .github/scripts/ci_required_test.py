@@ -183,7 +183,7 @@ case "$*" in
                 pattern=${*#*'attr(size, "'}
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
+                    for guard in check_go_mod_tidy check_go_modules_listed check_go_pins check_go_work_sum; do
                         case "$*" in *"//bazel/go:$guard"*) printf '{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard" ;; esac
                     done
                 fi
@@ -1290,7 +1290,7 @@ class NativeVetTest(RequiredFixture):
         self.assertIn('go vet failed', self.select(head, rows, fails=True).stderr)
 
     def test_a_changed_workspace_go_vets_each_module_that_uses_it(self):
-        for module in ('tools', 'scripts/nats-census', 'packages/envoy/infra/frontdoor-tailscale/servetest'):
+        for module in ('tools', 'scripts/nats-census', 'packages/atefake', 'packages/envoy/infra/frontdoor-tailscale/servetest'):
             self.write(f'{module}/go.mod')
         self.base = self.commit()
         rows = 'source file //:BUILD.bazel\n'
@@ -1310,11 +1310,12 @@ class NativeVetTest(RequiredFixture):
                 workspace.write_text(text)
                 self.select(tested(), rows)
                 self.assertEqual([f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
-                                  for module in ('scripts/nats-census', 'tools') for action in ('list', 'vet')],
+                                  for module in ('packages/atefake', 'scripts/nats-census', 'tools') for action in ('list', 'vet')],
                                  log.read_text().splitlines())
-        for text in ('go 1.30\n', 'go 1.30rc1\n', 'go 1.30.2 local\n', 'toolchain golocal\ngo 1.30.2\n', 'use ./tools\n'):
+        for text in ('go 1.30\n', 'go 1.30rc1\n', 'go 1.30.2 local\n', 'toolchain golocal\ngo 1.30.2\n', 'use ./tools\n',
+                     'use ./tools // a comment\rgo 1.30.2\n'):
             with self.subTest(text=text):
-                workspace.write_text(text)
+                workspace.write_bytes(text.encode())
                 self.assertIn('go.work must name the Go', self.select(tested(), rows, fails=True).stderr)
                 self.assertEqual('', log.read_text())
         workspace.unlink()
@@ -1476,15 +1477,15 @@ class NativeVetTest(RequiredFixture):
 class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guards_outside_changed_packages(self):
         inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
-                  'packages/daemon/docker/worker.Dockerfile', 'go.work')
+                  'packages/daemon/docker/worker.Dockerfile', 'other/Dockerfile', 'other/worker.Dockerfile', 'go.work')
         gazelle_reads = {'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum', 'go.work'}
         self.write('go.work')
         self.base = self.commit()
-        guards = ['//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum']
+        guards = ['//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum']
         rows = 'source file //:BUILD.bazel\n'
         comparison = self.comparison(rows)
         self.env['WORKSPACE_GUARD_SIZE'] = 'small'
-        for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/worker.Dockerfile'):
+        for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/Dockerfile.bak'):
             for operation in ('add', 'change', 'delete'):
                 with self.subTest(path=path, operation=operation):
                     if operation == 'delete':
@@ -1564,6 +1565,15 @@ class RootModuleTest(RequiredFixture):
         self.write('go.sum', 'raised')
         self.assertEqual((['//:gazelle_test', '//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
                          self.selected(self.commit(), self.ROWS))
+
+    def test_a_changed_root_module_vets_a_module_that_keeps_its_own(self):
+        self.write('packages/atefake/go.mod')
+        self.folded()
+        self.write('go.mod', 'module example\n\ngo 1.30.3\n')
+        self.assertEqual((['//:gazelle_test', '//bazel/go:check_go_mod_tidy', *self.VETS],
+                          ['packages/atefake', 'packages/atefake', *self.NATIVE]),
+                         self.selected(self.commit(), self.ROWS))
+        self.assertEqual({'go1.30.3'}, {line.split(' ')[3] for line in (self.root / 'go.log').read_text().splitlines()})
 
     def test_a_change_vets_only_its_own_tree_of_the_root_module(self):
         self.folded()
