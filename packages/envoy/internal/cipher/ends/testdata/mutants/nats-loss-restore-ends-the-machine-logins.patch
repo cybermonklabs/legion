@@ -1,0 +1,13 @@
+# nats-loss-restore-ends-the-machine-logins: the work on a restored database ends the refresh tokens, so the next refresh of each machine login counts as a reuse and ends the login.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBrokerDatabaseGivesNothingBack
+--- a/packages/envoy/cmd/cipherd/after_restore.go
++++ b/packages/envoy/cmd/cipherd/after_restore.go
+@@ -18,6 +18,7 @@
+ var restoredAccess = []struct{ taken, statement string }{
+ 	{"access tokens ended", `update oauth_access_tokens set active = false where active`},
+ 	{"read tokens ended", `update oauth_narrowed_access_tokens set active = false where active`},
++	{"refresh tokens ended", `update oauth_refresh_tokens set active = false where active`},
+ 	{"result grants deleted", `delete from result_grants`},
+ 	{"approve grants deleted", `delete from approve_grants`},
+ 	{`kept answers "full member" deleted`, `delete from person_member_kind where member_kind = 'full'`},

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 func recordedUse(t *testing.T, pool *pgxpool.Pool, want oauthwire.Introspection) *oauthwire.SessionUse {
@@ -82,7 +83,7 @@ func TestATokensUseNamesItsPrincipalAndNotItsSubject(t *testing.T) {
 		f := newExchangeFixture(t, func(*oauth.Config) {})
 		grant := mintedGrant("test-scope", time.Now().Add(15*time.Minute))
 		grant.Principal = exchange.PersonPrincipal(person)
-		minted, err := f.provider.MintGrantToken(t.Context(), grant, thumbprint(t, newKey(t)))
+		minted, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), thumbprint(t, newKey(t)))
 		if err != nil {
 			t.Fatalf("MintGrantToken: %v", err)
 		}
