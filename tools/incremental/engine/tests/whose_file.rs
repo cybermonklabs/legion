@@ -3925,3 +3925,48 @@ fn two_that_take_away_what_the_other_read_come_to_an_end() {
     let nothing = || "nothing".to_owned();
     assert_eq!(last, Some(("look kept, read kept".to_owned(), [nothing(), nothing()])));
 }
+
+/// Nobody used `one` for 40 days, and somebody used its reader. A collection takes the results of `one`. Then `one` writes to another
+/// place, and the reader of what it left has to run, as without the collection. The file is of its only result, or of the older one of
+/// two that have other texts at the same place: that was put back after the newer one was made.
+#[test]
+fn who_reads_what_an_unused_unit_left_runs_after_a_collection_too() {
+    let read = ("read", "read 1 reads out/b");
+    let mut wrong = Vec::new();
+    for is_collected in [false, true] {
+        for texts in [&["out/b"][..], &["out/b", "out/b = 2"], &["out/b", "out/b = 2", "out/b"]] {
+            let scratch = Scratch::new();
+            let says = Says::new(&scratch);
+            // Each in a run of its own, so in a file of records of its own.
+            for text in texts {
+                says.drive(&[("one", text), read], &["one"]);
+                says.drive(&[("one", text), read], &["read"]);
+            }
+            let store = scratch.store_dir();
+            used_days_ago(&store, &files_of(&store, "one"), 40);
+            if is_collected {
+                scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
+            }
+            let ends = words(&says.drive(&[("one", "far/1"), read], &[]));
+            assert!(scratch.path("out/b").exists(), "`one` does not take it away itself");
+            if ends != "one ran, read ran" {
+                wrong.push(format!("collected: {is_collected}, {texts:?}: {ends}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn used_days_ago(store: &Path, files: &[String], days: u64) {
+    let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+    for name in files {
+        let file = fs::File::options().append(true).open(store.join("records").join(name)).unwrap();
+        file.set_modified(then).unwrap();
+    }
+}
+
+fn files_of(store: &Path, unit: &str) -> Vec<String> {
+    let store = Store::open(store).unwrap();
+    let of = |record: &std::rc::Rc<incremental::store::Record>| record.id.split(':').next().unwrap().to_owned();
+    store.records(unit).iter().chain(store.older(unit)).map(of).collect()
+}
