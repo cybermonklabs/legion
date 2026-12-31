@@ -201,6 +201,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 	}
 	if markdown == nil || latest.holds(canonical) {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	capture, err := s.capturePendingAuthors(ctx, tx, artifactID, nil, &actor, everyCredit)
