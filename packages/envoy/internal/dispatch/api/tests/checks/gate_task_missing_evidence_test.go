@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -93,7 +94,7 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 			join, review := apitest.TaskSlotIn(t, snapshot, "join").Key, apitest.TaskSlotIn(t, snapshot, "review").Key
 			deps := (*api.ServerDepsForTest(f.Served))
 			deps.GitHub = h.GitHubClient()
-			gate := api.NewGateReader(deps, h.Evaluator.Worker)
+			gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 			got, err := gate.ResultsAt(t.Context(), f.Issue.Key, current, repo, h.Origin.SHA("main"), pull)
 			if err != nil {
 				t.Fatalf("the gate's answer at %s: %v", current, err)
@@ -182,7 +183,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Implemented alone", Commit: head, Body: "{}"})
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	got, err := api.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), f.Issue.Key, head, repo, h.Origin.SHA("main"), pull)
+	got, err := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), f.Issue.Key, head, repo, h.Origin.SHA("main"), pull)
 	if err != nil {
 		t.Fatalf("the gate's answer at %s: %v", head, err)
 	}
@@ -264,9 +265,9 @@ func TestEachFixedGroupDeliversItsAcceptedRevisionOnce(t *testing.T) {
 				if group == "default" {
 					run("tester", "session-tester", pull, accepted, "pass")
 					run("reviewer", "session-reviewer", pull, accepted, "pass")
-					checked := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: repo, Head: accepted, PullRequests: []int{pull}})
-					if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{
-						Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{checked},
+					checked := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: repo, Head: accepted, PullRequests: []int{pull}})
+					if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{
+						Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{checked},
 					})); err != nil {
 						t.Fatalf("settle the checks' reports at the accepted revision: %v", err)
 					}
@@ -274,7 +275,7 @@ func TestEachFixedGroupDeliversItsAcceptedRevisionOnce(t *testing.T) {
 				acceptance := run("acceptance", "session-owner", pull, accepted, "pass")
 				deps := (*api.ServerDepsForTest(f.Served))
 				deps.GitHub = h.GitHubClient()
-				gate := api.NewGateReader(deps, h.Evaluator.Worker)
+				gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 				got, err := gate.ResultsAt(t.Context(), f.Issue.Key, accepted, repo, base, pull)
 				if err != nil {
 					t.Fatalf("the gate's answer at the accepted revision %s: %v", accepted, err)
@@ -402,7 +403,7 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	snapshot := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the joined workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	keyA, keyB, keyJoined := apitest.TaskSlotIn(t, snapshot, "a").Key, apitest.TaskSlotIn(t, snapshot, "b").Key, apitest.TaskSlotIn(t, snapshot, "joined").Key
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	before, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, pull)
 	if err != nil {
 		t.Fatalf("the gate's answer before the joiner's check: %v", err)
@@ -472,7 +473,7 @@ func TestMergeEvidenceNamesAJoinedInputPassedAtAnEarlierRevision(t *testing.T) {
 	snapshot := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the joined workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	keyA, keyJoined, keyReview := apitest.TaskSlotIn(t, snapshot, "a").Key, apitest.TaskSlotIn(t, snapshot, "joined").Key, apitest.TaskSlotIn(t, snapshot, "a-review").Key
-	got, err := api.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, pull)
+	got, err := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, pull)
 	if err != nil {
 		t.Fatalf("the gate's answer at %s: %v", head, err)
 	}
