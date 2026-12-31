@@ -1239,8 +1239,10 @@ can take the row out with the typed prompt. An `engine` piece alone is no answer
 that the model refuses brings one too.
 If the turn ends without an answer, the message stays open. If the model answered in the turn, its
 end counts a message that was there when the turn's last request went out: a prompt that entered the
-turn, from 2.1.326 on a row that stands then, since Claude Code adds a row only with a request, and
-before 2.1.326 a row that was stored before the turn began.
+turn, from 2.1.326 on a row that stands above the turn's last answer, and before 2.1.326 a row that
+was stored before the turn began. From 2.1.326 on, Claude Code holds a row until a request carries
+it, and writes its line with that request. It can name a row that it still holds, so the mod asks
+what stands below the row and what stands below the answer, and compares the two (`isAbove`).
 A Stop cannot tell whether a request went out with a message that was there when a step began. So
 where such a message of a person has not counted yet, the mod lets go of it: with host records its
 person hears that the outcome is not known, and without them the message counts as read.
@@ -1249,9 +1251,9 @@ that does not take `after`, such as 2.1.311, keeps the rows of a turn with a res
 row that Claude Code answers only after the Escape. A row that
 stands is not written again, and ends once the next request carried it. From 2.1.326 on, a lookup
 that fails decides nothing: the row goes on waiting, and the next request asks again. The end of a
-turn whose request had the row asks once more too, so no prompt quotes what the model has read. In
-a session without host records a row ends with the Escape where a request had carried it and the
-model had answered. Where the next prompt continues above a row, Claude Code cuts that row off only
+turn whose request had the row asks once more too, so no prompt quotes what the model has read. In a
+session without host records a row ends with the Escape where it stands above the model's answer.
+Where the next prompt continues above a row, Claude Code cuts that row off only
 then. So the mod asks again as the prompt enters and as its first step begins, and holds a row that
 is gone by then. The mod also holds each other one, the prompt that started the turn included, and a
 card that a stopped session refuses, and writes them, in their order, in the `prompt.submit` hook of

@@ -47,6 +47,7 @@ function rig(claudeVersion: string, attribute?: Attribute) {
   const namesRows = modVersionAtLeast(claudeVersion, MOD_NOTED_ROW_CLAUDE_VERSION)
   let standing: readonly string[] | undefined = namesRows ? [] : undefined
   let losses = 0
+  let heldLines: readonly string[] = []
   const sleepers: (() => void)[] = []
   let left: string | undefined
   const engine: WriterHost = {
@@ -76,6 +77,10 @@ function rig(claudeVersion: string, attribute?: Attribute) {
       losses -= 1
       return undefined
     },
+    isAbove: async (uuid) => {
+      const stands = await engine.rowStands(uuid)
+      return stands === true ? !heldLines.includes(uuid) : stands
+    },
     storeGet: async (key) => store.get(key),
     storeSet: async (key, value) => void store.set(key, value),
     storeDelete: async (key) => void store.delete(key),
@@ -95,6 +100,7 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     stepRequested: () => {
       written.stepBegins()()
       written.modelAnswered()
+      if (namesRows) written.responded("answer")
     },
     claimRow(content: readonly ModContentBlock[], uuid: string) {
       const claim = written.claimRow(content)
@@ -160,6 +166,10 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     keepRows: (...uuids: string[]) => {
       standing = uuids
       losses = 0
+    },
+    holdLines: (...uuids: string[]) => {
+      standing = [...(standing ?? []), ...uuids]
+      heldLines = uuids
     },
     loseLookups: (count = Number.POSITIVE_INFINITY) => {
       losses = count
@@ -598,7 +608,7 @@ test.each(["names", "cannot say"] as const)(
     stop()
     writer.turnStarted("turn")
     writer.stepRequested()
-    writer.responded()
+    writer.responded("answer")
     await card("a card after the model has worked")
     await person("m1", "Not that file.")
     if (says === "names") keepRows("row-1", "row-2")
@@ -619,10 +629,27 @@ test.each(["names", "cannot say"] as const)(
   },
 )
 
+test("without a record, a card whose line stands below the answer is not read by an Escape, and the next request reads that line", async () => {
+  const { appends, card, events, holdLines, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await card("The build is green.")
+  writer.stepRequested()
+  holdLines("row-1")
+  await writer.turnEnded("turn", "aborted")
+  expect(readRows(events)).toEqual([])
+
+  await writer.promptEnters()
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await settled()
+  expect(readRows(events)).toEqual(["row-1"])
+  expect(appends).toHaveLength(1)
+})
+
 test("a row that Claude Code dropped although the model had worked is held for the next prompt", async () => {
   const { appends, card, keepRows, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
   writer.turnStarted("turn")
-  writer.responded()
+  writer.responded("answer")
   await card("dropped all the same")
   keepRows()
   await writer.turnEnded("turn", "aborted")
@@ -748,6 +775,49 @@ test.each([MOD_MIN_CLAUDE_VERSION, MOD_TURN_PROMPT_CLAUDE_VERSION])(
     expect(submits).toHaveLength(1)
   },
 )
+
+test("a card that comes while a quote starts its turn is quoted after that turn where its line stands below the answer, and is read by the next one", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { card, enter, events, holdLines, submits, writer } = running
+  await quotedCard(running)
+  await card("The deploy is out.")
+  expect(enter(0)).toBe("entered")
+  submits[0]?.answer({ text: "" })
+  await settled()
+  writer.turnStarted("of the quote")
+  writer.stepRequested()
+  holdLines("row-2")
+  await writer.turnEnded("of the quote", "answer")
+  writer.pointAtTurnEnd("of the quote")
+  expect(readRows(events)).toEqual(["row-1"])
+  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([
+    expect.stringContaining("The deploy is out."),
+  ])
+
+  expect(enter(1)).toBe("entered")
+  writer.turnStarted("of the second quote")
+  writer.stepRequested()
+  expect(readRows(events)).toEqual(["row-1", "row-2"])
+})
+
+test("a message whose prompt is refused while another one waits is not read by a turn whose request went out without it", async () => {
+  const { events, holdLines, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await person("m1", "Not that file.")
+  await person("m2", "Ship it.")
+  await writer.turnEnded("turn", "error")
+  writer.pointAtTurnEnd("turn")
+  submits[0]?.answer({ drop: REFUSED })
+  await settled()
+  holdLines("row-1")
+  submits[1]?.answer({ text: "Ship it." })
+  await settled()
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await writer.turnEnded("next", "answer")
+  expect(readRows(events)).toEqual([])
+  expect(writer.unread()).toEqual(["m1"])
+})
 
 test("a prompt for unread cards that another plugin refuses leaves them unread", async () => {
   const { card, events, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
@@ -1671,16 +1741,18 @@ test("a step that fails has read the rows it began with, and no prompt quotes th
 
 test.each([
   [MOD_TURN_PROMPT_CLAUDE_VERSION, "stands", ["row-1"]],
+  [MOD_TURN_PROMPT_CLAUDE_VERSION, "stands below the answer", []],
   [MOD_TURN_PROMPT_CLAUDE_VERSION, "waits", []],
   [MOD_MIN_CLAUDE_VERSION, "stands", []],
 ] as const)(
   "on %s, a card from before the turn's only request that %s at the turn's end has read %p, and a prompt quotes only an unread one",
   async (version, line, read) => {
-    const { card, events, keepRows, submits, writer } = rig(version)
+    const { card, events, holdLines, keepRows, submits, writer } = rig(version)
     writer.turnStarted("turn")
     await card("The build is green.")
     writer.stepRequested()
     keepRows(...(line === "stands" ? ["row-1"] : []))
+    if (line === "stands below the answer") holdLines("row-1")
     await writer.turnEnded("turn", "answer")
     writer.pointAtTurnEnd("turn")
     expect(readRows(events)).toEqual([...read])

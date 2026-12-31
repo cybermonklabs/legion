@@ -885,7 +885,7 @@ function createLink(): SessionLink {
   const appended: SessionLink["appended"] = async (e, door, next) => {
     const { content } = e.message
     if (door === "note" && isOwn(e.origin) && writer.appends(content)) return await next(e)
-    if (door === "response") writer.responded()
+    if (door === "response") writer.responded(e.uuid)
     if (isOwnPrompt(door, e.origin) && writer.claimForeignRow(content)) {
       return await neutralized(e, door, next)
     }
@@ -1025,6 +1025,18 @@ export function register(on: On): void {
         rowStands: async (uuid) => {
           try {
             return Array.isArray(await $.session.messages({ after: uuid }))
+          } catch {
+            return undefined
+          }
+        },
+        isAbove: async (uuid, other) => {
+          try {
+            const [below, belowOther] = await Promise.all([
+              $.session.messages({ after: uuid }),
+              $.session.messages({ after: other }),
+            ])
+            if (!Array.isArray(below)) return false
+            return Array.isArray(belowOther) ? below.length > belowOther.length : undefined
           } catch {
             return undefined
           }

@@ -27,6 +27,7 @@ function host() {
       return { text }
     },
     rowStands: async () => undefined,
+    isAbove: async () => undefined,
     async storeGet(key) {
       return releasedRows[key]
     },
@@ -211,7 +212,7 @@ test.each([
       message: { kind: "card", text },
       ...(recordName === undefined ? {} : { recordName }),
     })
-    writer.responded()
+    writer.responded("answer")
     writer.modelAnswered()
     await writer.turnEnded("busy", "aborted")
     expect(read).toEqual([])

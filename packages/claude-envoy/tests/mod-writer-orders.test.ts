@@ -105,7 +105,14 @@ const STARTS: readonly Start[] = [
   },
 ]
 
-test.each(STARTS.map((start) => [start.name, start] as const))(
+const HELD_ROWS_NAMED = ", where Claude Code names a row that it still holds"
+
+const inBothWorlds = (start: Start): readonly Start[] => [
+  start,
+  { ...start, name: `${start.name}${HELD_ROWS_NAMED}`, namesHeldRows: true },
+]
+
+test.each(STARTS.flatMap(inBothWorlds).map((start) => [start.name, start] as const))(
   `every order of up to ${DEPTH} events after %s`,
   async (_, start) => {
     const { runs, found } = await searchOrders(start, DEPTH, createMessageWriter)
@@ -179,11 +186,26 @@ const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
       "the turn fails",
     ],
   ],
+  [
+    "a card that comes while a quote starts its turn is read only by a request that had it",
+    WITHOUT_A_REQUEST,
+    [
+      "the turn fails",
+      "a message comes",
+      "a turn begins",
+      "a step begins",
+      "the model answers",
+      "the turn ends",
+    ],
+  ],
 ]
 
-test.each(FOUND)("%s", async (_, start, events) => {
-  const before = [...start.before, ...events]
-  const { found } = await searchOrders({ ...start, before }, 0, createMessageWriter)
+const FOUND_IN_BOTH = FOUND.flatMap(([name, start, events]) =>
+  inBothWorlds({ ...start, name, before: [...start.before, ...events] }),
+)
+
+test.each(FOUND_IN_BOTH.map((start) => [start.name, start] as const))("%s", async (_, start) => {
+  const { found } = await searchOrders(start, 0, createMessageWriter)
   expect(found).toEqual([])
 })
 
@@ -483,6 +505,12 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
           return stop
         },
       })),
+  ],
+  [
+    "takes a row that Claude Code still holds for one that a request carried",
+    { ...BEHIND_ENTER, namesHeldRows: true },
+    EARLY,
+    (options) => onEngine(options, (engine) => ({ isAbove: (uuid) => engine.rowStands(uuid) })),
   ],
   [
     "never says that a message was read",

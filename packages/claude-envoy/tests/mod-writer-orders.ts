@@ -44,6 +44,7 @@ export interface Start {
   readonly name: string
   readonly version: string
   readonly hasRecords: boolean
+  readonly namesHeldRows?: true
   readonly mail: readonly MessageKind[]
   readonly before: readonly HostEvent[]
 }
@@ -71,6 +72,8 @@ interface Row {
   readonly text: string
   readonly message?: Message
   waits: boolean
+  place: number
+  behind: readonly (QueuedPrompt | Row)[]
   isCarried: boolean
   isCutNext: boolean
 }
@@ -102,7 +105,10 @@ const never = <Answer>() => Promise.withResolvers<Answer>().promise
 const textOf = (content: readonly ModContentBlock[]): string =>
   content.map((block) => String(block["text"])).join("\n")
 
-export function createWorld({ version, hasRecords, mail }: Start, startWriter: StartWriter) {
+export function createWorld(
+  { version, hasRecords, mail, namesHeldRows }: Start,
+  startWriter: StartWriter,
+) {
   const faults: string[] = []
   const toCome = [...mail]
   const messages: Message[] = []
@@ -116,6 +122,8 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   let turn: Turn | undefined
   let step: Step | undefined
   let entered: Row | undefined
+  let isEntering = false
+  let places = 0
   let isStopped = false
   let isRefusing = false
   let refusals = 0
@@ -137,10 +145,25 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const writtenIn = (text: string): Message | undefined =>
     messages.find(({ words }) => text === words || text === personRow(words))
 
+  const losesLookup = (): boolean => {
+    const isLost = isLosing
+    isLosing = false
+    return isLost
+  }
+
+  const keepAfterEscape = (): void => {
+    if (namesHeldRows !== true) keepRows(({ waits }) => !waits)
+  }
+
   const refuses = (): boolean => {
     const refused = isRefusing
     isRefusing = false
     return refused
+  }
+
+  const promptsOut = (): readonly (QueuedPrompt | Row)[] => {
+    if (namesHeldRows !== true || isEntering || turn !== undefined) return []
+    return entered === undefined ? [...queue] : [...queue, entered]
   }
 
   const addRow = (text: string, waits = false, uuid = `row-${++made}`): Row => {
@@ -149,6 +172,8 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       uuid,
       text,
       waits,
+      place: waits ? Number.POSITIVE_INFINITY : ++places,
+      behind: waits ? promptsOut() : [],
       isCarried: false,
       isCutNext: false,
       ...(message === undefined ? {} : { message }),
@@ -254,9 +279,15 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
         }),
       rowStands: (uuid) =>
         alive(() => {
-          const isLost = isLosing
-          isLosing = false
-          return isLost ? undefined : rows().some((row) => row.uuid === uuid && !row.waits)
+          if (losesLookup()) return undefined
+          return rows().some((row) => row.uuid === uuid && (namesHeldRows === true || !row.waits))
+        }),
+      isAbove: (uuid, other) =>
+        alive(() => {
+          if (losesLookup()) return undefined
+          const placeOf = (asked: string) => rows().find((row) => row.uuid === asked)?.place
+          const below = placeOf(other)
+          return below === undefined ? undefined : (placeOf(uuid) ?? below) < below
         }),
       storeGet: async (key) => store.get(key),
       storeSet: async (key, value) => void store.set(key, value),
@@ -367,10 +398,12 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     return row
   }
 
-  const startTurn = (typed?: Row): void => {
+  const startTurn = (by: QueuedPrompt | Row, typed?: Row): void => {
     isStopped = false
     const id = `turn-${++made}`
-    turn = { id, typed, firstRequest: [...rows()], isFirst: true, isAnswered: false }
+    const firstRequest = rows().filter(({ behind }) => !behind.includes(by))
+    for (const row of rows()) row.behind = []
+    turn = { id, typed, firstRequest, isFirst: true, isAnswered: false }
     writer.turnStarted(id)
   }
 
@@ -400,7 +433,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
 
   const abort = async (): Promise<void> => {
     const typed = turn?.isAnswered === false ? turn.typed : undefined
-    keepRows(({ waits }) => !waits)
+    keepAfterEscape()
     if (typed !== undefined) {
       for (const row of rows().slice(rows().indexOf(typed) + 1)) row.isCutNext = true
       keepRows((row) => row !== typed)
@@ -438,6 +471,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     step.isSent = true
     turn.isFirst = false
     for (const row of step.rows) {
+      if (row.waits) row.place = ++places
       row.waits = false
       row.isCarried = true
     }
@@ -469,13 +503,15 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     },
     "a person presses Enter": async () => {
       isStopped = false
+      isEntering = true
       await writer.promptEnters()
+      isEntering = false
       keepRows(({ isCutNext }) => !isCutNext)
       entered = addRow("the words that a person typed")
     },
     "a turn begins": async () => {
       if (entered !== undefined) {
-        startTurn(entered)
+        startTurn(entered, entered)
         entered = undefined
         return
       }
@@ -483,12 +519,12 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       if (prompt === undefined) throw new Error("no prompt waits")
       keepRows(({ isCutNext }) => !isCutNext)
       if (takesBack(prompt)) {
-        startTurn()
+        startTurn(prompt)
         writer.abortsTurn()
         await abort()
         return
       }
-      if ((await enterPrompt(prompt)) !== undefined) startTurn()
+      if ((await enterPrompt(prompt)) !== undefined) startTurn(prompt)
     },
     "a quote is dropped": () => loseQuote(() => ({ drop: "another plugin drops it" })),
     "a quote starts no turn": () => loseQuote((text) => ({ text })),
@@ -519,8 +555,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       sendRequest()
       step.read()
       writer.modelAnswered()
-      writer.responded()
-      addRow("the model's answer")
+      writer.responded(addRow("the model's answer").uuid)
       turn.isAnswered = true
       step = undefined
     },

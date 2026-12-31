@@ -93,6 +93,7 @@ interface ModRig extends Pick<ModLinkOptions, "attribute"> {
     hooks: ReadonlyMap<string, unknown>,
   ) => Promise<SessionAppendResult>
   readonly submit?: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
+  readonly messages?: EngineInterface["session"]["messages"]
   readonly observe?: (event: ModEvent) => void
 }
 
@@ -101,6 +102,7 @@ export async function startMod({
   version = MOD_TURN_PROMPT_CLAUDE_VERSION,
   append = () => Promise.reject(new Error("no call of this test")),
   submit = () => Promise.withResolvers<PromptSubmitResult>().promise,
+  messages = () => Promise.reject(new Error("no call of this test")),
   observe = () => undefined,
   attribute,
 }: ModRig = {}) {
@@ -132,7 +134,7 @@ export async function startMod({
       version: async () => ({ version }),
       model: async () => MODEL,
       append: async (args) => await append(args, hooks),
-      messages: unused,
+      messages,
     },
     turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
     prompt: {

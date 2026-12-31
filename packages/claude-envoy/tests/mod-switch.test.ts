@@ -286,6 +286,47 @@ test("a quote that Claude Code enters only after the model has read its card is 
   expect(await enters(1)).toEqual({ deny: expect.any(String) })
 })
 
+const LINES: readonly (readonly [string, readonly string[], readonly string[]])[] = [
+  ["above", ["row-1", "answer"], ["row-1"]],
+  ["below", ["answer", "row-1"], []],
+]
+
+test.each(LINES)(
+  "a card whose line Claude Code names %s the answer of its turn, in the order %p, has read %p at that turn's end",
+  async (_, named, read) => {
+    const { directory, events, request, run, server } = await startMod({
+      append: async ({ message }) => ({
+        uuid: "row-1",
+        message: { ...message, isMeta: true, role: "user" },
+      }),
+      messages: async ({ after }) => named.slice(named.indexOf(after) + 1),
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await run("turn.start", { text: "go", turnId: "turn" })
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await request("turn")
+    await run("session.append", {
+      door: "response",
+      uuid: "answer",
+      origin: { kind: "model" },
+      message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "ready" }] },
+    })
+    await run("turn.complete", {
+      answer: "ready",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    const ended = events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+    expect(ended).toEqual([...read])
+  },
+)
+
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
   let session = STARTED_SESSION
   let reads = 0

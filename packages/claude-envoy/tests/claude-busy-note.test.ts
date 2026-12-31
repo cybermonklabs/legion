@@ -193,6 +193,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       return await promise
     },
     rowStands: (uuid) => at.stands(uuid),
+    isAbove: async (uuid) => answered.includes(uuid) && (await at.stands(uuid)),
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,
@@ -234,6 +235,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   }
   const asked: ModRowAttribution[] = []
   const known: string[] = []
+  let answered: readonly string[] = []
   const read: string[] = []
   const host: Attribute = (row) => session.attributeRow(row)
   const attribute = options.attribute?.(host) ?? host
@@ -301,6 +303,8 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const request = (): void => {
     writer.stepBegins()()
     writer.modelAnswered()
+    writer.responded("answer")
+    answered = [...known]
   }
   if (options.isIdle !== true) {
     request()
@@ -1119,7 +1123,7 @@ test("a gap's notice that waits at an Escape is recorded only once a request car
   const running = busyProcess(at, { holdsRequests: true })
   const gap = running.gap()
   await until("the notice's row", () => running.known.length === 1)
-  running.writer.responded()
+  running.writer.responded("answer")
   await running.writer.turnEnded(TURN, "aborted")
   expect(running.read).toEqual([])
   expect(await running.gaps()).toEqual([])

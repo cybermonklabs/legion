@@ -69,6 +69,7 @@ export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
   readonly rowStands: (uuid: string) => Promise<boolean | undefined>
+  readonly isAbove: (uuid: string, other: string) => Promise<boolean | undefined>
   readonly storeGet: (key: string) => Promise<unknown>
   readonly storeSet: (key: string, value: unknown) => Promise<void>
   readonly storeDelete: (key: string) => Promise<void>
@@ -202,7 +203,7 @@ export interface MessageWriter {
   readonly turnStarted: (turnId: string) => void
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
-  readonly responded: () => void
+  readonly responded: (uuid: string) => void
   readonly modelAnswered: () => void
   readonly promptEnters: () => Promise<void>
   readonly stepBegins: () => () => void
@@ -244,7 +245,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let sessionsEnded = 0
   let interrupted = false
   let abortsItself = false
-  let responded = false
+  let answerRow: string | undefined
   let isAnswered = false
   let readStep: (() => void) | undefined
   let arrivals = 0
@@ -657,6 +658,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     ...(name === undefined ? {} : { name }),
   })
 
+  const isPromptOut = (): boolean => [...turnPrompts].some(({ dropped }) => !dropped)
+
   const placeOf = (
     during: string | undefined,
   ): Pick<WatchedRow, "isHeld" | "isLeft" | "turnId"> => {
@@ -664,7 +667,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const mayBeGone = during !== undefined && during !== turn && during === aborted
     const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     return {
-      isHeld: mayBeGone && !isNoted && !responded,
+      isHeld: mayBeGone && !isNoted && answerRow === undefined,
       isLeft: mayBeGone && isNoted,
       ...(turnId === undefined ? {} : { turnId }),
     }
@@ -705,7 +708,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             id: answer.uuid,
             isStored: turn === undefined,
             awaitsAnswer: turn !== undefined && !isAnswered,
-            isBelowPrompt: turn === undefined && prompting,
+            isBelowPrompt: turn === undefined && (prompting || isPromptOut()),
           })
           const mayWake = place.turnId === undefined && isIdleByItself() && !prompting
           if (mayWake && dropped === undefined) {
@@ -1155,6 +1158,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
   }
 
+  const isAboveAnswer = async (
+    engine: WriterHost | undefined,
+    uuid: string,
+    answer: string | undefined,
+  ): Promise<boolean> => {
+    if (engine === undefined || answer === undefined) return false
+    const isAbove = (await engine.isAbove(uuid, answer)) ?? (await engine.isAbove(uuid, answer))
+    return isAbove === true
+  }
+
   const keepOrHold = async (
     turnId: string,
     engine: WriterHost | undefined,
@@ -1166,11 +1179,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (!row.isHeld) {
         const stands = await engine?.rowStands(uuid)
         if (watched.get(uuid) !== row) continue
-        if (stands ?? (isNoted || responded || (row.isStored && isDue(row)))) {
-          const wasThere = isNoted ? stands === true : row.isStored
-          const isRead = isAnswered && row.isCarried === true && wasThere
+        if (stands ?? (isNoted || answerRow !== undefined || (row.isStored && isDue(row)))) {
+          const isRead =
+            row.name?.isRecorded !== true &&
+            isAnswered &&
+            row.isCarried === true &&
+            (isNoted ? await isAboveAnswer(engine, uuid, answerRow) : row.isStored)
           row.isStored = true
-          if (row.name?.isRecorded !== true && isRead) {
+          if (isRead) {
             readRows([row])
             continue
           }
@@ -1205,12 +1221,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       row.awaitsAnswer === true && row.isCarried === true
     settlePrompts([...storedPrompts].filter(([, prompt]) => hasAnswer(prompt)))
     const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
+    const answer = answerRow
     for (const [uuid, row] of [...watched]) {
       if (row.turnId !== turnId || !hasAnswer(row)) continue
-      const stands = isNoted
-        ? ((await engine?.rowStands(uuid)) ?? (await engine?.rowStands(uuid)))
-        : row.isStored
-      if (stands === true) readRows([row])
+      if (isNoted ? await isAboveAnswer(engine, uuid, answer) : row.isStored) readRows([row])
     }
   }
 
@@ -1273,7 +1287,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       turnsStarted += 1
       interrupted = false
       abortsItself = false
-      responded = false
+      answerRow = undefined
       isAnswered = false
       prompting = false
       promptEpoch += 1
@@ -1296,7 +1310,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     turnEnded,
     pointAtTurnEnd: (turnId): void => {
       if (ending === turnId) ending = undefined
-      if (!interrupted && ![...turnPrompts].some(({ dropped }) => !dropped)) {
+      if (!interrupted && !isPromptOut()) {
         pointAtUnread((_, row) => row.turnId === turnId, true)
         return
       }
@@ -1324,8 +1338,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       readStep = read
       return read
     },
-    responded: (): void => {
-      responded = true
+    responded: (uuid): void => {
+      answerRow = uuid
     },
     modelAnswered: (): void => {
       isAnswered = true
