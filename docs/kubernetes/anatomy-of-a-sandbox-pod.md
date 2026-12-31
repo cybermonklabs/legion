@@ -738,10 +738,13 @@ The whole stop fits inside the grace from 9 s up, so the daemon refuses a smalle
 A relaunch runs the warm-up again, and `status` on the index that stop left on the pod's disk answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
 The release of an issue's role is the one stop that gives less: the daemon gives it at most 3 s, so that what the role started stops writing soon, and the pod and the issue's other roles run on.
 When that stop ends the shim before the warm-up releases its lease, the next warm-up takes the lease over once it is 60 s stale.
+A lease that is a symbolic link to nothing, or a directory with a file in it, is never taken over: no warm-up of that workspace builds the index until someone removes the lease.
+Only a process that can write to the workspace can make such a lease.
 A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
 Once no process of that agent is left, and before it answers the stop, the launcher removes what the build of the workspace left: the record that says `running`, CodeGraph's own locks and the lease.
 The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record, during `codegraph status`.
-So the next warm-up begins at once and repairs the index with `codegraph index`, and the stop is no failed build, also when the pod itself is stopped in order.
+So the next warm-up begins at once and builds the index again: with `codegraph init` where the stop came before CodeGraph had made the index, and with `codegraph index` otherwise.
+The stop is no failed build, also when the pod itself is stopped in order.
 The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
 A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
 The next warm-up waits for the lease as above and removes the locks, also when it then builds nothing.
@@ -775,7 +778,8 @@ It is written, and synced, before the build starts, and removed when the build e
 A stop's SIGTERM can reach the build before the warm-up's own stop, so the warm-up waits up to 2 s for that stop before it reads a signal or a non-zero exit as the build's own end.
 A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard) or at the 30-minute timeout — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
 A build that exited non-zero holds only after a second such exit in a row: the record counts them, and the first allows one more build at the next warm-up, since an exit can be one that does not repeat, such as the `database is locked` below.
-An exit while another CodeGraph's lock is there counts as none, since CodeGraph then refused to build.
+An exit while a lock of another CodeGraph that still runs is there counts as none, since CodeGraph then refused to build.
+A lock whose process has ended or is no CodeGraph, or a lock that names no process and is older than 5 s, refuses nothing, and such an exit counts: otherwise a build that cannot succeed would run at every start.
 A build whose record still says `running` died with its container or its pod, and counts as such an exit: one more build runs, and a second death in a row holds.
 It counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
 The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.

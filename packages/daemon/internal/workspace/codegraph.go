@@ -180,8 +180,15 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	built := time.Since(buildStarted)
 	refused := false
 	if podGuard {
-		var lockErr error
-		refused, lockErr = removeCodegraphLocks(dir, func(_ time.Time, pid int) bool { return pid == result.pid })
+		// A lock that another CodeGraph holds refuses the build, which then counts as no failure. A lock that
+		// nobody holds any more refuses nothing: such a build counts, or a failure would run at every start.
+		_, lockErr := removeCodegraphLocks(dir, func(written time.Time, pid int) bool {
+			if pid == result.pid {
+				return true
+			}
+			refused = refused || codegraphLockHolds(written, pid)
+			return false
+		})
 		if lockErr != nil {
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the locks of its build: %s\n", dir, lockErr)
 		}
@@ -542,6 +549,19 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 	if err != nil || pid <= 0 {
 		return false
 	}
+	return codegraphProcessRuns(pid)
+}
+
+// codegraphLockHolds says whether a lock that another process wrote still holds: the process that it names runs
+// CodeGraph, or it names none and is younger than codegraphEmptyLockGrace, as the lock of a CodeGraph that starts.
+func codegraphLockHolds(written time.Time, pid int) bool {
+	if pid <= 0 {
+		return time.Since(written).Abs() < codegraphEmptyLockGrace
+	}
+	return codegraphProcessRuns(pid)
+}
+
+func codegraphProcessRuns(pid int) bool {
 	if !fault.ProcProbeExists(syscall.Kill(pid, 0)) {
 		return false
 	}

@@ -285,7 +285,11 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		if err := workspace.ForgetStoppedCodegraphBuild(dir, shimwire.EnvValue(env, shimwire.AgentRunEnv)); err != nil {
+		forget := h.m.cfg.forgetCodegraphBuild
+		if forget == nil {
+			forget = workspace.ForgetStoppedCodegraphBuild
+		}
+		if err := forget(dir, shimwire.EnvValue(env, shimwire.AgentRunEnv)); err != nil {
 			h.m.logf("launcher: generation %d of role %s: the stop ended a build of the CodeGraph index of %s, and what it left stays: %v", h.generation, h.m.role, dir, err)
 		}
 	case err != nil:

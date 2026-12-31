@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const aCodegraphBuild = `#!/bin/sh
@@ -62,7 +63,12 @@ func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const generation = 7
-			a := tc.live(t, Config{launcherExecutable: standInForTheLauncher(t, aCodegraphBuild)})
+			// The launcher takes the stopped build back slowly, so a stop that answers before that ends shows.
+			slowly := func(dir, run string) error {
+				time.Sleep(300 * time.Millisecond)
+				return workspace.ForgetStoppedCodegraphBuild(dir, run)
+			}
+			a := tc.live(t, Config{launcherExecutable: standInForTheLauncher(t, aCodegraphBuild), forgetCodegraphBuild: slowly})
 			order := a.order(tc.role, generation)
 			order.Env = append(order.Env, shimwire.WarmCodegraphEnv+"=1")
 			if result := a.conn.start(order); !result.OK {

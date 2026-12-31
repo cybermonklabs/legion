@@ -446,36 +446,58 @@ func TestAWarmUpThatFindsADeadBuildRemovesItsLocksAlsoWhenItBuildsNothing(t *tes
 func TestWarmCodegraphIndexRemovesTheLocksOfItsOwnBuildThatFailed(t *testing.T) {
 	noStopSettle(t)
 	const lock = `echo $$ > .codegraph/codegraph.lock; for l in rebuild writer; do echo "{\"pid\":$$,\"mode\":\"rebuild\"}" > .codegraph/$l.pid; done; `
+	// foreign is the lock that the build finds: "taken" is one that another CodeGraph took after `codegraph status`;
+	// the others are there before the warm-up, and nobody holds them any more.
 	for _, tc := range []struct {
 		name, end string
 		stopped   bool
-		foreign   bool
+		foreign   string
 		outcome   string
 		exits     int
 	}{
 		{name: "it exits", end: "exit 1", outcome: "exit 1", exits: 1},
 		{name: "a signal ends it", end: "kill -KILL $$", outcome: warmOutcomeKilled},
 		{name: "a stop ends it", end: "touch begun; exec sleep 86400", stopped: true},
-		{name: "another CodeGraph has a lock", end: "exit 1", foreign: true, outcome: "exit 1"},
+		{name: "another CodeGraph has a lock", end: "exit 1", foreign: "taken", outcome: "exit 1"},
+		{name: "a lock of a process that ended", end: "exit 1", foreign: "ended", outcome: "exit 1", exits: 1},
+		{name: "a lock of a process that is no CodeGraph", end: "exit 1", foreign: "other", outcome: "exit 1", exits: 1},
+		{name: "an old lock that names no process", end: "exit 1", foreign: "empty", outcome: "exit 1", exits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callLog := filepath.Join(t.TempDir(), "calls.log")
-			own := lock
-			if tc.foreign {
-				own = strings.Replace(lock, "echo $$ > .codegraph/codegraph.lock; ", "echo progress; echo 'Could not acquire file lock'; ", 1)
+			dir, want := t.TempDir(), map[string]string{}
+			own, body := lock, ""
+			switch tc.foreign {
+			case "taken":
+				body = strconv.Itoa(aliveAs(t, "codegraph"))
+			case "ended":
+				body = strconv.Itoa(endedProcess(t))
+			case "other":
+				body = strconv.Itoa(aliveAs(t, "another"))
+			}
+			if tc.foreign != "" {
+				want["codegraph.lock"] = body
+				own = "echo progress; echo 'Could not acquire file lock'; "
+				if tc.foreign == "taken" {
+					own = "printf %s " + body + " > .codegraph/codegraph.lock; " + own
+				}
 			}
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) `+own+tc.end+` ;;
 `)
-			dir, want := t.TempDir(), map[string]string{}
-			if tc.foreign {
+			if tc.foreign != "" && tc.foreign != "taken" {
 				if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				body := strconv.Itoa(aliveAs(t, "another"))
-				want["codegraph.lock"] = body
-				if err := os.WriteFile(filepath.Join(dir, ".codegraph", "codegraph.lock"), []byte(body), 0o600); err != nil {
+				path := filepath.Join(dir, ".codegraph", "codegraph.lock")
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 					t.Fatal(err)
+				}
+				if tc.foreign == "empty" {
+					old := time.Now().Add(-codegraphEmptyLockGrace - time.Minute)
+					if err := os.Chtimes(path, old, old); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -502,11 +524,21 @@ index) `+own+tc.end+` ;;
 			if rec, _ := readWarmBuildRecord(t, dir); rec.Outcome != tc.outcome || rec.Exits != tc.exits {
 				t.Errorf("the record is %+v, want the outcome %q and %d failed builds", rec, tc.outcome, tc.exits)
 			}
-			if tc.foreign && !strings.Contains(stderr, "the next warm-up builds once more): Could not acquire file lock\n") {
+			if tc.foreign != "" && !strings.Contains(stderr, "the next warm-up builds once more): Could not acquire file lock\n") {
 				t.Errorf("the log does not say why CodeGraph refused the build:\n%s", stderr)
 			}
 		})
 	}
+}
+
+// endedProcess gives the number of a process that ran and ended.
+func endedProcess(t *testing.T) int {
+	t.Helper()
+	process := exec.Command("/bin/true")
+	if err := process.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return process.Process.Pid
 }
 
 func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) {
