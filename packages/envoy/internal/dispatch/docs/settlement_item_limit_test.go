@@ -87,7 +87,7 @@ func TestASettlementThatStoresItsBlockIDsAloneLetsTheCloseOfItsDeletedDocumentGo
 	service, _ := newTestServiceInstance(t, database)
 	seedServiceText(t, service, id, "Kept.\n")
 	settleNow(service, id)
-	editAsBrowserPeer(t, service, id, 1, bob, askBesideMalformedOne(t, "Who signs off on the launch?"))
+	editAsBrowserPeer(t, service, id, 1, reuseAlice, askBesideMalformedOne(t, "Who signs off on the launch?"))
 	waitForLandedAppends(t, service, id)
 	if owed := storedBlockIDRepairs(t, service, id); owed == 0 {
 		t.Fatal("the typed question is stored with an id before the settlement, want it to owe one")
