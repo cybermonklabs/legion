@@ -39,6 +39,12 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
   The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
   The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
+  Where a listener serves the role, a daemon's hand-over stores no new copy of its message.
+  If nobody holds that role live, the answer is `refused` unless the listener already keeps that message from a try by its own route.
+  That repeat is answered `stored` with the kept copy's event id.
+  The listener knows it by its key and its words, where the copy names the daemon's own session or none.
+  While the listener cannot read the role's kept messages, the answer is `unavailable`, and the daemon tries again.
+  A hand-over also asks for no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
 
@@ -88,6 +94,8 @@ Move in this order, so that each program finds what it uses:
    Wait until one has `envoy_listener_role_pass_subscribed` at 1.
    A listener that ran before the auth service's upgrade gets there when it signs in to NATS again, within 15 minutes, or at once after a restart.
    An edge listener never gets there, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`): the auth service gives them no such right.
+   Without that setting, the listener beside Dispatch asks its hub for the role service's sends all the same, and the hub and the listener each log the refusal at ERROR.
+   So whoever takes the setting away gives that user's grant `envoy.roles.v1.pass.send` in the same change.
    The listeners write the presence records by which this service judges whether a role's holder is alive.
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
@@ -115,6 +123,8 @@ Go back in the other order:
    Take `role-service/-/*=…` and `role-storage/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
    A release from before the role service refuses to start on either entry, and while the auth service is down, no program that signs in through it can connect to NATS.
    A hub at login level 2 takes no answer from a release that offers only lower levels, and "The login level" says when a level may go down again.
+   Where `BROKER_NATS_LOGIN_DATABASE_URL` is set, never take the auth service below the release that knows this setting ([The login's own database](../../infra/docs/nats-hub.md#the-logins-own-database)): an older one reads its own database, and so knows neither the newest hold nor a session's stored path.
+   Once a stack has offered `native`, never go below the release that stores the sessions' paths ([A session's mail path](../../infra/docs/nats-hub.md#a-sessions-mail-path)): an older one ignores a stored `native` path and gives the session rights on the wrong side.
 
 ## Connections and stores
 
@@ -227,6 +237,8 @@ The role does not count either: the same message under one id to two roles that 
 A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
 The daemon itself is known by its words under that key, on this way and on the listener's own route, where the stored copy names the daemon's own session or none.
 A message of Dispatch is known by its source event, and not by these fields.
+A kept copy can later meet another message under a caller-chosen key whose minted-looking form the host deduplicates by key.
+The listener ends that copy with a `key_conflict` letter, identifying it and telling its sender to use a new key, rather than letting the host discard it without a word.
 
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
@@ -242,17 +254,16 @@ Where an older message still waits when the role's holder is back, the listener 
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
 The answer is `maybe_stored` instead where the listener cannot settle within 2 seconds whether a new holder has the message, or where an earlier forward of it may be stored already.
-A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to two minutes: its claim stands for 60 seconds, and a listener that meets the claim waits 60 seconds before it looks again.
+A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to 90 seconds: its claim stands for 60 seconds, and a listener that meets the claim looks again after pauses that grow from 1 second to 30.
 A kept message that NATS can read and no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
 A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
 The same holds for another role's kept message that lies before this role's next one, because the listener finds that one by reading the kept messages of all roles in turn.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
+That answer is also given where NATS cannot read that record and another hand-over lost the answer to its forward of the message, because only the record says so.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-The listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
-A damaged message with a keep time of its own does hold others up: the listener tries it again for up to 10 minutes while it hands the role's messages over.
-In that time a message can wait behind an older one that NATS can read, and one for a role whose holder is silent can be answered `maybe_stored`.
+For a message that it forwards, the listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
 
 ## Calls of a role's holder
 
@@ -297,7 +308,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 
 | `outcome`, `reason` | Meaning | What an operator does |
 | --- | --- | --- |
-| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, that listener's log says why (`role pass not subscribed` or `role pass refused`). |
+| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, read `role pass not subscribed`, `role pass refused`, `role pass stopped` for an unguarded server, `role pass not confirmed` for an unanswered subscription, or `role pass interrupted` for an ended connection. A reconnect hook or an independent confirmation retry can confirm a new subscription on a guarded hub. A stopping listener also shows 0. |
 | `unavailable`, `no_answer` | No answer came in `native.RolePassWait`, or the connection was lost meanwhile. | Find the `publication_id` in the listeners' logs. Check the listener that took it, and NATS. |
 | `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
