@@ -575,9 +575,9 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		refused := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(claimant, secondProcess))
 
 		conflict := decodeEpochConflict(t, refused)
-		if refused.Code != http.StatusConflict || conflict.Code != "holder_condition_failed" || conflict.Role != role || conflict.Holder != holder {
-			t.Fatalf("%s's holder-conditional claim of %s, held by %s, answered %d %s, want the 409 holder_condition_failed naming %s",
-				claimant, role, holder, refused.Code, strings.TrimSpace(refused.Body.String()), holder)
+		if refused.Code != http.StatusConflict || conflict.Code != listenerwire.CodeHolderConditionFailed || conflict.Role != role || conflict.Holder != holder {
+			t.Fatalf("%s's holder-conditional claim of %s, held by %s, answered %d %s, want the 409 %s naming %s",
+				claimant, role, holder, refused.Code, strings.TrimSpace(refused.Body.String()), listenerwire.CodeHolderConditionFailed, holder)
 		}
 		requireAnswerHolderEpoch(t, "the holder-conditional claim's 409", refused, want.HolderEpoch())
 

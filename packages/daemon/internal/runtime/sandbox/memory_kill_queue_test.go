@@ -155,7 +155,7 @@ func TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt(t *testing
 				}
 				return nil
 			})
-			session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-ordered", LauncherID: "ordered"})
+			session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-ordered", LauncherID: "ordered"})
 			writer, _ := serveLauncherPipe(t, session)
 			first, second := memoryKillReport(1), memoryKillReport(2)
 			sendFrame(t, writer, first)
@@ -164,12 +164,12 @@ func TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt(t *testing
 			state := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 77}}
 			sendFrame(t, writer, state)
 			sendFrame(t, writer, state)
-			if got, ok := launchers.state(tc.token, "pod-ordered"); !ok || got.Child == nil || got.Child.Generation != 77 {
+			if got, ok := launchers.State(tc.token, "pod-ordered"); !ok || got.Child == nil || got.Child.Generation != 77 {
 				t.Fatalf("launcher state = %+v, connected %t, want the frame after both reports served while the receiver waits", got, ok)
 			}
 			requireNoKillCall(t, calls)
 			otherToken := claim.Token("legion-other-tester")
-			other := launchers.accept(otherToken, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "other-pod", LauncherID: "other"})
+			other := launchers.Accept(otherToken, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "other-pod", LauncherID: "other"})
 			otherWriter, _ := serveLauncherPipe(t, other)
 			sendFrame(t, otherWriter, memoryKillReport(9))
 			requireKillCall(t, calls, tc.issue, otherToken, "other-pod", memoryKillReport(9))
@@ -199,25 +199,25 @@ func TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextC
 				return nil
 			})
 			hello := shimwire.LauncherHello{PodUID: "original-pod", LauncherID: "reconnecting"}
-			original := launchers.accept(tc.token, tc.issue, time.Time{}, hello)
+			original := launchers.Accept(tc.token, tc.issue, time.Time{}, hello)
 			writer, done := serveLauncherPipe(t, original)
 			first, second, third := memoryKillReport(1), memoryKillReport(2), memoryKillReport(3)
 			sendFrame(t, writer, first)
 			requireKillCall(t, calls, tc.issue, tc.token, hello.PodUID, first)
 			awaitKillFailure(t, logs, 1)
 			fc.AwaitArmed(t, "a retry waiting independently of the connection", 2)
-			original.close()
+			original.Close()
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
 				t.Fatal("the disconnected launcher's frame loop did not stop")
 			}
-			redialed := launchers.accept(tc.token, tc.issue, time.Time{}, hello)
+			redialed := launchers.Accept(tc.token, tc.issue, time.Time{}, hello)
 			writer, _ = serveLauncherPipe(t, redialed)
 			sendFrame(t, writer, second)
 			sendFrame(t, writer, shimwire.LauncherState{})
 			hello.PodUID, hello.LauncherID = "replacement-pod", "replacement"
-			replacement := launchers.accept(tc.token, tc.issue, time.Time{}, hello)
+			replacement := launchers.Accept(tc.token, tc.issue, time.Time{}, hello)
 			writer, _ = serveLauncherPipe(t, replacement)
 			sendFrame(t, writer, third)
 			sendFrame(t, writer, shimwire.LauncherState{})
@@ -251,7 +251,7 @@ func TestMemoryGuardAReportNotAppliedIn24HoursIsLoggedLostOnceAndTriedNoMore(t *
 			cancelled <- ctx.Err()
 			return ctx.Err()
 		})
-		session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "expiry-pod", LauncherID: "expiry"})
+		session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "expiry-pod", LauncherID: "expiry"})
 		writer, _ := serveLauncherPipe(t, session)
 		report := memoryKillReport(1)
 		report.At = rigNow.Add(-100 * 24 * time.Hour)
@@ -290,7 +290,7 @@ func checkQueuedMemoryKillArrivalAge(t *testing.T) {
 			calls <- call
 			return context.DeadlineExceeded
 		})
-		session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "queued-pod", LauncherID: "queued"})
+		session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "queued-pod", LauncherID: "queued"})
 		writer, _ := serveLauncherPipe(t, session)
 		first, second := memoryKillReport(1), memoryKillReport(2)
 		second.At = rigNow.Add(memoryKillLifetime)
@@ -324,7 +324,7 @@ func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *
 		g := newRig(t, nil, withOptions(func(opts *Options) {
 			opts.MemoryGuardKilled, opts.ControllerMemoryGuardKilled, opts.Log = killed, controllerKilled, slogTo(&logs)
 		}))
-		session := g.r.launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "wired-shutdown-pod", LauncherID: "wired-shutdown"})
+		session := g.r.launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "wired-shutdown-pod", LauncherID: "wired-shutdown"})
 		writer, _ := serveLauncherPipe(t, session)
 		report := memoryKillReport(1)
 		sendFrame(t, writer, report)
@@ -377,7 +377,7 @@ func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *
 				t.Cleanup(cancel)
 				launchers.memoryKills.ctx = ctx
 				r := &Runtime{launchers: launchers}
-				session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "shutdown-pod", LauncherID: "shutdown"})
+				session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "shutdown-pod", LauncherID: "shutdown"})
 				writer, _ := serveLauncherPipe(t, session)
 				first, second, third := memoryKillReport(1), memoryKillReport(2), memoryKillReport(3)
 				sendFrame(t, writer, first)
@@ -433,7 +433,7 @@ func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *
 				requireLostKills(t, &logs.lockedLog, tc.issue, tc.token, "shutdown-pod", []int{1, 0, 0}, first, second, third)
 				time.Sleep(2 * memoryKillLifetime)
 				requireNoKillCall(t, calls)
-				session.close()
+				session.Close()
 			}
 		}
 	})
@@ -456,7 +456,7 @@ func TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits(t *testing
 					return ctx.Err()
 				}
 			})
-			session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "frames-pod", LauncherID: "frames"})
+			session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "frames-pod", LauncherID: "frames"})
 			writer, _ := serveLauncherPipe(t, session)
 			report := memoryKillReport(1)
 			sendFrame(t, writer, report)
@@ -464,7 +464,7 @@ func TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits(t *testing
 			state := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 91}}
 			sendFrame(t, writer, state)
 			sendFrame(t, writer, state)
-			if got, ok := launchers.state(tc.token, "frames-pod"); !ok || got.Child == nil || got.Child.Generation != 91 {
+			if got, ok := launchers.State(tc.token, "frames-pod"); !ok || got.Child == nil || got.Child.Generation != 91 {
 				t.Fatalf("state = %+v, connected %t, want the frame served before the report applies", got, ok)
 			}
 			select {
@@ -487,7 +487,7 @@ func TestMemoryGuardAReportTheFrameRuleRefusesIsDroppedAndNeverRetried(t *testin
 			calls <- call
 			return nil
 		})
-		session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "invalid-pod", LauncherID: "invalid"})
+		session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "invalid-pod", LauncherID: "invalid"})
 		writer, _ := serveLauncherPipe(t, session)
 		report := memoryKillReport(1)
 		report.Guard = ""
@@ -495,7 +495,7 @@ func TestMemoryGuardAReportTheFrameRuleRefusesIsDroppedAndNeverRetried(t *testin
 		state := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 92}}
 		sendFrame(t, writer, state)
 		sendFrame(t, writer, state)
-		if got, ok := launchers.state(tc.token, "invalid-pod"); !ok || got.Child == nil || got.Child.Generation != 92 {
+		if got, ok := launchers.State(tc.token, "invalid-pod"); !ok || got.Child == nil || got.Child.Generation != 92 {
 			t.Fatalf("state = %+v, connected %t, want the frame after the refused report served", got, ok)
 		}
 		fc.Advance(2 * memoryKillLifetime)
@@ -526,7 +526,7 @@ func TestMemoryGuardEachFailedAttemptLogsOneLineNamingTheReportAndTheAttempt(t *
 			}
 			return nil
 		})
-		session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "logged-pod", LauncherID: "logged"})
+		session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "logged-pod", LauncherID: "logged"})
 		writer, _ := serveLauncherPipe(t, session)
 		report := memoryKillReport(7)
 		sendFrame(t, writer, report)

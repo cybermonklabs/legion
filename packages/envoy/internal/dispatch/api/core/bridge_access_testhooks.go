@@ -7,8 +7,6 @@ import (
 
 	"sync"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -35,8 +33,6 @@ var AuthTimeObserveForTest = (*AuthTime).Observe
 
 var AuthTimeSpanForTest = (*AuthTime).Span
 
-func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
-
 var AuthTimeStartForTest = (*AuthTime).Start
 
 var AuthTimeStopForTest = (*AuthTime).Stop
@@ -49,6 +45,8 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
+var BrokerUnconfiguredRefusalForTest = BrokerUnconfiguredRefusal
+
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
 const CredentialBrokerTokenForTest = CredentialBrokerToken
@@ -59,7 +57,6 @@ const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
 
-var DetachedFromForTest = DetachedFrom
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
@@ -147,6 +144,8 @@ type RefusedBatchFieldsForTest struct {
 }
 
 const RelationParentForTest = relationParent
+
+var ReplayedBodyForTest = ReplayedBody
 
 type RouteAnswerForTest = RouteAnswer
 
