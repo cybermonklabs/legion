@@ -226,6 +226,16 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 				result.changes[i].finding = finding
 			}
 		}
+		// A column of a type that can be a domain refuses with this finding, and a record that accepts it
+		// lets the domain's CHECK run, which can change how PostgreSQL reads a later CHECK.
+		if ownFinding {
+			if unsettled == "" {
+				unsettled = "the refused statement " + finding
+			}
+			if result.lasting == "" {
+				result.lasting = "the refused statement " + finding
+			}
+		}
 		if settle {
 			risk := fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)
 			if domains != "" {
@@ -307,6 +317,9 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 // creates a domain under its name.
 func domainTypes(stmt *pgquery.Node) string {
 	alter := stmt.GetAlterTableStmt()
+	if alter.GetObjtype() == pgquery.ObjectType_OBJECT_TYPE {
+		return ""
+	}
 	var columns []string
 	for _, command := range alter.GetCmds() {
 		cmd := command.GetAlterTableCmd()
@@ -344,7 +357,7 @@ var builtinTypes = func() map[string]bool {
 		point lseg path box polygon line circle float4 float8 money macaddr macaddr8 inet cidr bpchar varchar
 		date time timetz timestamp timestamptz interval bit varbit numeric uuid pg_lsn tsvector tsquery
 		regproc regprocedure regoper regoperator regclass regcollation regtype regrole regnamespace regconfig
-		regdictionary txid_snapshot pg_snapshot int4range int8range numrange tsrange tstzrange daterange
+		regdictionary refcursor txid_snapshot pg_snapshot int4range int8range numrange tsrange tstzrange daterange
 		int4multirange int8multirange nummultirange tsmultirange tstzmultirange datemultirange`) {
 		names[name] = true
 	}
@@ -742,6 +755,11 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 	switch typed := node.GetNode().(type) {
 	case *pgquery.Node_AlterTableStmt:
 		alter := typed.AlterTableStmt
+		// ALTER TYPE ... ADD, DROP or ALTER ATTRIBUTE parses as an ALTER TABLE of the type. A previous
+		// release that casts a row to the type then fails, so it refuses for a record's audit.
+		if alter.GetObjtype() == pgquery.ObjectType_OBJECT_TYPE {
+			return nil, false
+		}
 		var changes []columnChange
 		known := true
 		for _, command := range alter.GetCmds() {

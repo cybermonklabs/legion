@@ -192,6 +192,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A composite or enum type that the migration creates is not free of them, since a statement the check accepts can run code, such as a domain's `CHECK` or the support function of an index's operator class, that renames the type and creates a domain under its name.
   The rule reads a literal default as PostgreSQL's own casts read it: a cast that a migration creates, such as one from `boolean` to an array of a domain whose function runs on each insert, changes `pg_catalog`'s casts, which no record may accept, and no release has one.
   A statement that refuses for another reason, or whose CHECK takes its finding after a refused statement, names these columns in that refusal, so a record takes the finding once.
+  Such a statement counts as a refused statement for a later CHECK on an added column, since a domain's `CHECK` runs when the column is added.
+  `ALTER TYPE … ADD`, `DROP` or `ALTER ATTRIBUTE` refuses with its statement's finding, since a previous release can cast a row to the composite type.
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
