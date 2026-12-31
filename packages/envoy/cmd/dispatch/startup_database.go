@@ -375,7 +375,7 @@ func searchFillTableHoldsRow(ctx context.Context, pool *store.Pool, clk bootCloc
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
 		fmt.Sprintf("%dms", bounds.lock.Milliseconds()),
-		fmt.Sprintf("%dms", bounds.statement.Milliseconds())); err != nil {
+		"0ms"); err != nil {
 		return false, err
 	}
 	var holdsRow bool
