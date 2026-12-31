@@ -363,6 +363,10 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	if err != nil {
 		return "", err
 	}
+	// Only enrollment (LegacyPodForEnrollment) gives a snapshot, and only enrollment needs the
+	// cluster to answer for the pod's Sandbox, since it keeps the session assigned here. The
+	// exchange takes the pod without a Sandbox claim when the Sandbox read fails.
+	sandboxAnswered := snapshot != nil
 	if snapshot == nil {
 		s := p.Snapshot(pod.Issuer, pod.Subject, person)
 		snapshot = &s
@@ -378,7 +382,7 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	}
 	if sandbox != nil && pod.Issuer == p.Issuer {
 		assigned, err := assignment(ctx, cluster, held, namespace, p.SandboxAttestedAfter[namespace])
-		if err != nil && snapshot != nil {
+		if err != nil && sandboxAnswered {
 			return "", err
 		}
 		*sandbox = assigned
