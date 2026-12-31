@@ -871,7 +871,13 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		query := githubUseAt(t, instant, before[view])
 		old := "CREATE VIEW control.old_" + view + githubUseOldViewHead + query
 		if view == "github_use_hourly" {
-			old = "CREATE TABLE " + githubUseOldHourly + " ENGINE = Memory AS\n" + query
+			const messages = "WITH\n    messages AS ("
+			body, ok := strings.CutPrefix(query, messages)
+			if !ok {
+				t.Fatalf("the historical hourly reference does not begin with %q", messages)
+			}
+			old = "CREATE TABLE " + githubUseOldHourly + " ENGINE = Memory AS\n" +
+				"WITH\n    messages AS MATERIALIZED (" + body + "\nSETTINGS enable_materialized_cte = 1"
 		}
 		if err := admin.Exec(ctx, old); err != nil {
 			t.Fatalf("make the reference for events.%s: %v", view, err)
