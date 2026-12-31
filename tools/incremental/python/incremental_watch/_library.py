@@ -209,6 +209,10 @@ class Notes:
         self._torn = list[int]()
         self._has_others = False
 
+    def is_forked(self) -> None:
+        """This process is about to fork, and its child says so in the notes only once it runs."""
+        self._has_others = True
+
     def read(self) -> tuple[list[tuple[str, str]], int]:
         """As the function `read`, what came since the last call. From now on each process notes
         anew what it noted before. The file goes once nobody can write into it."""

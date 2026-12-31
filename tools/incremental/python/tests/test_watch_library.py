@@ -7,6 +7,7 @@ parameter which functions of the library it needs, so that taking one out fails 
 from __future__ import annotations
 
 import dataclasses
+import errno
 import fnmatch
 import importlib.util
 import mmap
@@ -3158,6 +3159,8 @@ def test_a_cell_of_the_table(
             (place / "closed").chmod(0o755)
     (answers, variables), (heard_answers, heard_variables) = got(bare), got(heard)
     assert heard_answers == answers
+    if row.endswith("name_to_handle_at yes") and answers[0] == f"-1 {errno.EOPNOTSUPP}":
+        pytest.skip("this file system gives no handles, and an overlay does not")
     assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], (
         "variables that differ with the library"
     )
