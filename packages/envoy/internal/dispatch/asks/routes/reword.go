@@ -122,7 +122,7 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 	}
 	ask, previous := reworded.Ask, reworded.Previous
 	h.Kit.Wrote(r.Context(), ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options), reworded.Events...)
+		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options))
 	return ask, true
 }
 
