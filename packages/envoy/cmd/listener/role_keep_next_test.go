@@ -620,12 +620,15 @@ func TestAWalkedCopyThatIsGoneStopsNoSearchWhereTheNewestKeptMessageCannotBeRead
 		end:    gone,
 		leader: leader,
 	})
-	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
+	reads.Fail(bustest.LastRead, lane.subject(), -1)
 
 	stored, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
 
 	if err != nil || stored.Sequence != waiting {
 		t.Fatalf("the search found the copy at %d (%v), want the one at %d", stored.Sequence, err, waiting)
+	}
+	if sent := reads.Reads(); !slices.ContainsFunc(sent, func(read bustest.StoredRead) bool { return read.Unread }) {
+		t.Fatalf("no read of %+v was refused; the test proves nothing", sent)
 	}
 }
 

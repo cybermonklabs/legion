@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -255,6 +256,10 @@ func TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain(t *test
 	}
 	rig.asRoleService(t, rig.openURL).send(t, forged).requireCode(t, "a hand-over over the open hub on a subscription of the present connection", listenerwire.CodeRolePassUnavailable)
 	rig.requireNothingStored(t)
+	refusals := passLines(t, logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeRolePassUnavailable})
+	if len(refusals) == 0 || slices.ContainsFunc(refusals, func(line map[string]any) bool { return line["principal"] != "" || line["publication_id"] != nil }) {
+		t.Fatalf("the refusals over the open hub are logged as %v, want at least one and none that names the caller it claims", refusals)
+	}
 
 	rig.reconnect(t, guardedHub)
 	rig.hooksSettled(t)
@@ -434,6 +439,9 @@ func TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns(t *tes
 		t.Fatalf("while an earlier reconnect hook still runs the listener shows %q and answers /readyz with %+v, want %q and %+v", gauge, ready, passNotSubscribed, passServing)
 	}
 	rig.requireRefused(t, "a valid hand-over while an earlier reconnect hook still runs", listenerwire.CodeRolePassUnavailable)
+	if lines := passLines(t, logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeRolePassUnavailable}); len(lines) != 1 {
+		t.Fatalf("the refused hand-over has %d lines with the outcome %s, want one:\n%s", len(lines), listenerwire.CodeRolePassUnavailable, logs.String())
+	}
 	testwait.Eventually(t, "the listener to log why it takes no role send while an earlier reconnect hook still runs", func() bool {
 		return len(logLines(logs.String(), passInterrupted)) > 0
 	})
