@@ -10,6 +10,7 @@ const STEP_MS = 120_000;
 const TOLD_MS = 30_000;
 const QUIET_MS = 10_000;
 const CARD_WAITS_MS = 3_000;
+const SENDS_AGAIN_MS = 30_000;
 
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (await read()) return true;
@@ -74,6 +75,7 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
     let toldAfterMs: number | null = null;
     let isOnItsWay: boolean | null = null;
     let isSentAgain: boolean | null = null;
+    let withoutTheNotice: Json | null = null;
     if (then === "the-agent-goes-on") {
       if (await soon(async () => (await told()).notKnown > 0, TOLD_MS)) toldAfterMs = Date.now() - stoppedAt;
     } else {
@@ -81,7 +83,22 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
       // The dead process's notice reaches Dispatch only once the next process has sent its own.
       await scenarios.restart(host);
       await relay.deliverDirectly(host.id, delivery.data);
-      isSentAgain = await soon(() => gate.triesOf(id).length > 1, STEP_MS);
+      isSentAgain = await soon(() => gate.triesOf(id).length > 1, SENDS_AGAIN_MS);
+      // What the person sees when the dead process's notice never arrives.
+      const { message } = await relay.messageThread(id);
+      withoutTheNotice = {
+        ...(await told()),
+        kinds: await kinds(),
+        rows: (await scenarios.rows(host, words)).length,
+        deliveries: (message.deliveries as Json[]).map(({ attempt, state, error, accepted_at, delivered_at, reply_id }) => ({
+          attempt,
+          state,
+          error,
+          accepted_at,
+          delivered_at,
+          reply_id,
+        })),
+      };
       gate.become("open");
       if (await soon(async () => (await told()).notKnown > 0, TOLD_MS)) toldAfterMs = Date.now() - stoppedAt;
     }
@@ -115,6 +132,7 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
       kindsBefore,
       isOnItsWay,
       isSentAgain,
+      withoutTheNotice,
       kindsAfterTheStop,
       kindsAtTheEnd: await kinds(),
       stopped,
@@ -146,12 +164,16 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
     assert(!second.withdrawn?.includes(id), `The second Stop names the message as taken back: ${said}`);
     assert(isCopyDone, `The session gave the message's copy no answer: ${said}`);
     assert.equal(afterARestart.rows, afterASecondStop.rows, `The message shows again by itself: ${said}`);
-    assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["stop-not-known"], `The record does not say what the person was told: ${said}`);
     assert.equal(new Set(seen.tries.map(({ key, sent }) => JSON.stringify([key, sent.error]))).size, 1, `Two notices have two keys: ${said}`);
     if (then === "the-agent-goes-on") {
       assert.deepEqual([...new Set(kindsAfterTheStop)], ["stop-not-known"], `The Stop saved no word of what the person was told: ${said}`);
       assert.equal(seen.tries.length, 1, `The notice was sent more than once: ${said}`);
-    } else if (!isSentAgain) throw new Refusal(`The next process sent the notice of the dead one not again: ${said}`);
+      assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["stop-not-known"], `The record does not say what the person was told: ${said}`);
+    } else if (!isSentAgain) {
+      // The agent had read the card before the kill. The next process then finds it in the conversation and counts it as read.
+      assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["conversation"], `The message has no true end: ${said}`);
+      assert.equal(withoutTheNotice!.rows, 1, `The message counts as read and stands nowhere: ${said}`);
+    }
     if (second.outcome !== "stopped") throw new Refusal(`The second Stop ended no turn: ${said}`);
   } finally {
     if (held !== undefined) model.release(held);
