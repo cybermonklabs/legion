@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Chip, PaletteScope, type StatedTone } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -14,7 +15,6 @@ import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -103,6 +103,13 @@ const ON_PAGE = {
   refusal: pageQuietText,
   review: pageInkText,
 } as const;
+
+const TONES: Readonly<Record<Exclude<ArtifactApproval["state"], "draft">, StatedTone>> = {
+  approved: "success",
+  awaiting: "waiting",
+  changes_requested: "refused",
+  stale: "waiting",
+};
 
 export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
@@ -548,6 +555,10 @@ export function ApprovalChip({
     return null;
   }
 
+  const changedSince =
+    tooltips && approval.state === "stale"
+      ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+      : undefined;
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
   const isChangeRequest = review.variables?.input.state === "changes_requested";
@@ -634,27 +645,30 @@ export function ApprovalChip({
 
   return (
     <div
-      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
+      className={
+        layout === "contents"
+          ? "contents"
+          : "inline-flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4"
+      }
       ref={chipRef}
     >
-      <button
-        aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
-        data-approval-artifact={page === null ? undefined : artifact.id}
-        onClick={(event) => {
-          event.currentTarget.focus();
-          setReviewsOpen(true);
-        }}
-        ref={chipButton}
-        title={
-          tooltips && approval.state === "stale"
-            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : undefined
-        }
-        type="button"
-      >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
-      </button>
+      <PaletteScope name={page === null ? null : "page"}>
+        <Chip
+          aria-description={changedSince}
+          aria-haspopup="dialog"
+          data-approval-artifact={page === null ? undefined : artifact.id}
+          label={approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            setReviewsOpen(true);
+          }}
+          ref={chipButton}
+          size="page"
+          title={changedSince}
+          tone={TONES[approval.state]}
+          wrap
+        />
+      </PaletteScope>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
           {!approve || approval.state === "approved" ? null : (

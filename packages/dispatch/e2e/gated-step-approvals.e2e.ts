@@ -1,5 +1,6 @@
 /** @stack real gate state is the server's computation over versions; server-computed gate state;
  *  the write answers both steps server-side */
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   createIssue,
   createIssueArtifact,
@@ -462,3 +463,81 @@ test("the issue page follows a change of its project's gate", async ({ browser }
     await alice.close();
   }
 });
+
+for (const { header, key, query, requests } of [
+  { header: "today's header", key: "GATETOUCH", query: "", requests: 1 },
+  { header: "the new page's header", key: "GATETAP", query: "?issue_page=new", requests: 2 },
+]) {
+  test(`with a touch screen at 1280 px each control of an approval in ${header} has 44 px of its own to press, also on several lines`, async ({
+    browser,
+  }) => {
+    await createProject({ key, name: "Both steps by touch" });
+    await setGatedSteps(key, ["criteria", "spec"]);
+    const issue = await createIssue({ project: key, spec: "The plan.", title: "By touch" });
+    const verification = await createIssueArtifact(issue.key, {
+      content: "# Verification\n\nOne check.\n",
+      name: "verification.md",
+    });
+    await requestApproval(issue.primary_artifact_id, { summary: "Read it." }, session);
+    await requestApproval(verification.artifact.id, { summary: "Read it." }, session);
+
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width: 1280 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(`${presetPath(issue.key, "spec")}${query}`);
+      const actions = stateActions(page);
+      await expect(actions.getByRole("button", { name: "Awaiting approval" })).toHaveCount(2);
+      await expect(actions.getByRole("button", { name: /^Request changes\b/ })).toHaveCount(
+        requests
+      );
+      const drawn = await actions.evaluate((row) => {
+        row.style.maxWidth = "420px";
+        row.scrollIntoView({ block: "center" });
+        const nameOf = (control: Element | null | undefined) =>
+          control?.getAttribute("aria-label") ?? control?.textContent ?? "nothing";
+        const wrong = new Set<string>();
+        const press = (control: Element, away: readonly number[]) => {
+          const face = control.getBoundingClientRect();
+          for (const x of [face.left + face.width * 0.2, face.left + face.width * 0.8]) {
+            for (const by of away) {
+              const y = face.top + face.height / 2 + by;
+              const hit = document.elementFromPoint(x, y)?.closest("button, select, a[href]");
+              if (hit === control) continue;
+              wrong.add(
+                `${nameOf(hit)} takes a press ${by} px from the middle of ${nameOf(control)}`
+              );
+            }
+          }
+        };
+        const chips = [...row.querySelectorAll('button[aria-haspopup="dialog"]')].filter((chip) =>
+          chip.textContent?.startsWith("Awaiting approval")
+        );
+        const reviews = [...row.querySelectorAll("button")].filter((button) =>
+          /^(Approve|Request changes)\b/.test(nameOf(button))
+        );
+        for (const control of [...chips, ...reviews]) press(control, [-21, 21]);
+        for (const control of row.querySelectorAll("button, select, a[href]")) {
+          const { height } = control.getBoundingClientRect();
+          if (height > 0) press(control, [1 - height / 2, height / 2 - 1]);
+        }
+        const tops = (controls: readonly Element[]) =>
+          controls.map((control) => control.getBoundingClientRect().top);
+        return {
+          chipLines: new Set(tops(chips)).size,
+          coarse: matchMedia("(any-pointer: coarse)").matches,
+          heights: [...chips, ...reviews].map((control) => control.getBoundingClientRect().height),
+          wrong: [...wrong],
+        };
+      });
+      expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      expect(drawn.chipLines, "UNKNOWN: the two approvals stand on one line").toBe(2);
+      expect(drawn.heights).toEqual(Array.from({ length: 2 + 2 * requests }, () => 28));
+      expect(drawn.wrong).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
