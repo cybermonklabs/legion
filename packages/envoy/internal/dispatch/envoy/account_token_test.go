@@ -368,7 +368,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
-	unmarked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
+	unmarked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery}
 	loggingTo := func(logs *logtest.Buffer) Option { return WithLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
 
 	t.Run("a client that presents no identity refuses a send with no role before any call", func(t *testing.T) {

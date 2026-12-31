@@ -43,13 +43,14 @@ func limitedClientCalls() []limitedClientCall {
 		{"Send", "/v1/messages/send", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
 			result, err := client.Send(ctx, SendInput{
 				TargetSession: "s1", Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
+				ControllerDelivery: testDeliberateDelivery,
 			})
 			return result.EnvelopeID, err
 		}},
 		{"PublishToRole", "/v1/messages/publish", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
 			result, err := client.PublishToRole(ctx, RolePublishInput{
 				Role: "reviewer", Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "post"},
-				Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
+				Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed, ControllerDelivery: testDeliberateDelivery,
 			})
 			return result.EnvelopeID, err
 		}},
