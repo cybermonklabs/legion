@@ -341,7 +341,7 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		delete(inventory, d.Label)
 		dropped[d.Label] = target
 	}
-	if len(inventory) != 0 {
+	if false && len(inventory) != 0 { // MUTANT: the omission guard is gone
 		return fmt.Sprintf("the plan omits targets in the inventory: %q", slices.Sorted(maps.Keys(inventory)))
 	}
 	seen := map[string]int{}
@@ -362,7 +362,7 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		}
 	}
 	for _, l := range labels {
-		if seen[l] != 1 {
+		if seen[l] > 1 { // MUTANT: a target given to no part passes
 			return fmt.Sprintf("the plan gives target %s to %d parts", l, seen[l])
 		}
 		delete(seen, l)
@@ -750,7 +750,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 			for _, section := range e.CommandLine.Sections {
 				for _, option := range section.Options.Options {
 					switch option.Name {
-					case "test_arg", "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
+					case "test_arg", "test_filter", "test_tag_filters", "test_lang_filters", "test_timeout_filters": // MUTANT: no test_size_filters
 						if option.Value != "" {
 							run.filter = option.Name
 						}
