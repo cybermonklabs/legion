@@ -523,6 +523,7 @@ The `missing` message remains beside `outcome` so older clients can still distin
 The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
 A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with the near-copy check's time, so that a slow model service does not hold the write's response; past it the first stage to answer decides, and the meaning answer wins where both are there.
 So the embedding starts as soon as the create's request is read, and a create that is refused after that still costs the call.
+The `dispatch` command knows a meaning stage that ran out by the words `search_note` opens with, `meaning search did not answer within `, and then asks the related route once, so a change of those words ends that second check.
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
 With `DISPATCH_MEANING_VECTOR_ARMS` on, a check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.
