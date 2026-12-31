@@ -2544,6 +2544,35 @@ class DroppedRequiredTest(RequiredFixture):
         result = self.select(head, dropped, fails=True)
         self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
 
+    def remove_the_broker_package(self, excepted):
+        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        exceptions = '{' + ', '.join(repr(label) for label in excepted) + '} | '
+        self.write('.github/scripts/ci-required.py',
+                   selector_text().replace('DEMOTION_EXCEPTIONS = ', 'DEMOTION_EXCEPTIONS = ' + exceptions))
+        for package in (site, config):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(config + '/config.go')
+        (self.root / site / 'BUILD.bazel').unlink()
+        head = self.commit()
+        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
+        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
+        self.comparison(builds + f'source file //{site}:BUILD.bazel\n' + tests)
+        return checks, self.select(head, builds, fails=len(excepted) < len(checks))
+
+    def test_an_exception_on_the_base_lets_a_change_remove_the_package_of_that_selected_test(self):
+        checks, rejected = self.remove_the_broker_package(['//docs/site:broker_reference_test'])
+        self.assertIn(f'The change removes the package of {checks[1]}\n', rejected.stderr)
+        self.assertNotIn(f'removes the package of {checks[0]}', rejected.stderr)
+
+    def test_exceptions_on_the_base_let_a_change_remove_the_package_of_all_its_selected_tests(self):
+        checks, result = self.remove_the_broker_package(['//docs/site:broker_reference_test',
+                                                         '//docs/site:broker_refusals_test'])
+        for label in checks:
+            self.assertIn(f'Approved change to required test: {label}\n', result.stderr)
+        self.assertNotIn('removes the package of', result.stderr)
+
     def query_bazel(self, rules):
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)

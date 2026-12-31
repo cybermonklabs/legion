@@ -587,7 +587,8 @@ def select(base, head, mode='required'):
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
         compared = related_targets(changed, old_tree, script_tests, census)
-        gone = sorted(label for label in compared if label[2:].partition(':')[0] not in new_tree)
+        gone = sorted(label for label in compared
+                      if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
         if census and CENSUS not in new_tree:
