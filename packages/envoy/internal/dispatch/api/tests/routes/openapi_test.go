@@ -986,7 +986,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			for _, segment := range segments[:len(segments)-1] {
 				var below []map[string]any
 				for _, holder := range holders {
-					if len(holder) == 0 {
+					if holder != nil && len(holder) == 0 {
 						below = append(below, holder)
 						continue
 					}
@@ -1003,7 +1003,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			}
 			member, declared := segments[len(segments)-1], false
 			for _, holder := range holders {
-				if len(holder) == 0 {
+				if holder != nil && len(holder) == 0 {
 					declared = true
 					open++
 					continue
