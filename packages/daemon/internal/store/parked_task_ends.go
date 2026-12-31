@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -28,15 +27,18 @@ type ParkedTaskEnd struct {
 // column parked, which a roll-forward finds in outbox_task_finished_parked, and drops that table.
 // The boot runs it after its migrations and before any outbox runner starts. Where the table is
 // absent, as on every boot that follows no such rollback, it costs one catalog read and does
-// nothing. Otherwise one transaction, under the tree scope of every boot write and the migration
-// lock, which each daemon's boot takes to migrate, reads the table again (a daemon that took the
-// lock second finds it dropped), inserts each parked row into the outbox as it was parked, under its
-// own id, and drops the table, so the rows come back once. A parked row keeps its id: outbox.id
-// draws from outbox_id_seq, which no code sets back, so no row queued since holds it. A row whose
-// pause is gone comes back unheld rather than stop the boot. A row whose issue or root is gone
-// comes back as it was, and the boot goes on; the outbox then runs it as any task end that has no
-// architect: its route read finds no issue or root (internal/daemon's errNoticeUnroutable), and
-// the end stays queued for the role (keepTaskEnd) and is offered again on its backoff.
+// nothing. Otherwise it puts the rows back in one transaction that first takes the exclusive tree
+// barrier. That barrier takes the lock legion.apply_fact, which is one lock for the whole database
+// (legion_take_exclusive), so boots on one database run this transaction one after the other,
+// whether their daemons serve one project or two. Under that lock the transaction reads pg_class
+// again, and a boot that waited for another finds the table dropped and puts nothing back.
+// Otherwise it inserts each parked row into the outbox as it was parked, under its own id, and
+// drops the table, so the rows come back once. A parked row keeps its id: outbox.id draws from
+// outbox_id_seq, which no code sets back, so no row queued since holds it. A row whose pause is
+// gone comes back unheld rather than stop the boot. A row whose issue or root is gone comes back as
+// it was, and the boot goes on; the outbox then runs it as any task end that has no architect: its
+// route read finds no issue or root (internal/daemon's errNoticeUnroutable), and the end stays
+// queued for the role (keepTaskEnd) and is offered again on its backoff.
 func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskEnd, error) {
 	parked, err := ReadOnly(ctx, pool, "look for task ends a rollback parked", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var present bool
@@ -55,11 +57,8 @@ func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskE
 	var restored []ParkedTaskEnd
 	err = TransactScoped(ctx, pool, "put back the task ends a rollback parked", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		restored = nil
-		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
-			return fmt.Errorf("take the migration lock: %w", err)
-		}
-		// A read of pg_class under this statement's snapshot sees a drop that another boot committed
-		// while this one waited for the lock.
+		// The barrier holds legion.apply_fact. A read of pg_class under this statement's snapshot
+		// sees a drop that another boot committed while this one waited for that lock.
 		var still bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_class
 			where relname = $1 and relnamespace = (select oid from pg_namespace where nspname = current_schema()))`,

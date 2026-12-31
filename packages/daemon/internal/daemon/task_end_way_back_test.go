@@ -8,17 +8,19 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // firstAttemptVersion is the store migration that adds the outbox's first-attempt column. Its way
@@ -423,12 +425,26 @@ func endRowState(t *testing.T, pool *store.Pool, id int64, issue string) string 
 	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, strings.ReplaceAll(lastError, issue, "<issue>"))
 }
 
-// TestTwoDaemonsBootingAtOnceAfterTheRollForwardPutEachParkedTaskEndBackOnce rolls forward over a
-// parked end and boots two daemons at once, each of which runs the boot step. One puts the row back
-// and drops the parking table; the other waits for it under the migration lock and finds nothing
-// parked. Both boot. The architect takes the end once, and a daemon that boots later, and a stale
-// read of the end, queue nothing more.
-func TestTwoDaemonsBootingAtOnceAfterTheRollForwardPutEachParkedTaskEndBackOnce(t *testing.T) {
+// The projects of the second daemon's pool and of the write that holds its barrier while both boot
+// steps start, beside the rig's project (testpg.Project).
+const (
+	secondBootProject  = "OTHER"
+	heldBarrierProject = "THIRD"
+)
+
+// TestConcurrentRestoresAtTheBootsOfDaemonsOfTwoProjectsPutAParkedTaskEndBackOnce rolls forward
+// over a parked end and runs the boot step of two daemons at once, each on a pool of its own over
+// the one database: one daemon of the rig's project and one of another, since two daemons of one
+// project do not boot together (the second waits on the first's hold of the project and then
+// stops). A write of a third project holds that project's exclusive tree barrier while both boot
+// steps start. Each boot step finds the parking table and waits on that write: its restore takes
+// its own project's barrier, which also takes legion.apply_fact, one lock for the whole database
+// (legion_take_exclusive). Once the write ends, the two restores take that lock one after the
+// other. One puts the row back and drops the table; the other reads again under the lock whether
+// the table is there, finds it gone and puts nothing back. Both boot, one logs the row, the row
+// reads as it was parked, and the architect takes the end once; a daemon that boots later, and a
+// stale read of the end, queue nothing more.
+func TestConcurrentRestoresAtTheBootsOfDaemonsOfTwoProjectsPutAParkedTaskEndBackOnce(t *testing.T) {
 	t.Parallel()
 	d := newArchitectDelivery(t, 14)
 	id := queuedFirstEnd(t, d)
@@ -443,29 +459,76 @@ func TestTwoDaemonsBootingAtOnceAfterTheRollForwardPutEachParkedTaskEndBackOnce(
 	if applied, err := d.pool.PG().Migrate(t.Context(), all); err != nil || applied != 1 {
 		t.Fatalf("roll forward: %d migrations (%v), want the first-attempt migration alone", applied, err)
 	}
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	logs, errs := make([]string, 2), make([]error, 2)
-	for i := range 2 {
-		wg.Add(1)
+	raw, err := pgxpool.NewWithConfig(t.Context(), d.pool.Config().Copy())
+	if err != nil {
+		t.Fatalf("open the second daemon's pool: %v", err)
+	}
+	second := store.NewPool(raw)
+	t.Cleanup(second.Close)
+	second.UseProject(secondBootProject)
+
+	holder, err := pgx.ConnectConfig(t.Context(), d.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close(context.Background()) }()
+	write, err := holder.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = write.Rollback(context.Background()) }()
+	if err := treelock.HoldExclusiveForTests(t.Context(), write, heldBarrierProject); err != nil {
+		t.Fatal(err)
+	}
+	var writer int32
+	if err := write.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&writer); err != nil {
+		t.Fatal(err)
+	}
+
+	type booted struct {
+		logged string
+		err    error
+	}
+	boots := make(chan booted, 2)
+	for _, pool := range []*store.Pool{d.pool, second} {
 		go func() {
-			defer wg.Done()
-			<-start
-			logs[i], errs[i] = bootOverParkedTaskEnds(t.Context(), d.pool)
+			logged, err := bootOverParkedTaskEnds(t.Context(), pool)
+			boots <- booted{logged, err}
 		}()
 	}
-	close(start)
-	wg.Wait()
-	restored := append(restoredLines(logs[0]), restoredLines(logs[1])...)
-	if errs[0] != nil || errs[1] != nil || len(restored) != 1 {
-		t.Errorf("two boots at once gave the errors %v and %v and logged %q, want both booted and the row put back once", errs[0], errs[1], restored)
+	waiting := testwait.Until(t, "both restores to wait on the third project's write, or one to return", func() (int, bool) {
+		var n int
+		if err := d.pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database()
+			and $1::int = any(pg_blocking_pids(pid)) and query like '%legion_take_exclusive%'`, writer).Scan(&n); err != nil {
+			t.Fatalf("read the restores that wait on the third project's write: %v", err)
+		}
+		return n, n == 2 || len(boots) != 0
+	})
+	if returned := len(boots); returned != 0 || waiting != 2 {
+		t.Fatalf("while a write of a third project held its barrier, %d restores waited on it and %d returned, want both waiting on it: each restore's barrier takes the lock of the whole database, legion.apply_fact",
+			waiting, returned)
+	}
+	if err := write.Rollback(t.Context()); err != nil {
+		t.Fatalf("end the third project's write: %v", err)
+	}
+	var restored []string
+	var errs []error
+	for range 2 {
+		boot := testwait.Receive(t, "a restore after the third project's write ended", boots)
+		restored = append(restored, restoredLines(boot.logged)...)
+		if boot.err != nil {
+			errs = append(errs, boot.err)
+		}
+	}
+	if len(errs) != 0 || len(restored) != 1 || !strings.Contains(restored[0], fmt.Sprintf("row=%d ", id)) {
+		t.Errorf("two restores at once gave the errors %v and logged %q, want both booted and the row %d put back once", errs, restored, id)
 	}
 	if back, parked := outboxRowWhole(t, d.pool, id), parkedRowWhole(t, d.pool, id); back != before || parked != "" {
-		t.Errorf("after two boots the row reads %q and the parking table holds %q, want the row as it was parked, %s, and the table dropped", back, parked, before)
+		t.Errorf("after two restores at once the row reads %q and the parking table holds %q, want the row as it was parked, %s, and the table dropped", back, parked, before)
 	}
-	deliverOnLaterClocks(d, "after two boots at once")
+	deliverOnLaterClocks(d, "after two restores at once")
 	if accepted := d.listener.acceptedOn(d.topic); len(accepted) != 1 || d.pending() != 0 {
-		t.Fatalf("after two boots at once the architect received %+v with %d waiting, want the end once", accepted, d.pending())
+		t.Fatalf("after two restores at once the architect received %+v with %d waiting, want the end once", accepted, d.pending())
 	}
 
 	later, err := bootOverParkedTaskEnds(t.Context(), d.pool)

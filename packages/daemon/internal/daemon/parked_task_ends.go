@@ -16,7 +16,10 @@ const (
 // restoreParkedTaskEnds is the boot step that puts back each task end the way back of the
 // first-attempt column parked (store.RestoreParkedTaskEndsAtBoot), after the migrations and before
 // any outbox runner starts, and logs one line for each row with its issue, task, end and mark,
-// read as the outbox reads the row.
+// read as the outbox reads the row. Daemons that boot at once on one database, of one project or of
+// two, put each row back once: the store step runs under the exclusive tree barrier, whose lock
+// legion.apply_fact is one for the whole database, and under it reads again whether the table is
+// still there.
 func restoreParkedTaskEnds(ctx context.Context, pool *store.Pool, log *slog.Logger) error {
 	restored, err := store.RestoreParkedTaskEndsAtBoot(ctx, pool)
 	if err != nil {

@@ -53,9 +53,11 @@
 -- no row. The rows come back at the daemon's boot: after its migrations and before any outbox
 -- runner starts, the boot (internal/daemon's restoreParkedTaskEnds, store's
 -- RestoreParkedTaskEndsAtBoot) puts each parked row back into outbox and drops the table, in one
--- transaction under the migration lock that each daemon's boot takes, so two daemons that boot at
--- once put each row back once; where the table is absent, as after every roll-forward that follows
--- no such rollback, it reads the catalog once and does nothing. This file does not put them back
+-- transaction under the exclusive tree barrier, whose lock legion.apply_fact
+-- (legion_take_exclusive) is one for the whole database, and under that lock it reads again whether
+-- the table is still there, so daemons that boot at once on one database, of one project or of two,
+-- put each row back once; where the table is absent, as after every roll-forward that follows no
+-- such rollback, it reads the catalog once and does nothing. This file does not put them back
 -- because the release builds only once cmd/migration-rollback-check passes (the daemon_rollback
 -- job of .github/workflows/release.yaml), and that check refuses an up migration that writes rows,
 -- as an insert does, or drops a table.
