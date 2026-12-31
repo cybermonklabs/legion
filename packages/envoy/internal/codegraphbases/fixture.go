@@ -103,9 +103,11 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	}
 	var engine Engine
 	listed := make(map[string]bool, len(c.Buckets))
+	missing := make(map[string]bool, len(c.Buckets))
 	for _, region := range c.Buckets.Regions() {
 		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, manifest.RepositoryID, hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
+			missing[region] = true
 			continue
 		}
 		if err != nil {
@@ -146,12 +148,21 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		}
 		result := "upload"
 		var err error
-		if listed[region] {
+		if missing[region] {
+			// A seed receipt beside a missing index means the index was lost, and a new index would
+			// hide that loss from initialize-index (ruling 104).
+			var receipts map[string]string
+			receipts, err = c.Objects.ReadSeedReceipts(ctx, bucket, repo, entry.RepositoryID, hash)
+			if err == nil && len(receipts) != 0 {
+				err = errors.New("UNKNOWN: the index is missing beside a seed receipt")
+			}
+		} else if listed[region] {
 			// The index already lists the generation, so publication appends nothing and runs no hook.
 			err = recordSeed(ctx)
 		}
 		if err == nil {
-			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, true, recordSeed, func() (Entry, error) {
+			// Only a bucket found with neither an index nor a seed receipt gets a new index.
+			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, missing[region], recordSeed, func() (Entry, error) {
 				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
 			})
 		}
