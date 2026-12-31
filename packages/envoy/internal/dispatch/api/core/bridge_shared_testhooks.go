@@ -1015,8 +1015,6 @@ var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
 
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
 type PersonNodeForTest = PersonNode
 
 const PersonNodeTitleRunesForTest = personNodeTitleRunes

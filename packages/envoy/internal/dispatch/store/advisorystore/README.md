@@ -10,7 +10,9 @@ The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`
 The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order.go`).
 With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`).
 No production configuration sets the variable.
-A test binary hands its value to the registry before its tests (`RecordTo`).
+The tests' Postgres fixture hands its value to the registry (`storetest`, `RecordTo`).
+Package `store`'s `TestMain` does the same for its tests.
+`.github/scripts/dispatch-lock-order.sh` runs the tests that take registry locks with that directory set, then the order tests over its records, and then checks that one planted inversion fails them.
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
@@ -36,17 +38,8 @@ A class that a try took orders the takes after it, as any held class does.
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
 
-One cycle is known and listed in `KnownCycles`:
-
-- a create takes `owner-lock/project`, then `issue-rank`;
-
-- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
-
-- an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
-
-One project and one issue of it meet all three writes, so the cycle can deadlock.
-The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
-`Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
+A create and a board PATCH that moves an issue take `issue-rank` before their owner locks (`boardrank.Lock`), so no cycle runs through `issue-rank`, and `KnownCycles` lists none.
+A cycle that a later change removes is listed in `KnownCycles` with the writes that close it, and the checks leave out the edge it names (`Exempt`) until that change lands.
 
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
 A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
@@ -63,7 +56,7 @@ A reversal that waits for that lock holds no deploy key, so the call in flight c
 
 A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
 Each closing step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
-`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together: repository by repository in Go string order, and each key once.
+`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together, each key once: first the program-set key of each repository that needs one, in Go string order, then the program keys, repository by repository in Go string order.
 Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
 Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.
@@ -99,6 +92,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `deploy-program-set`
 - `deploy-program`
 - `proven-sessions`
+- `issue-create-external`
 - `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
@@ -111,10 +105,10 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `agent-artifacts`
 - `repository-default-branch`
 - `pull-request-link-read`
+- `issue-rank`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
-- `issue-rank`
 - `project-copies`
 - `decision-step`
 - `decision-restore`
@@ -133,9 +127,11 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-change-log`
 - `legion-observations`
 - `search-items`
+- `recipients-catch-up`
 - `github-snippet-cache`
 - `search-index-build`
 - `meaning-vector-index-build`
+- `meaning-graph-builds`
 - `index-retirement`
 - `meaning-vector-partition`
 - `text-tree-partition`
@@ -183,7 +179,7 @@ A third, the lock of a project's documents (`project-artifacts`, through `LockPr
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 `cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
 A try, or a statement that embeds a take, sent on its own is timed by the client, from its send to its answer.
-A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
+A polled try (`PollTry`, which `store.pollSessionKey` sends) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.

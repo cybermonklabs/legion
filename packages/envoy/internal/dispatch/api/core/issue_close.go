@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 
 	"slices"
 	"strings"
@@ -867,21 +866,21 @@ func lockCloseDeploys(ctx context.Context, tx pgx.Tx, closes ...closeDeployReads
 			held[repo] = keys
 		}
 	}
-	for _, repo := range slices.Sorted(maps.Keys(held)) {
-		keys := held[repo]
+	sets := make(map[string][]string)
+	programs := make(map[string][]string)
+	for repo, keys := range held {
 		if keys.set {
-			if err := delivery.LockCheckedDeploys(ctx, tx, repo, nil); err != nil {
-				return err
-			}
+			sets[repo] = nil
 		}
 		slices.Sort(keys.programs)
-		if programs := slices.Compact(keys.programs); len(programs) != 0 {
-			if err := delivery.LockCheckedDeploys(ctx, tx, repo, programs); err != nil {
-				return err
-			}
+		if checked := slices.Compact(keys.programs); len(checked) != 0 {
+			programs[repo] = checked
 		}
 	}
-	return nil
+	if err := delivery.LockCheckedDeploys(ctx, tx, sets); err != nil {
+		return err
+	}
+	return delivery.LockCheckedDeploys(ctx, tx, programs)
 }
 
 func (reads closeDeployReads) confirm(ctx context.Context, q Queryer) error {

@@ -108,7 +108,8 @@ type StatementCapture struct {
 // whose key hashes a value of each entity says in ChanceMeeting that two such keys can meet by
 // chance (TestEveryRowStatesWhatItGuards holds each of these). KeyCapturedAt names the commit at
 // which its keys were captured (testdata/keys_at_base.txt), and StatementCaptures the commit of
-// each mode and scope whose statement joined the row later.
+// each mode and scope whose statement joined the row later, or, for a row with no Statements, of
+// each mode whose SQL took it later, in a transaction.
 //
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
 // text of each take, unexported, so code outside the registry reads it only from a take
@@ -157,6 +158,7 @@ const (
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
+	MeaningGraphBuildsKey          int64 = 0x4d47524150484244
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
@@ -272,21 +274,27 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
-	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
-	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
-	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
-	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
-	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
-	externalLinkSQL               = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
+	mergeWindowPostBudgetSQL     = `select pg_advisory_xact_lock($1,hashtext($2))`
+	gitHubGraphQLSlotKey         = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL         = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock      = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	goingAgentSQL                = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
+	goingRunsSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingRunsTry                 = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingPlanWritesSQL           = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	externalLinkSQL              = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
+	issueCreateExternalSQL       = `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`
+	recipientsCatchUpTry         = `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`
+	pullRequestLinkReadSharedTry = `select pg_try_advisory_xact_lock_shared(` + pullRequestLinkReadKey + `)
+		from (values ($2::bigint)) pr(number)`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	eventIDsRaiseTry              = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
+	meaningGraphBuildsShared      = `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`
+	meaningGraphBuildsUnlock      = `select pg_advisory_unlock_shared($1)`
 	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
 	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
@@ -405,6 +413,21 @@ var (
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
+	}
+	IssueCreateExternal = Row{
+		Name: "issue-create-external", Key: single(extendedHash("issue-create-external:")),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Creation or replay of an issue imported from one external GitHub reference, before the external-link reservation and dependency or owner locks.",
+		ChanceMeeting: chance64, KeyCapturedAt: "e54d6530",
+		Statements: []Statement{{Exclusive, Transaction, issueCreateExternalSQL}},
+	}
+	RecipientsCatchUp = Row{
+		Name: "recipients-catch-up", Key: pair(hashName("dispatch-recipients-catch-up"), literal(0)),
+		Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "One batch's read and advance of the recipients catch-up cursor and its recipient writes.",
+		Why:           "Every process catches up the same published events and advances one cursor, so only one batch may read and move that cursor at a time.",
+		KeyCapturedAt: "e54d6530",
+		Statements:    []Statement{{Tried, Transaction, recipientsCatchUpTry}},
 	}
 	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
@@ -630,11 +653,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
-		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "7481eb71",
+		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadSharedTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "e54d6530"}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -711,6 +735,13 @@ var (
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Session, meaningVectorIndexBuildSQL}}, unlockSQL: meaningVectorIndexBuildUnlock,
 	}
+	MeaningGraphBuilds = Row{
+		Name: "meaning-graph-builds", Key: single(literal(MeaningGraphBuildsKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
+		Guards:        "Each meaning graph build's connection, which holds the key shared from before its statement is sent until the connection closes, also past the end of the process that sent it.",
+		Why:           "A graph pass, a search or owed index build and an index retirement start nothing while some session holds the key, since a concurrent index build and a partial graph build each wait for the other before they turn valid; the graph builds hold it shared, so none of them waits for another.",
+		KeyCapturedAt: "3925a28f",
+		Statements:    []Statement{{Shared, Session, meaningGraphBuildsShared}}, unlockSQL: meaningGraphBuildsUnlock,
+	}
 	MeaningVectorPartition = Row{
 		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Each step that moves a project's vectors between its partition of meaning_vectors and the default partition: the detach, each batch, the attach under the default partition's ACCESS EXCLUSIVE lock, and the comparison with the sources after it.",
@@ -731,15 +762,17 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
-	// a move of a project's vectors, the owner repair, the repeat pass and the stale sweep each try it
-	// in a statement of their own.
+	// FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
+	// delete of a hidden owner's copies, meaning_vectors_delete_copies, and a move of a project's
+	// vectors, the owner repair, the repeat pass and the stale sweep each try it in a statement of
+	// their own.
 	MeaningVectorsOwner = Row{
-		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies.",
-		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes.",
-		KeyCapturedAt: "297b4489",
+		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
+		ChanceMeeting:     chance64,
+		ReachedBy:         "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
+		KeyCapturedAt:     "297b4489",
+		StatementCaptures: []StatementCapture{{Exclusive, Transaction, "3925a28f"}},
 	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -850,9 +883,10 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&IssueCreateExternal, &RecipientsCatchUp,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
@@ -862,6 +896,7 @@ var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
 	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"meaning_vectors_delete_copies":         {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},

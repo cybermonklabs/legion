@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type GitHubSnippets struct{ Pool *Pool }
@@ -229,7 +230,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 			}
 		}
 		if len(result.Files) > 0 {
-			if err := lockSnippetCachePublication(ctx, tx); err != nil {
+			if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
 				return err
 			}
 			for _, f := range result.Files {
@@ -274,8 +275,4 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		return false, err
 	}
 	return true, tx.Commit(ctx)
-}
-
-func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
-	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
 }

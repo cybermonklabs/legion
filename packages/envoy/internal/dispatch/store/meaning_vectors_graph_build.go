@@ -17,11 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
+const meaningVectorsIndexLockKey = advisorystore.MeaningVectorsIndexLockKey
 
 // MeaningGraphBuildsKey is "MGRAPHBD" as a 64-bit key: the connection of each meaning graph build
 // holds it in shared mode, session-level, from before its statement is sent until the connection
@@ -36,7 +37,7 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // The reads that wait for the open transactions of all clients, or count them, pass over a session
 // that has the key and MaintenanceIndexBuildApplication (WritingClientBackend), so nothing that
 // writes a row may be sent on such a connection.
-const MeaningGraphBuildsKey int64 = 0x4d47524150484244
+const MeaningGraphBuildsKey = advisorystore.MeaningGraphBuildsKey
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`,

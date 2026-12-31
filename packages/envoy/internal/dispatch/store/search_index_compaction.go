@@ -156,7 +156,7 @@ const searchIndexStepQuery = `
 // pg_textsearch at most, in a transaction of its own on the shared pool. One step runs at a time
 // over all the indexes and all the processes, under the lease search-index-compaction
 // (duty.TryTransactionLease, ErrSearchIndexStepHeld). A step never takes the search items lock
-// (lockSearchItemsQuery), and while it runs, a write that spills passes over its own join, so the
+// (lockSearchItems), and while it runs, a write that spills passes over its own join, so the
 // worker goes on writing.
 //
 // The message that begins the transaction sets its name (SearchIndexStepApplicationName) and its

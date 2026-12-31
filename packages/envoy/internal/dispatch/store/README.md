@@ -1,5 +1,16 @@
 # Dispatch store
 
+`advisorystore` names and times the advisory locks that Go takes through its rows' takes ([the registry](advisorystore/README.md)).
+The functions that `advisorystore.SQLFunctions` lists take their locks inside PostgreSQL, without Go wait or hold timers.
+A registry take that waits lifts the session's default `statement_timeout` for its wait alone, keeps a bound that its transaction or its session set of its own, and restores the earlier bound afterward (`advisorystore/lockwait.go`).
+The save, lift and restore statements in `statement_timeout.go` are the registry's.
+
+The owner locks stay on this package's own statements (`ownerlock.go`): `LockOwners`, `LockOwnersShared`, `LockOwnersAndRead`, `TryLockOwners`, `QueueLockOwners` and `QueueLockOwner` send them through the turn queue, a `LockBatch`, a `WriteBatch` or a plain query, not through a registry take.
+`OwnerOfEvent`, `QueueOwnerRow`, `OwnerRows` and `LockOwnerRows` share the event broker's owner selection and locking with other writers.
+`QueueOwnerRow` takes the owner's lock, then the owner's row and transaction ID before the broker draws an event ID.
+`FillMeaningVectorsBatch` calls `advisorystore.FillMeaningVectorsBatch`.
+The database function's owner-key tries remain SQL-only and untimed.
+
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from different seconds sort separately.

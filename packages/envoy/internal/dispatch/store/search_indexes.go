@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -130,7 +131,7 @@ func (c *searchBM25Configured) definition(ctx context.Context, index SearchIndex
 	return strings.ReplaceAll(index.Definition, searchBM25ConfigMarker, c.literal), nil
 }
 
-const SearchIndexLockKey int64 = 0x5352434849445842
+const SearchIndexLockKey = advisorystore.SearchIndexLockKey
 
 var ErrSearchIndexBuildHeld = errors.New("another session holds the search index build's advisory lock (store.SearchIndexLockKey), so this process builds nothing now")
 
@@ -463,6 +464,7 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		err := <-done
 		closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 		_ = conn.Close(closing)
+		advisorystore.ReportClosed(conn)
 		cancel()
 		if err != nil {
 			pgmigrate.DiagnoseLockTimeout(context.Background(), err)

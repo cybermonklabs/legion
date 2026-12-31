@@ -9,8 +9,10 @@ import (
 )
 
 var (
-	TakeLease, _ = advisorystore.LockDutyLease("").SQL()
-	FreeLease, _ = advisorystore.LockDutyLease("").Unlock().SQL()
+	TakeLease, _       = advisorystore.LockDutyLease("").SQL()
+	FreeLease, _       = advisorystore.LockDutyLease("").Unlock().SQL()
+	LeaseNamespace     = advisorystore.LeaseNamespace
+	FreeSessionQueryOn = freeSessionLock
 )
 
 const (

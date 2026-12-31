@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
-
 const meaningVectorProjectHasPartition = `exists (
 		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
 		   join pg_namespace n on n.oid=c.relnamespace

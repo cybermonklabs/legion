@@ -654,7 +654,6 @@ func (sc *stepCheck) poolWaitersClause() stepClause {
 
 func (sc *stepCheck) statementsAndLocksClause() stepClause {
 	const name = "R6 Postgres's slowest statements and lock waits"
-	lock := sc.step.sum.CommitOrderLock
 	switch {
 	case !sc.hasStatements:
 		return failClause(name, "the step holds no "+pgStatementsFileName+", so nothing read them")
@@ -672,10 +671,6 @@ func (sc *stepCheck) statementsAndLocksClause() stepClause {
 		plural(len(waits), "lock wait"))
 	if longest := longestLockWait(waits); longest != nil {
 		reading += fmt.Sprintf(", the longest %s ms", num(*longest, 1))
-	}
-	if lock.Samples > 0 {
-		reading += fmt.Sprintf("; the commit-order lock's own waiters p50 %s, max %s over %s samples",
-			num(lock.Waiters.P50, 0), num(lock.Waiters.Max, 0), num(float64(lock.Samples), 0))
 	}
 	return okClause(name, reading)
 }

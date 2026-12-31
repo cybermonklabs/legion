@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,9 +39,9 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("begin the index pass: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	owner := events.OwnerRows{}
+	owner := store.OwnerRows{}
 	owner.Add(rig.OtherIssue, "")
-	if err := events.LockOwnerRows(ctx, tx, owner); err != nil {
+	if err := store.LockOwnerRows(ctx, tx, owner); err != nil {
 		t.Fatalf("take the owner lock of the check's document: %v", err)
 	}
 	const kept = "A paragraph the next version keeps."

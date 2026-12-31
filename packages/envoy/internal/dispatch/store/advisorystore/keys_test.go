@@ -169,13 +169,17 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GroupOwner:
 		return LockGroupOwner(in["owner"])
 	case &AgentArtifacts:
-		return LockAgentArtifacts(in["session"])
+		return TakeOf(&AgentArtifacts, Exclusive, Transaction, in["session"])
 	case &ProjectIssueDependencies:
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies(mode)
 	case &DependencyTree:
 		return LockDependencyTree(in["root"], mode)
+	case &IssueCreateExternal:
+		return LockExternalIssueCreation(in["reference"])
+	case &RecipientsCatchUp:
+		return TryRecipientsCatchUp()
 	case &IssueRank:
 		if mode == Tried {
 			return TryIssueRanks([]string{in["project"]})
@@ -188,15 +192,13 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PersonMarks:
 		return LockPersonMarks(in["login"], mode)
 	case &TestHook:
-		return LockTestHook(conn)
+		return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 	case &StoretestTemplateBuild:
-		return LockStoretestTemplateBuild(in["class"])
+		return TakeOf(&StoretestTemplateBuild, Exclusive, Session, in["class"])
 	case &StoretestTemplateHold:
-		return LockStoretestTemplateHold(in["class"], in["template"], mode)
+		return TakeOf(&StoretestTemplateHold, mode, Session, in["class"], in["template"])
 	case &StoretestRun:
-		key, err := strconv.ParseInt(in["key"], 10, 64)
-		must(t, err)
-		return LockStoretestRun(key)
+		return TakeOf(&StoretestRun, Tried, Session, in["key"])
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:
@@ -215,7 +217,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DecisionRestore:
 		return LockDecisionRestore(mode)
 	case &ProjectArtifacts:
-		return LockProjectArtifacts(in["project"])
+		return TakeOf(&ProjectArtifacts, Exclusive, Transaction, in["project"])
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
@@ -258,6 +260,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
+		if mode == Tried {
+			return TryPullRequestLinkReadShared(in["repo"], number)
+		}
 		switch statement.sql {
 		case pullRequestLinkReadsSQL:
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
@@ -284,7 +289,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
-		return LockGoingPlanWrites(in["run"])
+		return TakeOf(&GoingPlanWrites, Exclusive, Transaction, in["run"])
 	case &ExternalLink:
 		return LockExternalLink(in["link"])
 	case &ProvenSessions:
@@ -295,6 +300,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:
 		return LockMeaningVectorIndexBuild()
+	case &MeaningGraphBuilds:
+		return LockMeaningGraphBuilds()
 	case &MeaningVectorPartition:
 		return TryMeaningVectorPartition()
 	case &TextTreePartition:
@@ -431,16 +438,19 @@ type fixtureRunner interface {
 
 func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
 	t.Helper()
-	migration, err := fs.ReadFile(Migrations, "migrations/20261212052520_meaning_vectors.up.sql")
-	must(t, err)
-	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
-	if mode == Tried {
+	file, function, take, kind, id := "20261212052520_meaning_vectors", "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
+	switch mode {
+	case Tried:
 		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
+	case Exclusive:
+		file, function, take, kind, id = "20261222230001_meaning_vectors_readable_copies", "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
 	}
+	migration, err := fs.ReadFile(Migrations, "migrations/"+file+".up.sql")
+	must(t, err)
 	body := regexp.MustCompile(`(?s)create function public\.` + function + `\(.*?\n\$\$;`).Find(migration)
 	found := regexp.MustCompile(take).FindSubmatch(body)
 	if found == nil {
-		t.Fatalf("migration 20261212052520's %s takes no owner key in mode %s", function, modeName(mode))
+		t.Fatalf("migration %s's %s takes no owner key in mode %s", file, function, modeName(mode))
 	}
 	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // HiddenProjectSQL is the condition under which nothing that everybody can read may name the project p: it is private,
@@ -141,8 +143,8 @@ func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, owne
 	if err := LockOwners(ctx, tx, owners...); err != nil {
 		return part, err
 	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&held); err != nil {
+	held, err := advisorystore.TryMeaningVectorPartition().Try(ctx, tx)
+	if err != nil {
 		return part, err
 	}
 	if !held {

@@ -1,13 +1,9 @@
 package advisorystore
 
 import (
-	"bufio"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -82,12 +78,13 @@ func (c Cycle) String() string {
 	return b.String()
 }
 
-// Cycles is each cycle of g that KnownCycles does not hold: one cycle through each strongly
-// connected set of two or more classes of g with the edges of skip taken out, and then each
-// elementary cycle through an edge of skip that is not a listed cycle whose exempt edges skip
-// holds. An exempt edge stays out of the sort that gives Order, but not out of this check: a
-// cycle that runs through it and is not its listed cycle is a cycle of its own.
-func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
+// Cycles is each cycle of g that known does not hold: one cycle through each strongly connected
+// set of two or more classes of g with known's exempt edges taken out, and then each elementary
+// cycle through an exempt edge that is not a cycle of known. An exempt edge stays out of the sort
+// that gives Order, but not out of this check: a cycle that runs through it and is not its listed
+// cycle is a cycle of its own.
+func (g Graph) Cycles(known []KnownCycle) []Cycle {
+	skip := exemptEdges(known)
 	next := map[string][]string{}
 	for e := range g {
 		if !skip[e] {
@@ -140,14 +137,14 @@ func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	for _, set := range sets {
 		cycles = append(cycles, g.cycleIn(set, next))
 	}
-	cycles = append(cycles, g.unlistedThrough(skip)...)
+	cycles = append(cycles, g.unlistedThrough(skip, known)...)
 	slices.SortFunc(cycles, func(a, b Cycle) int { return slices.Compare(a.Classes, b.Classes) })
 	return cycles
 }
 
 const maxCyclesThroughAnEdge = 256
 
-func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
+func (g Graph) unlistedThrough(skip map[Edge]bool, known []KnownCycle) []Cycle {
 	all := map[string][]string{}
 	into := map[string][]string{}
 	for e := range g {
@@ -186,7 +183,7 @@ func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
 				if w == e.From {
 					walked++
 					classes := slices.Clone(path)
-					if key := rotationKey(classes); !seen[key] && !listed(classes, skip) {
+					if key := rotationKey(classes); !seen[key] && !listed(classes, known) {
 						seen[key] = true
 						cycles = append(cycles, g.cycle(classes))
 					}
@@ -208,13 +205,9 @@ func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
 	return cycles
 }
 
-func listed(classes []string, skip map[Edge]bool) bool {
-	for _, c := range KnownCycles {
-		exempt := true
-		for _, e := range c.Exempt {
-			exempt = exempt && skip[e]
-		}
-		if exempt && rotationKey(c.Classes) == rotationKey(classes) {
+func listed(classes []string, known []KnownCycle) bool {
+	for _, c := range known {
+		if rotationKey(c.Classes) == rotationKey(classes) {
 			return true
 		}
 	}
@@ -283,22 +276,13 @@ type KnownCycle struct {
 	RemovedBy string
 }
 
-// KnownCycles is every cycle of the order that a later change removes.
-var KnownCycles = []KnownCycle{{
-	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
-	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
-	},
-	KeysMeet:  "yes: one project and one issue of it meet all three writes",
-	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
-	RemovedBy: "dispatch://INFRA-7306, the child of dispatch://INFRA-7166 that gives the board PATCH one rank allocator; since its fold, dispatch://INFRA-6722/artifact/plan-md#b-w-b6 carries its R2",
-}}
+// KnownCycles is every cycle of the order that a later change removes. A create and a board PATCH
+// take issue-rank before their owner locks, so no cycle is known.
+var KnownCycles []KnownCycle
 
-func exemptEdges() map[Edge]bool {
+func exemptEdges(cycles []KnownCycle) map[Edge]bool {
 	exempt := map[Edge]bool{}
-	for _, c := range KnownCycles {
+	for _, c := range cycles {
 		for _, e := range c.Exempt {
 			exempt[e] = true
 		}
@@ -393,43 +377,6 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 	return order, len(order) == len(all)
 }
 
-// ReadRecords reads every record file (*.jsonl) of dir, and names the test binaries that wrote one
-// (the base name before the -<pid> of each file).
-func ReadRecords(dir string) ([]Record, map[string]bool, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
-	if err != nil {
-		return nil, nil, err
-	}
-	var records []Record
-	binaries := map[string]bool{}
-	for _, path := range files {
-		name := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if i := strings.LastIndexByte(name, '-'); i > 0 {
-			binaries[name[:i]] = true
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 64<<10), 4<<20)
-		for n := 1; scanner.Scan(); n++ {
-			var r Record
-			if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
-				_ = f.Close()
-				return nil, nil, fmt.Errorf("%s:%d: %w", path, n, err)
-			}
-			records = append(records, r)
-		}
-		err = scanner.Err()
-		_ = f.Close()
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
-		}
-	}
-	return records, binaries, nil
-}
-
 // Order is the published lock order, every row of the registry once each: a transaction takes a
 // row only after each row it holds that comes before it here, but for a known cycle's exempt
 // edges. The recorded edges decide where a row that they name stands; a
@@ -505,6 +452,7 @@ var Order = []string{
 	DeployProgramSet.Name,
 	DeployProgram.Name,
 	ProvenSessions.Name,
+	IssueCreateExternal.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
@@ -517,10 +465,10 @@ var Order = []string{
 	AgentArtifacts.Name,
 	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
+	IssueRank.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
-	IssueRank.Name,
 	ProjectCopies.Name,
 	DecisionStep.Name,
 	DecisionRestore.Name,
@@ -539,9 +487,11 @@ var Order = []string{
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
+	RecipientsCatchUp.Name,
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
+	MeaningGraphBuilds.Name,
 	IndexRetirement.Name,
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,

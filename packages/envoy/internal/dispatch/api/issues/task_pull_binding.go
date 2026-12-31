@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -148,7 +149,8 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
 		return err
 	}
-	return store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repositories, numbers)
+	_, err := advisorystore.LockPullRequestLinkReadPairs(repositories, numbers).Exec(ctx, tx)
+	return err
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {

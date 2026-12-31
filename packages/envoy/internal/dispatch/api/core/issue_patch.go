@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -1830,7 +1831,7 @@ func githubIssueLockKey(repo, number string) string {
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	slices.Sort(keys)
 	for _, key := range slices.Compact(keys) {
-		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+		if _, err := advisorystore.LockExternalLink(key).Exec(ctx, tx); err != nil {
 			return err
 		}
 	}

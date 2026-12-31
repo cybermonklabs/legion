@@ -387,7 +387,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"test-hook hold ends only at listener close", func(r timerTest) {
 			conn := r.conn().Hijack()
 			defer func() { _ = conn.Close(context.Background()) }()
-			granted, err := LockTestHook(conn).Try(r.ctx, conn)
+			granted, err := take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID())).Try(r.ctx, conn)
 			must(r.t, err)
 			if !granted {
 				r.t.Fatal("test hook did not take its connection's PID key")

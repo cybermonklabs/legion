@@ -10,6 +10,7 @@ go_library(
         "recorder.go",
         "rows.go",
         "take.go",
+        "test_hook_testhooks.go",
         "timers.go",
         "writeclock.go",
         "writeclock_testhooks.go",
@@ -42,6 +43,7 @@ go_test(
         "rows_contract_test.go",
         "rows_test.go",
         "store_migrations_test.go",
+        "take_of_test.go",
         "timers_test.go",
         "writeclock_arguments_test.go",
         "writeclock_test.go",
@@ -55,6 +57,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore/lockrecords",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",

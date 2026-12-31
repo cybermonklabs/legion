@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -159,7 +160,7 @@ func (s *Store) retires(index IndexName) bool {
 	})
 }
 
-const IndexRetirementLockKey int64 = 0x5245544952454958
+const IndexRetirementLockKey = advisorystore.IndexRetirementKey
 
 const indexRetirementKeyName = "the index retirement's advisory lock"
 

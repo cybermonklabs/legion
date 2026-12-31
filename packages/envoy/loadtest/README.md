@@ -199,6 +199,8 @@ sleep $(($(date -d "$start" +%s) + 120 - $(date +%s)))
 The step itself fails by design, since its listener exits; the script accepts that failure alone.
 
 `run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
+A direct `loadgen run -restart-at` takes its default `-stack` and its default inputs from the root that the restart command resolves, Bash's `cd` and `pwd -P` of `${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}`.
+It refuses a `-stack` that is not that root's `stack.json` before it reads its seed or writes its step directory.
 
 ### The series
 
@@ -295,9 +297,9 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Generator pacing and accept backlog | What the generators sent against their schedule, and the accept queue. |
 | Write latency by kind | Each kind's latency from arrival to the end of its answer. |
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
-| Pools and admission | Dispatch's pool metrics, empty on the local stack for a Dispatch that serves `/metrics` on its HTTP port rather than `LOADTEST_METRICS_PORT`. |
+| Pools and admission | Dispatch's pool and admission metrics from its `/metrics` on the API port; this tree's Dispatch serves `dispatch_db_pool_in_use_conns` alone of them, so the other metric columns read `-`. |
 | Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
-| Commit-order lock | An advisory lock that this tree's Dispatch does not take, so 0. |
+| Advisory locks | The waits and holds of each advisory lock that Dispatch's Go code takes, by registry row, from the lock timers of its `/metrics`; a row per step and lock. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
 | Ungranted locks, Transaction ids, Transaction-id holds | Postgres lock waits, transaction ids a second, and how long Dispatch holds one. |
 | Live reconnects, Restart, Comment mentions | The restart scenario. |
@@ -309,7 +311,7 @@ Its floors (editors under 90% of their rate, under 1,000 paired markers, no stor
 
 Delivery latency times a write's first event to each session that gets it: from the client's send, from its arrival in Dispatch's socket (so the queue before the commit counts), and from its commit (`pg_xact_commit_timestamp`), which needs `loadgen` and Postgres on one clock; `clock_anomalies` above 0 says they disagree.
 A write that timed out but committed counts as committed.
-Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank.
+Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank, and a histogram's percentile (Pools and admission, Advisory locks) is the upper bound of the bucket that holds the nearest rank.
 `loadgen step-check` judges one spec-loop step from its own files and exits 1 on a failed or set-aside step.
 
 ## Replay
@@ -492,6 +494,8 @@ The run directory is `${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>
   `profiles.txt` names each file's writer.
 
 - Each step records the instance's CPU and memory (`loadgen cloudsql-cpu`), its slowest statements and lock waits (`loadgen pg-statements`), and the database's size (`loadgen pg-size`).
+
+- `loadgen run` scrapes Dispatch's `/metrics` on the Dispatch URL itself, with no tunnel, for the Pools and admission and Advisory locks tables.
 
 The worker needs `ssh`, `ssh-keygen`, `curl`, `jq`, `psql`, `tar`, `gzip`, `git`, `loadgen` and, beside it, `fixturebuckets`, and the machines need `nc`.
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,7 +67,7 @@ func LockReasoningOwners(ctx context.Context, tx pgx.Tx, reader model.Actor, iss
 	if err := RefuseMissingIssue(ctx, tx, issue); err != nil {
 		return nil, err
 	}
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	owners.Add(issue, "")
 	unlocked := make(UnlockedDocuments, len(checks))
 	for _, check := range checks {
@@ -97,7 +96,7 @@ func LockReasoningOwners(ctx context.Context, tx pgx.Tx, reader model.Actor, iss
 			return nil, fmt.Errorf("read the documents of the checks the write names: %w", err)
 		}
 	}
-	return unlocked, events.LockOwnerRows(ctx, tx, owners)
+	return unlocked, store.LockOwnerRows(ctx, tx, owners)
 }
 
 func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) ([]graphstore.Node, error) {

@@ -8,19 +8,34 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func AwaitNoSettlementOwedOn(t *testing.T, database *store.Store, documentClock *clocktest.Fake) {
 	t.Helper()
-	AwaitSettledOn(t, "every document to settle (the settlements owed)", func() (int, bool) {
-		var owed int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil {
+	var owed []string
+	settled := false
+	testcleanup.Add(t, func() {
+		if !settled {
+			t.Logf("the settlements owed at the last read: %v", owed)
+		}
+	})
+	AwaitSettledOn(t, "every document to settle (the settlements owed)", func() ([]string, bool) {
+		rows, err := database.Pool.Query(context.Background(),
+			`select artifact_id::text || ' marked at ' || marked_at::text from doc_settlements_pending order by marked_at, artifact_id`)
+		if err == nil {
+			owed, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
 			t.Fatalf("read the settlements owed: %v", err)
 		}
-		return owed, owed == 0
+		return owed, len(owed) == 0
 	}, documentClock)
+	settled = true
 }
 
 func StatusChangeOf(key string, body map[string]any) RuleWrite {

@@ -1,19 +1,24 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
 // and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
 // on either.
-const OwnerLockNamespace int32 = 0x4F574E52
+const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 
 const OwnerLockProtocol = 1
 
@@ -48,6 +53,17 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 		return &owner
 	}
 	return nil
+}
+
+// OwnerOfEvent resolves the issue, project document or project whose sequence an event advances.
+func OwnerOfEvent(issueKey, artifactID, projectKey *string) (Owner, bool) {
+	if owner := OwnerOf(issueKey, artifactID); owner != nil {
+		return *owner, true
+	}
+	if projectKey != nil {
+		return ProjectOwner(*projectKey), true
+	}
+	return Owner{}, false
 }
 
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
@@ -229,6 +245,57 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.locks.add(owner)
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
+}
+
+// QueueOwnerRow takes the owner's advisory lock, then its row and transaction ID before an event draws an ID.
+func QueueOwnerRow(batch *WriteBatch, owner Owner, project *string) {
+	var what, row string
+	switch owner.Kind {
+	case OwnerIssue:
+		what = "issue"
+		row = `select project_key, pg_current_xact_id() from issues where key = $1 for no key update`
+	case OwnerArtifact:
+		what = "unlinked artifact"
+		row = `
+			select project_key, pg_current_xact_id()
+			from artifacts
+			where id = $1 and issue_key is null
+			for no key update
+		`
+	default:
+		what = "project"
+		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
+	}
+	QueueLockOwner(batch, owner)
+	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(project, nil); err != nil {
+			return fmt.Errorf("lock %s for event: %w", what, err)
+		}
+		return nil
+	})
+}
+
+// OwnerRows is the set of owners a writer locks before writing their rows.
+type OwnerRows map[Owner]struct{}
+
+// Add records a row's issue owner, or its project document when it has no issue.
+func (o OwnerRows) Add(issue, artifact string) {
+	if issue != "" {
+		o[IssueOwner(issue)] = struct{}{}
+	} else if artifact != "" {
+		o[ArtifactOwner(artifact)] = struct{}{}
+	}
+}
+
+// LockOwnerRows takes every owner in one statement, deduplicated and sorted by hashtext in PostgreSQL.
+func LockOwnerRows(ctx context.Context, tx pgx.Tx, owners OwnerRows) error {
+	locks := slices.SortedFunc(maps.Keys(owners), func(a, b Owner) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key))
+	})
+	if err := LockOwners(ctx, tx, locks...); err != nil {
+		return fmt.Errorf("lock the owners of %d rows: %w", len(locks), err)
+	}
+	return nil
 }
 
 func lockKeys(owners []Owner) []string {

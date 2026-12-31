@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ParentPullRequestReadEvery is how long the reconcile leaves a parent's pull request (a row with a
@@ -340,10 +341,8 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return false, failed(err)
-		}
+	if _, err := advisorystore.LockPullRequestLinkReadPairs([]string{row.repo, row.urlRepo}, []int{row.number, row.number}).Exec(ctx, tx); err != nil {
+		return false, failed(err)
 	}
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
