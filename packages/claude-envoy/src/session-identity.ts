@@ -14,16 +14,20 @@ const PersistedRole = z.object({
 
 export type RoleRecord = z.infer<typeof PersistedRole>
 
-const LeftRoles = z.array(
-  z.object({
-    role: z.string().min(1),
-    session_id: z.string().min(1),
-    left_by: z.string().min(1).optional(),
-    until: z.number().optional(),
-  }),
-)
+const LeftRoleEntry = z.object({
+  role: z.string().min(1),
+  session_id: z.string().min(1),
+  left_by: z.string().min(1).optional(),
+  until: z.number().optional(),
+})
 
-export type LeftRole = z.infer<typeof LeftRoles>[number]
+export type LeftRole = z.infer<typeof LeftRoleEntry>
+
+const LeftRoles = z.array(LeftRoleEntry)
+
+const RequestedRole = PersistedRole.extend({ leaves: LeftRoleEntry.optional() })
+
+export type AskedRole = z.infer<typeof RequestedRole>
 
 export class SessionIdentity {
   #id: string
@@ -98,7 +102,11 @@ export function readPersistedRole(roleFile: string): Promise<RoleRecord | undefi
   return readRoleState(roleFile, PersistedRole)
 }
 
-export async function writePersistedRole(roleFile: string, state: RoleRecord): Promise<void> {
+export function readAskedRole(askedFile: string): Promise<AskedRole | undefined> {
+  return readRoleState(askedFile, RequestedRole)
+}
+
+export async function writePersistedRole(roleFile: string, state: AskedRole): Promise<void> {
   await writeAtomicStateFile(roleFile, `${JSON.stringify(state)}\n`)
 }
 

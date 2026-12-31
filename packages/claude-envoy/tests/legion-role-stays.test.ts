@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -26,7 +26,11 @@ const REGISTER = resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/r
 const registered: Record<string, unknown> = JSON.parse(await readFile(REGISTER, "utf8"))
 const GIVEN = String(registered["claimToken"])
 
-type LegionClaims = (client: EnvoyClient, session: ChannelSession) => Promise<void>
+type LegionClaims = (
+  client: EnvoyClient,
+  session: ChannelSession,
+  ended?: () => boolean,
+) => Promise<void>
 
 const claimsInClaudeCode: LegionClaims = async (client, session) => {
   const configDir = scratchState()
@@ -63,7 +67,7 @@ const claimsInClaudeCode: LegionClaims = async (client, session) => {
   await claimed
 }
 
-const claimsInCodex: LegionClaims = async (client, session) => {
+const claimsInCodex: LegionClaims = async (client, session, ended = () => false) => {
   const marker = join(scratchState(), "thread.json")
   const writePrivate = (file: string, content: object): Promise<void> =>
     writeFile(file, JSON.stringify(content), { mode: 0o600 })
@@ -72,7 +76,7 @@ const claimsInCodex: LegionClaims = async (client, session) => {
   await attachCodexEnvoyRole({
     marker,
     sessionID: () => SESSION,
-    ended: () => false,
+    ended,
     client,
     clientInstanceID: INSTANCE,
     session,
@@ -140,6 +144,53 @@ test.each(HOSTS)(
     }
   },
 )
+
+test.each(HOSTS)(
+  "a role that a %s agent gets after Legion set its own is given back, and the agent hears that Legion's stays",
+  async (_, legionClaims) => {
+    const listener = roleListener(SESSION)
+    const { session, take } = await listener.start(scratchState(), INSTANCE, { heartbeatMs: 25 })
+    const registering = spyOn(session, "ensureRegistered")
+    try {
+      await take("architect")
+      const granted = listener.cutAt("answer", "reviewer")
+      const asked = take("reviewer")
+      asked.catch(() => undefined)
+      await Promise.race([granted, asked])
+      const claiming = Promise.allSettled([legionClaims(listener.client, session)])
+      await waitFor(async () => registering.mock.calls.length > 0, "Legion's claim to begin")
+      await listener.heartbeats()
+      listener.resume()
+      await Promise.allSettled([asked, claiming])
+      expect(listener.holders()).toEqual({ [GIVEN]: INSTANCE })
+      expect(session.role()).toBe("held")
+      await expect(asked).rejects.toThrow(legionRoleStaysText(GIVEN))
+    } finally {
+      listener.endCuts()
+      await session.shutdown()
+    }
+  },
+)
+
+test("a role of Legion that the listener grants once the Codex thread has ended is given back, and the agent keeps its own", async () => {
+  const listener = roleListener(SESSION)
+  const { session, take } = await listener.start(scratchState(), INSTANCE)
+  try {
+    await take("architect")
+    let hasEnded = false
+    const granted = listener.cutAt("answer", GIVEN)
+    const claiming = Promise.allSettled([claimsInCodex(listener.client, session, () => hasEnded)])
+    await Promise.race([granted, claiming])
+    hasEnded = true
+    listener.resume()
+    await claiming
+    expect(listener.holders()).toEqual({ architect: INSTANCE })
+    expect(session.role()).toBe("held")
+  } finally {
+    listener.endCuts()
+    await session.shutdown()
+  }
+})
 
 test.each(HOSTS)(
   "a role that a %s agent asked for without an answer is not given back once Legion claims it",

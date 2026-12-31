@@ -121,7 +121,7 @@ const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =
   z.object({
     error: z.string(),
     role: z.string(),
-    holder: z.string(),
+    holder: z.string().optional(),
   })
 );
 
@@ -529,6 +529,8 @@ export type SetRoleInput = {
   /** Cancels this role claim's request and retries without stopping the Envoy client. */
   readonly signal?: AbortSignal | undefined;
 };
+
+export const UNNAMED_HOLDER = "another session";
 
 export type SetRoleResult =
   | {
@@ -1385,7 +1387,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (held.success) {
             return {
               claimed: false,
-              holder: held.data.holder,
+              holder: held.data.holder ?? UNNAMED_HOLDER,
               ...(conditioned ? { conditioned: true } : {}),
             };
           }

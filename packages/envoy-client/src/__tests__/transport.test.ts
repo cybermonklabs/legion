@@ -1864,6 +1864,17 @@ describe("EnvoyClient", () => {
     expect(unnamed).toEqual({ session_id: "ses_sender", role: "controller", soft: true });
   });
 
+  test("a refused claim whose holder the listener does not name reads as held by another session", async () => {
+    const recorded = recordFetch([
+      Response.json({ error: "role held by another session", role: "controller" }, { status: 409 }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const input = { sessionID: "ses_x", role: "controller", soft: true };
+    const refused = await client.setRole(input).catch((error: unknown) => error);
+    expect(refused).toEqual({ claimed: false, holder: "another session" });
+  });
+
   test("a 409 without the held-role shape stays a typed API error", async () => {
     const recorded = recordFetch([Response.json({ error: "duplicate" }, { status: 409 })]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
