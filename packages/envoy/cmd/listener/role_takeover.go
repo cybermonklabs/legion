@@ -941,19 +941,34 @@ func retiredControllerNotice(item contracts.Envelope, role, msgID string) bool {
 		payload.Class == legacyControllerClass(kind)
 }
 
-func legacyControllerClass(kind string) string {
-	switch kind {
-	case "held", "architect-escalation":
-		return "escalation"
-	case "triage", "slot-free", "todo", "tick", "parked-decision", "project-paused",
-		"project-resumed", "pod-wait-held", "architect-stalled", "intake-gave-up",
-		"core-obligation-controller", "worker-died", "update-stalled", "agent-question",
-		"agent-decision", "memory-guard-kill", "production-check-held", "merge-unread":
-		return "wake"
-	default:
-		return ""
-	}
+// legacyControllerClasses holds the kinds an older daemon sent its controller and the class it
+// marked each with. The pi-envoy plugin settles the same notices unseen from its own copy;
+// packages/contracts/fixtures/retired-controller-notice-kinds.json holds the map both packages'
+// tests compare their copy with.
+var legacyControllerClasses = map[string]string{
+	"held":                       "escalation",
+	"architect-escalation":       "escalation",
+	"triage":                     "wake",
+	"slot-free":                  "wake",
+	"todo":                       "wake",
+	"tick":                       "wake",
+	"parked-decision":            "wake",
+	"project-paused":             "wake",
+	"project-resumed":            "wake",
+	"pod-wait-held":              "wake",
+	"architect-stalled":          "wake",
+	"intake-gave-up":             "wake",
+	"core-obligation-controller": "wake",
+	"worker-died":                "wake",
+	"update-stalled":             "wake",
+	"agent-question":             "wake",
+	"agent-decision":             "wake",
+	"memory-guard-kill":          "wake",
+	"production-check-held":      "wake",
+	"merge-unread":               "wake",
 }
+
+func legacyControllerClass(kind string) string { return legacyControllerClasses[kind] }
 
 func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)

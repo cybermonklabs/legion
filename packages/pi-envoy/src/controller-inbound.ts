@@ -16,9 +16,11 @@ export function controllerInbound(rendered: RenderInboundResult): ControllerInbo
 const outboxNoticeKey = /^legion-outbox:[1-9][0-9]*(?::[1-9][0-9]*)?(?::r[1-9][0-9]*)?$/;
 
 // The kinds an older daemon sent its controller, and the class it marked each
-// with. The Envoy listener's `legacyControllerClass` (cmd/listener/role_takeover.go)
+// with. The Envoy listener's `legacyControllerClasses` (cmd/listener/role_takeover.go)
 // retires exactly these; any other kind, tree-stalled included, reaches the model.
-const RETIRED_CONTROLLER_CLASS: ReadonlyMap<string, string> = new Map([
+// Both packages' tests compare their copy with
+// packages/contracts/fixtures/retired-controller-notice-kinds.json.
+export const RETIRED_CONTROLLER_CLASS: ReadonlyMap<string, string> = new Map([
   ["held", "escalation"],
   ["architect-escalation", "escalation"],
   ...[
