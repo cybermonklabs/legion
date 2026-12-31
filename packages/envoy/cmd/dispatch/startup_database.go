@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -152,12 +152,6 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
-	} else if moved > 0 {
-		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
-	}
-
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
@@ -233,8 +227,8 @@ func (startup *startupState) openDatabase() {
 
 func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {
 	runner.startJob(jobIndexBuildOverdueCheck, func() {
-		api.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery),
-			cmp.Or(boot.IndexBuildOverdue, api.IndexBuildOverdueAfter))
+		platform.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
+			cmp.Or(boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter))
 	})
 }
 

@@ -32,6 +32,7 @@ from quality_run import (MISSING_RECORD, MODES, SavedRun, _kept_record, mark_sta
                          write_saved_run)
 from quality_set_test import ISSUE, ITEM, agent, held_out
 from score_set import main
+from stand_in_dispatch import file_path, problem, refusal
 
 ARMS, RERANK = "Dispatch-Meaning-Vector-Arms", "Dispatch-Reranker"
 ARMS_MARK, RERANK_MARK = "full:shape-ends=+vectors", "full:step=rerank"
@@ -46,6 +47,7 @@ EMBEDDER = "azure:text-embedding-3-large"
 ORIGIN = datetime(2026, 12, 1, tzinfo=timezone.utc)
 SEARCH_S, STORE_S = 0.25, 5.0
 COMMON_STEPS = [{"name": "bm25_read", "outcome": "ok"}, {"name": "statement", "outcome": "ok"}]
+RESULTS, RECORDS, COVERAGE = "/api/v2/search-results", "/api/v2/search-records", "/api/v2/search-coverage"
 
 Search = namedtuple("Search", "text arms rerank keywords start")
 
@@ -64,7 +66,7 @@ def hit(key):
 
 
 def issue_route(key):
-    return f"/api/v1/issues/{key.split(':', 1)[1]}"
+    return f"/api/v2/issues/{key.split(':', 1)[1]}"
 
 
 class Clock(FakeClock):
@@ -118,14 +120,14 @@ class Site:
             if self.release_at is not None and self.clock.now >= self.release_at:
                 self.commit = AFTER
             return 200, {"ok": True, "db": True, "commit": self.commit}
-        if path == "/api/v1/search/coverage":
+        if path == COVERAGE:
             return 200, self.coverage()
-        if path == "/api/v1/search-records":
+        if path == RECORDS:
             return 200, self.page(query)
-        if path != "/api/v1/search/results":
-            return 404, {"error": "NOT_FOUND"}
+        if path != RESULTS:
+            return 404, problem(404, "NO_ROUTE")
         if query["q"] in self.unavailable and headers.get(ARMS) != "on":
-            return 503, {"error": "UNAVAILABLE"}
+            return 503, problem(503, "SEARCH_BUSY")
         return 200, self.search(query, headers)
 
     def search(self, query, headers):
@@ -151,7 +153,7 @@ class Site:
                 "id": search_id, "searched_at": stamp(ORIGIN + timedelta(seconds=start)),
                 "client": headers.get("User-Agent"), "shape": shape, "fallback_reason": fallback, "steps": steps,
                 "embedder": EMBEDDER, "pipeline_version": self.pipeline}))
-        body["results"] = [hit(key) for key in self.results(text, keywords, arms)]
+        body["items"] = [hit(key) for key in self.results(text, keywords, arms)]
         if self.search_ids:
             body["search_id"] = search_id
         if self.after_search is not None:
@@ -177,7 +179,9 @@ class StandIn(BaseHTTPRequestHandler):
         query = {name: values[0] for name, values in parse_qs(url.query).items()}
         self.server.site.arrivals.append((self.server.route, url.path, self.headers.get("Authorization")))
         fault = self.server.site.proxy_fault if self.server.route == "proxy" else None
-        status, body = (fault and fault(url.path, query)) or self.server.site.answer(url.path, query, self.headers)
+        refused = None if url.path == "/healthz" else refusal(self.path)
+        status, body = ((fault and fault(url.path, query)) or refused
+                        or self.server.site.answer(url.path, query, self.headers))
         payload = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -193,7 +197,7 @@ class GateFixture(DispatchFixture):
     def set_rows(self, rows):
         super().set_rows(rows)
         for issue in (CHANGE, DRY_ISSUE):
-            self.routes[f"/api/v1/issues/{issue}/artifacts"] = []
+            self.routes[f"/api/v2/issues/{issue}/artifacts"] = []
         for key in (ITEM, BAD, NEW, GONE, EDITED):
             self.routes[issue_route(key)] = {
                 "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z",
@@ -233,7 +237,7 @@ class SidesTest(unittest.TestCase):
     def use_pool(self, pool):
         self.client = GateFixture([agent(qid, text=self.text(qid), pool=pool) for qid in self.ids])
         self.client.base = self.url
-        self.set_path.write_bytes(self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"])
+        self.set_path.write_bytes(self.client.routes[file_path(ISSUE, "set-v2-jsonl-gz")])
 
     def paired(self, header=ARMS, out=None):
         return ("--paired-header", f"{header}=on", "--paired-label", "with-header",
@@ -354,7 +358,7 @@ class PairedRunTest(SidesTest):
         asked = []
 
         def fault(path, query):
-            if path == "/api/v1/search/results":
+            if path == RESULTS:
                 asked.append(query["q"])
                 if query["q"] == asked[0]:
                     return 502, {"code": code, "message": "stand-in proxy fault"}
@@ -387,8 +391,7 @@ class PairedRunTest(SidesTest):
         self.assertIn(f"Mark {RERANK_MARK}, with the header: worked {n}, fell back 0, no sign 0\n", out)
         self.assertIn(f"Searches with a search record, without the header: {n} of {n}\n", out)
         self.assertEqual({(route, path) for route, path, _ in self.site.arrivals},
-                         {("server", "/healthz"), ("proxy", "/api/v1/search/results"),
-                          ("proxy", "/api/v1/search-records"), ("proxy", "/api/v1/search/coverage")})
+                         {("server", "/healthz"), ("proxy", RESULTS), ("proxy", RECORDS), ("proxy", COVERAGE)})
         self.assertEqual({authorization for _, _, authorization in self.site.arrivals}, {None})
         self.assertEqual(read_saved_run(self.root / "with-header.gz").header["url"], self.url)
 
@@ -486,7 +489,7 @@ class PairedRunTest(SidesTest):
         self.site.commit = AFTER
         _, err = self.run_command(status=1)
         self.assertIn("run: /healthz names another commit than --commit", err)
-        self.assertNotIn("/api/v1/search/results", self.site.reads)
+        self.assertNotIn(RESULTS, self.site.reads)
 
         self.site.commit = BEFORE
         self.site.after_search = lambda: setattr(self.site, "commit", AFTER)
@@ -510,7 +513,7 @@ class PairedRunTest(SidesTest):
 
     def test_a_run_without_a_commit_sends_only_its_searches(self):
         self.run_command(commit=None)
-        self.assertEqual(set(self.site.reads), {"/api/v1/search/results"})
+        self.assertEqual(set(self.site.reads), {RESULTS})
         run = read_saved_run(self.root / "plain-full.gz")
         for name in ("healthz", "url", "coverage", "search_records"):
             self.assertNotIn(name, run.header)
@@ -922,18 +925,20 @@ class GoneTest(unittest.TestCase):
         class Client:
             base = "https://example.invalid"
             answers = {
-                "/api/v1/issues/ACME-1": {"key": "ACME-1", "deleted_at": None},
-                "/api/v1/comments/c1": {"comment": {"id": "c1", "deleted_at": None}},
-                "/api/v1/comments/c2": {"comment": {"id": "c2", "deleted_at": "2026-12-01T00:00:00Z"}},
-                "/api/v1/messages/m1": {"message": {"id": "m0"}, "replies": []},
-                "/api/v1/issues/ACME-2": 403, "/api/v1/issues/ACME-3": 404, "/api/v1/issues/ACME-4": 410,
-                "/api/v1/issues/ACME-6": 500,
+                "/api/v2/issues/ACME-1": {"key": "ACME-1", "deleted_at": None},
+                "/api/v2/comments/c1": {"id": "c1", "deleted_at": None},
+                "/api/v2/comments/c2": {"id": "c2", "deleted_at": "2026-12-01T00:00:00Z"},
+                "/api/v2/messages/m1": {"id": "m0", "replies": []},
+                "/api/v2/issues/ACME-2": (403, None), "/api/v2/issues/ACME-3": (404, "ISSUE_NOT_FOUND"),
+                "/api/v2/issues/ACME-4": (410, "ARTIFACT_DELETED"), "/api/v2/issues/ACME-5": (404, "NO_ROUTE"),
+                "/api/v2/issues/ACME-6": (500, "INTERNAL"),
             }
 
             def get(self, path):
                 answer = self.answers[path]
-                if isinstance(answer, int):
-                    raise DispatchRefused(answer, "refused")
+                if isinstance(answer, tuple):
+                    status, code = answer
+                    raise DispatchRefused(status, "refused", code)
                 return answer
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -942,8 +947,9 @@ class GoneTest(unittest.TestCase):
                     "issue:ACME-2": None, "issue:ACME-3": "not found", "issue:ACME-4": "deleted"}
         self.assertEqual({key: items.gone(key) for key in expected}, expected)
         self.assertEqual(items.metadata("message:m1").created_at, None)
-        with self.assertRaises(DispatchRefused):
-            items.gone("issue:ACME-6")
+        for key in ("issue:ACME-5", "issue:ACME-6"):
+            with self.subTest(key=key), self.assertRaises(DispatchRefused):
+                items.gone(key)
 
     def test_prefetch_reads_each_item_once_and_leaves_a_failed_read_to_its_caller(self):
         class Client:
@@ -964,7 +970,7 @@ class GoneTest(unittest.TestCase):
         items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
         keys = [f"issue:ACME-{n}" for n in range(1, 7)]
         items.prefetch([*keys, *keys])
-        self.assertEqual(sorted(client.reads), [f"/api/v1/issues/{key.split(':')[1]}" for key in keys])
+        self.assertEqual(sorted(client.reads), [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
         self.assertEqual([items.gone(key) for key in keys[:5]], [None] * 5)
         self.assertEqual(len(client.reads), 6)
         with self.assertRaises(DispatchRefused):

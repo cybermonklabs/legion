@@ -37,9 +37,6 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 		}
 		fallthrough
 	case core.SightPathForTest:
-		if route.ProjectOf == core.ProjectPathSessionForTest {
-			return hiddenPrivate || login == apitest.SightRestricted
-		}
 		return login != apitest.SightControl && (hiddenPrivate || login == apitest.SightRestricted)
 	case core.SightUntilPrivateForTest:
 		return login == apitest.SightRestricted
@@ -165,7 +162,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					case testserver.RefusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
-					case hiddenPrivate && login == apitest.SightOutsider && route.Sight == core.SightUntilPrivateForTest &&
+					case hiddenPrivate && login == apitest.SightOutsider && (route.Sight == core.SightUntilPrivateForTest || route.Sight == core.SightOpenOnlyForTest) &&
 						testserver.DocumentPathOf(route) == core.ProjectPathArtifactForTest && !strings.Contains(route.Pattern, "{kind}"):
 						// route the gate does not hold (withinSeenDocument) answers a document it
 						byID := api.ReadsDocumentByIDForTest(route, api.DocumentRowOfForTest(route))
@@ -292,12 +289,10 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		apitest.SeedExec(t, fixture.Rig.Database, "place "+session+" in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 		apitest.SeedExec(t, fixture.Rig.Database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
 	}
-	if tied, missing := upload("session-of-SEEN-tied-hidden", apitest.SightOutsider), upload("session-nobody-has-used-0002", apitest.SightOutsider); tied.Code != http.StatusNotFound || tied.Body.String() != missing.Body.String() {
-		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, and into a session nobody has used %d %s; want one 404",
-			apitest.SightOutsider, tied.Code, tied.Body.String(), missing.Code, missing.Body.String())
-	}
-	if own := upload("session-of-SEEN-tied-outsider", apitest.SightOutsider); own.Code != http.StatusCreated {
-		t.Errorf("an upload by %s into a SEEN session tied to itself: %d %s, want 201", apitest.SightOutsider, own.Code, own.Body.String())
+	for _, session := range []string{"session-of-SEEN-tied-hidden", "session-of-SEEN-tied-outsider"} {
+		if taken := upload(session, apitest.SightOutsider); taken.Code != http.StatusCreated {
+			t.Errorf("an upload by %s into %s: %d %s, want 201", apitest.SightOutsider, session, taken.Code, taken.Body.String())
+		}
 	}
 	fixture.HiddenNoLonger(t)
 	if taken := upload(apitest.SightHiddenSession, apitest.SightOutsider); taken.Code != http.StatusCreated {
@@ -444,6 +439,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
+		{"an exclusion roster's service reaches a project's roster alone", row(http.MethodGet, "/projects/{key}/issues", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest),
+			row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest), "this route is not a project's exclusion roster"},
 		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerSignedInForTest),

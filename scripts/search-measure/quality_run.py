@@ -30,7 +30,7 @@ MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
 DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
 RERANK_FALLBACKS = ("timed_out", "failed")
-SEARCH_FILTERS = {"project": "project", "author": "author", "since": "updated_since"}
+SEARCH_FILTERS = {"project": "project", "author": "author", "since": "from"}
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
 _HEADER_NAME = r"[A-Za-z][A-Za-z0-9-]{0,63}"
 _HEADER_VALUE = r"[A-Za-z0-9._-]{1,64}"
@@ -435,7 +435,7 @@ class _SearchDispatch(ReadOnlyDispatch):
             return error.code, b""
 
     def search(self, parameters, *, result_hook=None, headers=None):
-        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+        path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
         at, started = _now(), time.monotonic()
         status, error_name, body = None, None, None
         try:
@@ -451,8 +451,10 @@ class _SearchDispatch(ReadOnlyDispatch):
         wall_ms = (time.monotonic() - started) * 1000
         if status == 200 and not isinstance(body, dict):
             raise RunRefused("search answered 200 without an object")
+        if status == 200 and not isinstance(body.get("items"), list):
+            raise RunRefused("search answered 200 without a list of items")
         body = body or {}
-        results = body.get("results") or []
+        results = body.get("items", [])
         candidate_receipt = None
         if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
             results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
@@ -676,7 +678,7 @@ class ProductionChecks:
         query = {"from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),
                  "client_prefix": SEARCH_USER_AGENT, "limit": RECORDS_PAGE}
         while wanted:
-            page = self._read("/api/v1/search-records?" + urllib.parse.urlencode(query),
+            page = self._read("/api/v2/search-records?" + urllib.parse.urlencode(query),
                               "cannot read the search records")
             items = [row for row in page.get("items") or () if isinstance(row, dict)]
             for row in items:
@@ -690,7 +692,7 @@ class ProductionChecks:
         self._healthz("after")
         time.sleep(SEARCH_RECORD_STORE_TIMEOUT_S)
         self._attach_records(runs)
-        coverage = self._read("/api/v1/search/coverage", "cannot read the search coverage")
+        coverage = self._read("/api/v2/search-coverage", "cannot read the search coverage")
         read_at = _wall()
         total = coverage.get("total")
         if not isinstance(total, dict) or "oldest_lacking_seconds" not in total:
@@ -876,8 +878,9 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
     for row, (qid, text, filters) in enumerate(queries, 1):
         parameters = {"q": text, "limit": limit}
         for name, parameter in SEARCH_FILTERS.items():
-            if filters.get(name) is not None:
-                parameters[parameter] = filters[name]
+            value = filters.get(name)
+            if value is not None and (name != "project" or value.strip()):
+                parameters[parameter] = value
         if mode == "keywords_only":
             parameters["keywords_only"] = "true"
         for side in sides if row % 2 else sides[::-1]:

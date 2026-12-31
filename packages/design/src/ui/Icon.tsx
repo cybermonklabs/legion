@@ -1,17 +1,23 @@
-import { DOT_STROKE, ICONS, type IconName, SOLID_ICONS } from "./icons";
+import { ICONS, type IconName, OWN_STROKE, SOLID_ICONS } from "./icons";
 
-export function Icon({ name }: { readonly name: IconName }) {
+export function Icon({
+  name,
+  filled = false,
+}: {
+  readonly name: IconName;
+  readonly filled?: boolean;
+}) {
   const solid = SOLID_ICONS.has(name);
   return (
     <svg
       aria-hidden="true"
       className="size-4 shrink-0"
       data-icon={name}
-      fill={solid ? "currentColor" : "none"}
+      fill={solid || filled ? "currentColor" : "none"}
       stroke={solid ? "none" : "currentColor"}
       strokeLinecap="round"
       strokeLinejoin="round"
-      strokeWidth={DOT_STROKE[name] ?? 1.5}
+      strokeWidth={OWN_STROKE[name] ?? 1.5}
       viewBox="0 0 16 16"
     >
       {ICONS[name].map((path) => (

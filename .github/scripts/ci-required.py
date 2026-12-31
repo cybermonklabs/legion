@@ -51,7 +51,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
@@ -68,6 +68,9 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+CLIENT = 'packages/daemon/internal/dispatch'
+CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
+CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
@@ -86,6 +89,9 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # The selector names these for changes in other packages, so a change that removed or renamed one would drop that
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
+
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 
 KNOWN_FAILURES = {
 }
@@ -114,10 +120,12 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
+        'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
@@ -133,6 +141,19 @@ def is_broker_input(path):
         'scripts/e2e/lib/loopback-dsn.py', 'scripts/e2e/lib/loopback-dsn.sh', 'scripts/e2e/lib/nats-server.sh',
         'scripts/e2e/lib/run-verdict.sh', 'scripts/e2e/lib/transcript.sh',
     }
+
+
+PROOF_SELECTION_PACKAGES = {
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+}
+
+
+def is_proof_selection_input(path):
+    """Whether `path` holds a live test or a selection that //scripts:proof_selection_test reads."""
+    parent, _, name = path.rpartition('/')
+    return parent in PROOF_SELECTION_PACKAGES and (name.endswith(('.bzl', '_test.go')) or (
+        parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
 def changed_inputs(base, head):
@@ -165,6 +186,8 @@ def changed_inputs(base, head):
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
+        if is_proof_selection_input(path):
+            script_tests.add('proof_selection_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
@@ -232,6 +255,8 @@ def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
     if changed & {'', 'bazel/tools'}:
@@ -243,6 +268,9 @@ def related_targets(changed, definitions, script_tests):
         targets[OUTBOX] = PUBLISH_ORDER
     if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets[BROKER_PACKAGE] = BROKER_CHECKS
+    if changed & CLIENT_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
+        targets[CLIENT] = {'api_document_test'}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -423,7 +451,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -460,6 +488,9 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)

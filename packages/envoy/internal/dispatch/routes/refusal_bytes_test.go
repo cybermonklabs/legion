@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -143,6 +144,7 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	rows.record(t, "no-route/api/v2/x", "NO_ROUTE", 404, get(handler, refusalOrigin+"/api/v2/x"))
 	rows.record(t, "no-route/api/v1/x", "API_V1_ENDED", 410, get(handler, refusalOrigin+"/api/v1/x"))
+	rows.record(t, "no-route/api/v1/x from a page", "API_V1_ENDED", 410, serveAPage(handler, http.MethodGet, "/api/v1/x"))
 	rows.record(t, "no-route/auth/start-former-host", "NOT_FOUND", 404, get(handler, "http://former.dispatch.test/auth/start"))
 
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
@@ -244,7 +246,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 		name, code string
 		err        error
 	}{
-		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", api.ErrEventHeadUnproven},
+		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", access.ErrEventHeadUnproven},
 		{"whoami-event-head-read-failed", "EVENT_HEAD_READ_FAILED", errors.New("event head read failed")},
 	} {
 		copy := *ctx
