@@ -2197,12 +2197,16 @@ type taskIssueFacts struct {
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+	// The pass answers each start a claim's machine asked the roster for once its task graph decision has run, by the
+	// slots that decision launched (answerTaskStarts); a pass that stops before it keeps the asks for the next.
+	starts := w.takeTaskStartAsks(snapshot.Issue)
+	defer w.keepUnanswered(starts)
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
 	outsideErr := w.applyOutsideTasks(ctx, snapshot, plans)
 	if snapshot.Project != w.dispatchProject {
-		return outsideErr
+		return errors.Join(outsideErr, w.answerTaskStarts(ctx, snapshot, starts))
 	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
@@ -2246,6 +2250,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
 		case taskgraph.Launch:
+			starts.launched = append(starts.launched, slots[action.Task])
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
@@ -2256,7 +2261,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
-	return errors.Join(outsideErr, errors.Join(failures...))
+	return errors.Join(outsideErr, errors.Join(failures...), w.answerTaskStarts(ctx, snapshot, starts))
 }
 
 func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
