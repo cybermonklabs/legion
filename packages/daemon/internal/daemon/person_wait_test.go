@@ -187,7 +187,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	takeOrdinaryWake := func(ask dispatch.WorkflowAsk, cause string) {
 		t.Helper()
 		t.Logf("waiting for the ordinary %s wake for ask %s", cause, ask.ID)
-		prompt := promptWithin(t, sh, testwait.Remaining(t))
+		prompt := sh.prompt()
 		if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, ask.ID) {
 			t.Fatalf("prompt %q did not deliver the ordinary wake for ask %s", prompt.Message, ask.ID)
 		}
