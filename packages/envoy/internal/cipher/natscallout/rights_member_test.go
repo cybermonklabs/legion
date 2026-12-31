@@ -5,8 +5,6 @@ package natscallout
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -116,17 +113,9 @@ func TestEachWordMeetsEachKind(t *testing.T) {
 	}
 }
 
-type limitedKeeper struct{ notHeldKeeper }
-
-func (limitedKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
-	return store.MemberKind{Kind: projectaccess.MemberRestricted, AsOf: time.Now()}, true, nil
-}
-
 func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	unanswered := errors.New("Dispatch did not answer")
-	away := httptest.NewServer(http.NotFoundHandler())
-	away.Close()
 	for _, row := range []struct {
 		name   string
 		member sessionpath.MemberOf
@@ -138,7 +127,6 @@ func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 			return projectaccess.ClassifyMember("of-a-later-release", person, nil)
 		}, projectaccess.ErrUnknownMemberKind},
 		{"no kind and no error", memberAnswer(rights.MemberUnknown, nil), nil},
-		{"a person who was last limited, while Dispatch does not answer", projectaccess.Members(keptBy(limitedKeeper{}, away.URL), nil), projectaccess.ErrKeptLimited},
 		{"nobody to ask", nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

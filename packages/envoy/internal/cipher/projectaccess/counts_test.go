@@ -3,6 +3,7 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,38 @@ func TestALateYesIsNoFailedWrite(t *testing.T) {
 	dispatch.SetDown(true)
 	r.clock.advance(projectaccess.CacheTTL)
 	r.noProject(t, "NEWP", keptBob, "while Dispatch is down, kept from before the answer that the loss overtook")
+}
+
+// keeperWithoutCounts cannot read how often access was lost.
+type keeperWithoutCounts struct{ projectaccess.Keeper }
+
+func (keeperWithoutCounts) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return nil, errors.New("the store answers no count now")
+}
+
+func TestAnAnswerWithoutItsCountsIsAFailedWrite(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	st := storetest.Open(t)
+	keepingClientOf(dispatch, st).readAll(t, map[string][]string{keptBob: {"NEWP"}})
+	r := keepingClientOf(dispatch, keeperWithoutCounts{st})
+	r.clock.advance(projectaccess.CacheTTL)
+	dispatch.SetRow("NEWP", projectaccesstest.Row{Visibility: "private", Owner: keptCarol, Listed: []string{keptAda}})
+	if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); err != nil || !answer.Visible {
+		t.Fatalf("Access(NEWP, ada) while no count can be read = %+v, %v; want Dispatch's yes", answer, err)
+	}
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while no count can be read")
+	for what, message := range map[string]string{
+		"that ada sees NEWP":        "broker: Dispatch's answer of whether a person may see a project could not be kept",
+		"that ada is a full member": keepFailedLine,
+	} {
+		if lines := r.warned(message, keptAda); len(lines) != 1 || !strings.Contains(lines[0]["error"], "could not be read") {
+			t.Errorf("the answer %s, which was not kept, is logged as %v; want one line that says that the counts could not be read", what, lines)
+		}
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.hidden(t, "NEWP", keptBob, "while Dispatch is down, kept as no project before the answer that it exists")
 }
 
 // keeperWithoutNone fails to keep that a person is no member.

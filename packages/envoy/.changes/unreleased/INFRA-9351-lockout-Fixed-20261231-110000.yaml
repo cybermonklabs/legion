@@ -7,6 +7,18 @@ body: |-
   was retired, while another login was made with the same key or while a loss of access of the person
   arrived, and when an account that no longer holds its address was ended
   (`POST /v1/person-subjects/revoke`) while such a loss arrived.
+
+  A person of whom the broker keeps a kind of member that it cannot read is no longer served as a full
+  member while Dispatch gives no usable answer, since they can be a restricted one. Their sign-in and
+  their pod's trade that name no project are refused `503 temporarily_unavailable`, and the enrollment of
+  a session under their sign-in that names no project is refused `503 PROJECTS_UNCHECKED`. Where Dispatch
+  answers a kind that this broker does not know, their sign-in is refused `500 server_error`, as their
+  pod's trade was before.
+
+  A trade of a person whom Dispatch last called a restricted member is refused
+  `503 temporarily_unavailable` with their machine login, from their pod or with the word `member` too
+  when Dispatch answers no kind, or one that this broker does not know. Before, these trades were refused
+  `500 server_error`, as if only the operator could help.
 time: 2026-12-31T11:00:00Z
 custom:
   Issue: INFRA-9351
