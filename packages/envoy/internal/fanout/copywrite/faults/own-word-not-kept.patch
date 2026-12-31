@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -366,7 +366,7 @@
+@@ -377,7 +377,7 @@
  		if err == nil {
  			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
  			pos.seq, pos.at = ack.Sequence, r.At

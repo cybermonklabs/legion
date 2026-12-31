@@ -137,6 +137,36 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 	}
 }
 
+func TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt(t *testing.T) {
+	js, reads := clusterWriter(t)
+	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
+	inStay3 := func(next owed) owed {
+		return func() (route.Copy, route.Message) {
+			c, m := next()
+			c.Change = 3
+			return c, m
+		}
+	}
+	message := func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), 9) }
+	for name, next := range map[string]owed{
+		"gap":  func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) },
+		"word": func() (route.Copy, route.Message) { return removalWord(t, "BETA", 2) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			stood := store(t, js, name, word, inStay3(message), inStay3(next))
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known(name, stood[2], 0)
+			c, m := inStay3(word)()
+			c.Session = name
+			got := send(t, w, c, m)
+			if standing := held(t, reads, name); got.Err != nil || got.Answer != (Answer{Outcome: Stored, Seq: stood[1]}) || len(standing) != 3 {
+				t.Fatalf("the word is answered with %+v and %v, and the mailbox holds %q; want entry %d, where it stood", got.Answer, got.Err, kinds(standing), stood[1])
+			}
+		})
+	}
+}
+
 func TestARemovalWordThatLandsLateLeavesTheNextOneToBeWritten(t *testing.T) {
 	js, reads := clusterWriter(t)
 	var writes atomic.Int32
