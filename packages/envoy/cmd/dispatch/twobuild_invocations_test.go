@@ -66,7 +66,8 @@ func (client *mixedBuildInvocationClient) headers(step string) http.Header {
 func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	if _, pinned := os.LookupEnv(rollbackFloorBuildVariable); pinned {
+	_, fixed := os.LookupEnv(rollbackFloorBuildVariable)
+	if fixed {
 		build = openRollbackFloorBuild(t)
 	} else if _, commit := twoBuildCurrentSource(t); build.commit != commit {
 		t.Fatalf("a mixed-build comparison requires %s; only the same-build comparison can omit it", rollbackFloorBuildVariable)
@@ -91,8 +92,13 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 		}
 	})
 
+	t.Run("the older build handles an invocation that it does not advertise", func(t *testing.T) {
+		client := &mixedBuildInvocationClient{id: "unadvertised-" + project, digest: mixedBuildInvocationDigest, invocation: true}
+		mixedBuildRequireOneMessageAcross(t, older, on, issue, "An invocation step written by the older build.", client.headers("note"))
+	})
+
 	t.Run("the older state route cannot lose the reason", func(t *testing.T) {
-		mixedBuildRequireStateAcross(t, older, on, project)
+		mixedBuildRequireStateAcross(t, builds, older, on, project)
 	})
 
 	stop(t, older)
@@ -180,7 +186,7 @@ func TestPlainAndInvocationStepKeysStaySeparateAcrossBuilds(t *testing.T) {
 	}
 
 	t.Run("the moving previous release reads reason-bearing events", func(t *testing.T) {
-		mixedBuildRequireStateAcross(t, previous, current, project)
+		mixedBuildRequireStateAcross(t, builds, previous, current, project)
 	})
 }
 
@@ -251,7 +257,7 @@ func mixedBuildRequireMessageCount(t *testing.T, reader *dispatchProcess, issue,
 	}
 }
 
-func mixedBuildRequireStateAcross(t *testing.T, older, current *dispatchProcess, project string) {
+func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, current *dispatchProcess, project string) {
 	t.Helper()
 	issue, _ := older.createIssueIn(t, project, "A reason survives the roll", "The spec.")
 	path := "/api/v2/issues/" + issue + "/state"

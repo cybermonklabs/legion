@@ -3286,9 +3286,6 @@ func TestAskOptionsEditKeepsACommentAnchoredUnderAnOption(t *testing.T) {
 	}
 }
 
-// Settlement writes a decided ask's recorded wording back into a block a person reworded after
-// the decision. That restore goes through the same options write, so the sub-list a person wrote
-// under an option it does not reword stays where they wrote it.
 func TestAskOptionsEditRestoringADecidedWordingKeepsASubList(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
