@@ -783,6 +783,37 @@ test("a Codex thread whose session cannot register until after the attachment de
   expect(lines).toEqual([expect.stringContaining("this session has no relay subject")])
 })
 
+test("a Codex thread whose role an earlier process of it holds asks again until the deadline, and says once that it waits", async () => {
+  const marker = await publishedRole()
+  const lines: string[] = []
+  let asked = 0
+  const attaching = attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    ended: () => false,
+    client: {
+      async setRole() {
+        asked += 1
+        return { claimed: false, holder: threadId }
+      },
+    },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    timeoutMs: 500,
+    log: (line) => lines.push(line),
+  })
+  await expect(settled("the attachment to give up", attaching)).rejects.toThrow(
+    registration.claimToken,
+  )
+  expect(asked).toBeGreaterThan(1)
+  expect(lines).toHaveLength(1)
+})
+
 async function claimThatWaits(whileItWaits: (thread: { id: string; ended: boolean }) => void) {
   const thread: { id: string; ended: boolean } = { id: threadId, ended: false }
   const steps: string[] = []

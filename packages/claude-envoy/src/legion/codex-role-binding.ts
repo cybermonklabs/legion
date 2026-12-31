@@ -2,14 +2,13 @@ import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { isAbsolute } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimRoleAgainOnBusy, roleClaimWords } from "@legion/pi-shared/legion-claim-core"
 import { z } from "zod"
 import { threadIdShape } from "../codex/codex-thread-id"
 import type { ChannelSession } from "../envoy-channel-server"
-import { logRoleClaimWarnings } from "../role-claim-warnings"
+import { claimLegionRole, ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../legion-role-claim"
 
 const threadId = z.string().refine(threadIdShape)
 export const CodexThreadMarker = z.strictObject({ threadId, transcriptPath: z.string().min(1) })
@@ -53,7 +52,6 @@ export async function readCodexThreadMarker(
   }
 }
 
-const ROLE_RETRY_MS = 10_000
 const RECEIPT_RETRY_MS = 100
 
 async function waitForRoleFile(
@@ -114,7 +112,7 @@ export async function attachCodexEnvoyRole(deps: CodexRoleAttachmentDeps): Promi
   const sessionID = deps.sessionID()
   const markerFile = deps.marker
   const bindingFile = codexRoleBindingPath(markerFile)
-  const waitMs = deps.timeoutMs ?? SESSION_LIVE_WINDOW_MS + ROLE_RETRY_MS
+  const waitMs = deps.timeoutMs ?? ROLE_CLAIM_WAIT_MS
   const timedOut = `Timed out attaching the Codex Envoy role for thread ${sessionID}`
   const timeout = AbortSignal.timeout(waitMs)
   const signal = AbortSignal.any([deps.signal, timeout])
@@ -157,33 +155,16 @@ export async function attachCodexEnvoyRole(deps: CodexRoleAttachmentDeps): Promi
   try {
     await claimRoleAgainOnBusy(
       async (retryState) => {
-        if (!watchingThread()) return
-        await deps.session.ensureRegistered()
-        const deadline = Date.now() + waitMs
-        while (watchingThread()) {
-          const result = await deps.client.setRole({
-            sessionID,
-            role,
-            soft: true,
-            clientInstanceID: deps.clientInstanceID,
-            retryUnansweredConditionally: true,
-            retryState,
-            signal: deps.signal,
-            ...(replaces === undefined ? {} : { previousSessionID: replaces }),
-          })
-          if (!watchingThread()) return
-          if (result.claimed) {
-            logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
-            await deps.session.rememberRole(role)
-            attached = true
-            return
-          }
-          if (result.holder !== sessionID) {
-            throw new Error(`Envoy role ${role} is held by live session ${result.holder}`)
-          }
-          if (Date.now() >= deadline) throw new Error(timedOut)
-          await delay(ROLE_RETRY_MS, undefined, { signal: deps.signal })
-        }
+        attached = await claimLegionRole({
+          ...deps,
+          sessionID,
+          role,
+          replaces,
+          retryState,
+          claiming: watchingThread,
+          waitMs,
+          retryMs: ROLE_CLAIM_RETRY_MS,
+        })
       },
       roleClaimWords(role),
       { signal: deps.signal, log: deps.log },
