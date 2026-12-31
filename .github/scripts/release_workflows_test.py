@@ -949,9 +949,13 @@ class WorkflowRun:
                         call_secrets = dict(ctx["secrets"])
                     else:
                         call_secrets = {key: rendered(value, ctx) for key, value in passed.items()}
-                        undeclared = set(call_secrets) - set(definition.get("secrets") or {})
+                        declared = definition.get("secrets") or {}
+                        undeclared = set(call_secrets) - set(declared)
                         if undeclared:
                             raise AssertionError(f"{scoped}: passes secrets {sorted(undeclared)} that {called_name} does not declare; GitHub refuses the run")
+                        omitted = sorted(name for name, spec in declared.items() if (spec or {}).get("required") and name not in call_secrets)
+                        if omitted:
+                            raise AssertionError(f"{scoped}: omits the secrets {omitted} that {called_name} requires; GitHub refuses the run")
                     call = {"secrets": call_secrets, "permissions": permissions, "cache-mode": cache_mode}
                     self.saved_calls[scoped] = (called_name, copy.deepcopy(call_inputs), call)
                     sub_results = self.run_document(called_name, call_inputs, scoped + "/", call)

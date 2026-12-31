@@ -80,12 +80,20 @@
 #    (`uses: ./.github/workflows/<file>`, a file not on WORKFLOWS) is read through that call: each
 #    job of the called workflow is checked by rules 1 to 3 and 6, named `<caller> / <job>` as
 #    GitHub names it. It holds the write scopes GitHub gives it: its own `permissions`, else its
-#    workflow's, each capped by what the caller holds, or the caller's when neither declares any.
+#    workflow's, or the caller's when neither declares any. GitHub refuses the run when a called
+#    job asks for a scope beyond what its caller holds, so the check counts a scope the called job
+#    asks for only when the caller holds it too.
 #    Its text includes what the caller hands it, the caller's `with:` and `secrets:`; `secrets:
 #    inherit` hands it every secret the caller holds, the deploy key among them. A call inside a
 #    called workflow is read the same way, and rule 5 reads the called workflow's jobs. A
 #    credential-free build of release.yaml may be such a call: then the caller grants contents:
 #    read only, passes no secret, and each called job is a release build.
+#    The called workflow runs only through those callers and keeps their guards: its `on:` is
+#    workflow_call alone; neither it nor any of its jobs holds a concurrency slot, and no job of
+#    it sets an environment; a job of it calls only a workflow this check reads through the call
+#    (no remote workflow and no file on WORKFLOWS, which this check reads on its own); and no
+#    workflow calls it but the workflows above and those they call, each as
+#    `./.github/workflows/<file>`.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -487,9 +495,10 @@ class Caller(NamedTuple):
 
 
 def held_scopes(job: Mapping, workflow: Mapping, caller: Caller | None) -> list[str]:
-    """The write scopes a job holds. In a called workflow GitHub caps the job's own `permissions`,
-    else its workflow's, by what the caller holds, and gives the caller's when neither declares
-    any."""
+    """The write scopes a job holds. In a called workflow GitHub gives the job its own
+    `permissions`, else its workflow's, or the caller's when neither declares any, and refuses the
+    run when the job asks for a scope beyond what the caller holds: a refused run holds nothing, so
+    a scope the job asks for counts only when the caller holds it too."""
     own = write_scopes(job, workflow)
     if caller is None:
         return own
@@ -1014,7 +1023,9 @@ def check_call(
     path: Path, label: str, job: Mapping, line: int, workflow: Mapping, parent: Caller | None,
     release_build: bool,
 ) -> None:
-    """Rule 10: each job of the workflow the job calls, read as GitHub runs it under this caller."""
+    """Rule 10: each job of the workflow the job calls, read as GitHub runs it under this caller,
+    and the guards that keep the called workflow to its callers: its triggers, its concurrency, and
+    each job's environment, concurrency and calls."""
     target = called_workflow(job.get("uses"))
     if target is None:
         return
@@ -1029,6 +1040,15 @@ def check_call(
             problem(path, uses_line, f"job '{label}' calls {target}, which this check cannot read")
         return
     doc, jobs = loaded_call
+    triggers = triggers_of(doc)
+    if set(triggers) != {"workflow_call"}:
+        problem(
+            target, doc.lines.get("on", 1),
+            f"a workflow called by job '{label}' may only declare the trigger workflow_call, so it "
+            f"runs only through its callers (found: {', '.join(triggers) or 'no on:'})",
+        )
+    if "concurrency" in doc:
+        problem(target, doc.lines["concurrency"], f"a workflow called by job '{label}' must not hold a concurrency slot")
     if "permissions" in job:
         site = (path, job.lines["permissions"])
     elif "permissions" in workflow:
@@ -1052,8 +1072,18 @@ def check_call(
         if not isinstance(called_job, Mapping):
             continue
         called_label, called_line = f"{label} / {name}", jobs.lines.get(name, 1)
+        if "environment" in called_job:
+            problem(target, called_job.lines["environment"], f"job '{called_label}' must not set environment")
+        if "concurrency" in called_job:
+            problem(target, called_job.lines["concurrency"], f"job '{called_label}' must not hold a concurrency slot")
         if isinstance(called_job.get("steps"), list):
             check_job(target, called_label, called_job, called_line, called_job["steps"], doc, release_build, caller)
+        elif "uses" in called_job and called_workflow(called_job["uses"]) is None:
+            problem(
+                target, called_job.lines["uses"],
+                f"job '{called_label}' may call only a local workflow that this check reads through "
+                f"the call, not {called_job['uses']}",
+            )
         else:
             check_call(target, called_label, called_job, called_line, doc, caller, release_build)
 
@@ -1549,6 +1579,15 @@ def check_production() -> None:
             if uses.lower().endswith(f"/{BACKFILL}"):
                 if path != RELEASE or name != "plan_and_reserve" or uses != f"./{BACKFILL}":
                     problem(path, job.lines.get("uses", 1), f"job '{name}' must call the planning workflow only from release.yaml's local plan_and_reserve")
+            for target in called:
+                if uses.lower().endswith(f"/{target}".lower()) and (
+                        job.get("uses") != f"./{target}" or (path not in WORKFLOWS and path not in called)):
+                    problem(
+                        path, job.lines.get("uses", 1),
+                        f"job '{name}' must not call {target}: only the release workflows this check "
+                        f"reads, and the workflows they call, may call it, as ./{target}, so it runs "
+                        f"under their guards",
+                    )
             if in_group(job, "release-production") and (path, name) not in PRODUCTION_RESERVERS:
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
             if in_group(job, "release-publish-") and (path, name) not in QUEUE_HOLDERS:
