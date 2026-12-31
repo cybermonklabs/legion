@@ -318,9 +318,11 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 		return launcherwire.StopOutcomeNotKnown
 	}
 	again := t.stopped
-	t.stopped, r.halted = true, true
-	for _, waits := range r.queue {
-		waits.settled = true
+	if !again { // What came in after the first stop is new work.
+		t.stopped, r.halted = true, true
+		for _, waits := range r.queue {
+			waits.settled = true
+		}
 	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session

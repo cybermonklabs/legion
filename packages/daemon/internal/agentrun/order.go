@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -188,7 +189,8 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	defer r.mu.Unlock()
 	r.countEarly(t)
 	if !t.stopped {
-		clear(r.gave)
+		// The program can still begin a message that was stopped before this one.
+		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
 		r.halted = false
 	}
 	if t.resulted && r.work == t {
@@ -340,16 +342,19 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	_, client := r.messages[t.message]
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
+	var begun journal.Turn
+	var err error
+	if t.settled {
+		begun, err = r.journal.BeginSettled()
+	} else {
+		_, client := r.messages[t.message]
+		begun, err = r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
+	}
 	if err := r.failure(err); err != nil {
 		return err
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
-	if t.settled {
-		r.settleTurn(t)
-	}
 	r.steps++
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()

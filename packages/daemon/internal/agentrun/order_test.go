@@ -125,6 +125,38 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 	}
 }
 
+// A client that got no answer to its stop sends it again. That is the same stop: the end of a job that came in after
+// the first one keeps its new try.
+func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var program *slowEnd
+		r.wrap = func(inner agentrun.Program) agentrun.Program {
+			program = newSlowEnd(inner)
+			return program
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				return turn.Hold()
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		stopped := r.running()
+		r.stopTurn(stopped)
+		<-program.reached
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		synctest.Wait()
+		r.stopTurn(stopped)
+		synctest.Wait()
+		close(program.save)
+		pass(time.Hour)
+		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted)
+	})
+}
+
 type worksAtOnce struct {
 	agentrun.Program
 	work func()

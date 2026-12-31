@@ -36,12 +36,13 @@ import (
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp that
 //	                               docker/change-acp-adapter.sh changed
 //	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
-//	LEGION_TEST_CLAUDE_ACP         the directory of an install of @agentclientprotocol/claude-agent-acp
+//	LEGION_TEST_CLAUDE_ACP         such a directory of @agentclientprotocol/claude-agent-acp
+//	LEGION_TEST_CLAUDE             the program of Claude Code, the one of that install when it is empty
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks the APIs of OpenAI and Anthropic under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
 //	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model of OpenAI, openai when it is empty
 //
-// scripts/e2e/agent-view.sh --case own-turns runs them.
+// scripts/e2e/agent-view.sh runs them.
 //
 // A case says "the model did not" when the model did other things than it was asked. Such a run says
 // nothing about the launcher.
@@ -213,20 +214,6 @@ func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, p
 	wantHeld(t, r.rig)
 }
 
-func liveSettings(t *testing.T, adapter string) (install, gateway, token string) {
-	t.Helper()
-	install, gateway = os.Getenv(adapter), strings.TrimSuffix(os.Getenv("LEGION_TEST_MODEL_URL"), "/")
-	file := os.Getenv("LEGION_TEST_MODEL_TOKEN_FILE")
-	if install == "" || gateway == "" || file == "" {
-		t.Skipf("%s, LEGION_TEST_MODEL_URL and LEGION_TEST_MODEL_TOKEN_FILE name no adapter and no model", adapter)
-	}
-	text, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return install, gateway, strings.TrimSpace(string(text))
-}
-
 // liveProgram is what the cases need of a program: the words that ask for a command which the turn waits
 // for, how often the conversation on the disk brings the model the result of a job, and the prompts in it.
 // Of a program that rests, no turn starts for the end of a job after a person's stop.
@@ -320,16 +307,11 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 			// After a stop, a model can choose to wait for the person, and then writes nothing.
 			eventually(t, 4*time.Minute, "no turn came with the result", func() bool { return len(r.daemon.ends()) >= before+turns })
 		} else {
-			working := ""
 			eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
-				working = r.daemon.last().Turn
 				got, _ := os.ReadFile(file)
 				made, _ := os.ReadFile(kept)
 				return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
 			})
-			if working == "" {
-				t.Error("the daemon saw no turn while the agent wrote the output")
-			}
 		}
 		eventually(t, 2*time.Minute, "the turn with the result did not end", free)
 	}
@@ -339,6 +321,10 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
+		// A slow disk can hold the save of a turn's start for longer than the agent needs for the whole turn.
+		if !slices.ContainsFunc(r.daemon.all(), func(state agentrun.State) bool { return state.Turn == end.Turn }) {
+			t.Errorf("the daemon did not see that the turn %s ran", end.Turn)
+		}
 	}
 	if len(ends) != turns {
 		t.Errorf("%d turns, want %d: the one that started the job, and one more that got its result if the job ended by itself", len(ends), turns)
@@ -543,6 +529,30 @@ func longestGap(t *testing.T, file string) func() (time.Duration, int, error) {
 	}
 }
 
+func liveSettings(t *testing.T, adapter string) (install, gateway, token string) {
+	t.Helper()
+	install, gateway = os.Getenv(adapter), strings.TrimSuffix(os.Getenv("LEGION_TEST_MODEL_URL"), "/")
+	file := os.Getenv("LEGION_TEST_MODEL_TOKEN_FILE")
+	if install == "" || gateway == "" || file == "" {
+		t.Skipf("%s, LEGION_TEST_MODEL_URL and LEGION_TEST_MODEL_TOKEN_FILE name no adapter and no model", adapter)
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return install, gateway, strings.TrimSpace(string(text))
+}
+
+// liveAdapter is the command of the adapter with this name in an install.
+func liveAdapter(t *testing.T, install, name string) []string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{node, filepath.Join(install, "node_modules/@agentclientprotocol", name, "dist/index.js")}
+}
+
 func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(wait); !holds(); time.Sleep(200 * time.Millisecond) {
@@ -580,7 +590,7 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	}, "\n")
 	r := liveRig(t, map[string]string{"codex/config.toml": config}, "LEGION_TEST_MODEL_KEY="+token)
 	settings := codex.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
+		Adapter:     liveAdapter(t, install, "codex-acp"),
 		Codex:       program,
 		Environment: r.settings.Environment,
 		Directory:   r.settings.Directory,
@@ -602,8 +612,8 @@ func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 	}
 	r := liveRig(t, map[string]string{"claude/settings.json": "{}", "tmp/empty": ""}, environment...)
 	settings := claudecode.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")},
-		Claude:      filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"),
+		Adapter:     liveAdapter(t, install, "claude-agent-acp"),
+		Claude:      cmp.Or(os.Getenv("LEGION_TEST_CLAUDE"), filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude")),
 		Environment: r.settings.Environment,
 		Directory:   r.settings.Directory,
 		ConfigDir:   filepath.Join(r.dir, "claude"),
@@ -680,7 +690,15 @@ func (r *liveRun) open(t *testing.T) {
 	r.listener, r.clients, r.ended, r.stop = listener, clients, ended, stop
 	settings, seen, host, known := r.settings, r.seen, r.host, len(r.daemon.all())
 	go func() { ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, listener, clients, time.Now) }()
-	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
+	eventually(t, 2*time.Minute, "the conversation did not open", func() bool {
+		select {
+		case err := <-ended:
+			ended <- err
+			t.Fatalf("the runner ended before the conversation opened: %v", err)
+		default:
+		}
+		return len(r.daemon.all()) > known && r.daemon.last().Conversation != ""
+	})
 	r.opened = r.daemon.last().Conversation
 }
 

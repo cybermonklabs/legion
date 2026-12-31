@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -997,6 +999,7 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ends     agentruntest.Outcome
 		stops    bool
+		read     bool
 		compacts func(r *rig, v *viewer)
 		takes    time.Duration
 		later    []string
@@ -1017,7 +1020,9 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 			pass(time.Second)
 			v.stop(r.running())
 		}, takes: time.Minute, later: []string{"/compact"}},
-		"after a person's stop": {stops: true, compacts: person, later: []string{"/compact"}},
+		"after a person's stop":               {stops: true, compacts: person, later: []string{"/compact"}},
+		"the model read it right before":      {read: true, compacts: person, later: []string{"/compact"}},
+		"the model read it before a long one": {read: true, compacts: person, takes: time.Minute, later: []string{"/compact"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1029,15 +1034,7 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					switch {
 					case strings.HasPrefix(turn.Text(), "/compact"):
-						s.unseen.Store(false)
-						defer s.unseen.Store(true)
-						turn.Say("This is a summary.")
-						select {
-						case <-time.After(tc.takes):
-							return agentruntest.Outcome{}
-						case <-turn.Done():
-							return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
-						}
+						return s.compacts(turn, tc.takes)
 					case turn.Text() != "Do it.":
 						turn.Show()
 						return agentruntest.Outcome{}
@@ -1060,12 +1057,73 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 					pass(time.Second)
 				}
 				wantPrompts(t, r, "Do it.")
+				s.unseen.Store(!tc.read)
 				tc.compacts(r, v)
 				pass(time.Hour)
 				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
 				wantShown(t, r, "Use main.", 1)
 			})
 		})
+	}
+}
+
+// The compaction begins at each moment of the launcher's wait, between two looks or during one, and at each one after.
+func TestACompactionAtAnyMomentLeavesAnUnreadMessageItsTurn(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	for _, during := range []bool{false, true} {
+		for at := time.Duration(0); at <= 5*time.Second; at += 100 * time.Millisecond {
+			t.Run(fmt.Sprintf("after %s, during a look %t", at, during), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r, s := scripted(t)
+					var due atomic.Bool
+					compact := func() {
+						orders, conversation := r.daemon.orders(), r.opened
+						go func() { _, _ = orders.Compact(context.Background(), conversation, keep) }()
+					}
+					s.looks = func() {
+						if due.CompareAndSwap(true, false) {
+							compact()
+							time.Sleep(10 * time.Millisecond)
+						}
+					}
+					s.unseen.Store(true)
+					r.agent.Steering, r.agent.Unshown = true, true
+					r.launch()
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						if strings.HasPrefix(turn.Text(), "/compact") {
+							return s.compacts(turn, time.Minute)
+						}
+						turn.Show()
+						if turn.Text() == "Do it." {
+							turn.ShowSteered(<-turn.Steers())
+						}
+						return agentruntest.Outcome{}
+					}
+					v := r.viewAs(ana, "write")
+					r.turn("m-1", "Do it.").next()
+					pass(time.Second)
+					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+					pass(at)
+					if during {
+						due.Store(true)
+					} else {
+						compact()
+					}
+					pass(time.Hour)
+					got := 0
+					for _, prompt := range r.prompts() {
+						if strings.HasPrefix(prompt, reads) {
+							got++
+						}
+					}
+					if got != 1 {
+						t.Errorf("the message got %d turns, want 1: %q", got, r.prompts())
+					}
+				})
+			})
+		}
 	}
 }
 
