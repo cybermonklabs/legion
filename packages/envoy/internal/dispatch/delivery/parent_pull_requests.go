@@ -533,7 +533,14 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 		`, survivor, row.number, readVia, out.writeName, out.writeID, preservedIssue, droppedHead.source); err != nil {
 			return false, failed(err)
 		}
-		if sameHead && !keepStored && out.answer == identitySame && strings.EqualFold(out.writeName, row.repo) &&
+		// Main moved no row of an installed parent (fromStored: installed now, or retained, a row whose
+		// move main settled without moving it): it kept the fork's row beside the parent's, with the fork's own
+		// whole read, so the survivor keeps the fork in its CI repair and asks the whole read the
+		// fork's row had standing. Main's move of a row of a parent that is not installed dropped the
+		// fork's row, with any whole read standing on it, and read the survivor through the fork
+		// (read_via): once read_via cleared, main's row read only its own repository, so this survivor
+		// keeps no CI repair of the fork and asks no read of it.
+		if fromStored && sameHead && !keepStored && out.answer == identitySame && strings.EqualFold(out.writeName, row.repo) &&
 			locked.pullID > 0 && locked.pullID == droppedHead.pullID {
 			if _, err := tx.Exec(ctx, storedCIForkRepair, survivor, row.number, row.repo, survivorSHA, locked.pullID, false); err != nil {
 				return false, failed(err)

@@ -608,6 +608,90 @@ func TestAnInstalledParentMoveTransfersOnlyPendingUnreadMarks(t *testing.T) {
 	}
 }
 
+// TestAMoveKeepsTheForksCIRepairOnlyWhereMainKeptTheForksRow: the fork's row and the parent's row of
+// one pull request stand at the same head with the same GitHub id, and the fork's row has a whole
+// read standing. Main moved no row of an installed parent: it kept the fork's row, and that row's
+// whole read, beside the parent's, so the survivor's CI repair names the fork and the fork's whole
+// read is asked on the survivor (the control). Main's move of a row of a parent that is not
+// installed dropped the fork's row with its whole read and read the survivor through the fork
+// (read_via); once read_via cleared, main read only the parent. So that survivor keeps no CI repair
+// of the fork, which would keep the fork in its repair scope after read_via clears, and asks no
+// read of the fork.
+//
+// Mutant: the CI repair and the fork's whole read kept on every move (no fromStored).
+func TestAMoveKeepsTheForksCIRepairOnlyWhereMainKeptTheForksRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		installed bool
+	}{
+		{name: "control, an installed parent", installed: true},
+		{name: "a parent that is not installed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 4)
+			const number = 67
+			sha := fmt.Sprintf("%040x", number)
+			checkedAt := time.Now().UTC().Truncate(time.Microsecond)
+			storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, checkedAt.Add(-time.Minute))
+			storeMatchingParentMoveHead(t, ctx, pool, number, checkedAt)
+			if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = $2`,
+				forkRepo, number); err != nil {
+				t.Fatalf("ask the whole read of %s#%d: %v", forkRepo, number, err)
+			}
+
+			fake := newFakeGitHub(t)
+			reads := &parentReads{}
+			key := fmt.Sprintf("%s#%d", parentRepo, number)
+			if !tc.installed {
+				fake.answerInstallation(parentRepo, http.StatusNotFound)
+				serveForkOf(t, fake, forkRepo, parentRepo)
+				servePulls(t, fake, reads, map[string]map[string]any{key: parentPullJSON(number, "the work", "legion/work", sha, "open")})
+			}
+			client, _ := recordedClient(t, fake)
+			reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+			if moved, _, err := reconcile.moveParentPullRequests(ctx); err != nil || moved != 1 {
+				t.Fatalf("the move answered %d, %v, want one move", moved, err)
+			}
+			if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+				t.Fatal("the fork row survived the move")
+			}
+			if got, want := len(reads.of(key)), map[bool]int{true: 0, false: 1}[tc.installed]; got != want {
+				t.Fatalf("read %s %d times, want %d", key, got, want)
+			}
+			var readVia *string
+			var repair bool
+			var repairText string
+			var forkAsked bool
+			if err := pool.QueryRow(ctx, `
+				select read_via, coalesce(ci_fork_repair->>'repo' = lower($3) and ci_fork_repair->>'sha' = head_sha
+					and ci_fork_repair->>'pull_id' = pull_request_id::text, false), coalesce(ci_fork_repair::text, ''),
+					coalesce(ci_read_whole_scoped->lower($3)->>'sha' = head_sha, false)
+				from pull_request_heads where repo = $1 and number = $2`,
+				parentRepo, number, forkRepo).Scan(&readVia, &repair, &repairText, &forkAsked); err != nil {
+				t.Fatalf("read the survivor %s: %v", key, err)
+			}
+			if tc.installed {
+				if readVia != nil || !repair || !forkAsked {
+					t.Fatalf("control: the survivor of an installed parent's move has read_via %v, a CI repair of the fork %t (%s), "+
+						"the fork's whole read asked %t; want no read_via, the repair and the read, as main kept the fork's row",
+						readVia, repair, repairText, forkAsked)
+				}
+				return
+			}
+			if readVia == nil || !strings.EqualFold(*readVia, forkRepo) {
+				t.Fatalf("the survivor's read_via = %v, want %s, as main's move set it", readVia, forkRepo)
+			}
+			if repairText != "" || forkAsked {
+				t.Errorf("the survivor holds the CI repair %q and the fork's whole read asked %t, where main dropped the fork's row "+
+					"and its whole read and read the fork only through read_via", repairText, forkAsked)
+			}
+		})
+	}
+}
+
 func TestHistoricalInstalledParentMovesLeaveUnverifiedRowsOwedWithoutCalls(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
