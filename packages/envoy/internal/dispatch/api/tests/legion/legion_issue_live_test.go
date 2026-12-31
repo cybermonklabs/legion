@@ -10,17 +10,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -164,21 +161,8 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 }
 
 func legionLiveViewRows(t *testing.T) {
-	var blind atomic.Bool
-	var refused atomic.Int64
-	var dials relaytest.ListenerDials
 	handlerA, databaseA, depsA := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
-		dial := (*core.DeliveryHubDialForTest(hub))
-		(*core.DeliveryHubDialForTest(hub)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
-			if blind.Load() {
-				refused.Add(1)
-				return nil, context.DeadlineExceeded
-			}
-			return dial(ctx)
-		})
-		(*core.DeliveryHubBackoffForTest(hub)) = func(int) time.Duration { return 50 * time.Millisecond }
-	})
+	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), nil)
 	handlerB, databaseB, depsB := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.SecondProcess(t, rig.Database)})
 	rigB := testserver.HubOn(t, handlerB, databaseB, depsB, testserver.NewStillHubClock(), nil)
 	notesAt := func() [2]int { return [2]int{rig.Mark(), rigB.Mark()} }
@@ -257,8 +241,6 @@ func legionLiveViewRows(t *testing.T) {
 	for _, page := range []*legionIssuePage{openLegionIssuePage(t, "A", rig, "LIVE-5"), openLegionIssuePage(t, "B", rigB, "LIVE-5")} {
 		requireLegionBody(t, page.what(), page.Answer(t), waits)
 	}
-	rig.WaitFor(t, 0, "hub A's listener's first connection", testserver.ListenerConnected)
-	rigB.WaitFor(t, 0, "hub B's listener's first connection", testserver.ListenerConnected)
 	settleLegionHub(t, rig)
 	settleLegionHub(t, rigB)
 
@@ -444,15 +426,9 @@ func legionLiveViewRows(t *testing.T) {
 
 	settleLegionHub(t, rig)
 	start := rig.Mark()
-	blind.Store(true)
-	apitest.TerminateListener(t, rig.Database, &dials)
+	reconnect := rig.Notices.Drop(t)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	sinceStored := refused.Load()
-	testwait.Until(t, "L-13: hub A's listener to finish a refused redial after the phase was stored (its redials since)", func() (int64, bool) {
-		redials := refused.Load() - sinceStored
-		return redials, redials >= 2
-	})
 	rig.Settle(t)
 	rig.Clock.Advance(core.ViewMaxWaitForTest)
 	rig.Settle(t)
@@ -461,7 +437,7 @@ func legionLiveViewRows(t *testing.T) {
 	}
 	pages[0].conn.Empty(t, "L-13, while hub A's listener is down, at "+pages[0].what())
 	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
-	blind.Store(false)
+	reconnect()
 	rig.WaitFor(t, start, "L-13, hub A's listener's reconnection", testserver.ListenerConnected)
 	heard := time.Now()
 	passLegionDue(t, rig)
@@ -498,7 +474,6 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	page := openLegionIssuePage(t, "A", rig, key)
 	requireLegionBody(t, page.what(), page.Answer(t), legionIssueBody{configured: true, read: read})
-	rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
 	settleLegionHub(t, rig)
 
 	phased := read.At.Add(time.Minute)
