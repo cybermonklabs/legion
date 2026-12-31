@@ -2049,7 +2049,7 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		"actor": rigSetupActor, "name": "verification.md",
 		"content": ":::check{#delivered when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, http.StatusCreated, nil)
-	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/results", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/results", true, map[string]any{
 		"check": "delivered", "commit": rigCommit, "verdict": "pass", "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
 		"negative_control": "Removing the standing check result prevents verified close.",
@@ -2369,13 +2369,15 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, false, map[string]any{
 		"gated_steps": []string{"spec"}, "actor": rigSetupActor,
 	}, http.StatusOK, nil)
-	var projectEvents []struct {
-		ID            int64 `json:"id"`
-		Type, Project string
+	var projectEvents struct {
+		Items []struct {
+			ID            int64 `json:"id"`
+			Type, Project string
+		} `json:"items"`
 	}
-	r.call(http.MethodGet, "/api/v1/events/log?after=0&limit=1000", false, nil, http.StatusOK, &projectEvents)
+	r.call(http.MethodGet, "/api/v2/events?after=0&limit=1000", false, nil, http.StatusOK, &projectEvents)
 	var projectEvent int64
-	for _, event := range projectEvents {
+	for _, event := range projectEvents.Items {
 		if event.Type == "project.updated" && event.Project == rigP {
 			projectEvent = event.ID
 		}

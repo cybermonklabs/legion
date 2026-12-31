@@ -675,11 +675,12 @@ For a project update, read the global log instead.
 Replace `<id - 1>` with the envelope id's number minus one:
 
 ```sh
-dispatch api --path '/api/v1/events/log?after=<id - 1>&limit=1'
+dispatch api --path '/api/v2/events?after=<id - 1>&limit=1'
 ```
 
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
-The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
+A `POSITION_INVALID` refusal proves neither, because the log then holds no event as new as `<id - 1>`.
+The daemon treats an empty page as a failed read and retries until the event becomes readable or the intake gives up at its bound.
 Retries and the give-up write no `processed_events` row.
 The real cue of that id can still invalidate the rank decision when Dispatch stores and delivers it.
 

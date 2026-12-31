@@ -478,49 +478,25 @@ function parseEventsFile(text: string, path: string): LogEvent[] {
   });
 }
 
-async function nextEventId(config: DispatchConfig, after: number): Promise<number | undefined> {
-  const [next] = await get<LogEvent[]>(config, `/api/v1/events/log?after=${after}&limit=1`);
-  if (next !== undefined && next.id <= after) {
-    throw new Error(`GET /api/v1/events/log returned no id after ${after}`);
-  }
-  return next?.id;
-}
-
-async function lastEventId(config: DispatchConfig): Promise<number> {
-  let last = await nextEventId(config, 0);
-  if (last === undefined) return 0;
-  let beyond = last * 2;
-  for (let next = await nextEventId(config, beyond); next !== undefined; ) {
-    last = next;
-    beyond = next * 2;
-    next = await nextEventId(config, beyond);
-  }
-  while (last < beyond) {
-    const middle = Math.floor((last + beyond) / 2);
-    const next = await nextEventId(config, middle);
-    if (next === undefined) beyond = middle;
-    else last = next;
-  }
-  return last;
+async function eventPage(config: DispatchConfig, query: string): Promise<LogEvent[]> {
+  return (await get<{ items: LogEvent[] }>(config, `/api/v2/events?${query}`)).items;
 }
 
 async function readWindow(config: DispatchConfig, from: string, to: string): Promise<LogEvent[]> {
   const fromTime = date(from, "--from");
   const toTime = date(to, "--to");
-  const end = await lastEventId(config);
+  const [newest] = await eventPage(config, "sort=-id&limit=1");
+  const end = newest?.id ?? 0;
   const events: LogEvent[] = [];
   for (let after = 0; after < end; ) {
-    const page = await get<LogEvent[]>(
-      config,
-      `/api/v1/events/log?after=${after}&limit=${EVENT_LOG_PAGE}`
-    );
+    const page = await eventPage(config, `after=${after}&limit=${EVENT_LOG_PAGE}`);
     const last = page.at(-1);
     if (last === undefined) {
       throw new Error(
-        `GET /api/v1/events/log returned no event after ${after}, though the log reached event ${end} when the read began`
+        `GET /api/v2/events returned no event after ${after}, though the log reached event ${end} when the read began`
       );
     }
-    if (last.id <= after) throw new Error(`GET /api/v1/events/log returned no id after ${after}`);
+    if (last.id <= after) throw new Error(`GET /api/v2/events returned no id after ${after}`);
     events.push(...page.filter((event) => event.id <= end && inWindow(event, fromTime, toTime)));
     after = last.id;
   }

@@ -289,30 +289,64 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 			st.lg.Printf("subscriber check: not made, no session registered the topic of a seeded %s", kind.name)
 			continue
 		}
-		template := "/api/v1" + kind.route
+		template := "/api/v2" + kind.route
 		path := verdictHole.ReplaceAllLiteralString(template, id)
-		res := a.callRetry(ctx, http.MethodGet, path, who{}, nil)
+		subscribers, res, err := a.subscribers(ctx, path)
 		if reportedSubscriberRefusal(template, "reported", res) {
 			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, res.status, res.code)
 			continue
 		}
-		if !res.ok() {
-			return fmt.Errorf("subscriber check: GET %s: %d %s %v, want 200", path, res.status, trunc(res.body), res.err)
+		if err != nil {
+			return fmt.Errorf("subscriber check: %w", err)
 		}
-		type subscriber struct {
-			SessionID string `json:"session_id"`
-		}
-		var subscribers []subscriber
-		if err := json.Unmarshal(res.body, &subscribers); err != nil {
-			return fmt.Errorf("subscriber check: GET %s: %w", path, err)
-		}
-		if !slices.Contains(subscribers, subscriber{session}) {
+		if !subscribers[session] {
 			return fmt.Errorf("subscriber check: GET %s names %d subscribers but not %s, which registered that %s's topic: the load would not measure reads that find a subscriber",
 				path, len(subscribers), session, kind.name)
 		}
 		st.lg.Printf("subscriber check: GET %s names %s among %d subscribers", path, session, len(subscribers))
 	}
 	return nil
+}
+
+const (
+	subscriberPage  = 200
+	subscriberWalks = 7
+)
+
+func (a *api) subscribers(ctx context.Context, path string) (map[string]bool, callResult, error) {
+	for range subscriberWalks {
+		sessions := map[string]bool{}
+		for offset := 0; ; offset += subscriberPage {
+			page := fmt.Sprintf("%s?limit=%d&offset=%d", path, subscriberPage, offset)
+			res := a.callRetry(ctx, http.MethodGet, page, who{}, nil)
+			if !res.ok() {
+				return nil, res, fmt.Errorf("GET %s: %d %s %v, want 200", page, res.status, trunc(res.body), res.err)
+			}
+			var listed struct {
+				Items []struct {
+					SessionID string `json:"session_id"`
+				} `json:"items"`
+				Total *int `json:"total"`
+			}
+			if err := json.Unmarshal(res.body, &listed); err != nil {
+				return nil, res, fmt.Errorf("GET %s: %w", page, err)
+			}
+			if listed.Items == nil || listed.Total == nil {
+				return nil, res, fmt.Errorf("GET %s answered no items with a total: %s", page, trunc(res.body))
+			}
+			for _, item := range listed.Items {
+				sessions[item.SessionID] = true
+			}
+			if len(listed.Items) == subscriberPage {
+				continue
+			}
+			if len(sessions) == *listed.Total {
+				return sessions, res, nil
+			}
+			break
+		}
+	}
+	return nil, callResult{}, fmt.Errorf("GET %s: the list moved between two pages in each of %d walks", path, subscriberWalks)
 }
 
 func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {

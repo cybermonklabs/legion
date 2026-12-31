@@ -422,9 +422,9 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 	t.Parallel()
 	const (
 		session     = "ses-lg-0000"
-		firstIssue  = "/api/v1/issues/LGA-1/subscribers"
-		secondIssue = "/api/v1/issues/LGA-2/subscribers"
-		document    = "/api/v1/artifacts/document-1/subscribers"
+		firstIssue  = "/api/v2/issues/LGA-1/subscribers"
+		secondIssue = "/api/v2/issues/LGA-2/subscribers"
+		document    = "/api/v2/artifacts/document-1/subscribers"
 	)
 	topics := map[string][]string{
 		firstIssue:  {"notifications.dispatch.issue.LGA-1.>", "notifications.dispatch.issue.LGA.LGA-1.>"},
@@ -486,21 +486,21 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, `{}`)
 			})
-			mux.HandleFunc("GET /api/v1/", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET /api/v2/", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				asked = append(asked, r.URL.Path)
-				found := []map[string]string{}
+				var found []string
 				if r.URL.Path != tc.blind {
 					for _, topic := range topics[r.URL.Path] {
 						for _, id := range followers[topic] {
-							found = append(found, map[string]string{"session_id": id})
+							if !slices.Contains(found, id) {
+								found = append(found, id)
+							}
 						}
 					}
 				}
-				if err := json.NewEncoder(w).Encode(found); err != nil {
-					t.Error(err)
-				}
+				answerSubscriberPage(t, w, r, found)
 			})
 			server := httptest.NewServer(mux)
 			defer server.Close()
@@ -545,6 +545,75 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+func answerSubscriberPage(t *testing.T, w http.ResponseWriter, r *http.Request, sessions []string) {
+	t.Helper()
+	limit, limitErr := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, offsetErr := strconv.Atoi(r.URL.Query().Get("offset"))
+	if limitErr != nil || offsetErr != nil {
+		t.Errorf("GET %s names no page", r.URL)
+	}
+	items := []map[string]string{}
+	for _, id := range sessions[min(offset, len(sessions)):min(offset+limit, len(sessions))] {
+		items = append(items, map[string]string{"session_id": id})
+	}
+	if err := json.NewEncoder(w).Encode(map[string]any{"items": items, "total": len(sessions), "limit": limit, "offset": offset}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestTheSubscriberCheckReadsEveryPageOfAListThatMoves(t *testing.T) {
+	t.Parallel()
+	const session = "ses-lg-0249"
+	mix, err := parseRouteMix("test", issueSubscriberReads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		moves   int
+		asked   int
+		refused string
+	}{
+		{name: "a list at rest", asked: 2},
+		{name: "a heartbeat between the two pages of the first walk", moves: 1, asked: 4},
+		{name: "a heartbeat between the two pages of each walk", moves: subscriberWalks, asked: 2 * subscriberWalks, refused: "the list moved between two pages"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listed := make([]string, 250)
+			for i := range listed {
+				listed[i] = sessionID(i)
+			}
+			var mu sync.Mutex
+			var asked int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				answerSubscriberPage(t, w, r, listed)
+				if asked%2 == 0 && asked/2 < tc.moves {
+					last := len(listed) - 1
+					listed = append([]string{listed[last]}, listed[:last]...)
+				}
+				asked++
+			}))
+			defer server.Close()
+			a := newAPI(server.URL, "agent-token", 1)
+			defer a.client.CloseIdleConnections()
+			st := &step{lg: log.New(io.Discard, "", 0), pops: []*population{{routes: mix}}}
+			reg := &registrar{bodies: []listenerwire.SubscribeRequest{registrationFieldsOf(session, []string{issueTopicOf("LGA-1")}, false)}, registered: []bool{true}}
+			err := st.checkSubscribers(t.Context(), a, reg)
+			if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+				t.Errorf("got error %v; want a refusal with %q", err, tc.refused)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if asked != tc.asked {
+				t.Errorf("Dispatch was asked for %d pages, want %d", asked, tc.asked)
+			}
+		})
 	}
 }
 

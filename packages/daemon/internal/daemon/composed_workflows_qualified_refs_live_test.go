@@ -1303,7 +1303,7 @@ func (q *qrefsRun) read(read qrefsRead) {
 	t.Logf("QREFS-READ %s returned HTTP %d", read.name, status)
 }
 
-// readEvents pages the whole event log (GET /api/v1/events/log) and requires a plan.recorded event of
+// readEvents pages the whole event log (GET /api/v2/events) and requires a plan.recorded event of
 // the committed issue whose payload names the qualified need. A plan.recorded event is owned by no
 // issue (api/plans.go writes it with no issue key), so an issue's own event feed, which lists the
 // events whose issue_key is that issue, never holds it.
@@ -1313,7 +1313,7 @@ func (q *qrefsRun) readEvents() {
 	var recorded []any
 	after := int64(0)
 	for page := 0; ; page++ {
-		path := fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after)
+		path := fmt.Sprintf("/api/v2/events?after=%d&limit=1000", after)
 		status, body := q.personWrite(fmt.Sprintf("4iv-read-events-%d", page), q.f.board.base, http.MethodGet, path, nil)
 		if isRefusal(status, body) {
 			t.Logf("QREFS-READ events refused HTTP %d %s", status, qrefsCode(body))
@@ -1322,14 +1322,16 @@ func (q *qrefsRun) readEvents() {
 		if status != http.StatusOK {
 			t.Fatalf("GET %s answered HTTP %d, neither an answer nor a refusal: %s", path, status, body)
 		}
-		var events []map[string]any
-		if err := json.Unmarshal(body, &events); err != nil {
+		var events struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(body, &events); err != nil || events.Items == nil {
 			t.Fatalf("UNKNOWN: %s answered no list of events: %v", path, err)
 		}
-		if len(events) == 0 {
+		if len(events.Items) == 0 {
 			break
 		}
-		for _, event := range events {
+		for _, event := range events.Items {
 			if id, ok := event["id"].(float64); ok && int64(id) > after {
 				after = int64(id)
 			}

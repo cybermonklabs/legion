@@ -73,6 +73,7 @@ const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
+const agentPage = 200
 const setupBound = 60_000
 const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
@@ -902,12 +903,12 @@ async function stopAppServer(home: Home, appServer: number) {
   return { startedAt, exitedAt, atExit }
 }
 
-async function jsonRows(
+async function readJson<T>(
   url: string,
   what: string,
   deadline: number,
   token?: string,
-): Promise<SessionRow[]> {
+): Promise<T> {
   const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
   try {
     const response = await fetch(url, {
@@ -915,7 +916,7 @@ async function jsonRows(
       signal,
     })
     if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)
-    return (await response.json()) as SessionRow[]
+    return (await response.json()) as T
   } catch (cause) {
     if (!signal.aborted) throw cause
     const { pathname } = new URL(url)
@@ -923,12 +924,29 @@ async function jsonRows(
   }
 }
 
+async function agentRows(server: DispatchStack, what: string, deadline: number) {
+  const rows: SessionRow[] = []
+  let after = ""
+  for (;;) {
+    const { items } = await readJson<{ items: SessionRow[] }>(
+      `${server.url}/api/v2/agents?sort=session_id&limit=${agentPage}${after}`,
+      what,
+      deadline,
+      server.token,
+    )
+    rows.push(...items)
+    const last = items.at(-1)
+    if (last === undefined || items.length < agentPage) return rows
+    after = `&after=${encodeURIComponent(last.session_id)}`
+  }
+}
+
 async function roster(what: string, deadline = Date.now() + timeLeft()) {
   if (envoy === undefined || dispatch === undefined)
     throw new Error("verification stacks have not started")
   const [listener, agents] = await Promise.all([
-    jsonRows(`${envoy.envoyUrl}/v1/sessions`, what, deadline),
-    jsonRows(`${dispatch.url}/api/v1/agents`, what, deadline, dispatch.token),
+    readJson<SessionRow[]>(`${envoy.envoyUrl}/v1/sessions`, what, deadline),
+    agentRows(dispatch, what, deadline),
   ])
   for (const id of ephemeralThreads) {
     expect(
@@ -937,7 +955,7 @@ async function roster(what: string, deadline = Date.now() + timeLeft()) {
     ).toBe(false)
     expect(
       agents.some((row) => row.session_id === id),
-      `ephemeral thread ${id} is in GET /api/v1/agents`,
+      `ephemeral thread ${id} is in GET /api/v2/agents`,
     ).toBe(false)
   }
   for (const request of titleRequests) {
@@ -949,7 +967,7 @@ async function roster(what: string, deadline = Date.now() + timeLeft()) {
     ).toBe(false)
     expect(
       agents.some((row) => row.session_id === request.thread),
-      `${evidence} is in GET /api/v1/agents`,
+      `${evidence} is in GET /api/v2/agents`,
     ).toBe(false)
   }
   return { listener, agents }
@@ -978,7 +996,7 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
   ).toBe(false)
   expect(
     agents.some((row) => row.session_id === request.thread),
-    `title thread ${request.thread} is in GET /api/v1/agents`,
+    `title thread ${request.thread} is in GET /api/v2/agents`,
   ).toBe(false)
   return true
 }
@@ -992,7 +1010,7 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
       const envoyRows = listener.filter((row) => row.session_id === id)
       const dispatchRows = agents.filter((row) => row.session_id === id)
       expect(envoyRows.length, `${id} rows in GET /v1/sessions`).toBeLessThanOrEqual(1)
-      expect(dispatchRows.length, `${id} rows in GET /api/v1/agents`).toBeLessThanOrEqual(1)
+      expect(dispatchRows.length, `${id} rows in GET /api/v2/agents`).toBeLessThanOrEqual(1)
       const envoyRow = envoyRows[0]
       const dispatchRow = dispatchRows[0]
       return envoyRow === undefined || dispatchRow === undefined
@@ -1148,7 +1166,7 @@ async function listenerRegistration(id: string, deadline: number, what: string) 
   if (envoy === undefined) throw new Error("Envoy verification stack has not started")
   const url = `${envoy.envoyUrl}/v1/sessions`
   return until(`listener registration of ${id} for ${what}`, deadline, async (what, deadline) =>
-    (await jsonRows(url, what, deadline)).find((row) => row.session_id === id),
+    (await readJson<SessionRow[]>(url, what, deadline)).find((row) => row.session_id === id),
   )
 }
 
@@ -1877,7 +1895,7 @@ scenario("ephemeral-first", () =>
       ).toHaveLength(1)
       expect(
         agents.filter(({ session_id }) => session_id === a.id),
-        `${a.id} rows in GET /api/v1/agents ${elapsed(closedAt)} s after the ephemeral thread closed`,
+        `${a.id} rows in GET /api/v2/agents ${elapsed(closedAt)} s after the ephemeral thread closed`,
       ).toHaveLength(1)
       await Bun.sleep(Math.min(250, Math.max(0, watchEnd - Date.now())))
     }
@@ -1922,7 +1940,7 @@ async function stopAndCheck(
     const inListener = stop.atExit.listener.some((row) => row.session_id === id)
     const lists = [
       ...(inListener ? ["GET /v1/sessions"] : []),
-      ...(stop.atExit.agents.some((row) => row.session_id === id) ? ["GET /api/v1/agents"] : []),
+      ...(stop.atExit.agents.some((row) => row.session_id === id) ? ["GET /api/v2/agents"] : []),
     ]
     if (inListener) listedAtExit = true
     console.log(
