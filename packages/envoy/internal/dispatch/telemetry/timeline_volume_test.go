@@ -922,6 +922,13 @@ SELECT 6000000 + number,
         concat('{"id":"', toString(number), '","body":"Note ', toString(number), ' ', repeat('of the proof work ', 33), '"}')),
     '', 'TL', '', [], now64(3)
 FROM numbers(` + strconv.Itoa(volumeLongIssueEvents) + `)`,
+	// PLANT (point 3, a stop in IssueRoots): one P1 root more than the fill's 1,250, so the
+	// subtest's count of P1's roots (issue_roots) reads 1,252, not 1,251, and stops it.
+	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 4999999, 'issue.created', 'P1', 'P1-99999', '', 'user', 'farm@example.com',
+    toDateTime64('2026-11-01 00:00:00', 3, 'UTC'),
+    '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"","title":"t","created_at":"2026-11-01T00:00:00Z"}',
+    '', 'P1', '', [], now64(3)`,
 }
 
 var timelineReadNoise = []string{
