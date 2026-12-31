@@ -277,7 +277,7 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 	if err := json.Unmarshal([]byte(checkRunBodyAt(803, head, "success")), &body); err != nil {
 		t.Fatal(err)
 	}
-	r.awaitAckFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+	r.awaitRepairFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", ObjectID: 803, Need: "1", HeadSHA: head,
 		Reason: contracts.RepairOverdue, Boundary: r.consumer().AckFloor.Stream, BoundaryEpoch: r.streamEpoch(), ReadAt: time.Now(),
 		Phase: contracts.RepairPhaseObject, Status: 200, Body: body.Run,
@@ -286,7 +286,7 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 
 	replayed := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 804, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-804")
-	r.awaitAckFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+	r.awaitRepairFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: replayed.SourceEventID,
 		ReplayOf: &contracts.ReplayOf{PublishedAt: time.Now().Add(-time.Hour), StreamEpoch: r.streamEpoch(), StreamSeq: r.consumer().AckFloor.Stream + 1},
 		Body:     json.RawMessage(replayed.Payload),

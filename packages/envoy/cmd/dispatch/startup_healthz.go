@@ -158,7 +158,7 @@ func gitHubReadEntryOf(read githubreads.Read, runs, loaded bool, rows map[github
 	if row.Succeeded {
 		return gitHubReadEntry{State: gitHubReadSucceeded, At: &at}
 	}
-	cause := row.Cause
+	cause := githubreads.PublicCause(row.Cause)
 	return gitHubReadEntry{State: gitHubReadFailed, At: &at, Cause: &cause}
 }
 
