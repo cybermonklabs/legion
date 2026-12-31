@@ -548,15 +548,36 @@ type failingStatement struct {
 }
 
 func (s *failingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if s.match(data.SQL) && s.failed.CompareAndSwap(false, true) {
+	return s.fail(ctx, data.SQL)
+}
+
+func (s *failingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceBatchStart fails a batch that holds the statement: store.ReadLockedRows sends its read in one.
+func (s *failingStatement) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	for _, queued := range data.Batch.QueuedQueries {
+		if s.match(queued.SQL) {
+			return s.fail(ctx, queued.SQL)
+		}
+	}
+	return ctx
+}
+
+func (s *failingStatement) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (s *failingStatement) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (s *failingStatement) fail(ctx context.Context, sql string) context.Context {
+	if s.match(sql) && s.failed.CompareAndSwap(false, true) {
 		refused, cancel := context.WithCancel(ctx)
 		cancel()
 		return refused
 	}
 	return ctx
 }
-
-func (s *failingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A head that the repair confirms but cannot store stops the confirmation: the pass fails with
 // errReadinessHeadNotStored and backs off, and does not report the pull request as an incomplete

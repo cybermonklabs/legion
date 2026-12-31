@@ -500,11 +500,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	readIssue, readSource := head.IssueKey, head.AttributionSource
 	if began := head.windowReadinessReadAt; began != nil {
 		var superseded bool
-		err := tx.QueryRow(ctx, `select greatest((github_readiness->>'read_at')::timestamptz,
+		if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
+			return row.Scan(&superseded)
+		}, `select greatest((github_readiness->>'read_at')::timestamptz,
 			github_readiness_invalidated_at, '-infinity') > $3::timestamptz
 			from pull_request_window_facts where repo = lower($1) and number = $2 for update`,
-			head.Repo, head.Number, *began).Scan(&superseded)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			head.Repo, head.Number, *began); err != nil {
 			return headWritten{}, err
 		}
 		if superseded {
