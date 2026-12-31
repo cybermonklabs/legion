@@ -22,7 +22,7 @@ func craftedHead(t *testing.T, set crafted) func() (headSet, error) {
 		}
 		files := set.fs()
 		return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-			return opened.MigrateSet(ctx, files)
+			return migrateSet(ctx, opened, files, nil)
 		}}, nil
 	}
 }
