@@ -20,7 +20,14 @@ import {
   until,
 } from "./lib/host-records-runtime";
 import { Scenarios } from "./lib/host-records-scenarios";
+import {
+  checkHalf,
+  endsAtTheUpgrade,
+  halves,
+  requireFirstHalf,
+} from "./lib/host-records-upgrade-boundary";
 
+/** The lines of the product that the checkout changes on top of its commit, as `file:first-last`. */
 async function changedLines(root: string): Promise<string[]> {
   const diff = await command(["git", "-C", root, "diff", "HEAD", "--unified=0", "--", "packages"]);
   let file = "";
@@ -36,6 +43,7 @@ async function main(): Promise<void> {
   const placement = process.env.HOST_RECORDS_PLACEMENT === "pod" ? "pod" : "local";
   const selection = await select(process.argv.slice(2), placement);
   const selected = await selectedSchedules(selection);
+  checkHalf(selection, selected);
   if (process.env.HOST_RECORDS_VALIDATE_ONLY === "1") {
     console.log(JSON.stringify({ selection, schedules: selected }));
     return;
@@ -178,6 +186,7 @@ async function main(): Promise<void> {
       let problem: unknown;
       try {
         await scenarios.run(schedule, dir);
+        requireFirstHalf(schedule, dir);
       } catch (error) {
         problem = error;
       } finally {
@@ -187,8 +196,11 @@ async function main(): Promise<void> {
           problem ??= error;
         }
       }
-      const outcome: { verdict: "pass" | "refused" | "fail"; reason?: string } =
-        problem === undefined ? { verdict: "pass" } : failure(problem);
+      const outcome: { verdict: "pass" | "first-half" | "refused" | "fail"; reason?: string } =
+        problem === undefined
+          ? { verdict: endsAtTheUpgrade() ? "first-half" : "pass" }
+          : failure(problem);
+      const half = halves(schedule, dir);
       const result = {
         ...schedule,
         placement,
@@ -196,6 +208,7 @@ async function main(): Promise<void> {
         endedAt: Date.now(),
         hostPins: hostPins[schedule.host],
         ...outcome,
+        ...half,
         ...(problem instanceof StartupFailure
           ? { startupFailure: problem.reason, ...(problem.log ? { startupLog: problem.log } : {}) }
           : {}),
@@ -205,7 +218,7 @@ async function main(): Promise<void> {
       results.push(result);
       record(join(evidence, "verdicts.jsonl"), result);
       writeFileSync(join(dir, "verdict.json"), JSON.stringify(result, null, 2));
-      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${placement}/${schedule.case}/${schedule.name}`;
+      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${placement}/${schedule.case}/${schedule.name}${half.firstHalf === undefined ? "" : ` (first half ${half.firstHalf})`}`;
       if (problem === undefined) console.log(line);
       else console.error(`${line}: ${problem instanceof Error ? problem.message : problem}`);
       if (
@@ -264,12 +277,19 @@ async function main(): Promise<void> {
           patchedLines,
           hostPins,
           schedules: selected,
-          complete,
+          complete: complete && !endsAtTheUpgrade(),
+          onlyFirstHalf: endsAtTheUpgrade(),
           results,
           startupGate,
           notRun: selected.slice(results.length),
           stackExit: status,
-          verdict: failed ? "fail" : refused ? "refused" : "pass",
+          verdict: failed
+            ? "fail"
+            : refused
+              ? "refused"
+              : endsAtTheUpgrade()
+                ? "first-half"
+                : "pass",
         },
         null,
         2
