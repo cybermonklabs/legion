@@ -449,12 +449,12 @@ func TestAPackedVersionBetweenIsCompared(t *testing.T) {
 	t.Parallel()
 	without := specWith("q1")
 	for _, stored := range []struct {
-		name                    string
-		sum                     [32]byte
-		changed, whole, sources int
+		name string
+		sum  [32]byte
+		want scopeCounts
 	}{
-		{"its text is read", sha256.Sum256([]byte(without)), 1, 0, 1},
-		{"its text can't be read", sha256.Sum256([]byte("another text")), 0, 1, 2},
+		{"its text is read", sha256.Sum256([]byte(without)), scopeCounts{changed: 1, sources: 1}},
+		{"its text can't be read", sha256.Sum256([]byte("another text")), scopeCounts{whole: 1, sources: 2}},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
@@ -467,7 +467,7 @@ func TestAPackedVersionBetweenIsCompared(t *testing.T) {
 			rig.takeMark()
 
 			rig.wantAsk(comment, asks["q2"], "once the question is back")
-			rig.wantCounted(scopeCounts{changed: stored.changed, whole: stored.whole, sources: stored.sources})
+			rig.wantCounted(stored.want)
 		})
 	}
 }

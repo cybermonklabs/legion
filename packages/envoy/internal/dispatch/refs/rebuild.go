@@ -621,13 +621,14 @@ func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(cont
 	if err != nil || !found {
 		return false, err
 	}
+	texts := []string{body}
 	if kind == string(ItemAsk) {
-		reached, err = change.Reaches(ctx, tx, kind, id, origins)
-	} else {
-		reached = change.reachesAny([]string{body}, origins)
+		if texts, err = askLinkTexts(ctx, tx, id); err != nil {
+			return false, err
+		}
 	}
-	if err != nil || !reached {
-		return false, err
+	if !change.reachesAny(texts, origins) {
+		return false, nil
 	}
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {

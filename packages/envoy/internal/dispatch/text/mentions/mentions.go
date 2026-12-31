@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -50,6 +51,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 		}
 	}
 
+	names := newQuestionNames(questions)
 	resolved := make([]text.Located, 0, len(candidates))
 	for _, item := range candidates {
 		if item.key != "" {
@@ -62,7 +64,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 			}
 			continue
 		}
-		if ref, ok := questionRef(questions, item.id); ok {
+		if ref, count := names.named(item.id); count == 1 {
 			resolved = append(resolved, text.Located{
 				Ref:    ref,
 				Offset: item.offset,
@@ -98,15 +100,19 @@ func CitesQuestion(body string, origins text.Origins, names []string) bool {
 	if !hasID {
 		return false
 	}
-	questions := make(map[string]text.Ref, len(names))
+	refs := make(map[string]text.Ref, len(names))
 	for _, name := range names {
-		questions[name] = text.Ref{}
+		refs[name] = text.Ref{}
 	}
-	leads := map[string]bool{"": false}
+	questions := newQuestionNames(refs)
+	leads := map[string]bool{}
 	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
+		if item.key != "" {
+			return true
+		}
 		leading, asked := leads[item.id]
 		if !asked {
-			_, count := questionsNamed(questions, item.id)
+			_, count := questions.named(item.id)
 			leading = count > 0
 			leads[item.id] = leading
 		}
@@ -245,44 +251,62 @@ func isHexByte(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
-func questionRef(questions map[string]text.Ref, id string) (text.Ref, bool) {
-	ref, count := questionsNamed(questions, id)
-	return ref, count == 1
+type questionNames struct {
+	refs   map[string]text.Ref
+	sorted func() []questionName
 }
 
-func questionsNamed(questions map[string]text.Ref, id string) (text.Ref, int) {
+type questionName struct {
+	folded string
+	ref    text.Ref
+}
+
+func newQuestionNames(refs map[string]text.Ref) questionNames {
+	return questionNames{refs: refs, sorted: sync.OnceValue(func() []questionName {
+		names := make([]questionName, 0, len(refs))
+		for name, ref := range refs {
+			names = append(names, questionName{folded: strings.ToLower(name), ref: ref})
+		}
+		slices.SortFunc(names, func(a, b questionName) int { return strings.Compare(a.folded, b.folded) })
+		return names
+	})}
+}
+
+func (q questionNames) named(id string) (text.Ref, int) {
 	values := []string{id}
 	if shortened := strings.TrimRight(id, "_-"); shortened != id && shortened != "" {
 		values = append(values, shortened)
 	}
 	for _, value := range values {
-		if ref, ok := questions[value]; ok {
+		if ref, ok := q.refs[value]; ok {
 			return ref, 1
 		}
 	}
 	for _, value := range values {
-		if ref, count := questionsBeginning(questions, value); count > 0 {
+		if ref, count := q.beginning(value); count > 0 {
 			return ref, count
 		}
 	}
 	return text.Ref{}, 0
 }
 
-func questionsBeginning(questions map[string]text.Ref, value string) (text.Ref, int) {
+func (q questionNames) beginning(value string) (text.Ref, int) {
 	if !IsIDPrefix(value) {
 		return text.Ref{}, 0
 	}
-	found, count := text.Ref{}, 0
-	for id, ref := range questions {
-		if len(id) < len(value) || !strings.EqualFold(id[:len(value)], value) {
-			continue
-		}
-		if found = ref; count == 1 {
-			return found, 2
-		}
-		count = 1
+	value = strings.ToLower(value)
+	names := q.sorted()
+	first, _ := slices.BinarySearchFunc(names, value, func(name questionName, value string) int {
+		return strings.Compare(name.folded, value)
+	})
+	count := 0
+	for count < 2 && first+count < len(names) && strings.HasPrefix(names[first+count].folded, value) {
+		count++
 	}
-	return found, count
+	if count == 0 {
+		return text.Ref{}, 0
+	}
+	return names[first].ref, count
 }
 
 func keyAt(body string, start int) (end int, ok bool) {
