@@ -41,6 +41,7 @@ type Ledger struct {
 	fixed           bool
 	staged          stagedWrites
 	events          []model.Event
+	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string
 	versions        []ledgerVersion
@@ -621,6 +622,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // documents and the events. A write that fails rolls back the whole transaction and publishes
 // nothing.
 //
+// The write then gives its owners back (store.LeaveOwners), and Commit reads each document again to
+// tell whether the written text is still there (LostOps). It returns once it knows.
+//
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
@@ -638,18 +642,15 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 		return err
 	}
 	l.publish()
-	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
-	for _, room := range l.owedSettlements {
-		l.service.scheduleSettle(room)
-	}
 	return nil
 }
 
-func (l *Ledger) publishEvents() {
-	for _, event := range l.events {
-		l.service.events.Publish(event)
-	}
+// AfterPublish adds a step that Commit takes once the documents and the events of the ledger are
+// published, while the write still has its turn. A caller that publishes an event of its own does so in
+// a step, so that the event goes out before those of the owner's next write.
+func (l *Ledger) AfterPublish(step func()) {
+	l.afterPublish = append(l.afterPublish, step)
 }
 
 func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Context) error) error {
@@ -838,6 +839,7 @@ func (l *Ledger) release() {
 	l.owners = nil
 	l.lockedOwners = nil
 	l.events = nil
+	l.afterPublish = nil
 	l.signals = nil
 	l.forgetOwnerTakes()
 	l.endRebuilds()
@@ -1102,10 +1104,26 @@ func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 }
 
 func (l *Ledger) publish() {
+	var published []publishedWrite
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
-			l.service.publishLiveWrite(write)
+			if shown, ok := l.service.publishLiveWrite(write); ok {
+				published = append(published, shown)
+			}
 		}
+	}
+	for _, event := range l.events {
+		l.service.events.Publish(event)
+	}
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
+	}
+	for _, step := range l.afterPublish {
+		step()
+	}
+	store.LeaveOwners(l.tx)
+	for _, write := range published {
+		l.service.checkPublished(write)
 	}
 }
 
