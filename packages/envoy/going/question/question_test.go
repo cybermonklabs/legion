@@ -26,34 +26,35 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
-	judged    []int
-	reads     map[string]string
-	statuses  map[string]int
-	yes       map[string]bool
-	written   []string
-	pieces    int
-	frames    []shownFrame
-	inputs    []string
-	step      int
-	drawn     []going.RunBlock
-	nouls     map[string]float64
-	picks     map[string]string
-	denied    string
-	sure      float64
-	asked     map[string]agentloop.Question
-	faults    []error
-	steps     map[int]string
-	outside   map[string]string
-	unread    map[string]error
-	went      []OutsideRead
-	systems   []string
-	records   []string
-	states    []string
-	refused   map[string]string
-	stated    []string
-	inTurn    map[string][]string
-	lists     []func(path string) (string, bool)
-	eachReads [][]string
+	judged     []int
+	reads      map[string]string
+	statuses   map[string]int
+	yes        map[string]bool
+	written    []string
+	pieces     int
+	frames     []shownFrame
+	inputs     []string
+	step       int
+	drawn      []going.RunBlock
+	nouls      map[string]float64
+	picks      map[string]string
+	denied     string
+	sure       float64
+	asked      map[string]agentloop.Question
+	faults     []error
+	steps      map[int]string
+	outside    map[string]string
+	unread     map[string]error
+	went       []OutsideRead
+	systems    []string
+	records    []string
+	states     []string
+	refused    map[string]string
+	stated     []string
+	statedSure float64
+	inTurn     map[string][]string
+	lists      []func(path string) (string, bool)
+	eachReads  [][]string
 
 	holding     bool
 	held        []shownFrame
@@ -221,8 +222,9 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			var held claimState
 			_ = json.Unmarshal(state, &held)
 			index, _ := strconv.Atoi(at)
+			answer.Choice, answer.Confidence = "reports", 1
 			if index < len(held.Sentences) && slices.ContainsFunc(r.stated, func(words string) bool { return strings.Contains(held.Sentences[index], words) }) {
-				answer.Noul = 1
+				answer.Choice, answer.Confidence = plantedStates, cmp.Or(r.statedSure, 1)
 			}
 			answers[id] = answer
 			continue
