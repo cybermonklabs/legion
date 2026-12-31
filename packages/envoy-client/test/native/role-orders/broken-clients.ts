@@ -44,6 +44,8 @@ const hears =
     send: (request, answer) => send(request, (given) => answer(change(given, request))),
   });
 
+const ANOTHER: RoleLeaseHolder = { ...HOLDS_IT, session: "s2", client_instance_id: "x" };
+
 type Claim = Extract<RoleRequest, { readonly verb: "claim" }>["request"];
 
 const claims =
@@ -67,6 +69,41 @@ const swallows =
       },
     };
   };
+
+const saysSilentWithEachDenial: Change = ({ clock, host, name, send }) => ({
+  send: (request, answer) =>
+    send(request, (given) => {
+      answer(given);
+      if (request.verb !== "read" || given.result !== "not_allowed") return;
+      host.tell(name, { kind: "silent", since: clock.now() });
+    }),
+});
+
+const releasesBesideItsReceipt =
+  (nth: number): Change =>
+  ({ name: { role, project }, send }) => {
+    let receipts = 0;
+    return {
+      send: (request, answer) => {
+        if (request.verb !== "receipt") return send(request, answer);
+        receipts += 1;
+        const drop = send(request, answer);
+        const { holder_epoch } = request.request;
+        const release = { role, project, holder_epoch, mode: "release" } as const;
+        if (receipts === nth) send({ verb: "release", request: release }, () => {});
+        return drop;
+      },
+    };
+  };
+
+const takesItsClaimsForRefused: Change = ({ send }) => ({
+  send: (request, answer) => {
+    if (request.verb !== "claim") return send(request, answer);
+    send(request, () => {});
+    answer({ result: "refused", reason: "held_by_other", holder: ANOTHER });
+    return () => {};
+  },
+});
 
 const claimsNoMoreAfterAnOldHeld: Change = ({ send }) => {
   const over = new Set<bigint>();
@@ -154,6 +191,20 @@ const tellsAfter =
         if (request.verb === verb) host.tell(request.request, notice);
       }),
   });
+
+const tellsEachHolder: Change = ({ host, send }) => {
+  let named: string | undefined;
+  return {
+    send: (request, answer) =>
+      send(request, (given) => {
+        answer(given);
+        const holder = given.result === "lease" ? given.holder?.session : undefined;
+        if (holder === undefined || holder === ME.session || holder === named) return;
+        if (named !== undefined) host.tell(request.request, { kind: "lost", holder });
+        named = holder;
+      }),
+  };
+};
 
 const tellsNoHoldAfterALoss: Change = ({ host }) => {
   let isLost = false;
@@ -459,6 +510,30 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     order: ["earlier process holds", "want", "claim served"],
     fault: "the first claim of a pending role waits too long",
   },
+  "looks no more at a role that the host has given up": {
+    breaks: swallows(({ verb }, nth) => verb === "read" && nth > 10),
+    order: [
+      ...HELD,
+      "handled",
+      "receipt served",
+      "a quarter of an hour",
+      "release",
+      "release arrives",
+      "an old lease comes back",
+      "time",
+      "a second",
+      "ask",
+      "time",
+      "read served",
+      "release served",
+    ],
+    fault: "a role that the host gave up is still held",
+  },
+  "tells the host each holder of a role that it has given up": {
+    breaks: tellsEachHolder,
+    order: [...PASSED_ON, "a quarter of an hour", "other takes"],
+    fault: "the host hears of another holder than the one that the library knows",
+  },
   "looks for twice the 12 minutes": {
     breaks: ({ clock }) => {
       const from = clock.now();
@@ -698,23 +773,49 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     order: [...HELD, "want", "time", "other takes", "push", "read served", "other hands back"],
     fault: "the host hears lost, no other session keeps the role, and no claim goes",
   },
-  "looks once more after each look, also after the one that follows a crossed done": {
+  "looks once more after each look": {
     breaks: looksTwice,
+    order: [...PASSED_ON, "a quarter of an hour"],
+    fault: "the same look goes again at once, and nothing has moved",
+  },
+  "says silent for a role that its rights do not reach, and that the host has not asked for again": {
+    breaks: saysSilentWithEachDenial,
+    order: [...HELD, "rights go", "claim served", "a quarter of an hour"],
+    fault: "the host hears silent for a role that its rights do not reach",
+  },
+  "sends no slow look though no other read is out": {
+    breaks: swallows(({ verb }, nth) => verb === "read" && nth > 10),
     order: [
       ...HELD,
-      "leases are lost",
-      ...HELD,
-      "the lease before comes back",
-      "want",
-      "claim arrives",
-      "release",
-      "time",
-      "release lost",
-      "claim served",
-      "handled",
       "rights go",
+      "claim served",
+      "a quarter of an hour",
+      "take blind",
+      "read served",
+      "handled",
+      "a slow look",
     ],
-    fault: "the same look goes again at once, and nothing has moved",
+    fault: "no look goes with the heartbeat",
+  },
+  "releases a role five seconds after the host's word, and a receipt is owed": {
+    breaks: releasesBesideItsReceipt(2),
+    order: [...HELD, "handled", "release", "time"],
+    fault: "the role is released before a handled message has its receipt",
+  },
+  "releases a role with the host's second word, no release has gone, and a receipt is owed": {
+    breaks: releasesBesideItsReceipt(3),
+    order: [...HELD, "handled", "release", "time", "release", "connection"],
+    fault: "the role is released before a handled message has its receipt",
+  },
+  "releases a role with a release from before the host asked again, and a receipt is owed": {
+    breaks: releasesBesideItsReceipt(3),
+    order: [...HELD, "handled", "release", "time", "time", "want", "release", "connection"],
+    fault: "the role is released before a handled message has its receipt",
+  },
+  "takes a claim for refused that can still win, and ends at once": {
+    breaks: takesItsClaimsForRefused,
+    order: ["want", "connection", "old claim arrives", "release", "ends"],
+    fault: "the program ends though a claim of its own can still have the role",
   },
   "makes up what its looks say": {
     breaks: ({ send }) => ({

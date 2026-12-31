@@ -2583,6 +2583,123 @@
       ]
     },
     {
+      "name": "the release after the 12 minutes is done after a look that follows a restore",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "a quarter of an hour",
+        "release",
+        "release arrives",
+        "an old lease comes back",
+        "time",
+        "a second",
+        "ask",
+        "time",
+        "read served",
+        "release served"
+      ]
+    },
+    {
+      "name": "rule 13: a role that the rights do not reach stands still for two minutes once the host has asked for it again without a connection",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "connection breaks",
+        "want",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 13: a role that the rights do not reach stands still for two minutes once the host has asked for it again and its claim has to wait",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "want",
+        "claim told to wait long",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 5: a read without an answer goes again by its own pauses, and no slow look goes beside it",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "take blind",
+        "handled",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "beat"
+      ]
+    },
+    {
+      "name": "K18: a release has gone without the receipt after ten seconds, the host says it again, and the repeat goes when rule 5 lets it",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "release",
+        "time",
+        "time",
+        "release",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 16: a lease that no answer has named comes back after the looks, no claim can still win, and the program ends without a question",
+      "events": [
+        "want",
+        "claim answer lost",
+        "other takes",
+        "time",
+        "claim served",
+        "a quarter of an hour",
+        "release",
+        "an old lease comes back",
+        "ends"
+      ]
+    },
+    {
+      "name": "a new connection comes in the moment in which a slow look has gone out, and the look goes again",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "a slow look",
+        "connection"
+      ]
+    },
+    {
       "name": "a slow look names the session before, and a claim from before that look wins",
       "events": [
         "want",
