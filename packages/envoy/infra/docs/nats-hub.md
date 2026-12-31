@@ -2390,6 +2390,7 @@ A deploy that also sets another `partition` needs no refresh either, because it 
 A server that never got ready on the later file goes back the same way.
 In a held roll it stays on that file, also when its container restarts, while its number is below the partition.
 Lower the partition to its number, and the StatefulSet replaces its pod.
+If Kubernetes leaves that pod in place, delete it: the next one starts with the earlier file.
 
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
 Delete one by hand when no pod and no ControllerRevision of the StatefulSet names it.
