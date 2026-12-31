@@ -323,11 +323,11 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 				item, header, _ := owedFrame("receipt-handover", receiptDaemon, run.sessionID, "legion-outbox:31", true)
 				naks := &nakLadderAcker{}
 				acker := &answerCountingAcker{SessionAcker: naks}
-				retry := relays.settleOwedReceipt(t.Context(), &relayFrame{
+				relays.settleOwedReceipt(t.Context(), &relayFrame{
 					run: run, item: item, receipt: bus.KeepOf(contracts.LegacyAgentSubject(run.sessionID), header).Receipt, acker: acker, delivered: 1,
 				})
-				if got := len(naks.delays); got != row.want || int(acker.answers.Load()) != row.want || retry.IsZero() != (row.want == 0) {
-					t.Fatalf("sent %d naks, %d total answers, retry deadline %v; want %d naks and no other answers", got, acker.answers.Load(), retry, row.want)
+				if got := len(naks.delays); got != row.want || int(acker.answers.Load()) != row.want {
+					t.Fatalf("sent %d naks, %d total answers; want %d naks and no other answers", got, acker.answers.Load(), row.want)
 				}
 			})
 		}

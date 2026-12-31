@@ -57,6 +57,7 @@ func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *test
 	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.handback.listener-example-host.*")
 	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.standby.listener-example-host.*")
 	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.delivery.listener-example-host.*.*")
+	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.renewal.listener-example-host.*")
 	require.Contains(t, p.Publish.Allow, "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-host")
 	require.Contains(t, p.Subscribe.Allow, "notifications.role.> envoy-listener-example-host")
 }

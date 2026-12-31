@@ -499,6 +499,7 @@ func ListenerState(machineID string) []string {
 		bus.ListenerHandBackPrefix(durable)+"*",
 		bus.ListenerStandbyPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
+		bus.ListenerRenewalFailurePrefix(durable)+"*",
 	)
 }
 

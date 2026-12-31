@@ -39,7 +39,7 @@ func logField(record slog.Record, key string) any {
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
-func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
+func TestTheIndexRetirementTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	wantDropped := []string{"public.embeddings_cosine", "public.user_threads_unread", "public.user_threads_dismissed"}

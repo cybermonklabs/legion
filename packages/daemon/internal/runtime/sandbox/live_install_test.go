@@ -299,18 +299,16 @@ func (r *liveRig) checkImageProbe() error {
 	if !ok {
 		return errors.New("ProbeImage returned nil without logging a pass")
 	}
-	contract, ok := bootprobe.ConfirmedContract(passed["log"])
-	if !ok || contract != api.DaemonAPIVersion() {
-		return fmt.Errorf("the probe log confirms contract %d (found %t), want %d: %s", contract, ok, api.DaemonAPIVersion(), passed["log"])
+	if contract := passed["daemon-api-version"]; contract != fmt.Sprint(api.DaemonAPIVersion()) {
+		return fmt.Errorf("the accepted probe contract is %q, want %d", contract, api.DaemonAPIVersion())
 	}
-	note("runtime", "probe Sandbox %s passed: %s", passed["sandbox"], lastLine(passed["log"], bootprobe.OKPrefix))
-	note("runtime", "daemon-api-version=%d parsed, the daemon's contract", contract)
-	if models := bootprobe.AgentModels(passed["log"]); models != bootprobe.AgentModelsResolved {
-		return fmt.Errorf("the probe log says agent-models=%q, want %q: %s", models, bootprobe.AgentModelsResolved, passed["log"])
+	note("runtime", "probe Sandbox %s passed with daemon-api-version=%s", passed["sandbox"], passed["daemon-api-version"])
+	if models := passed["agent-models"]; models != bootprobe.AgentModelsResolved {
+		return fmt.Errorf("the accepted probe agent-models=%q, want %q", models, bootprobe.AgentModelsResolved)
 	}
 	note("runtime", "agent-models=%s parsed: every task agent the prompts dispatch resolved its model under the operator's pod", bootprobe.AgentModelsResolved)
-	if checked := bootprobe.Capabilities(passed["log"]); checked != bootprobe.CapabilitiesAll {
-		return fmt.Errorf("the probe log says capabilities=%q, want %q: %s", checked, bootprobe.CapabilitiesAll, passed["log"])
+	if checked := passed["capabilities"]; checked != bootprobe.CapabilitiesAll {
+		return fmt.Errorf("the accepted probe capabilities=%q, want %q", checked, bootprobe.CapabilitiesAll)
 	}
 	note("runtime", "capabilities=checked parsed: every image-site capability present under the operator's pod")
 	if report.ModelFallback != "on" && report.ModelFallback != "off" {
@@ -539,13 +537,4 @@ func (r *liveRig) imageProbe() ImageProbe {
 	command := r.rt.probeManifest("probe", p, time.Now()).Spec.PodTemplate.Spec.Containers[0].Command
 	note("runtime", "the probe command: %s", strings.Join(command, " "))
 	return p
-}
-
-func lastLine(text, prefix string) string {
-	for _, line := range slices.Backward(strings.Split(text, "\n")) {
-		if strings.HasPrefix(line, prefix) {
-			return line
-		}
-	}
-	return ""
 }

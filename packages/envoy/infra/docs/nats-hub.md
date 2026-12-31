@@ -1123,13 +1123,15 @@ image runs as an unprivileged user.
 
 The hub runs one listener for machine `<h>`, so `<h>` has no standby: while the listener restarts, or while a new VM boots, `<h>`'s durable holds its deliveries until the listener is back.
 The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
-where a listener keeps its machine's delivery lease and the delivery state every listener of the machine shares
-(see `packages/envoy/cmd/listener/README.md`).
+where a listener keeps its machine's delivery lease, the delivery state every listener of the machine shares
+and the failed renewals of role claims that its pods share (see `packages/envoy/cmd/listener/README.md`).
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
 `handback.listener-<machine id>.*` (the lease's hand-back marks),
-`standby.listener-<machine id>.*` (the standby marks of a listener that delivered without a lease)
-and `delivery.listener-<machine id>.*.*` (the delivery ledger)
+`standby.listener-<machine id>.*` (the standby marks of a listener that delivered without a lease),
+`delivery.listener-<machine id>.*.*` (the delivery ledger)
+and `renewal.listener-<machine id>.*` (the renewal failures, which the role grant guard of each
+pod reads)
 (`natsgrant.ListenerState`),
 with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
 [Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
@@ -1679,6 +1681,13 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that shares the failed renewals of role claims adds the direct get and the key write of
+`renewal.listener-<machine id>.*` (`natsgrant.ListenerState`) to `ListenerPermissions`, and so to
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
+`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that adds the listener's endpoints for Dispatch adds to `DispatchPermissions` alone the
 five request subjects of its own machine id (`native.DispatchEndpoints`), to publish and, in the

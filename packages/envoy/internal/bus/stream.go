@@ -89,11 +89,12 @@ const (
 	// ListenerStateBucket holds the state every listener pod of a machine shares: the machine's
 	// delivery lease (ListenerLeaseKey, cmd/listener), the clean-hand-back marks of its stopping
 	// pods (ListenerHandBackPrefix), the standby marks of its pods that delivered without a lease
-	// (ListenerStandbyPrefix) and its delivery ledger (ListenerLedgerPrefix, internal/dedupe). The
-	// listener keeps its keys 20 minutes past their last write (topology.ListenerStateMaxAge).
-	// Like LastSeenBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
-	// (natsgrant.ListenerState). The topology table owns its name and declares the same retention
-	// policy.
+	// (ListenerStandbyPrefix), its delivery ledger (ListenerLedgerPrefix, internal/dedupe) and the
+	// failed renewals of role claims each pod recorded (ListenerRenewalFailurePrefix), which every
+	// pod of the machine reads. The listener keeps its keys 20 minutes past their last write
+	// (topology.ListenerStateMaxAge). Like LastSeenBucket it is in no ListenerBuckets list: its
+	// grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns its name
+	// and declares the same retention policy.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket holds every session's last-seen record (LastSeenPrefix, internal/session),
 	// the answer every listener pod that has opened it gives for a lapsed session's last_seen (an
@@ -282,6 +283,19 @@ func ListenerHandBackPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerStandbyPrefix(durable string) string {
 	return "standby." + listenerStateToken(durable) + "."
+}
+
+// ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
+// role's claim that a listener binding durable (ListenerDurable) recorded: the key
+// `renewal.<durable>.<digest>` holds the last failure written of one role's claim for one session
+// (store.Registry's shared record of renewal failures), the digest the 32 hex digits
+// store.RenewalFailureDigest makes of the role and the session id, so a role or session id of any
+// spelling is one key token. Every pod of the machine writes these records and reads them, so the
+// grant guard of POST /v1/roles/set answers alike on each. By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's records and of no other machine's.
+// durable is spelled in the key as listenerStateToken spells it.
+func ListenerRenewalFailurePrefix(durable string) string {
+	return "renewal." + listenerStateToken(durable) + "."
 }
 
 func listenerStateToken(durable string) string {

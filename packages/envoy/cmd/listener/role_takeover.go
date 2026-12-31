@@ -1032,18 +1032,19 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	if termOver() {
 		return leave()
 	}
-	m.settleWithheld(sessionID, streamID, msg.StreamSeq)
-	ended := true
-	if err := msg.Ack(); err != nil {
-		ended = false
-		m.logger.Warn(relayUnacknowledgedLine,
-			slog.Bool("copied", stored),
-			slog.String("session_id", sessionID),
-			slog.String("role", role),
-			slog.String("event_id", eventID),
-			slog.String("error", err.Error()))
-	} else {
-		m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+	ended := m.settleWithheld(sessionID, streamID, msg)
+	if ended {
+		if err := msg.Ack(); err != nil {
+			ended = false
+			m.logger.Warn(relayUnacknowledgedLine,
+				slog.Bool("copied", stored),
+				slog.String("session_id", sessionID),
+				slog.String("role", role),
+				slog.String("event_id", eventID),
+				slog.String("error", err.Error()))
+		} else {
+			m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+		}
 	}
 	if uncopied {
 		return roleFrameResult{handled: true, ended: ended}
