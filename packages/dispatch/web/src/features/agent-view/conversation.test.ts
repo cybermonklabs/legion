@@ -11,6 +11,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
 } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts/agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
@@ -1541,6 +1542,62 @@ describe("the subagents a call's line remembers from the session's list", () => 
       expect(shown(take(state, [result(21, [["Scout", "running"]])]))).toEqual(["running"]);
     }
   );
+
+  const drawn = (state: AgentConversation) => {
+    const view = state.results.c1?.view;
+    if (view?.kind !== "subagent") return undefined;
+    return { omitted: view.omitted, rows: view.children.map(({ id, state }) => `${id} ${state}`) };
+  };
+  const naming = (seq: number, children: readonly object[], omitted?: number) => {
+    const frame = result(seq, []);
+    const view = { children, kind: "subagent", ...(omitted !== undefined && { omitted }) };
+    return { ...frame, result: { ...frame.result, view } };
+  };
+
+  test.each([
+    ["later live result", applyFrames, 9],
+    ["later replay", mergeReplay, 9],
+    ["replay of the same result", mergeReplay, 5],
+    ["earlier page", mergeHistory, 1],
+  ] as const)(
+    "a %s that names some of a call's children leaves the others where they stand",
+    (_name, take, seq) => {
+      const child = (id: string, at: number, state: string) => ({ id, seq: at, state, title: id });
+      const scout = child("Scout", 4, "completed");
+      const held = applyFrames(EMPTY_CONVERSATION, [
+        call,
+        naming(5, [scout, child("Writer", 5, "completed")]),
+      ]);
+      const some = [child("Writer", 7, "running")];
+      const expected = { omitted: undefined, rows: ["Scout completed", "Writer running"] };
+      expect(drawn(take(held, [naming(seq, some)]))).toEqual(expected);
+      expect(drawn(take(held, [naming(seq, some, 1)]))).toEqual(expected);
+      expect(drawn(take(held, [naming(seq, some, 2)]))).toEqual({ ...expected, omitted: 1 });
+    }
+  );
+
+  test("where a call's results together name more children than it can hold, the shown ones stay and the rest are counted", () => {
+    for (const [count, title] of [
+      [AGENT_STREAM_TOOL_LIMITS.tasks, "Find the bug"],
+      [30, "x".repeat(900)],
+    ] as const) {
+      const children = (from: number) =>
+        Array.from({ length: count }, (_, n) => ({
+          id: `child-${from + n}`,
+          seq: 5,
+          state: "completed",
+          title,
+        }));
+      const held = applyFrames(EMPTY_CONVERSATION, [call, naming(5, children(0))]);
+      const before = drawn(held)?.rows ?? [];
+      expect(before).toHaveLength(count);
+      const state = applyFrames(held, [naming(9, children(count))]);
+      const after = drawn(state);
+      expect(after?.rows.slice(0, count)).toEqual(before);
+      expect((after?.rows.length ?? 0) + (after?.omitted ?? 0)).toBe(2 * count);
+      expect(shown(state)).toHaveLength(after?.rows.length ?? 0);
+    }
+  });
 
   test("a live result gives a call the children that a full replay left out of the same result", () => {
     const full = result(5, [

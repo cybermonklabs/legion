@@ -31,11 +31,14 @@ import {
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
+  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolCallView,
   type AgentStreamToolChild,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
+  capAgentStreamList,
+  fitAgentStreamToolResultView,
   readAgentStreamToolCallView,
   readAgentStreamToolEnd,
   readAgentStreamToolKind,
@@ -491,25 +494,44 @@ export function mergeReplay(
   };
 }
 
-function withNewerChildren(
+type SubagentResultView = Extract<AgentStreamToolResultView, { kind: "subagent" }>;
+
+function subagentView(result: AgentStreamToolResult): SubagentResultView | undefined {
+  const view = readAgentStreamToolResultView(result.view);
+  return view?.kind === "subagent" ? view : undefined;
+}
+
+function joinedView(held: SubagentResultView, read: SubagentResultView): SubagentResultView {
+  const named = (view: SubagentResultView) => view.children.length + (view.omitted ?? 0);
+  const byID = new Map(held.children.map((child) => [child.id, child]));
+  let changed = false;
+  for (const child of read.children) {
+    const known = byID.get(child.id);
+    if (known !== undefined && known.seq >= child.seq) continue;
+    byID.set(child.id, child);
+    changed = true;
+  }
+  const total = Math.max(named(held), named(read), byID.size);
+  if (!changed && total === named(held)) return held;
+  const { items } = capAgentStreamList([...byID.values()], AGENT_STREAM_TOOL_LIMITS.tasks);
+  const omitted = total - items.length;
+  const joined = fitAgentStreamToolResultView({
+    children: items,
+    kind: "subagent",
+    ...(omitted > 0 && { omitted }),
+  });
+  return joined?.kind === "subagent" ? joined : held;
+}
+
+function withEveryChild(
+  result: AgentStreamToolResult,
   held: AgentStreamToolResult,
   read: AgentStreamToolResult
 ): AgentStreamToolResult {
-  const own = readAgentStreamToolResultView(held.view);
-  const other = readAgentStreamToolResultView(read.view);
-  if (other?.kind !== "subagent") return held;
-  if (own?.kind !== "subagent") return { ...held, view: other };
-  const newest = ({ children }: typeof own) => Math.max(0, ...children.map(({ seq }) => seq));
-  const [latest, rest] = newest(other) > newest(own) ? [other, own] : [own, other];
-  const again = new Map(rest.children.map((child) => [child.id, child]));
-  const children = latest.children.map((child) => {
-    const known = again.get(child.id);
-    return known !== undefined && known.seq > child.seq ? known : child;
-  });
-  if (latest === own && children.every((child, index) => child === own.children[index])) {
-    return held;
-  }
-  return { ...held, view: { ...latest, children } };
+  const own = subagentView(held);
+  const other = subagentView(read);
+  const view = own === undefined || other === undefined ? (own ?? other) : joinedView(own, other);
+  return view === undefined || (result === held && view === own) ? result : { ...result, view };
 }
 
 function mergedResult(
@@ -518,8 +540,8 @@ function mergedResult(
   readWins: boolean
 ): AgentStreamToolResult | undefined {
   if (held === undefined) return readWins ? read : undefined;
-  if (readWins) return withNewerChildren(read, held);
-  return withNewImages(withNewerChildren(held, read), read);
+  if (readWins) return withEveryChild(read, held, read);
+  return withNewImages(withEveryChild(held, held, read), read);
 }
 
 function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
