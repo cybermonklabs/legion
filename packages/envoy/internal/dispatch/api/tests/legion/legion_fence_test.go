@@ -1487,6 +1487,28 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 	closeWaitUpload := func(content string) map[string]any {
 		return map[string]any{"name": "close-wait.md", "content": content, "actor": daemon}
 	}
+	askTheDaemon := func(t *testing.T) {
+		message = apitest.CreateIssueMessage(t, rig.Handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, apitest.BrokerTestPerson).ID
+		apitest.SeedExec(t, rig.Database, "the message's attempt to the daemon's session", `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+			values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
+	}
+	mentionTheDaemon := func(t *testing.T) {
+		mention = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, apitest.BrokerTestPerson).ID
+		apitest.SeedExec(t, rig.Database, "the comment's mention of the daemon's session and its attempt", `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', $3)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
+	}
+	askAQuestion := func(t *testing.T) {
+		ask = apitest.CreateSessionAsk(t, rig.Handler, issue.Key, "Which branch does the work land on?")
+	}
+	openAThread := func(t *testing.T) {
+		root = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "Who owns the rollback?"}, apitest.BrokerTestPerson).ID
+	}
 	return rig, memory, []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
 		{route: "PATCH /api/v1/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-acceptance-status",
@@ -1511,6 +1533,8 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		}, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/gated-steps", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/gated-steps",
 			map[string]any{"steps": []string{"spec"}, "actor": daemon})},
+		{route: "PUT /api/v1/projects/{key}/controller", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/controller",
+			map[string]any{"session": "ses-a-deposed-controller", "revision": 1, "actor": daemon})},
 		{route: "PUT /api/v2/projects/{key}/controller", request: write(http.MethodPut, "/api/v2/projects/"+fenceTestProject+"/controller",
 			map[string]any{"session": "ses-a-deposed-controller", "revision": 1, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/design-gates", request: write(http.MethodPut, issuePath+"/design-gates",
@@ -1539,53 +1563,35 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			issuePathV2+"/attestations/1/a/c/1", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
-		{route: "POST /api/v1/messages/{id}/reply", before: func(t *testing.T) {
-			message = apitest.CreateIssueMessage(t, rig.Handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, apitest.BrokerTestPerson).ID
-			apitest.SeedExec(t, rig.Database, "the message's attempt to the daemon's session", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-				values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
-		}, request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v1/messages/{id}/reply", before: askTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
 				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
-		{route: "POST /api/v2/messages/{id}/replies", request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/messages/{id}/replies", before: askTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/messages/"+message+"/replies", 2,
 				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
-		{route: "POST /api/v1/comments/{id}/reply", before: func(t *testing.T) {
-			mention = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, apitest.BrokerTestPerson).ID
-			apitest.SeedExec(t, rig.Database, "the comment's mention of the daemon's session and its attempt", `
-				with mention as (
-					insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-					values ($1, $2, 'steer', $3)
-				)
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-				values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
-		}, request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v1/comments/{id}/reply", before: mentionTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
-		{route: "POST /api/v2/comments/{id}/replies", request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/comments/{id}/replies", before: mentionTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+mention+"/replies", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
-		{route: "POST /api/v1/issues/{key}/comments", before: func(t *testing.T) {
-			ask = apitest.CreateSessionAsk(t, rig.Handler, issue.Key, "Which branch does the work land on?")
-		}, request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v1/issues/{key}/comments", before: askAQuestion, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon on the ask.", "ask_id": ask})
 		}},
-		{route: "POST /api/v1/issues/{key}/comments", also: "a reply in a comment's thread", before: func(t *testing.T) {
-			root = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "Who owns the rollback?"}, apitest.BrokerTestPerson).ID
-		}, request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v1/issues/{key}/comments", also: "a reply in a comment's thread", before: openAThread, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
 		}},
-		{route: "POST /api/v2/issues/{key}/comments", request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/issues/{key}/comments", before: askAQuestion, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePathV2+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon on the ask.", "ask_id": ask})
 		}},
-		{route: "POST /api/v2/issues/{key}/comments", also: "a reply in a comment's thread", request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/issues/{key}/comments", also: "a reply in a comment's thread", before: openAThread, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePathV2+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
 		}},
