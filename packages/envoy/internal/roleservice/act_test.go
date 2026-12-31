@@ -114,15 +114,16 @@ func TestAnAnswerAboutTheGroupsCountsForTenSeconds(t *testing.T) {
 
 func TestAnActEndsThirtySecondsAfterThatAnswer(t *testing.T) {
 	s := plainScene(t)
-	var left time.Duration
+	var end, called time.Time
 	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(ctx context.Context, _ storetest.Call, do func() error) error {
-		end, _ := ctx.Deadline()
-		left = time.Until(end)
+		end, _ = ctx.Deadline()
+		called = time.Now()
 		return do()
 	}))
 	s.holds(agent(sessionA))
 	s.world.Pass(8 * time.Second)
-	if s.holds(agent(sessionA)); left > 22*time.Second || left < 2*time.Second {
-		t.Errorf("an act that uses an answer of 8 seconds ago has %v left, want 22 seconds", left)
+	begun := time.Now()
+	if s.holds(agent(sessionA)); end.Sub(begun) < 22*time.Second || end.Sub(called) > 22*time.Second {
+		t.Errorf("an act that uses an answer of 8 seconds ago has %v from its start and %v from its last call, want 22 seconds from a moment between the two", end.Sub(begun), end.Sub(called))
 	}
 }

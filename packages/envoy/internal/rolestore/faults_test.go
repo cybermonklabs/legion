@@ -153,6 +153,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s once its block opens again: %v", name, err)
 		}
 	}
+	if private, err := stores.Projects.Private(testwait.Context(t)); err != nil || !slices.Equal(private, []string{"ACME", "filler"}) {
+		t.Errorf("the private projects once their block opens again are read as %v (%v)", private, err)
+	}
 }
 
 func askedByAnybody(t *testing.T, url string) *nats.Conn {

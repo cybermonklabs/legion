@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -124,6 +125,41 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 			t.Error("the running agent does not hear of the gap")
 		}
 	})
+	for what, ends := range map[string]bool{
+		"the leases, right after a heartbeat":                                     false,
+		"the leases, right after a heartbeat, and a message ends before the next": true,
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			l := newRig(t).twoRoles()
+			if ends {
+				l.clock.Pass(72*time.Hour - lossWait)
+				l.running.holds()
+			}
+			l.running.beat()
+			epoch := l.running.epoch
+			l.lose("KV_" + bus.RoleLeasesBucket)
+			at := l.clock.Now()
+			lost := roles.Group{Side: service, LeasesLostAt: at.UTC().Truncate(time.Millisecond)}
+			l.serve(lost, lost)
+			if ends {
+				l.clock.Pass(lossWait + 15*time.Second)
+				l.awaitWholePass()
+				if n := l.inMailbox(); n != 0 {
+					t.Errorf("%d copies are left after 72 hours", n)
+				}
+			}
+			l.clock.Pass(contracts.SessionHeartbeat - l.clock.Now().Sub(at))
+			l.running.beat()
+			if got := l.running.asks(); got.Result != native.LeaseResultNoLease {
+				t.Errorf("the running agent asks who holds its role and hears %+v, want no lease", got)
+			}
+			got := l.running.claim(native.RoleClaimModeSoft)
+			if took := l.clock.Now().Sub(at); got.Result != native.RoleClaimResultHeld || l.running.epoch <= epoch || took > 100*time.Second {
+				t.Errorf("the running agent claims %v after the loss, with epoch %d before it, and hears %+v", took, epoch, got)
+			}
+		})
+	}
 	t.Run("the outcomes", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
