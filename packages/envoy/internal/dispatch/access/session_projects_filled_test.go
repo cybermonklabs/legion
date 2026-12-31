@@ -120,6 +120,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 }
 
 func TestARosterIsReadThroughTheIndexOfEachTable(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
