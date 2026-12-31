@@ -1256,7 +1256,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
 	github, webhook := takeoverGitHub(t, architecture.server.URL)
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour}
 	a := startTaggedRole(t, database, "takeover-a", "api,rooms", options)
 	a.waitHealthy(t)
 	roleProcessID(t, a)
