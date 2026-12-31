@@ -13,8 +13,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func admissionRecheck() time.Duration {
+	return processes.LiveWindow + 5*time.Second
+}
 
 const (
 	transitionSeed   = "before"
@@ -177,6 +182,7 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 // page read-only that creates more than the server does, so a build that creates more than the
 // release before it loses its open pages when a roll is taken back.
 func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		staying  func(*twoBuilds) *dispatchProcess

@@ -144,7 +144,7 @@ func TestALoginWaitsForANewLinkThatIsNotCommitted(t *testing.T) {
 			}
 			giving, g, givingPID := startChange(t, s, offered, forANewLink(session, Native, read(t, s, session).Link), beforeItsCommit)
 			testwait.Receive(t, "the new link to come to its commit", g.entered)
-			login, loginPID := startLogin(t, s, session, Native)
+			login, _, loginPID := startLogin(t, s, session, Native, "")
 			waitsBehind(t, s, "the login", login, loginPID, givingPID)
 			g.open()
 			given, admitted := testwait.Receive(t, "the new link", giving), testwait.Receive(t, "the login", login)

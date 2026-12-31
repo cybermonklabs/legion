@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -99,13 +100,13 @@ func (s *server) planCapabilitySteps(caller core.RuleCaller, request capabilityC
 }
 
 func noDeclarationReason(command string) string {
-	for _, left := range goingToolsLeftOut {
+	for _, left := range apigoing.GoingToolsLeftOut {
 		if left.Tool == command {
 			return "the going catalogue leaves " + command + " out, so no declaration covers it: " + left.Reason
 		}
 	}
 	if rows, writes := goingtools.WritesV2()[command]; writes && len(rows) == 0 {
-		return command + " has no /api/v2 route yet, and its /api/v1 route is no declaration, so no declaration covers it"
+		return command + " is bound to no /api/v2 route yet, and its /api/v1 route is no declaration, so no declaration covers it"
 	}
 	if slices.ContainsFunc(toolspec.DispatchTools, func(tool toolspec.DispatchTool) bool { return tool.Name == command }) {
 		return command + " is a read, which the going catalogue maps to no write, so no declaration covers it"
@@ -155,6 +156,9 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall,
 	called := call.arguments
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
+	}
+	if call.elsewhere != "" {
+		return nil, append(gaps, routeNotChosenGap(call.elsewhere))
 	}
 	route, path, chosen := core.ChooseGoingRoute(entry, called, session)
 	if !chosen {

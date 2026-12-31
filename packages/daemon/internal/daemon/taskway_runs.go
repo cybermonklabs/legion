@@ -53,6 +53,7 @@ type taskwayRuns struct {
 	waiting     map[claim.Token]agentStateOfPod
 	refusals    *taskCustodyRefusals
 	diagnostics taskwayDiagnostics
+	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
 type agentStateOfPod struct {
@@ -430,7 +431,7 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 	case !found:
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
 			Reason: "The daemon does not hold this run now. Ask again."}, true
-	case c.StoppedStartRow != 0 || supervise.ClaimOver(&c):
+	case c.StopHolds() || supervise.ClaimOver(&c):
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskNone}, true
 	case c.ProjectReleased():
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
@@ -458,7 +459,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered || run.PodUID != podUID {
+	if ordered && run.PodUID != podUID {
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
@@ -473,7 +474,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
-	return nil
+	return t.lastTry(ctx, token, ended)
 }
 
 // SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,
