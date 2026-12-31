@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -460,12 +461,16 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 		t.Fatal("the test database URL does not parse")
 	}
 	t.Setenv("PGAPPNAME", "")
-	for _, base := range []string{"", "x"} {
-		name := "bare"
-		if base != "" {
-			name = "prefixed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name, base string
+		identity   uuid.UUID
+	}{
+		{name: "bare"},
+		{name: "prefixed", base: "x"},
+		{name: "of a server process", base: "a-büro-deployment", identity: uuid.New()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := row.base
 			q := dsn.Query()
 			q.Del("application_name")
 			q.Set("pool_min_conns", "2")
@@ -475,15 +480,15 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}
 			configured := *dsn
 			configured.RawQuery = q.Encode()
-			p := openRolePoolStore(t, configured.String()).Pool
+			p := openRolePoolStore(t, configured.String(), WithIdentity(row.identity)).Pool
 			prefixed := func(name string) string {
-				if base == "" {
-					return name
+				if base != "" {
+					name = base + "/" + name
 				}
-				return base + "/" + name
+				return SessionName(name, row.identity)
 			}
 			for _, pc := range roleTestPools(p) {
-				want := base
+				want := SessionName(base, row.identity)
 				if pc.kind != sharedPool {
 					want = prefixed(pc.applicationName)
 				}
@@ -506,9 +511,9 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{DeliveryHubListenerApplicationName, prefixed("dispatch-delivery-hub")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{"dispatch-listener test", "dispatch-listener test"},
-				{"dispatch-sender test", "dispatch-sender test"},
-				{"custom test", "custom test"},
+				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
+				{"dispatch-sender test", SessionName("dispatch-sender test", row.identity)},
+				{"custom test", SessionName("custom test", row.identity)},
 			} {
 				t.Run(listener.name, func(t *testing.T) {
 					conn, err := p.Dedicated(t.Context(), listener.name)
@@ -520,6 +525,25 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestASessionNameEndsWithTheWholeIdentity(t *testing.T) {
+	t.Parallel()
+	const id = "0b9f6a1c-2d3e-4f50-8a61-7b8c9d0e1f23"
+	for _, row := range []struct{ name, want string }{
+		{"", id},
+		{"dispatch-health", "dispatch-health " + id},
+		{"büro/dispatch-health", "b??ro/dispatch-health " + id},
+		{"dispatch-listener " + id, "dispatch-listener " + id},
+		{"a-long-deployment-name/dispatch-rooms", "oyment-name/dispatch-rooms " + id},
+	} {
+		if got := SessionName(row.name, uuid.MustParse(id)); got != row.want {
+			t.Errorf("SessionName(%q) = %q, want %q", row.name, got, row.want)
+		}
+		if got := SessionName(row.name, uuid.Nil); got != row.name {
+			t.Errorf("SessionName(%q) with no identity = %q, want the name as it is", row.name, got)
+		}
 	}
 }
 
