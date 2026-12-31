@@ -274,7 +274,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	runtime.outbox = &outbox{pool: st.Pool(), records: runtime.records, dispatch: client, notices: publisher, reportSender: send,
 		resolveReviewSend: publisher.ResolveReviewSend, supervisor: rig.sup, project: rig.project,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	q, err := newTaskIssueQueue(runtime, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	q, err := newTaskIssueQueue(runtime, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
