@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -149,7 +150,7 @@ func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
 	refused := make(chan time.Time, 1)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+count.Issue+"/steps" {
 			http.NotFound(w, req)
 			return
 		}
@@ -159,7 +160,7 @@ func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, count.Issue)
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"limit":200,"offset":0}`))
 		responses <- time.Now()
 	}))
 	t.Cleanup(server.Close)
@@ -227,7 +228,7 @@ func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing
 	responses := make(chan response, 8)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+issue+"/steps" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/steps" {
 			http.NotFound(w, req)
 			return
 		}
@@ -238,7 +239,7 @@ func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"limit":200,"offset":0}`))
 		responses <- response{at, http.StatusOK}
 	}))
 	t.Cleanup(server.Close)
@@ -320,7 +321,7 @@ func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.
 	}
 	var insertDuringRead atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+issue+"/steps" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/steps" {
 			http.NotFound(w, req)
 			return
 		}
@@ -331,7 +332,7 @@ func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"limit":200,"offset":0}`))
 	}))
 	t.Cleanup(server.Close)
 	cfg := engineConfig(r.cfg, "", nil)
@@ -427,11 +428,11 @@ func TestDeliveredEndRecoveryLocksRetriedCountsInSweepOrder(t *testing.T) {
 	if tag, err := pool.Exec(t.Context(), `delete from outbox where id = any($1::bigint[])`, ambiguous); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("remove both ambiguous copies before reading Dispatch: %v, error %v", tag, err)
 	}
-	var ends []dispatch.StepEnd
+	var ends []report.StepRecord
 	for _, count := range []deliveredRecoveryCount{first, second} {
 		s := count.Record
-		ends = append(ends, dispatch.StepEnd{ID: s.ID, Task: s.Task, Step: s.Step, Kind: s.Kind,
-			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: s.Generation,
+		ends = append(ends, report.StepRecord{ID: s.ID, Task: s.Task, Step: s.Step, Kind: s.Kind,
+			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: int64(s.Generation),
 			StartedAt: &count.StartedAt, EndedAt: &count.endedAt})
 	}
 	held := holdLock(t, pool.Config(), first.Record.ID, `select 1 from step_late_counts where id = $1 for update`, first.Record.ID)
@@ -479,7 +480,7 @@ type deadlineStepEndReader struct {
 	entered   chan context.Context
 }
 
-func (r *deadlineStepEndReader) IssueStepEnds(ctx context.Context, issue string) ([]dispatch.StepEnd, error) {
+func (r *deadlineStepEndReader) IssueStepEnds(ctx context.Context, issue string) ([]report.StepRecord, error) {
 	if issue != r.heldIssue {
 		return r.HTTPClient.IssueStepEnds(ctx, issue)
 	}
@@ -502,7 +503,7 @@ func TestDeliveredEndRecoveryExpiresAnUnknownCountAfterAQuietRestart(t *testing.
 			http.Error(w, "step reads unavailable", status)
 		} else {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+			_, _ = w.Write([]byte(`{"items":[],"total":0,"limit":200,"offset":0}`))
 		}
 		select {
 		case responses <- status:
@@ -511,7 +512,7 @@ func TestDeliveredEndRecoveryExpiresAnUnknownCountAfterAQuietRestart(t *testing.
 		return true
 	})
 	issue = r.issues[0].key
-	path = "/api/v1/issues/" + issue + "/steps"
+	path = "/api/v2/issues/" + issue + "/steps"
 	count := seedDeliveredRecoveryCount(t, r, issue, "305d47c9-89ee-55be-8799-b8af898d4e20", "fixture/unknown", 5)
 	r.heldOutbox.hold(issue, record.OutboxKindStepRecord)
 	r.restartWith(func() {
@@ -686,7 +687,7 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 			if err != nil || len(ends) != 1 || ends[0].ID != count.Record.ID || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
 				t.Fatalf("read back the exact original end: records = %+v, error = %v", ends, err)
 			}
-			var answer []dispatch.StepEnd
+			var answer []report.StepRecord
 			if tt.stale {
 				tag, err := r.st.Pool().Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)
 					where project = $2 and issue = $3 and id = $4 and agent = $5`, record.LateCountKept.Seconds()+1,
@@ -694,7 +695,7 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 				if err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("age the exact pending row: %s, error %v", tag, err)
 				}
-				answer = []dispatch.StepEnd{ends[0], ends[0]}
+				answer = []report.StepRecord{ends[0], ends[0]}
 			}
 			cfg := engineConfig(r.cfg, "", nil)
 			cfg.RecoverDeliveredEnds = true
@@ -713,26 +714,80 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 	}
 }
 
+func TestDeliveredEndRecoveryFindsAStepPastTheFirstPage(t *testing.T) {
+	t.Parallel()
+	const olderSteps = 204
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+	count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "a05d47c9-89ee-55be-8799-b8af898d4e20", "fixture/second-page", 3)
+	r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
+	conn, err := pgx.Connect(t.Context(), board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	tag, err := conn.Exec(t.Context(), `
+		with older as (
+			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select kind, gen_random_uuid()::text, supertag, visibility, state,
+				jsonb_set(attributes, '{started_at}', to_jsonb((attributes->>'started_at')::timestamptz - n * interval '1 minute')),
+				made_at, made_by, source_event
+			from workflow_nodes, generate_series(1, $2::int) n
+			where kind = 'step' and id = $1
+			returning id)
+		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select t.from_kind, older.id, t.kind, t.to_kind, t.to_id, t.at, t.who, t.source_event
+		from workflow_tuples t, older
+		where t.from_kind = 'step' and t.from_id = $1 and t.kind = 'part_of' and t.to_kind = 'issue'`, count.Record.ID, olderSteps)
+	if err != nil || tag.RowsAffected() != olderSteps {
+		t.Fatalf("seed %d older steps of %s: %s, error %v", olderSteps, count.Issue, tag, err)
+	}
+	var first struct {
+		Items []report.StepRecord `json:"items"`
+		Total int                 `json:"total"`
+	}
+	dispatchCall(t, board.base, http.MethodGet, "/api/v2/issues/"+count.Issue+"/steps?limit=200", nil, &first)
+	if first.Total != olderSteps+1 || len(first.Items) != 200 ||
+		slices.ContainsFunc(first.Items, func(step report.StepRecord) bool { return step.ID == count.Record.ID }) {
+		t.Fatalf("the first page holds %d of %d steps; want 200 of %d, without step %s", len(first.Items), first.Total, olderSteps+1, count.Record.ID)
+	}
+	tag, err = r.st.Pool().Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)
+		where project = $2 and issue = $3 and id = $4 and agent = $5`, record.LateCountKept.Seconds()+1,
+		count.Project, count.Issue, count.Record.ID, count.Record.Agent)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age the exact pending row: %s, error %v", tag, err)
+	}
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.RecoverDeliveredEnds = true
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil)),
+		dispatchProject: r.cfg.Project, log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+	if err := recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	count.requireAmendment(t, r, 3)
+}
+
 type recoveryStepEndReply struct {
 	*dispatch.HTTPClient
-	ends []dispatch.StepEnd
+	ends []report.StepRecord
 	err  error
 }
 
-func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error) {
+func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]report.StepRecord, error) {
 	return r.ends, r.err
 }
 
 func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct{ name, tasks string }{
-		{name: "missing task list"},
-		{name: "null task list", tasks: `,"tasks":null`},
-		{name: "missing step list", tasks: `,"tasks":[{"task":"default"}]`},
-		{name: "null step list", tasks: `,"tasks":[{"task":"default","steps":null}]`},
-		{name: "null task", tasks: `,"tasks":[null]`},
-		{name: "step without an ID", tasks: `,"tasks":[{"task":"default","steps":[{}]}]`},
-		{name: "null step", tasks: `,"tasks":[{"task":"default","steps":[null]}]`},
+	for _, tt := range []struct{ name, answer string }{
+		{name: "missing items", answer: `{}`},
+		{name: "null items", answer: `{"items":null,"total":0}`},
+		{name: "a step without an ID", answer: `{"items":[{}],"total":1}`},
+		{name: "null step", answer: `{"items":[null],"total":1}`},
+		{name: "a step of another issue", answer: `{"items":[{"id":"905d47c9-89ee-55be-8799-b8af898d4e21","issue":"OTHER-1"}],"total":1}`},
+		{name: "fewer steps than the total", answer: `{"items":[],"total":1}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -749,12 +804,12 @@ func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
 				t.Fatalf("age the exact pending row: %s, error %v", tag, err)
 			}
 			badList := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
+				if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+count.Issue+"/steps" {
 					http.NotFound(w, req)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"issue":%q%s}`, count.Issue, tt.tasks)
+				_, _ = w.Write([]byte(tt.answer))
 			}))
 			t.Cleanup(badList.Close)
 			cfg := engineConfig(r.cfg, "", nil)

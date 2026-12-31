@@ -252,7 +252,6 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 }
 
 var callsUnderV1 = map[string][]string{
-	"IssueStepEnds":  nil,
 	"PutDesignGates": {dispatch.IssueNotFound, "NOT_FOUND"},
 }
 
