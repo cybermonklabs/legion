@@ -183,7 +183,7 @@ var notCoveredByDesign = []notCovered{
 var doneToBothSides = []notCovered{
 	{What: "the generated ids of one line sort alike", Why: "both sides make the ids of one line of the stream so that they sort alike (sidebyside.LineIDs), and not in the order they were made: so what a server puts in the order of its ids is compared as it lies"},
 	{What: "a search chooses among items that score alike from one order", Why: "the search index takes those of equal score by where a row lies in search_items: before each search the run rewrites each side's search_items in the order its items were written"},
-	{What: "a time that a drive read from the recorder's clock is moved to the run's", Why: "both sides are sent the same moment, as far from the request as the drive meant it"},
+	{What: "a time that a drive read from the recorder's clock, and a deadline that a replayed row stores, are moved to the run's", Why: "both sides get the same moment, as far from the request or the write as the drive meant it"},
 	{What: "the databases run no JIT", Why: "the run turns it off on both sides' databases, since its compilation adds time and changes no answer"},
 }
 
