@@ -783,7 +783,8 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 	type written struct {
 		resolved, members, titles, triggers, counts []string
 	}
-	write := func(inBatches bool) written {
+	write := func(t *testing.T, inBatches bool) written {
+		t.Helper()
 		l, err := layoutOf(profile)
 		if err != nil {
 			t.Fatal(err)
@@ -819,7 +820,20 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 		}
 	}
-	batched, triggered := write(true), write(false)
+	var batched, triggered written
+	t.Run("seeds", func(t *testing.T) {
+		t.Run("in batches", func(t *testing.T) {
+			t.Parallel()
+			batched = write(t, true)
+		})
+		t.Run("through the triggers", func(t *testing.T) {
+			t.Parallel()
+			triggered = write(t, false)
+		})
+	})
+	if t.Failed() {
+		return
+	}
 	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
 		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
 			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)

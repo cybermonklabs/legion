@@ -154,8 +154,6 @@ const RelatedMatchBudgetForTest = relatedMatchBudget
 
 const RelatedMeaningAndKeywordsForTest = RelatedMeaningAndKeywords
 
-var RelatedOtherProjectsArgumentsForTest = relatedOtherProjectsArguments
-
 var RelatedOtherProjectsSQLForTest = relatedOtherProjectsSQL
 
 type RelatedPickFieldsForTest struct {
@@ -188,17 +186,11 @@ var RelatedTermsSQLForTest = relatedTermsSQL
 
 var ScanBM25ReadForTest = scanBM25Read
 
-const SearchAccessTestMarkerForTest = searchAccessTestMarker
-
-var SearchAsOfAsksOfProjectForTest = searchAsOfAsksOfProject
-
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
 
 var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
-
-var SearchAsOfIssueStatusOfForTest = searchAsOfIssueStatusOf
 
 var SearchAsOfIssueOfForTest = searchAsOfIssueOf
 
@@ -508,33 +500,7 @@ const SearchShapeNoneForTest = searchShapeNone
 
 func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm25Count }
 
-func SearchStatementsBm25CountSeveralForTest(v *searchStatements) string { return v.bm25CountSeveral }
-
-func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
-	return v.bm25CountSeveralUntil
-}
-
-func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
-
 func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
-
-func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
-
-func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [searchBM25Paths]bool {
-	return v.bm25ReadNames
-}
-
-func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [searchBM25Paths]string {
-	return v.bm25ReadSeveral
-}
-
-func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [searchBM25Paths]string {
-	return v.bm25ReadSeveralUntil
-}
-
-func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [searchBM25Paths]string {
-	return v.bm25ReadUntil
-}
 
 var SearchStatementsByKindsForTest = &searchStatementsByKinds
 
@@ -566,8 +532,6 @@ func SearchStatementsMeaningSeveralJoinedUntilForTest(v *searchStatements) strin
 }
 
 var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
-
-var SearchStatusFilterForTest = searchStatusFilter
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
@@ -760,8 +724,6 @@ func RelatedMatchesRanksForTest(v *relatedMatches) *[]float64 { return &v.ranks 
 func RelatedRecordReasonForTest(v *relatedRecord) *string { return &v.reason }
 
 func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
-
-func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
 
 func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
