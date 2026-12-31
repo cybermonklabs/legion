@@ -72,10 +72,15 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
-# stub_recordings_test reads the Dispatch document in packages/contracts and the GitHub proxy's contract in githubapi.
-STUB_RECORDINGS = 'packages/dispatch'
-STUB_RECORDINGS_INPUTS = {DISPATCH + '/githubapi'}
-STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
+DISPATCH_TESTS = 'packages/dispatch'
+DISPATCH_TEST_INPUTS = {
+    'packages/contracts': {'stub_recordings_test'},
+    DISPATCH + '/githubapi': {'stub_recordings_test'},
+    DISPATCH + '/pmdoc/heavybodies': {'heavy_bodies_digests_test'},
+    DISPATCH + '/refs': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    'packages/envoy/scripts': {'pg_url_test'},
+    'scripts/e2e/lib': {'harness_restart_test'},
+}
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -100,7 +105,7 @@ RELATED_TESTS = {
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
-    STUB_RECORDINGS: {'stub_recordings_test'},
+    DISPATCH_TESTS: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -337,11 +342,10 @@ def related_targets(changed, definitions, script_tests):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if changed & STUB_RECORDINGS_INPUTS or any(
-            name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
-        targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
-    if unnamed := sorted(f'//{package}:{name}' for package, names in targets.items()
-                         for name in names - RELATED_TESTS.get(package, set())):
+    if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
+                          if any(within(package, tree) for package in changed) for name in names}:
+        targets[DISPATCH_TESTS] = dispatch_tests
+    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
         sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
                  'guards them.')
     return labels_in(targets, definitions)
