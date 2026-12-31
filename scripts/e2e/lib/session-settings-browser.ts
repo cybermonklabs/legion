@@ -1,33 +1,17 @@
 import { createRequire } from "node:module";
+import type { BrowserType, Locator, Page } from "@playwright/test";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api-limits";
 import { readAgentReplay } from "./agent-replay";
+import { pickDeliveryMode } from "./delivery-mode";
 import { currentNumber, PERSON, type Rig, until } from "./session-settings-common";
 
-interface Locator {
-  selectOption(value: string): Promise<unknown>;
-  fill(value: string): Promise<void>;
-  click(options?: { timeout?: number }): Promise<void>;
-  waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
-  getByRole(role: string, options: { name: string }): Locator;
-  locator(selector: string): Locator;
-}
-interface Page {
-  goto(url: string, options?: { waitUntil?: string }): Promise<unknown>;
-  reload(options?: { waitUntil?: string }): Promise<unknown>;
-  screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
-  getByRole(role: string, options: { name: string }): Locator;
-  getByTestId(id: string): Locator;
-  evaluate<T, A>(fn: (arg: A) => T | Promise<T>, arg: A): Promise<T>;
-  url(): string;
-}
+type PickerName = "Model" | "Thinking level";
 
 export interface Header {
   readonly model: string | null;
   readonly modelPicker: boolean;
-  readonly modelOptions: readonly string[];
   readonly thinking: string | null;
   readonly thinkingPicker: boolean;
-  readonly thinkingOptions: readonly string[];
   readonly pickersDisabled: boolean;
   readonly status: string | null;
   readonly notice: string | null;
@@ -60,13 +44,13 @@ export class Browser {
     const require = createRequire(
       new URL("../../../packages/dispatch/package.json", import.meta.url)
     );
-    const { chromium } = require("@playwright/test");
+    const { chromium }: { chromium: BrowserType } = require("@playwright/test");
     const browser = await chromium.launch({ executablePath: rig.chromium });
     const context = await browser.newContext({
       extraHTTPHeaders: { "X-Dispatch-User": PERSON },
       viewport: { height: 1000, width: 1280 },
     });
-    const page: Page = await context.newPage();
+    const page = await context.newPage();
     return new Browser(rig, page, () => browser.close());
   }
 
@@ -94,33 +78,18 @@ export class Browser {
   async header(): Promise<Header> {
     return this.page.evaluate(() => {
       const find = (id: string) => document.querySelector(`[data-testid="${id}"]`);
-      const model = find("agent-model-picker") as HTMLSelectElement | null;
-      const thinking = find("agent-thinking-picker") as HTMLSelectElement | null;
-      const values = (select: HTMLSelectElement | null) =>
-        select === null
-          ? []
-          : Array.from(select.options)
-              .filter((option) => !option.disabled)
-              .map((option) => option.value);
-      const shownThinking =
-        thinking === null
-          ? (find("agent-session-thinking")?.textContent?.trim() ?? null)
-          : thinking.value === ""
-            ? "model default"
-            : thinking.value;
+      const words = (id: string) => find(id)?.textContent?.trim() ?? null;
+      const modelPicker = find("agent-model-picker");
+      const thinkingPicker = find("agent-thinking-picker");
+      const held = (picker: Element | null) => picker?.getAttribute("aria-disabled") === "true";
       return {
-        model:
-          model === null ? (find("agent-session-model")?.textContent?.trim() ?? null) : model.value,
-        modelOptions: values(model),
-        modelPicker: model !== null,
-        notice: find("agent-settings-notice")?.textContent?.trim() ?? null,
-        pickersDisabled: [model, thinking].some(
-          (select) => select?.disabled === true || select?.getAttribute("aria-disabled") === "true"
-        ),
-        status: find("agent-switch-status")?.textContent?.trim() ?? null,
-        thinking: shownThinking,
-        thinkingOptions: values(thinking),
-        thinkingPicker: thinking !== null,
+        model: words("agent-session-model"),
+        modelPicker: modelPicker !== null,
+        notice: words("agent-settings-notice"),
+        pickersDisabled: held(modelPicker) || held(thinkingPicker),
+        status: words("agent-switch-status"),
+        thinking: words("agent-session-thinking"),
+        thinkingPicker: thinkingPicker !== null,
       };
     }, undefined);
   }
@@ -144,16 +113,57 @@ export class Browser {
     return { header, tookMs: Date.now() - from };
   }
 
+  async #open(name: PickerName): Promise<Locator> {
+    await this.page.getByRole("combobox", { exact: true, name }).click();
+    const list = this.page.getByRole("listbox", { exact: true, name });
+    await list.waitFor({ timeout: 15_000 });
+    return list;
+  }
+
+  async rows(name: PickerName): Promise<string[]> {
+    const list = await this.#open(name);
+    const rows = await list.getByRole("option").allTextContents();
+    await list.press("Escape");
+    await list.waitFor({ state: "hidden", timeout: 15_000 });
+    return rows;
+  }
+
+  async modelsUntil(
+    what: string,
+    limitMs: number,
+    wanted: (models: readonly string[], header: Header) => boolean
+  ): Promise<string[]> {
+    let last = "nothing";
+    return until(
+      `the Model list to offer ${what}`,
+      limitMs,
+      async () => {
+        const header = await this.header();
+        last = headerText(header);
+        if (!header.modelPicker) return undefined;
+        const models = await this.rows("Model");
+        last = `${last} over [${models.join(", ")}]`;
+        return wanted(models, header) ? models : undefined;
+      },
+      () => last
+    );
+  }
+
+  async #pick(name: PickerName, value: string): Promise<void> {
+    const list = await this.#open(name);
+    await list.getByRole("option", { exact: true, name: value }).click();
+  }
+
   async pickModel(model: string): Promise<void> {
-    await this.page.getByRole("combobox", { name: "Model" }).selectOption(model);
+    await this.#pick("Model", model);
   }
 
   async pickThinking(level: string): Promise<void> {
-    await this.page.getByRole("combobox", { name: "Thinking level" }).selectOption(level);
+    await this.#pick("Thinking level", level);
   }
 
   async send(body: string): Promise<void> {
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await pickDeliveryMode(this.page, "steer");
     const composer = this.page.getByTestId("agent-composer");
     await composer.locator("textarea").fill(body);
     await composer.getByRole("button", { name: "Send" }).click({ timeout: 60_000 });

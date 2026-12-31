@@ -97,14 +97,19 @@ func ServerPosition(urls []string, connected string) string {
 	if strings.TrimSpace(connected) == "" {
 		return "unknown: the client no longer reports it"
 	}
-	if reached, err := url.Parse(connected); err == nil && reached.Host != "" {
-		for index, raw := range urls {
-			if sameServer(strings.TrimSpace(raw), reached) {
-				return fmt.Sprintf("%d of %d", index+1, len(urls))
-			}
-		}
+	if at := ServerIndex(urls, connected); at >= 0 {
+		return fmt.Sprintf("%d of %d", at+1, len(urls))
 	}
 	return fmt.Sprintf("one the cluster advertised, beside the %d configured", len(urls))
+}
+
+// ServerIndex is the place in urls of the server whose URL is connected, or -1 where urls does not hold it.
+func ServerIndex(urls []string, connected string) int {
+	reached, err := url.Parse(connected)
+	if err != nil || reached.Host == "" {
+		return -1
+	}
+	return slices.IndexFunc(urls, func(raw string) bool { return sameServer(strings.TrimSpace(raw), reached) })
 }
 
 func sameServer(raw string, reached *url.URL) bool {

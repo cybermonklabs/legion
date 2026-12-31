@@ -89,7 +89,7 @@ else
     fail "the control's Dispatch did not build"
   ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
     fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
-  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_features.go" ||
+  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_issues.go" ||
     fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
   note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
 fi

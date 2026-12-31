@@ -148,6 +148,18 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 	}
 }
 
+const savesTheSessionAsLegionDoes = `import { existsSync } from "node:fs";
+export default function (pi) {
+	pi.on("session_start", async (_event, ctx) => {
+		await ctx.sessionManager.ensureOnDisk();
+		const file = ctx.sessionManager.getSessionFile();
+		if (existsSync(file)) return;
+		console.error("session_start: no file " + file + " after ensureOnDisk");
+		process.exit(1);
+	});
+}
+`
+
 type ompResumeRig struct {
 	omp, dir, recorded, launchDir string
 	environ                       []string
@@ -168,8 +180,15 @@ func newOmpResumeRig(t *testing.T, omp string) ompResumeRig {
 		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
 		"modelRoles:\n  default: operator/resume-test\n")
+	if err := os.WriteFile(o.plugin(legionPlugin), []byte(savesTheSessionAsLegionDoes), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	o.environ = testbin.OMPEnviron(home)
 	return o
+}
+
+func (o ompResumeRig) plugin(root string) string {
+	return filepath.Join(o.dir, filepath.Base(root)+".js")
 }
 
 func (o ompResumeRig) argv(t *testing.T, l launch) []string {
@@ -180,7 +199,7 @@ func (o ompResumeRig) argv(t *testing.T, l launch) []string {
 		if at < 0 {
 			t.Fatalf("agentArgv %q names no %s", args, root)
 		}
-		args[at] = filepath.Join(o.dir, "absent-"+filepath.Base(root))
+		args[at] = o.plugin(root)
 	}
 	return args
 }

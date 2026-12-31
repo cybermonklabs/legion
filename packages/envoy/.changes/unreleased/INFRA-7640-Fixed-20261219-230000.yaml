@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  A write to a comment, a message, an ask or a check result that the caller may not read now gets
-  the route's answer for an id that no row has. Dispatch gives that answer before it applies any
-  rule about what the row holds. This covers a row of a project that the caller does not read. It
+  The write routes listed below change a comment, a message, an ask or a check result. Each one now
+  gives a caller that may not read the row its answer for an id that no row has. Dispatch gives that
+  answer before it applies any rule about what the row holds. Other write routes do not change.
+  This covers a row of a project that the caller does not read. It
   also covers a row of no project (a direct message, or a comment or an ask on an agent's
   conversation file) when the caller may not read its conversation.
   The checks that run before Dispatch reads the row keep their order. Each gives the same answer

@@ -1,0 +1,3 @@
+v1 v2 RESTRICTED_MEMBER 403, v1 RESTRICTED_MEMBER 403	403	application/json	{}	{"code":"RESTRICTED_MEMBER","error":"m"}
+v2 problem v2 RESTRICTED_MEMBER 403, v1 RESTRICTED_MEMBER 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#restricted_member","title":"Forbidden","status":403,"detail":"m","code":"RESTRICTED_MEMBER","error":"m"}
+v2 v2 RESTRICTED_MEMBER 403, v1 RESTRICTED_MEMBER 403	403	application/json	{}	{"code":"RESTRICTED_MEMBER","error":"m"}

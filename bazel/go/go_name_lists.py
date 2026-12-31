@@ -376,10 +376,12 @@ def field(problem: str) -> str:
 
 
 def go_code_only(text: str) -> str:
-    """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
-    newlines kept, in one substitution in the regular expression engine: over the 231 M characters
-    of every .go file git tracks, a Python loop over each character took 35 s, this 7 s."""
-    return GO_NOT_CODE.sub(lambda found: NOT_NEWLINE.sub(" ", found.group()), text)
+    """Blank comments, strings and rune literals, preserving offsets and newlines."""
+    def blank(found):
+        part = found.group()
+        return NOT_NEWLINE.sub(" ", part) if "\n" in part else " " * len(part)
+
+    return GO_NOT_CODE.sub(blank, text)
 
 
 def tests_of(code: str) -> list:
@@ -958,8 +960,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
-        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
-            continue
+        srcs = strings(attributes, "srcs")
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
                 and label.endswith("_test") and "ci-inner" not in tags):
@@ -972,7 +973,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None,
                           bazel_patterns.built_gotags(strings(attributes, "gotags")),
-                          tuple(strings(attributes, "srcs")))
+                          tuple(srcs))
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
@@ -986,9 +987,11 @@ def go_tests(saved=None, *, graph=None) -> dict:
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
+            variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
+            wrapped_label = absolute(variable.group(1), package) if variable else None
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped_label, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -1002,9 +1005,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                  for at, word in enumerate(args)
                  if (variable := LABEL_VARIABLE.fullmatch(word))
                  and (target := absolute(variable.group(1), package)) in held]
-        variable = LABEL_VARIABLE.fullmatch(wrapped)
-        in_env = absolute(variable.group(1), package) if variable else None
-        in_env = in_env if in_env in held else None
+        in_env = wrapped_label if wrapped_label in held else None
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -1089,6 +1090,8 @@ def unread_filter(pattern: str) -> str | None:
         if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
             return "a group with a flag or a name, whose names it does not look up one by one"
         for alternative in alternatives(top):
+            if PLAIN_NAME.fullmatch(alternative):
+                continue
             try:
                 re.compile(alternative)
             except re.error as error:

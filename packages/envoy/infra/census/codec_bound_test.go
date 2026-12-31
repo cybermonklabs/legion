@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -78,4 +79,15 @@ func TestCensusBuildRequiresTheExactTeardownMember(t *testing.T) {
 			require.Equal(t, ReasonServerBuild, reason.Code)
 		})
 	}
+}
+
+func TestAnEnvelopeOfAReleaseThatNamesNoHubStillDecodes(t *testing.T) {
+	t.Parallel()
+	reading := fixtureReading(t)
+	reading.Hub = Hub{}
+	encoded, err := EncodeEnvelope(Provenance{RunID: "1", Attempt: "1", Commit: strings.Repeat("a", 40)}, Success(reading))
+	require.NoError(t, err)
+	_, decoded, err := DecodeEnvelope(encoded)
+	require.NoError(t, err)
+	require.Equal(t, reading, *decoded.Reading)
 }

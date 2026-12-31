@@ -21,9 +21,9 @@ func closedChildResend(resends int, resendOf int64) ClosedChildCheckNotice {
 
 var closedChildResendAt = time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 
-// TestACopyOfAClosedChildCheckNoticeNamesTheRowItCopies: the exception path's copy of a closed-child
-// check notice keeps its proof and names the row it copies, as an ordinary notice's copy does, and
-// the outbox takes it and reads it back as a closed-child check notice.
+// TestACopyOfAClosedChildCheckNoticeNamesTheRowItCopies: a copy of a closed-child check notice, which
+// an earlier release can have left in the outbox, keeps its proof and names the row it copies, as an
+// ordinary notice's copy does, and the outbox takes it and reads it back as a closed-child check notice.
 func TestACopyOfAClosedChildCheckNoticeNamesTheRowItCopies(t *testing.T) {
 	t.Parallel()
 	copied := closedChildResend(1, 7)

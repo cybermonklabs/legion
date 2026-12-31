@@ -27,9 +27,42 @@ func causeOf(column string) string {
 	return `(case when ` + column + ` = ` + strconv.FormatInt(LatestEvent, 10) + ` then ` + store.LatestEventID + ` else ` + column + ` end)`
 }
 
+// Write writes nodes and tuples in tx. A requirement or a check it writes is held to the rules of
+// those kinds (queueConversationRules) and the write is judged by the end it leaves
+// (queueConversationEnd). A caller that writes either kind holds the owner lock of the node's
+// issue (store.IssueOwner) for its whole transaction, as the node-operations route and the v1
+// state and settle routes do: the rules read the node without a row lock, so two writers of one
+// node never judge it at once.
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		QueueWrite(b, nodes, tuples)
+		return nil
+	})
+}
+
+// WriteFunc is one write of WriteEach: a Write but for the end, which WriteEach judges once.
+type WriteFunc func(nodes []Node, tuples []Tuple) error
+
+// WriteEach runs writes, which writes through write, and judges the end of them all once, as Write
+// judges the end of one: every check they change stands under no requirement it does not serve,
+// and every check of an issue they change serves a requirement that is not gone. A batch passes
+// through states one Write refuses, a requirement gone before the checks that serve it alone, and
+// is refused only for the state it ends in.
+func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) error) error {
+	var changed []conversationChange
+	if err := writes(func(nodes []Node, tuples []Tuple) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			changed = append(changed, queueWrite(b, nodes, tuples)...)
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueConversationEnd(b, changed)
 		return nil
 	})
 }
@@ -59,14 +92,22 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 }
 
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
+	queueConversationEnd(b, queueWrite(b, nodes, tuples))
+}
+
+func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversationChange {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
 		queueRefusal(b, err)
-		return
+		return nil
 	}
 	check, err := planPointerCheck(nodes, tuples, true)
 	if err != nil {
 		queueRefusal(b, err)
-		return
+		return nil
+	}
+	conversation, ok := queueConversationRules(b, nodes, tuples)
+	if !ok {
+		return nil
 	}
 	mark := int64(0)
 	if len(nodes) > 0 {
@@ -79,6 +120,8 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
 		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
+	queueConversationShape(b, conversation)
+	return conversation
 }
 
 type Uncaused struct {
@@ -125,6 +168,10 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
+	if err := uncausedConversation(write); err != nil {
+		queueRefusal(b, err)
+		return
+	}
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
 		return
@@ -132,6 +179,24 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
 	})
+}
+
+func uncausedConversation(write Uncaused) error {
+	for _, node := range write.Nodes {
+		if IsConversationKind(node.Kind) {
+			return conversationOutsideWrite(node.Kind, node.ID, "an uncaused write")
+		}
+	}
+	for _, held := range write.Tuples {
+		if IsConversationKind(held.FromKind) {
+			return conversationOutsideWrite(held.FromKind, held.FromID, "an uncaused write")
+		}
+	}
+	return nil
+}
+
+func conversationOutsideWrite(kind, id, how string) error {
+	return fmt.Errorf("the %s %s is written by Write, whose guard holds the rules of requirements and checks, never by %s", kind, id, how)
 }
 
 func heldTuplesRead(held []UncausedTuple) bool {
@@ -153,6 +218,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 
 func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if err := checkHeldValues(write.Tuples); err != nil {
+		queueRefusal(b, err)
+		return
+	}
+	if err := uncausedConversation(write); err != nil {
 		queueRefusal(b, err)
 		return
 	}
@@ -218,6 +287,12 @@ var markMade = strconv.Itoa(markVisibility|markState) +
 	` + case when project_key is not null then ` + strconv.Itoa(markProject) + ` else 0 end` +
 	` + case when parties is not null then ` + strconv.Itoa(markParties) + ` else 0 end`
 
+const documentHeld = `(select held from documents) -> (case when kind = '` + blockKind + `' and strpos(id, '#') > 0 then split_part(id, '#', 1) end)`
+
+var markInserted = `((` + markMade + `)` +
+	` & ~(case when visibility = ` + documentHeld + ` ->> 'visibility' then ` + strconv.Itoa(markVisibility) + ` else 0 end` +
+	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))`
+
 var nodeMarks atomic.Int64
 
 func nextNodeMark() int64 {
@@ -258,10 +333,19 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	queueSupertagCheck(b, nodes)
 	keepsCause := slices.ContainsFunc(nodes, func(node Node) bool { return node.KeepsCause })
 	var shared, projectArgs, scopeArgs, provenance []any
-	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
+	markParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+1), "$"+strconv.Itoa(len(nodeArrayTypes)+2)
 	b.QueueBuilt("write graph nodes", `
 		insert into graph_nodes (`+nodeColumns+`)
-		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markMade)+`,
+		with documents (held) as materialized (
+			select jsonb_object_agg(document.id, jsonb_build_object('visibility', document.visibility, 'project', document.project_key))
+			from unnest(`+documentsParam+`::text[]) as named(id)
+			cross join lateral (
+				select g.id, g.visibility, g.project_key from graph_nodes g
+				where g.kind = '`+KindArtifact+`' and g.id = named.id
+				offset 0
+			) document
+		)
+		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markInserted)+`,
 		       project_key, string_to_array(parties, ' ')
 		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
 		order by kind, id
@@ -278,7 +362,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		if keepsCause {
 			provenance = args[6:9:9]
 		}
-		return append(args, mark), nil
+		return append(args, mark, blockDocuments(nodes)), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		b.QueueBuilt("write graph nodes", `
@@ -361,6 +445,22 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	})
 }
 
+func blockDocuments(nodes []Node) []string {
+	documents := []string{}
+	named := map[string]struct{}{}
+	for index := range nodes {
+		document, _, ok := strings.Cut(nodes[index].ID, "#")
+		if nodes[index].Kind != blockKind || !ok {
+			continue
+		}
+		if _, held := named[document]; !held {
+			named[document] = struct{}{}
+			documents = append(documents, document)
+		}
+	}
+	return documents
+}
+
 var nodeMove, keptCauseNodeMove = func() (string, string) {
 	movedMark := markSQL("$8", `case when graph_nodes.visibility is distinct from `+writtenVisibility+` then `+strconv.Itoa(markVisibility)+` else 0 end
 				+ case when graph_nodes.state is distinct from `+writtenState+` then `+strconv.Itoa(markState)+` else 0 end
@@ -441,6 +541,13 @@ const (
 			then graph_nodes.state else incoming.state end`
 	writtenAttributes = `case when incoming.restates then graph_nodes.attributes else incoming.attributes end`
 )
+
+func storedState(held, written string, restates bool) string {
+	if restates && held != "" && written != StateGone && held != StateGone {
+		return held
+	}
+	return written
+}
 
 func valueTupleOf(node Node, attribute, value string) Tuple {
 	return Tuple{

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -95,10 +97,10 @@ type renderShadow struct {
 	aligned  int
 	closed   bool
 
-	opCtx              context.Context
-	reads              []shadowRead
-	forkMarkdownChecks int
-	onForkRead         func()
+	opCtx               context.Context
+	reads               []shadowRead
+	forkRenderingChecks int
+	onForkRead          func()
 
 	ops       []shadowOp
 	lastAfter *string
@@ -349,14 +351,14 @@ func (sh *renderShadow) forkRead() {
 	if markdown != nil {
 		read.markdown = *markdown
 	}
-	if write.forkMarkdown != nil {
-		sh.forkMarkdownChecks++
-		if markdown == nil || *write.forkMarkdown != *markdown {
-			sh.failf("forkMarkdown (%d bytes) is not the fork's rendering (%s)", len(*write.forkMarkdown), describeRendering(markdown))
+	if write.forkRendering != nil {
+		sh.forkRenderingChecks++
+		if markdown == nil || write.forkRendering.markdown != *markdown {
+			sh.failf("forkRendering (%d bytes) is not the fork's rendering (%s)", len(write.forkRendering.markdown), describeRendering(markdown))
 		}
 	}
-	if write.tree != nil && (markdown == nil || write.markdown != *markdown) {
-		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.markdown), describeRendering(markdown))
+	if write.rendered != nil && (markdown == nil || write.rendered.Markdown != *markdown) {
+		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.rendered.Markdown), describeRendering(markdown))
 	}
 	sh.reads = append(sh.reads, read)
 	action := sh.onForkRead
@@ -397,8 +399,10 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
 	}
-	if write.tree == nil || write.markdown != *after {
-		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(*after))
+	if !write.renderingStored {
+		t.Error("the operation left the write no rendering")
+	} else if write.rendered.Markdown != *after {
+		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.rendered.Markdown), len(*after))
 	}
 	sh.ops = append(sh.ops, shadowOp{changed: before.err != nil || before.markdown != *after})
 	sh.lastAfter = after
@@ -638,19 +642,6 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 	return service, artifactID, sh
 }
 
-func applyOps(service *Service, artifactID string, actor model.Actor, ops ...model.EditOp) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
-		_, err := service.ApplyOps(ctx, artifactID, ops, actor, nil)
-		return err
-	}
-}
-
-var (
-	reuseAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	reuseAlice = model.Actor{Kind: "user", ID: "alice"}
-	reuseBob   = model.Actor{Kind: "user", ID: "bob"}
-)
-
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	t.Parallel()
@@ -662,8 +653,8 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
-	if sh.forkMarkdownChecks != 1 {
-		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkMarkdownChecks)
+	if sh.forkRenderingChecks != 1 {
+		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkRenderingChecks)
 	}
 }
 
@@ -1065,9 +1056,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
-		t.Errorf("the committed write kept fork=%t tree=%t updates=%d renderings=%d forkMarkdown=%t",
-			write.fork != nil, write.tree != nil, len(write.updates), len(write.renderings), write.forkMarkdown != nil)
+	if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
+		t.Errorf("the committed write kept fork=%t rendered=%t updates=%d renderings=%d forkRendering=%t",
+			write.fork != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.forkRendering != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})
@@ -1144,6 +1135,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if rendered := roomMarkdown(t, service, artifactID); strings.Contains(rendered, firstText) || strings.Contains(rendered, secondText) {
 		t.Error("the room renders a paragraph of the peer's while the transaction that holds its place is missing")
 	}
+	testwait.Returns(t, "the guarded update to become durable", service.parkedAppends.Wait)
 	loaded, err := loadRoomHistory(context.Background(), service.persistence, artifactID)
 	if err != nil {
 		t.Fatal(err)

@@ -1458,6 +1458,117 @@ func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) 
 	})
 }
 
+func TestALeadingAccessShareNowaitFencesBeforeFirstLocks(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	holderConn := connect(t, ctx, url)
+	runner := connect(t, ctx, url)
+	if _, err := holderConn.Exec(ctx, `
+		create table projection (id integer);
+		create table source_nodes (id integer);
+		create table source_tuples (id integer);
+		create function truncate_projection() returns trigger language plpgsql as $$
+		begin
+			truncate projection;
+			return null;
+		end
+		$$;
+		create trigger project_truncate after truncate on source_tuples
+			for each statement execute function truncate_projection();
+		insert into source_tuples values (1);
+		insert into projection values (1);`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `set local lock_timeout = '500ms';
+		lock table source_tuples in access exclusive mode;
+		lock table projection in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+
+	migration := Migration{Name: "0001_projection.up.sql", Version: 1, SQL: `
+		/* Source fence; commas and semicolons in this comment are inert. */
+		LOCK TABLE public.source_nodes, public.source_tuples
+			IN ACCESS /* read-compatible */ SHARE MODE NOWAIT;
+		alter table projection add column migrated boolean not null default true;
+	`}
+	locking := Locking{Timeout: 500 * time.Millisecond}
+	err = pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+		return locking.Exec(ctx, tx, migration, nil)
+	})
+	var refusal *LockTimeoutError
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.FirstLock || refusal.Wait != nil ||
+		!errors.As(err, &pgErr) || pgErr.Code != "55P03" || !refusedAtOnce(err) ||
+		!(strings.HasSuffix(pgErr.Message, `"public.source_tuples"`) || strings.HasSuffix(pgErr.Message, `"source_tuples"`)) {
+		t.Errorf("runner returned %v, want NOWAIT refusal on source_tuples before inferred preflight", err)
+	}
+
+	if _, err := holder.Exec(ctx, "truncate source_tuples"); err != nil {
+		t.Fatalf("truncate after the refusal: %v", err)
+	}
+	var rows int
+	if err := holder.QueryRow(ctx, "select count(*) from projection").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("old trigger left %d rows after truncate, want 0: %v", rows, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+		if err := locking.Exec(ctx, tx, migration, nil); err != nil {
+			return err
+		}
+		var modes []string
+		if err := tx.QueryRow(ctx, `
+			select coalesce(array_agg(mode order by relation, mode), '{}')
+			from pg_locks
+			where pid = pg_backend_pid() and locktype = 'relation' and granted
+			  and relation in ('source_nodes'::regclass, 'source_tuples'::regclass)`).Scan(&modes); err != nil {
+			return err
+		}
+		if want := []string{"AccessShareLock", "AccessShareLock"}; !slices.Equal(modes, want) {
+			t.Errorf("source lock modes on retry = %v, want %v", modes, want)
+		}
+		var inferred bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select from pg_locks where pid = pg_backend_pid() and granted
+			  and relation = 'projection'::regclass and mode = 'ShareUpdateExclusiveLock'
+		)`).Scan(&inferred); err != nil || !inferred {
+			t.Errorf("projection held its inferred first lock = %t, want true: %v", inferred, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("retry after release: %v", err)
+	}
+	var migrated bool
+	if err := runner.QueryRow(ctx, "select migrated from projection where id = 1").Scan(&migrated); err != nil || !migrated {
+		t.Errorf("retry preserved the original row with migrated = %t, want true: %v", migrated, err)
+	}
+}
+
+func TestLeadingAccessShareNowaitOnlyConsumesTheFirstStatement(t *testing.T) {
+	t.Parallel()
+	const first = `/* ; */ LoCk TABLE public."a;b", ONLY other IN ACCESS SHARE MODE NOWAIT;`
+	for _, row := range []struct{ sql, prefix string }{
+		{first + "\n" + first, first},
+		{strings.TrimSuffix(first, ";"), strings.TrimSuffix(first, ";")},
+		{`select $$` + first + `$$; ` + first, ""},
+		{`set local lock_timeout = '500ms'; ` + first, ""},
+		{`lock table source in access share mode; ` + first, ""},
+		{`lock table source in share row exclusive mode nowait; ` + first, ""},
+	} {
+		if got := row.sql[:leadingAccessShareNowait(row.sql)]; got != row.prefix {
+			t.Errorf("leading lock of %q = %q, want %q", row.sql, got, row.prefix)
+		}
+	}
+}
+
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2571,7 +2682,7 @@ func TestACutStillClassifiesALockWhenItsResponseIsLost(t *testing.T) {
 		runnerPID := runner.PgConn().PID()
 		fake := clocktest.New(time.Unix(0, 0).UTC())
 		run := Locking{Timeout: lockTimeout, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun()
-		run.cuttingBound = withCuttingBound("its stalled reply ends only at the cutting reading's own bound, and RetryLockTimeouts must return with RunDeadline before the test's give-up", func() time.Duration { return deadlineCancelTimeout })
+		run.watchOptions = append(run.watchOptions, withCuttingBound("its stalled reply ends only at the cutting reading's own bound, and RetryLockTimeouts must return with RunDeadline before the test's give-up", func() time.Duration { return deadlineCancelTimeout }))
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {

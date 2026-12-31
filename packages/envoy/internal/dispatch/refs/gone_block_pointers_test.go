@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
@@ -28,7 +29,7 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 		var markdown strings.Builder
 		for _, block := range blocks {
 			line := block[0] + " " + block[1] + ".\n"
-			doc.blocks = append(doc.blocks, model.ArtifactBlock{ID: block[0], Type: block[1], From: markdown.Len(), To: markdown.Len() + len(line)})
+			doc.blocks = append(doc.blocks, pmdoc.BlockOffset{ID: block[0], Type: block[1], From: markdown.Len(), To: markdown.Len() + len(line)})
 			markdown.WriteString(line)
 		}
 		doc.markdown = markdown.String()

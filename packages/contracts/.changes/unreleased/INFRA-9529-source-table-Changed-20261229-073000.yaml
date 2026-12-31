@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  Publisher-source table version 6 adds the lanes for Dispatch's CI repair, Envoy's wake,
-  notices and GitHub CI receipts, Slack, WhatsApp and Ghost Wispr. The shared Go and
-  TypeScript vectors refuse those sources on session send subjects and role subjects.
+  Publisher-source table version 10 adds the lanes for Dispatch's CI repair, Envoy's wake,
+  notices and GitHub CI receipts, Slack, WhatsApp and Ghost Wispr, the GitHub rate lane
+  for Dispatch and the Legion daemon, and Dispatch's records of a private project. The
+  shared Go and TypeScript vectors refuse those sources on agent subjects and role subjects.
   The listener's kept lane remains outside every publisher row.
 time: 2026-12-29T07:30:00Z
 custom:

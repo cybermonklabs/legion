@@ -1394,7 +1394,7 @@ test("a keyboard move refused under the rule keeps its focus through the questio
       )
     );
     const moveThem = within(question).getByRole("button", { name: /Move them with it/ });
-    await waitFor(() => expect(moveThem).toBeEnabled());
+    await waitFor(() => expect(moveThem).not.toHaveAttribute("aria-disabled"));
     await user.click(moveThem);
     const done = within(board).getByRole("region", { name: "Done" });
     await waitFor(() =>
@@ -3170,7 +3170,7 @@ test("Move them with it hands the focus on once its write lands", async () => {
     }
     const dialog = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     const choice = within(dialog).getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     await afterFrameAndTasks();
     act(() => choice.focus());
     await user.keyboard("{Enter}");
@@ -3548,7 +3548,7 @@ test("Shift+L of a card with an open child, its question's Move them with it lan
     await user.keyboard("{Shift>}L{/Shift}");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     const moveThem = within(question).getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(moveThem).toBeEnabled());
+    await waitFor(() => expect(moveThem).not.toHaveAttribute("aria-disabled"));
     expect(status.textContent).toBe("");
 
     await user.click(moveThem);

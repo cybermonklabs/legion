@@ -37,6 +37,7 @@ type ciRigOptions struct {
 	duplicates    time.Duration
 	noDurable     bool
 	limitsTTL     bool
+	clientLogs    bool
 }
 
 type ciRig struct {
@@ -73,15 +74,20 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	if !options.noDurable {
 		r.makeDurable()
 	}
-	r.tuning = newCIIntakeTuning()
-	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	r.tuning = shortCIIntakeWaits()
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }
-	r.tuning.fetched.Store(&fetched)
+	setFetched(t, r.tuning, &fetched)
 	watched := func() { r.watches.Add(1) }
-	r.tuning.watched.Store(&watched)
+	setWatched(t, r.tuning, &watched)
 	return r
+}
+
+func shortCIIntakeWaits() *ciIntakeTuning {
+	tuning := newCIIntakeTuning()
+	tuning.fetchWait, tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	return tuning
 }
 
 func (r *ciRig) makeStream() {
@@ -150,6 +156,16 @@ func (r *ciRig) makeDurable() {
 	}
 }
 
+func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+	if met == nil {
+		met = metrics.New()
+	}
+	intake := newCILane(tuning, client, pool, leases, registry, testnatsstream.NotificationsStream, ciIntakeDurable, ciIntakeDurable)
+	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(met)
+	return intake
+}
+
 func (r *ciRig) start() (*CIIntake, func()) {
 	r.t.Helper()
 	return r.startWith(r.registry, r.metrics)
@@ -181,7 +197,11 @@ func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 
 func (r *ciRig) connectIntake() *envoybustest.Client {
 	r.t.Helper()
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
+	options := []envoybustest.ConnectOption{envoybustest.WithName(ciIntakeConnectionName)}
+	if r.options.clientLogs {
+		options = append(options, envoybustest.WithLogger(r.tuning.log))
+	}
+	client, err := envoybustest.Connect([]string{r.url}, options...)
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
@@ -601,6 +621,6 @@ func (r *ciRig) blockCommits(failWith error) (release func(), reached func() int
 		<-gate
 		return failWith
 	}
-	r.tuning.beforeCommit.Store(&hook)
+	setBeforeCommit(r.t, r.tuning, &hook)
 	return func() { once.Do(func() { close(gate) }) }, count.Load
 }

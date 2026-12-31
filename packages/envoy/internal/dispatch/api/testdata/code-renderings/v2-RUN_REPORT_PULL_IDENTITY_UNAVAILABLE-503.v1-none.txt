@@ -1,0 +1,2 @@
+v2 problem v2 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_pull_identity_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"m"}
+v2 v2 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE 503, v1 none	503	application/json	{}	{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"m"}

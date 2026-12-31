@@ -21,28 +21,24 @@ import {
   seedSearchFixture,
 } from "./search";
 import { knownMisses } from "./stub/known-misses";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=conversation",
+    request: "GET //stub/api/v2/search-results?q=conversation",
     row: "each palette group is named by its owner row",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=zzqqxx",
+    request: "GET //stub/api/v2/search-results?q=zzqqxx",
     row: "no results and short queries are stated, not silent",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=astrolabe",
+    request: "GET //stub/api/v2/search-results?q=astrolabe",
     row: "the rail Search control opens the palette and Escape returns focus to it",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/search?q=astrolabe",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   }
 );
 
@@ -71,6 +67,8 @@ const phoneTest = stubbed(async () => {
     selected: ["On the chart table"],
     text: "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
   });
+  await searchable(searchTerm, "ask", ask.id);
+  await markIssuesRead([fixture.commentIssueKey]);
   return fixture;
 });
 
@@ -112,6 +110,10 @@ phoneTest(
     const dialog = page.getByRole("dialog", { name: "Search" });
     const options = dialog.getByRole("option");
     const hits = 4;
+    await expect(
+      dialog.getByTestId("search-degraded"),
+      "the palette's second answer has come"
+    ).toBeVisible();
     await expect(options).toHaveCount(hits);
     await expect(dialog.getByRole("option", { name: /^issue / })).toHaveCount(1);
     await expect(dialog.getByRole("option", { name: /^ask / })).toContainText(

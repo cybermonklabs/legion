@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -23,6 +24,10 @@ var helperChildVariables = []string{
 }
 
 var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
+
+func startedAsTheAgentProgram() bool {
+	return len(os.Args) > 1 && os.Args[1] == agentProgramArgument
+}
 
 const (
 	mainHelperProbeEnv  = "LEGION_LAUNCHER_TEST_MAIN_HELPER_PROBE"
@@ -39,6 +44,13 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
+	}
+	if startedAsTheAgentProgram() {
+		if slices.Contains(os.Args, unshownAgentArgument) {
+			unshownAgentProgram()
+		}
+		agentruntest.Main()
+		os.Exit(0)
 	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
@@ -96,6 +108,9 @@ func startedAsThePeerShim() bool {
 }
 
 func helperCopyRefusal() error {
+	if startedAsTheAgentProgram() {
+		return fmt.Errorf("this process has %s as its first argument, so a test started it as the agent program of a run, but it runs the tests: this build of the tests has no TestMain that runs the program, and a copy started here would run the tests again", agentProgramArgument)
+	}
 	for name := range mainHelpers {
 		if os.Getenv(name) != "" {
 			return fmt.Errorf("this process has %s set, so a test started it as one of TestMain's helpers, but it runs the tests: this build of the tests has no TestMain that runs the helper, and a copy started here would run the tests again", name)

@@ -56,6 +56,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -139,6 +145,18 @@
   },
   {
     "kind": "listener",
+    "operation": "core-publish",
+    "subject": "dispatch.session-access.v1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._waiting_edge.example-machine.x",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
     "operation": "kv-put",
     "subject": "$KV.envoy_interests.k1",
     "crosses": true
@@ -185,6 +203,12 @@
     "kind": "listener",
     "operation": "kv-put",
     "subject": "$KV.envoy_consumer_repairs.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_presence.s1.k1",
     "crosses": true
   },
   { "kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
@@ -269,7 +293,37 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
     "crosses": true
   },
   {
@@ -402,6 +456,42 @@
   },
   {
     "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_waiting_items.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
     "crosses": true
@@ -500,6 +590,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -553,6 +649,18 @@
   },
   {
     "kind": "webhook-listener",
+    "operation": "core-publish",
+    "subject": "dispatch.session-access.v1",
+    "crosses": false
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._waiting_edge.example-machine.x",
+    "crosses": false
+  },
+  {
+    "kind": "webhook-listener",
     "operation": "kv-put",
     "subject": "$KV.envoy_ci_state.k1",
     "crosses": true
@@ -585,6 +693,42 @@
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_waiting_items.k1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
     "crosses": true
   },
   {
@@ -725,6 +869,18 @@
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.1.1.1.1.0",
     "crosses": true
   },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
 
   {
     "kind": "intake-receiver",
@@ -832,7 +988,19 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.unseen",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.takeover.r1.s0.a1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
   {
@@ -879,6 +1047,60 @@
   },
   {
     "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "dispatch.session-access.v1",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._session_access.x",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._session_access_edge.example-machine.x",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.interests.v1.list.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.interests.v1.unfollow.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.sends.v1.resolve.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.sessions.v1.successors.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.sessions.v1.roles.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy.dispatch.example-machine.endpoints.x",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
     "operation": "kv-put",
     "subject": "$KV.envoy_webhook_redelivery.k1",
     "crosses": true
@@ -893,6 +1115,30 @@
     "kind": "dispatch",
     "operation": "kv-put",
     "subject": "$KV.envoy_private_projects.p1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_privacy_answer.answer",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_privacy_answer.session_use_floor",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
     "crosses": true
   },
   {
@@ -1144,8 +1390,38 @@
   },
   {
     "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.envoy.github_rate._none.dispatch",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
     "crosses": true
   },
 
@@ -1193,6 +1469,18 @@
   },
   {
     "kind": "edge-listener",
+    "operation": "core-publish",
+    "subject": "dispatch.session-access.edge.example-machine.v1",
+    "crosses": false
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "core-publish",
+    "subject": "envoy.waiting.edge.example-machine.v1",
+    "crosses": false
+  },
+  {
+    "kind": "edge-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "crosses": true
@@ -1200,7 +1488,43 @@
   {
     "kind": "edge-listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
     "crosses": true
   },
 
@@ -1390,6 +1714,18 @@
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
     "crosses": true
   },
   {
@@ -1598,6 +1934,20 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_waiting_items",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_privacy_answer",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1682,6 +2032,20 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_waiting_items",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_privacy_answer",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1755,6 +2119,61 @@
     "kind": "capture-read",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+    "crosses": true
+  },
+
+  {
+    "kind": "session-move",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_transfers.s1",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
     "crosses": true
   },
 
@@ -1844,5 +2263,204 @@
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.1.1.1.1.0",
     "crosses": true
+  },
+
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.w1.$KV.envoy_role_leases.>",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.w1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_role_leases.k1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_role_succession.k1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_role_outcomes.k1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_role_groups.group.small",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.notice.P1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.expired.P1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.daemon.P1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.wake",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "private.p1.notifications.legion.wake",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.hold.barrier",
+    "crosses": false
   }
 ]

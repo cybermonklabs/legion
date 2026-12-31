@@ -32,6 +32,8 @@ const refreshWindow = 20 * time.Minute
 
 const narrowingRefusalWindow = 5 * time.Minute
 
+const installationListKept = 5 * time.Minute
+
 type AppRole string
 
 const (
@@ -135,6 +137,7 @@ type Manager struct {
 	leases               map[scope]Lease
 	pending              map[scope]*pendingLease
 	installations        map[AppRole]map[string]string
+	listings             map[string]time.Time
 	identities           map[string]GitIdentity
 	pendingIdentities    map[string]*pendingIdentity
 	pendingInstallations map[AppRole]*pendingInstallations
@@ -232,6 +235,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
+		listings:             map[string]time.Time{},
 		identities:           map[string]GitIdentity{},
 		pendingIdentities:    map[string]*pendingIdentity{},
 		pendingInstallations: map[AppRole]*pendingInstallations{},
@@ -280,6 +284,7 @@ func (m *Manager) Forget(role AppRole, owner string) {
 	forgotten := strings.ToLower(strings.TrimSpace(owner))
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.staleListing(role)
 	maps.DeleteFunc(m.leases, func(key scope, _ Lease) bool {
 		return key.role == role && key.owner == forgotten
 	})
@@ -445,6 +450,9 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		m.forgetInstallation(request.role, request.owner)
 		return Lease{}, fmt.Errorf("%w: %s's installation %s on %s answers %w", ErrNotInstalled, request.role, installation, request.owner, err)
 	}
+	if errors.Is(err, errInstallationSuspended) {
+		m.forgetInstallation(request.role, request.owner)
+	}
 	if err != nil {
 		return Lease{}, err
 	}
@@ -491,17 +499,10 @@ func (m *Manager) installation(ctx context.Context, role AppRole, app config.Git
 	}
 	m.mu.Unlock()
 
-	found, err := m.discoverInstallations(ctx, app)
-	if err != nil {
+	if _, err := m.discoverInstallations(ctx, held, app); err != nil {
 		return "", err
 	}
 	m.mu.Lock()
-	if m.installations[held] == nil {
-		m.installations[held] = map[string]string{}
-	}
-	for discoveredOwner, installation := range found {
-		m.installations[held][strings.ToLower(discoveredOwner)] = installation
-	}
 	installation := m.installations[held][ownerKey]
 	m.mu.Unlock()
 	if installation == "" {
@@ -523,6 +524,44 @@ func (m *Manager) forgetInstallation(role AppRole, owner string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
+}
+
+func (m *Manager) staleListing(role AppRole) {
+	if app, err := m.app(m.entryRole(role)); err == nil {
+		delete(m.listings, app.AppID)
+	}
+}
+
+func (m *Manager) keptOwners(role AppRole) ([]string, bool) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, false
+	}
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.keptOwnersLocked(role, app, now)
+}
+
+func (m *Manager) keptOwnersLocked(role AppRole, app config.GitHubApp, now time.Time) ([]string, bool) {
+	listedAt, listed := m.listings[app.AppID]
+	if !listed || now.Sub(listedAt) >= installationListKept {
+		return nil, false
+	}
+	return slices.Sorted(maps.Keys(m.installations[role])), true
+}
+
+func (m *Manager) installedOwnersHolding(ctx context.Context, role AppRole, holds func([]string) bool) ([]string, error) {
+	if owners, kept := m.keptOwners(role); kept {
+		if holds(owners) {
+			return owners, nil
+		}
+		m.mu.Lock()
+		m.staleListing(role)
+		m.mu.Unlock()
+	}
+	return m.InstalledOwners(ctx, role)
 }
 
 var errInstallationGone = errors.New("the installation is gone")
@@ -551,12 +590,18 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 		defer cancel()
 		return m.readInstalledOwners(bounded, role, app)
 	}
+	now := m.now()
 	m.mu.Lock()
+	if owners, kept := m.keptOwnersLocked(role, app, now); kept {
+		m.mu.Unlock()
+		return owners, nil
+	}
 	read, joined := m.pendingInstallations[role]
 	if !joined {
 		read = &pendingInstallations{done: make(chan struct{})}
 		m.pendingInstallations[role] = read
-		go m.readSharedInstallations(context.WithoutCancel(ctx), role, app, read)
+		source := githubrate.WithCallerSource(ctx)
+		go m.readSharedInstallations(context.WithoutCancel(source), role, app, read)
 	}
 	m.mu.Unlock()
 	if joined && m.joinedInstallations != nil {
@@ -601,24 +646,29 @@ func (m *Manager) readSharedInstallations(detached context.Context, role AppRole
 }
 
 func (m *Manager) readInstalledOwners(ctx context.Context, role AppRole, app config.GitHubApp) ([]string, error) {
-	var found map[string]string
-	var err error
-	if app.TokenCommand != "" {
-		released, err := m.runTokenCommand(ctx, app, mintRequest{role: role})
-		if err != nil {
-			return nil, err
-		}
-		found = make(map[string]string, len(released))
-		for owner, installation := range released {
-			found[owner] = installation.id
-		}
-	} else if found, err = m.discoverInstallations(ctx, app); err != nil {
+	if app.TokenCommand == "" {
+		return m.discoverInstallations(ctx, role, app)
+	}
+	released, err := m.runTokenCommand(ctx, app, mintRequest{role: role})
+	if err != nil {
 		return nil, err
+	}
+	found := make(map[string]string, len(released))
+	for owner, installation := range released {
+		found[owner] = installation.id
 	}
 	return m.holdInstallations(role, found), nil
 }
 
 func (m *Manager) holdInstallations(role AppRole, found map[string]string) []string {
+	return m.hold(role, found, time.Time{})
+}
+
+func (m *Manager) holdListed(role AppRole, listed []ListedInstallation, at time.Time) []string {
+	return m.hold(role, standing(listed), at)
+}
+
+func (m *Manager) hold(role AppRole, found map[string]string, listedAt time.Time) []string {
 	installations := make(map[string]string, len(found))
 	owners := make([]string, 0, len(found))
 	for owner, installation := range found {
@@ -628,6 +678,9 @@ func (m *Manager) holdInstallations(role AppRole, found map[string]string) []str
 	}
 	m.mu.Lock()
 	app, _ := m.app(role)
+	if !listedAt.IsZero() {
+		m.listings[app.AppID] = listedAt
+	}
 	held := maps.Clone(m.installations)
 	for _, heldRole := range Roles {
 		heldApp, _ := m.app(heldRole)
@@ -651,8 +704,9 @@ func (m *Manager) holdInstallations(role AppRole, found map[string]string) []str
 	return owners
 }
 
-func (m *Manager) discoverInstallations(ctx context.Context, app config.GitHubApp) (map[string]string, error) {
-	jwt, err := m.generateJWT(app.AppID, app.PrivateKey, m.now())
+func (m *Manager) discoverInstallations(ctx context.Context, role AppRole, app config.GitHubApp) ([]string, error) {
+	at := m.now()
+	jwt, err := m.generateJWT(app.AppID, app.PrivateKey, at)
 	if err != nil {
 		return nil, err
 	}
@@ -660,7 +714,7 @@ func (m *Manager) discoverInstallations(ctx context.Context, app config.GitHubAp
 	if err != nil {
 		return nil, err
 	}
-	return standing(listed), nil
+	return m.holdListed(role, listed, at), nil
 }
 
 func standing(listed []ListedInstallation) map[string]string {
@@ -705,7 +759,8 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 	if app.TokenCommand != "" {
 		return AppInstallations{}, fmt.Errorf("the %s App is on %s and holds no key to list its installations under", role, m.tokenCommandField(role))
 	}
-	jwt, err := m.generateJWT(app.AppID, app.PrivateKey, m.now())
+	at := m.now()
+	jwt, err := m.generateJWT(app.AppID, app.PrivateKey, at)
 	if err != nil {
 		return AppInstallations{}, err
 	}
@@ -718,7 +773,7 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 			return AppInstallations{}, err
 		}
 	}
-	m.holdInstallations(role, standing(listed))
+	m.holdListed(role, listed, at)
 	return AppInstallations{Slug: slug, Installations: listed}, nil
 }
 

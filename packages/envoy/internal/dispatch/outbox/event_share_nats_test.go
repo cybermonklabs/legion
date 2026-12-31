@@ -100,12 +100,12 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	answer := capBody(t)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{
+		Payload: answeredPayload(model.Ask{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"),
 			Question: question, State: "answered",
 			Options: []model.AskOption{{Label: label}},
 			Answer:  &model.AskAnswer{User: "alice", Selected: []string{label}, Text: &answer},
-		},
+		}),
 	})
 	stop := run(t, database, client, broker)
 	defer stop()
@@ -148,7 +148,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "OTHER.victim"})
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+		Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 	})
 	const issueTopic = "notifications.dispatch.issue.T-1.ask.answered"
 	const followerTopic = "notifications.agent.session-follower"
@@ -265,7 +265,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 		t.Fatalf("the stand-in's event id is %q, want %q", envelope.EventID, want)
 	}
 	want := payloadSummary(model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Payload: map[string]any{"body": body},
+		IssueKey: new("T-1"), Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{Body: body}},
 	}, "")
 	if envelope.PayloadSummary != want {
 		t.Fatalf("the stand-in's payload_summary is %q, want the refused event's %q", envelope.PayloadSummary, want)
@@ -381,9 +381,9 @@ func TestRunPublishesAStandInForADocumentVersionNATSRefuses(t *testing.T) {
 		t.Fatalf("a body of %d bytes encodes to a payload of %d bytes against the server's maximum of %d, want a body a document holds whose payload the server refuses",
 			len(body), len(encoded), subscriber.MaxPayload())
 	}
-	if encoded, err := json.Marshal(payload["version"]); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(payload.Version); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the version encodes to %d bytes (%v), want more than the %d a stand-in keeps of a field whole",
-			len(encoded), err, standInPayloadFieldBytes)
+			len(encoded), err, model.StandInFieldBytes)
 	}
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
@@ -409,7 +409,7 @@ func TestRunPublishesAStandInForADocumentVersionNATSRefuses(t *testing.T) {
 		t.Fatalf("the stand-in dropped a short field that names the document, its version's number or its time: %v", carried)
 	}
 	if _, kept := version["summary"]; kept {
-		t.Fatalf("the stand-in kept the version's %d-character summary, a member past the %d bytes it keeps: %v", len(summary), standInPayloadFieldBytes, version)
+		t.Fatalf("the stand-in kept the version's %d-character summary, a member past the %d bytes it keeps: %v", len(summary), model.StandInFieldBytes, version)
 	}
 	request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", event.ID-1), nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -444,9 +444,9 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	for i := range owners {
 		owners[i] = fmt.Sprintf("01a1e182-0be0-7786-b3f7-%012d", i+1)
 	}
-	if encoded, err := json.Marshal(owners); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(owners); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the ask's %d sessions encode to %d bytes (%v), want more than the %d a stand-in keeps of another field",
-			len(owners), len(encoded), err, standInPayloadFieldBytes)
+			len(owners), len(encoded), err, model.StandInFieldBytes)
 	}
 	body := strings.Repeat("a", 1_200_000)
 	if int64(len(body)) <= subscriber.MaxPayload() {
@@ -499,9 +499,9 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	slug := strings.TrimSuffix(strings.Repeat("design-notes-for-the-queue-", 11), "-")
-	if encoded, err := json.Marshal(slug); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(slug); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the slug encodes to %d bytes (%v), want more than the %d a stand-in keeps of another field",
-			len(encoded), err, standInPayloadFieldBytes)
+			len(encoded), err, model.StandInFieldBytes)
 	}
 	document := seedDocument(t, database, nil, slug, alice)
 	documentTopic := "notifications.dispatch.document.TT." + slug + ".comment.created"
@@ -560,9 +560,9 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 	for i := range 7 {
 		named = append(named, fmt.Sprintf("session:01a1e182-0be0-7786-b3f7-%012d", i+1))
 	}
-	if encoded, err := json.Marshal(named); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(named); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the answer's %d named parties encode to %d bytes (%v), want more than the %d a stand-in keeps of another field",
-			len(named), len(encoded), err, standInPayloadFieldBytes)
+			len(named), len(encoded), err, model.StandInFieldBytes)
 	}
 	controllerTopic := contracts.LegacyAgentSubject(controller)
 	unnamedTopic := contracts.LegacyAgentSubject(unnamed)

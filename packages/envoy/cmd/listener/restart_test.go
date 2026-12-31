@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,7 +45,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		server.Start(t)
 		testwait.Until(t, "restart "+strconv.Itoa(restart)+": the listener to reconnect", func() (string, bool) {
 			output := listener.Output.String()
-			return output, strings.Count(output, "envoy nats reconnected") >= restart
+			return output, mainClientReconnects(output) >= restart
 		})
 
 		kept := func() {
@@ -94,6 +95,12 @@ func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[s
 		return output, false
 	})
 	return warmUp
+}
+
+var mainClientReconnectLine = regexp.MustCompile(`envoy nats reconnected name=(envoy |"envoy-listener )`)
+
+func mainClientReconnects(output string) int {
+	return len(mainClientReconnectLine.FindAllStringIndex(output, -1))
 }
 
 func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string) bool {
