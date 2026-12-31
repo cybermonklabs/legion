@@ -437,8 +437,9 @@ var AsOfEqualityRows = []AsOfRow{
 
 type AsOfRig struct {
 	*BrokerTokenRig
-	key        *BrokerCaller
-	Statements *MarkedStatements
+	key         *BrokerCaller
+	Statements  *MarkedStatements
+	ObserveRead func(counted bool, serving, waiting time.Duration)
 }
 
 func NewAsOfRig(t *testing.T) *AsOfRig {
@@ -531,9 +532,19 @@ func (r *AsOfRig) Read(t *testing.T, caller apitest.AsOfReader, target string, c
 	if counted {
 		request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
 	}
+	var started, served time.Time
+	if r.ObserveRead != nil {
+		started = time.Now()
+	}
 	response := r.Serve(request)
+	if r.ObserveRead != nil {
+		served = time.Now()
+	}
 	if counted {
 		AwaitBackgroundWrites(t, r.Served)
+	}
+	if r.ObserveRead != nil {
+		r.ObserveRead(counted, served.Sub(started), time.Since(served))
 	}
 	return apitest.AsOfAnswer{Status: response.Code, Header: response.Header().Clone(), Body: bytes.Clone(response.Body.Bytes())}
 }

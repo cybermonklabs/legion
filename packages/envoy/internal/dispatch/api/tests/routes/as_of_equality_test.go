@@ -70,7 +70,24 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 }
 
 func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, options testserver.TestServerOptions) {
+	started := time.Now()
 	rig := testserver.NewTracedAsOfRig(t, options)
+	var counts, countedReads int
+	var serve, wait time.Duration
+	rig.ObserveRead = func(counted bool, serving, waiting time.Duration) {
+		counts++
+		serve += serving
+		if counted {
+			countedReads++
+			wait += waiting
+		}
+	}
+	phase := func(name string) {
+		t.Logf("TOUR_ANSWERS_PHASE %s phase=%s reads=%d counted=%d wall_ns=%d serve_ns=%d wait_ns=%d",
+			t.Name(), name, counts, countedReads, time.Since(started).Nanoseconds(), serve.Nanoseconds(), wait.Nanoseconds())
+		started = time.Now()
+		counts, countedReads, serve, wait = 0, 0, 0, 0
+	}
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
@@ -83,6 +100,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	rows := testserver.GetRowsOf(table)
 	rig.Settle(t)
 
+	phase("seed-and-settle")
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
 	for rowIndex, row := range testserver.AsOfEqualityRows {
@@ -105,6 +123,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 			}
 		}
 	}
+	phase("current-reads-at-cut")
 	cut := rig.Cut(t)
 	cutCaller := rig.CutCaller(t, cut)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
@@ -112,6 +131,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		answer     apitest.AsOfAnswer
 		statements []string
 	}
+	phase("cut-and-first-fill")
 	searchBeforeWrites := map[readKey]recordedRead{}
 	searchCallers := append(slices.Clone(callers), cutCaller)
 	for rowIndex, row := range testserver.AsOfEqualityRows {
@@ -132,11 +152,13 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 			}
 		}
 	}
+	phase("historical-search-before-writes")
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
+	phase("write-and-settle-after-cut")
 	untied := rig.UntiedCaller(t)
 	first := testserver.AsOfEqualityRows[0].Reads(world)[0]
 	rig.Statements.Take()
@@ -152,6 +174,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	if problems := asOfReadWrites(statements); len(problems) > 0 {
 		t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
 	}
+	phase("untied-reader")
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(testserver.AsOfEqualityRows), len(callers), world.Hidden, apitest.BrokerTestPerson)
 
@@ -208,6 +231,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 			}
 		})
 	}
+	phase("route-rows-after-writes")
 }
 
 func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, phase string, answer apitest.AsOfAnswer, statements []string) {
