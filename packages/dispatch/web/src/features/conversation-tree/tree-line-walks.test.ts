@@ -543,7 +543,14 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (changedNoted && isPutAway && step.startsWith("re") && wanted.size > 0) {
       faults.push("a read ended a note, and the refused words are stored nowhere");
     }
-    if (line?.edit === undefined) for (const field of FIELDS) unanswered[field].clear();
+    if (line?.edit === undefined) {
+      for (const field of FIELDS) {
+        for (const row of rows) {
+          if (unanswered[field].has(row[field])) row.typedBefore.delete(field);
+        }
+        unanswered[field].clear();
+      }
+    }
     changedNoted = noted;
     if (line !== undefined && noted) {
       for (const row of rows) {

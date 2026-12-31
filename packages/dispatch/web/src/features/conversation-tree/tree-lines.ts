@@ -46,6 +46,7 @@ export interface Line {
   readonly clashedAt?: number;
   readonly failed?: string;
   readonly tried?: boolean;
+  readonly typedAt?: number;
   readonly respondsTo?: string;
 }
 

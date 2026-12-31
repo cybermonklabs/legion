@@ -11,6 +11,7 @@ import {
   forgetTreeLineStores,
   type LinesPage,
   NEW_POST_PAUSE_MS,
+  POST_PAUSE_MS,
   RETRY_MS,
   resetTreeLineStores,
   treeLineStore,
@@ -560,8 +561,12 @@ for (const kind of KINDS) {
         first.read();
         await tick(RETRIES_MS);
         const since = server.sent.slice(before).map(({ words }) => words);
-        expect(since.filter((words) => words !== "Newest")).toEqual(["Newest."]);
-        expect(first.line(key)?.failed).toBeUndefined();
+        const isUnseen = others !== OLD;
+        expect(since).toEqual(isUnseen ? [] : ["Newest."]);
+        expect(first.line(key)?.failed).toBe(isUnseen ? TREE_WORDS.notes.textChanged : undefined);
+        first.write(key, "Newest of all.");
+        await tick(RETRIES_MS);
+        expect(server.rows.get(SAVED)?.text).toBe("Newest of all.");
       }, kind));
   }
 
@@ -963,6 +968,99 @@ for (const kind of KINDS) {
         expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun.", "A reply."]);
       }));
   }
+}
+
+for (const kind of KINDS) {
+  test(`the end of a pause in one tab sends nothing of what a second tab types in the same saved ${kind}, and the finished words stand`, () =>
+    onIssue(async (server, tab) => {
+      const [first, second] = [tab(), tab()];
+      const key = openSaved(first);
+      first.type(key, "One");
+      heard();
+      await tick(POST_PAUSE_MS - 1_000);
+      second.type(key, "One t");
+      heard();
+      await tick(2_000);
+      expect(server.sent.map(({ words }) => words)).toEqual([]);
+      second.write(key, "One two.");
+      heard();
+      await tick(RETRIES_MS);
+      expect(server.sent.map(({ words }) => words)).toEqual(["One two."]);
+      expect(server.rows.get(SAVED)?.text).toBe("One two.");
+    }, kind));
+
+  test(`a second tab that is loaded while a save of a saved ${kind} is out sends nothing of what the first tab types since`, () =>
+    onIssue(async (server, tab) => {
+      const first = tab();
+      const key = openSaved(first);
+      server.state.network = "hold";
+      first.write(key, "One.");
+      first.type(key, "One. Half");
+      server.held[0]?.land();
+      server.state.network = "up";
+      const second = tab();
+      second.read();
+      await tick(5);
+      second.read();
+      await tick(2_000);
+      expect(server.sent.map(({ words }) => words)).not.toContain("One. Half");
+      first.write(key, "One. Half and whole.");
+      heard();
+      for (const each of [first, second]) each.read();
+      await tick(RETRIES_MS);
+      for (const each of [first, second]) each.read();
+      await tick(NEW_POST_PAUSE_MS);
+      expect(server.sent.map(({ words }) => words)).not.toContain("One. Half");
+      expect(server.rows.get(SAVED)?.text).toBe("One. Half and whole.");
+    }, kind));
+
+  test(`words typed in a saved ${kind} while its save was out, in a tab that is gone since, are sent by the next tab once they are ${kind === "post" ? "ten seconds" : "two minutes"} old`, () =>
+    onIssue(async (server, tab) => {
+      const first = tab();
+      const key = openSaved(first);
+      server.state.network = "hold";
+      first.write(key, "One.");
+      first.type(key, "One. And two.");
+      first.close();
+      server.state.network = "up";
+      const second = tab();
+      second.read();
+      await tick(5);
+      second.read();
+      const wait = kind === "post" ? POST_PAUSE_MS : NEW_POST_PAUSE_MS;
+      await tick(wait - 2_000);
+      expect(server.sent.map(({ words }) => words)).not.toContain("One. And two.");
+      await tick(4_000);
+      expect(server.rows.get(SAVED)?.text).toBe("One. And two.");
+    }, kind));
+}
+
+for (const ending of ["gets no answer", "is refused"] as const) {
+  test(`words typed after a pause ended while the save of a saved post was out wait for a pause of their own when that save ${ending}`, () =>
+    onIssue(async (server, tab) => {
+      const first = tab();
+      const key = openSaved(first);
+      server.state.network = "hold";
+      first.type(key, "One");
+      await tick(POST_PAUSE_MS);
+      first.type(key, "One two");
+      await tick(POST_PAUSE_MS);
+      first.type(key, "One two thr");
+      expect(server.sent.map(({ words }) => words)).toEqual(["One"]);
+      server.state.network = "up";
+      if (ending === "is refused") {
+        server.state.refuse = new ApiError(400, { code: "REFUSED", error: "Not so." });
+        server.held[0]?.land();
+        await tick(5);
+        delete server.state.refuse;
+      } else server.held[0]?.lose();
+      await tick(5);
+      expect(server.sent.map(({ words }) => words)).toEqual(["One"]);
+      first.type(key, "One two three.");
+      await tick(RETRIES_MS);
+      expect(server.sent.map(({ words }) => words)).not.toContain("One two thr");
+      expect(server.rows.get(SAVED)?.text).toBe("One two three.");
+    }, "post"));
 }
 
 test("the record of the rows made gives way to the words of a row when the storage of the browser is full", () =>
