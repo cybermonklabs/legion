@@ -731,7 +731,8 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
       libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
-RUN --mount=type=bind,source=packages/daemon/docker/virtual-git,target=/tmp/virtual-git \
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/build.sh,target=/tmp/virtual-git/build.sh \
+    --mount=type=bind,source=packages/daemon/docker/virtual-git/promised-cache-tree.patch,target=/tmp/virtual-git/promised-cache-tree.patch \
     sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
     && rm -rf /build/virtual-git /var/lib/apt/lists/*
 WORKDIR /
