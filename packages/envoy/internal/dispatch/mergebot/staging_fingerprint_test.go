@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -154,7 +155,9 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 // the current judgment (TestMergeBotStartsAReusedGroupOnlyUnderTheCurrentJudgement), so the
 // replica's window judges the unchanged input again once the recorded judgment is not the one it
 // gave its bot; its bot then holds the current judgment and starts the staging. The replica judges
-// it once: its next pass of the same input finds its own judgment recorded.
+// it once: its next pass of the same input finds its own judgment recorded. The other replica's
+// evaluator is the owner's configuration, each exported field of it (replicaOf), its reader of the
+// rules among them, so the two judge the same input.
 //
 // Fails where a replica judges again only an input that changed: its bot then holds a judgment the
 // store no longer answers to, and starts nothing for as long as the input stays the same.
@@ -181,9 +184,9 @@ func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t 
 	// its later judgment, and leaves.
 	peerBot := &mergebot.Bot{Modes: w.bot.Modes, GroupSizes: w.bot.GroupSizes, Store: w.store, GitHub: w.gh, Now: w.h.Clock.Now,
 		Results: w.bot.Results, Stagings: w.store, StagingGitHub: reads, Tokens: &stagingTokens{}}
-	w.h.Evaluator = &mergewindow.Evaluator{Pool: owner.Pool, Load: owner.Load, GitHub: owner.GitHub, Worker: owner.Worker, Repos: owner.Repos,
-		QueueCaps: owner.QueueCaps, Clock: owner.Clock, Log: owner.Log, Build: owner.Build,
-		WantsJudgement: peerBot.WantsJudgement, OnEvaluation: peerBot.OnEvaluation}
+	peer := replicaOf(t, owner)
+	peer.WantsJudgement, peer.OnEvaluation, peer.OnPass = peerBot.WantsJudgement, peerBot.OnEvaluation, peerBot.OnPass
+	w.h.Evaluator = peer
 	w.h.Pass()
 	peerBot.Step(ctx)
 	current, err := w.store.LatestJudgement(ctx, mergewindowtest.Repo)
@@ -206,6 +209,28 @@ func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t 
 	w.h.Clock.Advance(time.Second)
 	w.h.Pass()
 	w.requireHooked(t, "the owner's pass of an input it judged last", 2)
+}
+
+// replicaOf is the evaluator of another replica of owner's window: a new Evaluator that holds each
+// exported field of owner, its configuration, and none of its state. The caller wires the hooks of
+// the replica's own bot (OnEvaluation, OnPass, WantsJudgement). It fails the test where owner reads
+// no rules, as a replica that judges under other rules judges another input.
+func replicaOf(t *testing.T, owner *mergewindow.Evaluator) *mergewindow.Evaluator {
+	t.Helper()
+	if owner.Rules == nil {
+		t.Fatal("setup: the owner's evaluator reads no rules of the default branch")
+	}
+	peer := &mergewindow.Evaluator{}
+	from, to := reflect.ValueOf(owner).Elem(), reflect.ValueOf(peer).Elem()
+	for i := range from.NumField() {
+		if from.Type().Field(i).IsExported() {
+			to.Field(i).Set(from.Field(i))
+		}
+	}
+	if peer.Rules != owner.Rules {
+		t.Fatal("setup: the replica's evaluator holds another reader of the rules than the owner's")
+	}
+	return peer
 }
 
 func TestACompletedStagingKeepsItsRunWhileConflictAnswersArePending(t *testing.T) {

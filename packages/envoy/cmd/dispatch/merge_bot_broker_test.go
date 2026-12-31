@@ -121,7 +121,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
 	pool := storetest.Open(t).Pool
-	bot := newMergeBot(boot, pool, nil, core.Deps{}, nil, writer)
+	bot := newMergeBot(boot, pool, nil, core.Deps{}, nil, writer, nil)
 	authority, err := os.ReadFile(rig.CAFile)
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 	}
 	pool := storetest.Open(t).Pool
 	head := fmt.Sprintf("%040d", 7)
-	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, core.Deps{}, nil, mergeBotWriter{})
+	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, core.Deps{}, nil, mergeBotWriter{}, nil)
 	for _, workflows := range []bool{false, true} {
 		if access, err := unbrokered.Tokens.StagingAccess(t.Context(), brokerBotRepo, workflows); err == nil {
 			t.Fatalf("a bot with no broker handed out access %+v", access)
@@ -488,7 +488,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
-	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, core.Deps{}, nil, writer)
+	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, core.Deps{}, nil, writer, nil)
 	head := fmt.Sprintf("%040d", 7)
 	for _, mode := range []string{"refusal", "failure", "unreadable"} {
 		proxy.mu.Lock()

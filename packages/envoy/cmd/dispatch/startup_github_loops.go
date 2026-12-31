@@ -178,7 +178,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
 			startup.exitBoot()
 		}
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer, judgeRules)
 		bot.Rules = judgeRules
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), primaryApp, mergeWindow, bot, attributor, worker, judgeRules)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}

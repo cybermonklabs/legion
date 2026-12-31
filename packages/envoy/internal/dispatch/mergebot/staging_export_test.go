@@ -32,6 +32,10 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 	b.stagingLogs.refused[repo+"\x00"+permission] = time.Now().Add(-time.Hour)
 }
 
+// RulesRetryAtForTest is the time the bot asks again for the rules of repo's default branch after
+// its last read of them failed, zero where none failed.
+func RulesRetryAtForTest(_ *Bot, _ string) time.Time { return time.Time{} }
+
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
