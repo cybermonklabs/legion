@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -287,15 +286,29 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	releaseResult(t, env, 1, "AsksOutsideAnchorArtifactIndex:", "migrate")
 }
 
-var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
-	readiness.PassIssueLastEventFill:    {`delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
-	readiness.PassVersionCountsFill:     {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
-	readiness.PassPersonAnswersFill:     {`delete from release_pass_receipts where pass = 'person-answers-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-answers-fill'", "pass person-answers-fill"},
-	readiness.PassWorkflowStepOrderFill: {`update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
-	readiness.PassDecisionsPhase1:       {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
-	readiness.PassParentStatusRepair:    {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
-	readiness.PassProjectOwners:         {migrateOwnerless, "projects", "update", "", "pass project-owners"},
-	readiness.PassDashboardAssets:       {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
+type releasePassFixture struct{ name, change, table, verb, when, missing string }
+
+var releasePassFixtures = []releasePassFixture{
+	{"issue-last-event-fill", `delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
+	{"version-counts-fill", `delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
+	{"person-answers-fill", `delete from release_pass_receipts where pass = 'person-answers-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-answers-fill'", "pass person-answers-fill"},
+	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
+	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
+	{"decisions-phase-1", `delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
+	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
+	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
+	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
+}
+
+func releasePassFixtureFor(t *testing.T, name string) releasePassFixture {
+	t.Helper()
+	for _, row := range releasePassFixtures {
+		if row.name == name {
+			return row
+		}
+	}
+	t.Fatalf("no fixture for release pass %q", name)
+	return releasePassFixture{}
 }
 
 func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string) {
@@ -312,10 +325,7 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 	t.Parallel()
 	for _, pass := range releasePasses {
 		t.Run(pass.Name, func(t *testing.T) {
-			row, ok := undoneReleasePass[pass.Name]
-			if !ok {
-				t.Fatal("no failing write staged for this pass")
-			}
+			row := releasePassFixtureFor(t, pass.Name)
 			db := storetest.Open(t)
 			migrateSQL(t, db, migrateProject)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
@@ -323,7 +333,7 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			releaseResult(t, env, 0, "", "migrate")
 			migrateSQL(t, db, row.change)
 			migrateRefuseWrite(t, db, row.table, row.verb, row.when)
-			text := releaseResult(t, env, 1, pass.Name, "migrate")
+			text := releaseResult(t, env, 1, row.name, "migrate")
 			if !strings.Contains(text, "test refused the write") {
 				t.Fatalf("the pass failed before the staged trigger: %s", text)
 			}
@@ -332,12 +342,25 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 	}
 }
 
+func TestMigrateRefusesOriginOnlyAttemptKeyMaintenance(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`)
+	text := releaseResult(t, env, 1, "ENABLE ALWAYS", "migrate")
+	if !strings.Contains(text, "workflow-task-attempt-keys-fill") {
+		t.Fatalf("migrate refusal did not name the attempt key pass:\n%s", text)
+	}
+	releaseWaitSnapshot(t, env, 1, "pass workflow-task-attempt-keys-fill")
+}
+
 func TestMigrateWaitReportsMissingPassAfterASlowRead(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	releaseResult(t, env, 0, "", "migrate")
-	row := undoneReleasePass[readiness.PassVersionCountsFill]
+	row := releasePassFixtureFor(t, "version-counts-fill")
 	migrateSQL(t, db, row.change)
 	slowReleaseWait(t, db, env, 1, "missing "+row.missing)
 }
@@ -971,7 +994,7 @@ func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
 	missingMigration := "migration " + strings.TrimSuffix(middle.Name, ".up.sql")
 	rows := []struct{ sql, missing string }{{fmt.Sprintf(`delete from schema_migrations where version = %d`, middle.Version), missingMigration}}
 	for _, pass := range releasePasses {
-		row := undoneReleasePass[pass.Name]
+		row := releasePassFixtureFor(t, pass.Name)
 		rows = append(rows, struct{ sql, missing string }{row.change, row.missing})
 	}
 	for i := range len(rows) + 1 {

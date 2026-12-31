@@ -77,8 +77,11 @@ import (
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M) int {
-	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
-		panic("set this package's default -parallel: " + err.Error())
+	if !flag.Parsed() {
+		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
+			panic("set this package's default -parallel: " + err.Error())
+		}
+		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
@@ -113,7 +116,7 @@ func RunTests(m *testing.M) int {
 			strings.Join(undeclared, "\n\t"))
 		code = max(code, 1)
 	}
-	if refused := apitest.RefusedUndeclaredRules(); len(refused) > 0 {
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
@@ -176,7 +179,13 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 	return input
 }
 
+// RegisterServer mounts a test's server on mux.
+type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
+
 type TestServerOptions struct {
+	// Register is nil for a server of package api's table alone. This package imports no module
+	// list, so a test of the composed routes gives the mount of the composition.
+	Register               RegisterServer
 	TestHooks              bool
 	ServedOrigins          []string
 	FormerOrigins          []string
@@ -203,6 +212,7 @@ type TestServerOptions struct {
 	LiveSocketAge          func() time.Duration
 	LiveSocketClock        clock.Clock
 	LiveSocketPingClock    clock.Clock
+	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
@@ -215,6 +225,7 @@ type TestServerOptions struct {
 	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
+	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
@@ -406,6 +417,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
+	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
@@ -423,7 +435,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.Hub
 	}
-	served := api.RegisterForTest(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	register := options.Register
+	if register == nil {
+		register = api.RegisterForTest
+	}
+	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	deps.Store = database
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
@@ -447,6 +463,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
+	}
+	if options.Serve != nil {
+		return options.Serve(served), database, deps, served
 	}
 	return mux, database, deps, served
 }

@@ -230,8 +230,6 @@ const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
 var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
 var PreparedArtifactUploadForTest = preparedArtifactUpload
@@ -251,8 +249,6 @@ var RefuseChangedGrantsForTest = refuseChangedGrants
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
-
-var RequestWithViewerForTest = RequestWithViewer
 
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
@@ -314,8 +310,6 @@ type SuccessorValuesForTest = SuccessorValues
 type SuccessorValuesKeyForTest = SuccessorValuesKey
 
 func SuccessorValuesValuesForTest(v *SuccessorValues) map[string][]string { return v.Values }
-
-type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
 

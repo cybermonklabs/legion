@@ -9,6 +9,7 @@ import {
   createIssue,
   createIssueArtifact,
   createMessage,
+  createPriority,
   createProject,
   editAsk,
   getIssue,
@@ -18,6 +19,7 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
@@ -32,6 +34,20 @@ import { type Browser, expect, type Locator, test } from "./test";
 import { expectQueriesSettled, issueAskReads, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
+
+async function expectOptions(options: Locator, rows: readonly string[]): Promise<void> {
+  await expect
+    .poll(() =>
+      options.evaluateAll((all) =>
+        all.map((option) =>
+          `${option.querySelector('svg[data-icon="check"]') === null ? "" : "✓"}${option.textContent ?? ""}`
+            .replace(/\s+/g, " ")
+            .trim()
+        )
+      )
+    )
+    .toEqual(rows);
+}
 
 test("database reset clears fake Envoy subscribers before the next issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1502,6 +1518,137 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
   }
 });
 
+test("a long title keeps its lines and its place while it is edited @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const title =
+    "A title long enough to take several lines of the header on a phone and two at a desk, so that a box of one line would hide its end from the person who edits it";
+  const issue = await createIssue({ project: "CORE", title });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const header = page.getByTestId("issue-header");
+    const heading = header.getByRole("heading", { level: 1, name: title });
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}`);
+      await expect(heading).toBeVisible();
+      const read = await heading.boundingBox();
+      expect(read?.height, `the title takes one line at ${width} px`).toBeGreaterThan(50);
+
+      await header.getByRole("button", { name: "Edit title" }).click();
+      await expect(editor).toBeFocused();
+      expect(await editor.boundingBox(), `the title moves at ${width} px`).toEqual(read);
+      expect(
+        await editor.evaluate((box: HTMLTextAreaElement) => ({
+          caret: box.selectionStart,
+          hidden: box.scrollHeight - box.clientHeight,
+        }))
+      ).toEqual({ caret: title.length, hidden: 0 });
+      await editor.click({ position: { x: 2, y: 2 } });
+      await expect(editor).toBeFocused();
+      const edge = await editor.evaluate((box: HTMLTextAreaElement) => {
+        const frame = box.parentElement?.parentElement;
+        if (!frame) throw new Error("the title's text area has no frame");
+        const drawn = getComputedStyle(frame).borderTopColor;
+        frame.style.borderColor = "var(--color-focus)";
+        return { drawn, focus: getComputedStyle(frame).borderTopColor };
+      });
+      expect(edge.drawn, "the frame under the mouse does not show the focus").toBe(edge.focus);
+      await page.keyboard.press("Escape");
+      await expect(heading).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): Four page loads, and two titles opened at two sizes and with a large font.
+test("by touch, the box of a one-line title is 44 px high and its words stay where the heading drew them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship it" });
+  const priority = await createPriority({ owner: "alice", title: "Ship it" });
+  const place = (part: Locator) =>
+    part.evaluate((at) => {
+      const { height, width, x, y } = at.getBoundingClientRect();
+      const { borderTopWidth, lineHeight, paddingTop } = getComputedStyle(at);
+      const words = y + Number.parseFloat(borderTopWidth) + Number.parseFloat(paddingTop);
+      return { height, hidden: at.scrollHeight - at.clientHeight, lineHeight, width, words, x, y };
+    });
+
+  for (const hasTouch of [true, false]) {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      for (const kind of ["issue", "priority"] as const) {
+        const page = await context.newPage();
+        await page.goto(kind === "issue" ? `/issues/${issue.key}` : `/priorities/${priority.id}`);
+        const header = page.getByTestId(`${kind}-header`);
+        const heading = header.getByRole("heading", { level: 1, name: "Ship it" });
+        const editor = header.getByRole("textbox", {
+          name: kind === "issue" ? "Issue title" : "Title",
+        });
+        const opener =
+          kind === "issue" ? header.getByRole("button", { name: "Edit title" }) : heading;
+        const heightAt = async (width: number) => {
+          await page.setViewportSize({ height: 900, width });
+          await expect(heading).toBeVisible();
+          const closed = await place(heading);
+          await opener.click();
+          await expect(editor).toBeFocused();
+          const height = hasTouch ? Math.max(44, closed.height) : closed.height;
+          expect(
+            await place(editor),
+            `the box of the ${kind}'s title at ${width} px, touch ${hasTouch}`
+          ).toEqual({ ...closed, height });
+          await page.keyboard.press("Enter");
+          await expect(editor).toHaveCount(0);
+          return closed.height;
+        };
+        expect(await heightAt(390)).toBe(38);
+        expect(await heightAt(1024)).toBe(30);
+        await setDefaultFont(page, 32);
+        expect(await heightAt(280)).toBeGreaterThan(44);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("text of two lines pasted into the middle of a title becomes one line with the caret after it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "prefix suffix" });
+  const context = await asUser(browser, "alice", {
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: "Edit title" }).click();
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    await expect(editor).toBeFocused();
+    await editor.evaluate((box: HTMLTextAreaElement) => box.setSelectionRange(7, 7));
+    await page.evaluate(() => navigator.clipboard.writeText("A\n  B"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(editor).toHaveValue("prefix A   Bsuffix");
+    await page.keyboard.type("X");
+    await expect(editor, "the caret leaves the pasted text").toHaveValue("prefix A   BXsuffix");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ title: "prefix A   BXsuffix" });
+  } finally {
+    await context.close();
+  }
+});
+
 test("issue header reassigns through the Assignee picker; a personal token's issues go to its owner", async ({
   browser,
 }, testInfo) => {
@@ -1521,7 +1668,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await expect(control).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
     await control.focus();
     await control.click();
-    await expect(people.getByRole("option")).toHaveText(["Unassigned", "alice", "✓bob"]);
+    await expectOptions(people.getByRole("option"), ["Unassigned", "alice", "✓bob"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1610,7 +1757,7 @@ test("issue header suggests its project's default repository, and a child resolv
     );
     await control.focus();
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1639,7 +1786,7 @@ test("issue header suggests its project's default repository, and a child resolv
     });
 
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓acme/gadgets",
@@ -1674,9 +1821,10 @@ test("issue header suggests its project's default repository, and a child resolv
       "placeholder",
       "owner/name"
     );
-    await expect(
-      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option")
-    ).toHaveText(["✓Inherit"]);
+    await expectOptions(
+      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option"),
+      ["✓Inherit"]
+    );
   } finally {
     await context.close();
   }
@@ -1701,7 +1849,7 @@ test("an open issue's header follows its project's default repository as it is s
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
     const listed = async (rows: string[], placeholder?: string): Promise<void> => {
       await control.click();
-      await expect(repositories.getByRole("option")).toHaveText(rows);
+      await expectOptions(repositories.getByRole("option"), rows);
       if (placeholder !== undefined) {
         await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
           "placeholder",
@@ -1762,7 +1910,7 @@ test("an issue takes a repository other than its project's default, and keeps it
       "acme/widgets, inherited or the project's default"
     );
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const written = page.waitForResponse(
       (response) =>
@@ -1779,7 +1927,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     await page.reload();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} other/elsewhere`);
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓other/elsewhere",

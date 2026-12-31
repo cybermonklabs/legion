@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -34,11 +35,15 @@ import (
 type Store struct {
 	Pool *Pool
 	storeSettings
-	ranking              atomic.Pointer[SearchRanking]
-	searchItemsQueueRows atomic.Int64
-	recipientsCatchUp    recipientsCatchUp
-	system               *Store
-	owable               struct {
+	ranking                    atomic.Pointer[SearchRanking]
+	searchItemsQueueRows       atomic.Int64
+	searchItemsQueueFiles      atomic.Int64
+	searchItemsQueueFilesFirst atomic.Bool
+	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
+	system                     *Store
+	owable                     struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
@@ -312,6 +317,8 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, err
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	cancelOnRequestAbort(config)
@@ -326,6 +333,8 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err := refuseQueryMode(config); err != nil {
 		return nil, err
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil

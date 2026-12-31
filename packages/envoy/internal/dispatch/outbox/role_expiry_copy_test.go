@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -330,5 +334,51 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 				t.Fatalf("ExpiryNoticeRefusal answers %q, a refusal %t, want a refusal %t", refusal, refused, tc.refused)
 			}
 		})
+	}
+}
+
+func TestAnExpiredCopyWhosePayloadDoesNotDecodeReachesTheNextHolder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role, holder = "expiry-undecodable", "ses_expiry_undecodable"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	seedIssue(t, rig.database, "TT-1", new("role:"+role))
+	event := appendEvent(t, rig.database, rig.broker, model.HandoffRecorded.New(model.Event{IssueKey: new("TT-1")},
+		model.Actor{Kind: "user", ID: "alice"}, model.HandoffRecordedEventPayload{HandoffID: "h-1", Phase: "implement", Version: 1}))
+	logs := &logtest.Buffer{}
+	deps := rig.withIssueMessages(t, rig.deps())
+	deps.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update events set payload = '{"handoff_id":7,"thread_logins":["person@example.com"]}' where id = $1`, event.ID); err != nil {
+		t.Fatalf("store a payload that does not decode: %v", err)
+	}
+	recv := rig.receiver(t, holder)
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	expire(t, rig.client, role, lane[0])
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	rows := expiryRows(t, rig.database, event.ID, role)
+	if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "forwarded" {
+		t.Fatalf("the outbox recorded %+v, want the expiry settled with the copy forwarded", rows)
+	}
+	forward := handedNow(t, recv, "the expired copy of an event whose payload does not decode")
+	var frame struct {
+		Payload map[string]json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(forward.Payload), &frame); err != nil {
+		t.Fatalf("decode the forward: %v", err)
+	}
+	if string(frame.Payload["handoff_id"]) != "7" || frame.Payload["thread_logins"] != nil {
+		t.Errorf("the holder took the payload %s, want the stored handoff_id and no thread_logins", forward.Payload)
+	}
+	line := logs.Lines("dispatch outbox: decode event payload")
+	if !strings.Contains(line, fmt.Sprintf("event_id=%d ", event.ID)) || !strings.Contains(line, "event_type=handoff.recorded") {
+		t.Errorf("the log says %q of the payload, want event %d and its type", line, event.ID)
 	}
 }

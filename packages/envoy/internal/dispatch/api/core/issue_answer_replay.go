@@ -150,6 +150,7 @@ func ReadsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	if len(keys) == 0 {
 		return true, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	var readable int

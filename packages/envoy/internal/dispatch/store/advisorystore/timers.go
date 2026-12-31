@@ -580,7 +580,7 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		q := s.batch.QueuedQueries[s.batchIndex]
 		s.batchIndex++
 		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-			if a := p.takes[q]; a != nil {
+			if a := p.openTake(q.SQL); a != nil {
 				a.finish(ctx, conn, s, time.Now(), data.Err, true)
 			}
 		}

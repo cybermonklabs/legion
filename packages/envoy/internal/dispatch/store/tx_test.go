@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -187,6 +188,13 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 		}
 		if _, err := tx.Exec(ctx, `select @n`, pgx.NamedArgs{"n": 1}); !refusedMethod(err) {
 			t.Errorf("a %s sent a statement that an argument rewrites: %v", name, err)
+		}
+		var locks advisorystore.Batch
+		beside := new(pgx.Batch)
+		locks.Queue(beside, advisorystore.LockDependencyTree("TX-1", advisorystore.Exclusive))
+		beside.Queue(`select @n`, pgx.NamedArgs{"n": 1})
+		if err := locks.Send(ctx, tx, beside).Close(); !refusedMethod(err) {
+			t.Errorf("a %s sent a statement that an argument rewrites beside a lock: %v", name, err)
 		}
 		for _, control := range []string{
 			"commit", "COMMIT AND CHAIN", "end", "rollback", "abort", "begin", "start transaction", "savepoint s",

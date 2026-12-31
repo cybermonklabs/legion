@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,7 +96,7 @@ func (rig closeDeployRig) pauseAtCommit(t *testing.T) (ctx context.Context, reac
 	}), paused, release
 }
 
-func (rig closeDeployRig) currentDeploy(t *testing.T) displaymodel.Deploy {
+func (rig closeDeployRig) currentDeploy(t *testing.T) model.Deploy {
 	t.Helper()
 	deploys, err := delivery.CurrentDeploys(t.Context(), rig.Database.Pool, apitest.CloseRepo)
 	if err != nil || len(deploys) != 1 {
@@ -496,7 +495,7 @@ func TestSeveralClosesTakeEachDeployKeyOnceInOneOrder(t *testing.T) {
 	named := func(programs ...string) core.CloseDeploySampleForTest {
 		sample := core.CloseDeploySampleForTest{Held: true}
 		for _, name := range programs {
-			sample.Deploys = append(sample.Deploys, displaymodel.Deploy{Program: name})
+			sample.Deploys = append(sample.Deploys, model.Deploy{Program: name})
 		}
 		return sample
 	}

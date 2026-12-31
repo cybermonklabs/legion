@@ -36,11 +36,9 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
-var BoundedTransactionForTest = boundedTransaction
+var BoundedTransactionForTest = core.BoundedTransaction
 
 type CallerWriterForTest = callerWriter
-
-type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
 
@@ -65,6 +63,8 @@ var DecodeDelegatedBodyForTest = decodeDelegatedBody
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+const DefaultCredentialCheckForTest = defaultCredentialCheck
 
 var DeniedStepForTest = deniedStep
 
@@ -96,6 +96,12 @@ type GraphExcerptTextsForTest = graphExcerptTexts
 func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
+const GoingRunCallerCheckForTest = goingRunCallerCheck
+
+const GoingRunStreamIdleForTest = goingRunStreamIdle
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
 
 const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
@@ -132,6 +138,8 @@ var LiveSocketPathForTest = liveSocketPath
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockDeliveredMessageForTest = lockDeliveredMessage
+
+var LockRemovedDocumentForTest = lockRemovedDocument
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
@@ -281,6 +289,8 @@ var ServerGateCredentialCreationStatesForTest = (*server).gateCredentialCreation
 var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
+
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
 
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
 

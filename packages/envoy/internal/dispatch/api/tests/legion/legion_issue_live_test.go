@@ -854,29 +854,29 @@ func TestALiveLegionBoardIsReadUnderTheGrantsOfItsSnapshot(t *testing.T) {
 	board(t, false)
 }
 
-func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
+func TestARefusalReadDuringALossThatIsOverIsNotSent(t *testing.T) {
 	t.Parallel()
 	const person = "full@example.com"
 	world := newHeldLegionIssue(t)
-	apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "HIDE", "alice")
-	pause := testserver.PauseNotes(world.rig.Hub)
-	begun := pause.At(testserver.NoteIs("recompute begin"))
-	first := world.Open(t, person, world.blocker)
-	begun.Wait(t, "recompute begin")
-	joined := world.Open(t, person, world.blocker)
-	again := pause.At(testserver.NoteIs("recompute begin"))
-	begun.Proceed()
-	first.Refusal(t, legionIssueSub, "NOT_FOUND")
-	world.rig.WaitFor(t, 0, "the end of the refused read", testserver.NoteIs("recompute end"))
-	if sent := sentTo(joined); sent != "" {
-		t.Fatalf("the page that joined during the refused read is told %s without a check of its own", sent)
-	}
-	again.Wait(t, "recompute begin")
-	testserver.SeedMember(t, world.rig.Database, world.rig.Deps, person, "full", "HIDE")
-	again.Proceed()
-	passLegionDue(t, world.rig)
-	if body := joined.Snapshot(t, legionIssueSub).Body; !strings.Contains(string(body), `"planning"`) {
-		t.Errorf("the page that joined during the refused read is answered %s, want the issue it may see since", body)
+	rig := world.rig
+	apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "HIDE", "alice")
+	testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "HIDE")
+	pause := testserver.PauseNotes(rig.Hub)
+	position := pause.At(testserver.NoteIs("recompute position"))
+	page := world.Open(t, person, world.blocker)
+	position.Wait(t, "recompute position")
+	apitest.AccessWrite(t, rig.Database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	read := pause.At(testserver.NoteIs("recompute read"))
+	position.Proceed()
+	read.Wait(t, "recompute read")
+	testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "HIDE")
+	read.Proceed()
+	passLegionDue(t, rig)
+	if body := page.Snapshot(t, legionIssueSub).Body; !strings.Contains(string(body), `"planning"`) {
+		t.Errorf("the page whose loss was over before its answer is sent %s, want the issue it may see", body)
 	}
 }
 
@@ -890,21 +890,25 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 		view   func(heldLegionIssue) core.DeliveryLiveView
 		secret func(heldLegionIssue) string
 		change string
+		ended  bool
 	}{
 		"a visible issue": {
 			func(w heldLegionIssue) core.DeliveryLiveView { return legionIssueSubscription(w.held) },
 			func(w heldLegionIssue) string { return w.ask },
 			`"working 7"`,
+			false,
 		},
 		"a hidden issue": {
 			func(w heldLegionIssue) core.DeliveryLiveView { return legionIssueSubscription(w.blocker) },
 			func(w heldLegionIssue) string { return `"planning"` },
 			"",
+			true,
 		},
 		"the board": {
 			func(heldLegionIssue) core.DeliveryLiveView { return testserver.LegionView("SEEN") },
 			func(w heldLegionIssue) string { return `"priority_from":"` + w.blocker + `"` },
 			`"roles":["architect"]`,
+			false,
 		},
 	} {
 		for _, first := range []string{"browser", "token"} {
@@ -922,6 +926,7 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 						"token":   {Kind: "session", Owner: &owner, Credential: &model.Credential{TokenID: uuid.NewString(), TokenName: "a token that lists no project"}},
 					}
 					second := map[string]string{"browser": "token", "token": "browser"}[first]
+					world.subscribe(t, model.BrowserActor("alice"), row.view(world))
 					conns := map[string]*testserver.FakeLiveConn{}
 					for _, who := range []string{first, second} {
 						conns[who] = world.subscribe(t, callers[who], row.view(world))
@@ -935,6 +940,11 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 					testserver.SeedMember(t, world.rig.Database, world.rig.Deps, person, "full", "HIDE")
 					if noticed {
 						api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Invalidate()
+					}
+					if row.ended {
+						for _, who := range []string{first, second} {
+							conns[who] = world.subscribe(t, callers[who], row.view(world))
+						}
 					}
 					for minute := range 3 {
 						world.touch(t, 5+minute)

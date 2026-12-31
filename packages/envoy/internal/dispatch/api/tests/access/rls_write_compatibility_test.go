@@ -730,7 +730,7 @@ func compatibilitySessionRequest(t *testing.T, tour *testserver.RouteTour, route
 	}
 	accepts := compatibilityHasActor(reflect.TypeOf(shape))
 	for _, arm := range route.Body.Arms {
-		accepts = accepts || compatibilityHasActor(reflect.TypeOf(arm))
+		accepts = accepts || compatibilityHasActor(arm)
 	}
 	if !accepts {
 		return sent
@@ -883,6 +883,28 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	}
 	if parts != listedWriteParts {
 		t.Errorf("the listed writes have %d entry functions for %d parts", parts, listedWriteParts)
+	}
+	missing := map[string]bool{
+		"PATCH /api/v2/me/marks/{kind}/{id}":                   true,
+		"PUT /api/v2/asks/{id}/state":                          true,
+		"PUT /api/v2/comments/{id}/state":                      true,
+		"PUT /api/v2/issues/{key}/state":                       true,
+		"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": true,
+		"PUT /api/v2/results/{id}/state":                       true,
+	}
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(route.Body.Arms)), compatibilityHasActor) {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		delete(missing, name)
+		sent := compatibilitySessionRequest(t, nil, route, testserver.TourRequest{Body: map[string]any{}}, testserver.TourCaller{})
+		if !reflect.DeepEqual(compatibilityBody(t, sent.Body)["actor"], any(apitest.SessionActor())) {
+			t.Errorf("%s is compared without the session's actor: %v", name, sent.Body)
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("no arm of these routes takes an actor: %v", slices.Sorted(maps.Keys(missing)))
 	}
 }
 

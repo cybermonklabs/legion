@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "routes_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "api_codes_test.go",
         "api_version_test.go",
@@ -78,13 +79,11 @@ go_test(
         "request_invocations_snapshot_test.go",
         "request_invocations_test.go",
         "request_key_contended_test.go",
-        "request_key_mark_test.go",
         "request_key_preparation_test.go",
         "request_key_projects_test.go",
         "request_key_received_test.go",
         "request_key_replay_access_test.go",
         "request_keys_precision_test.go",
-        "request_keys_rig_test.go",
         "request_keys_rule_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -202,6 +201,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 3,  # keep

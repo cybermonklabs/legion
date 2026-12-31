@@ -67,13 +67,13 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise it takes a block for removed once a later release stores the block's text as a range of its version (`ARCHITECTURE.md`, "Invariants").
 
   - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
-    Compare `queueCommentRow` and `queueCommentCreated` (`internal/dispatch/api/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/artifacts.go`).
+    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/core/artifacts.go`).
     Otherwise links show wrong data.
 
-  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`parentStatusConflictOf`, `internal/dispatch/api/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`)?
+  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/core/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/core/issue_patch.go`)?
     Otherwise a child can break that rule.
 
-  - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?
+  - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/core/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 
   - A write of `search_items`: does its transaction take `lockSearchItemsQuery` (`internal/dispatch/store/search_items.go`) before it reads the item, and does it run outside a person's or an agent's write?
@@ -88,10 +88,10 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
   - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
-    Compare `admittedCallerOf` (`internal/dispatch/api/route_callers.go`).
+    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
-    Compare `blockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/comment_create.go`).
+    Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/comment_create.go`).
 
   - A read that takes one review for the newest: can an older one come out?
     Compare `docs.ReviewOrder` (`internal/dispatch/docs/approval_review.go`).

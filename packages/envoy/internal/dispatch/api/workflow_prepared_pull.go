@@ -210,7 +210,9 @@ func (s *server) preparedPullBasis(ctx context.Context, writer core.IssueWriter,
 	}
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var project string
+		stop := core.AuthTimeOf(ctx).Span()
 		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+		stop()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return core.Errorf(apicode.IssueNotFound, "issue not found")
 		}

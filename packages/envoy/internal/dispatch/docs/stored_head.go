@@ -70,6 +70,9 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.SeparatePool
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
 		}
+		if err != nil && ctx.Err() != nil {
+			return nil, err
+		}
 		current := err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		if current {
 			var lost []int

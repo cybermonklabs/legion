@@ -275,9 +275,9 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 
 // A prune's room lock (PruneAfter, a session lock on a connection of its own) waits for its holder
 // past the role's default statement_timeout. Here a transaction holds the room's lock until the
-// prune's connection queues behind it. The batch of the wait then reads the statement_timeout the
-// wait ran under (lockWaitBounds), which must be none. Once the lock is let go the prune answers nil
-// and the stored history stands at the prune's target.
+// prune's connection queues behind it. The wait records the statement_timeout it runs under, which
+// must be none (recordedLockWaits). Once the lock is let go the prune answers nil and the stored
+// history stands at the prune's target.
 func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -287,8 +287,8 @@ func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	appendUpdates(t, NewPgVersioned(database), artifactID,
 		writer.write("Line 1.\n"),
 		writer.write("Line 1.\n\nLine 2.\n"))
-	bounds := &lockWaitBounds{lock: `select pg_advisory_lock(hashtext($1))`}
-	traced := storetest.TracedStore(t, database, bounds)
+	bounds := recordLockWaits(t, database)
+	traced := bounds.store(t, nil)
 	requireSessionTimeouts(t, traced.Pool, "a session of the prune's pool", store.RoleStatementTimeout)
 
 	holder, err := database.Pool.Begin(ctx)
