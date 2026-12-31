@@ -431,7 +431,7 @@ func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
 func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	t.Helper()
 	for _, project := range []string{accessCasePublicX, accessCasePrivateX} {
-		created := world.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+		created := world.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, created, http.StatusCreated)
 		for nth := 1; nth <= 3; nth++ {
 			key := world.Issue(t, project, fmt.Sprintf("The %s issue %d", project, nth), nil)

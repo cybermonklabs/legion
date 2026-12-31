@@ -25,7 +25,7 @@ func TestPatchIssueRankPlacesCardBetweenProjectNeighbors(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, project := range []string{"TEST", "OTHER"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project + " project",
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -105,7 +105,7 @@ func TestPatchIssueRankPlacesCardBetweenProjectNeighbors(t *testing.T) {
 func TestPatchIssueRankAllocatesDistinctRanksForSequentialMovesIntoSameGap(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -155,7 +155,7 @@ func TestPatchIssueRankAllocatesDistinctRanksForSequentialMovesIntoSameGap(t *te
 func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -223,7 +223,7 @@ func TestNewChildRanksBelowItsParent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, project := range []string{"TEST", "OTHER"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project + " project",
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -415,7 +415,7 @@ func TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves(t *tes
 		t.Fatal(`this test's database already orders "a" after "B" (byte order: select 'a' < 'B' is false), so it cannot tell migration 0049's collate "C" apart from no fix at all; run it against a database whose default collation is not already byte order (e.g. en_US.utf8, Postgres's own default)`)
 	}
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "RANKORD", "name": "Rank Ordering",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

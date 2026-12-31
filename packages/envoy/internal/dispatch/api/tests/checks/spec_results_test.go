@@ -719,7 +719,7 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		for _, set := range []struct{ project, repository string }{{apitest.SpecResultsProject, "example-org/another-repo"}, {"OTHER", apitest.SpecResultsRepository}} {
-			if written := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+set.project+"/default-repository", map[string]any{"repo": set.repository}); written.Code != http.StatusOK {
+			if written := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+set.project, map[string]any{"default_repository": set.repository}); written.Code != http.StatusOK {
 				t.Fatalf("set %s's default repository to %s: status=%d body=%s", set.project, set.repository, written.Code, written.Body.String())
 			}
 		}
@@ -741,7 +741,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	t.Run("a project with no default repository", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
-		if cleared := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.SpecResultsProject+"/default-repository", map[string]any{"repo": nil}); cleared.Code != http.StatusOK {
+		if cleared := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.SpecResultsProject, map[string]any{"default_repository": nil}); cleared.Code != http.StatusOK {
 			t.Fatalf("clear %s's default repository: status=%d body=%s", apitest.SpecResultsProject, cleared.Code, cleared.Body.String())
 		}
 		rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
@@ -750,7 +750,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		for _, set := range []struct{ project, repository string }{{apitest.SpecResultsProject, "example-org/another-repo"}, {"OTHER", apitest.SpecResultsRepository}} {
-			if written := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+set.project+"/default-repository", map[string]any{"repo": set.repository}); written.Code != http.StatusOK {
+			if written := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+set.project, map[string]any{"default_repository": set.repository}); written.Code != http.StatusOK {
 				t.Fatalf("set %s's default repository to %s: status=%d body=%s", set.project, set.repository, written.Code, written.Body.String())
 			}
 		}
