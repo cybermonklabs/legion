@@ -36,6 +36,7 @@ const (
 	limitByWord   = "a comment is orphaned where its word stands twice in its paragraph"
 	limitByChange = "a comment whose own option was changed goes with the change, though a copy of its words stands elsewhere"
 	limitBySwap   = "what stands under two options that swap their labels in an upload goes with the label"
+	limitByMove   = "a changed word of a decided line that was pasted elsewhere keeps the mark until the settlement after the line is back"
 	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
 )
 
@@ -1601,13 +1602,33 @@ func (j *judgedChange) standsOnOtherWords(id string) bool {
 	}) {
 		return false
 	}
-	text := j.left.blocks[row.block].text
-	for _, line := range j.left.lines {
-		if line.id == row.block {
-			text = line.text
+	return strings.Contains(j.left.textOf(row.block), quote)
+}
+
+func (d *changedDocument) textOf(block string) string {
+	for _, line := range d.lines {
+		if line.id == block {
+			return line.text
 		}
 	}
-	return strings.Contains(text, quote)
+	if standing, stands := d.blocks[block]; stands {
+		return pmdoc.TextContent(standing.node)
+	}
+	return ""
+}
+
+func (j *judgedChange) standsOnAMovedWord(id string, marked markedWords) bool {
+	row := j.before[id]
+	quote := strings.TrimSpace(row.quote)
+	return j.left.ids[row.block] == 1 && marked.paragraph != row.block && !strings.Contains(marked.words, quote) &&
+		!strings.Contains(j.left.textOf(row.block), quote) && strings.Contains(j.settled.textOf(row.block), quote)
+}
+
+func (j *judgedChange) mayName(block string, was commentRow) bool {
+	if block == was.block || block == "" {
+		return block == was.block || j.left.ids[was.block] != 1 || j.settled.ids[was.block] == 0
+	}
+	return j.left.ids[was.block] != 1 && j.settled.ids[block] == 1 && strings.Contains(j.settled.textOf(block), strings.TrimSpace(was.quote))
 }
 
 func (j *judgedChange) judgeCopiedComment(id string) {
@@ -1632,6 +1653,8 @@ func (j *judgedChange) judgeCopiedComment(id string) {
 				j.fault("comment twice: a copy on %s keeps the mark, and its own place is %s", place, own.place)
 			}
 		case stands:
+		case j.standsOnAMovedWord(id, marked):
+			j.limits[limitByMove] = place.String()
 		case place.line == "" || j.left.lines[place.line].text == j.settled.lines[place.line].text:
 			j.fault("comment lost: one stood on %s and stands on %v", place, j.settled.comments[id])
 		case !j.before[id].resolved && len(j.settled.marked[id]) == 0:
@@ -1659,10 +1682,12 @@ func (j *judgedChange) judgeRows() {
 			j.fault("comment twice: the %s one stands on %v", what, j.settled.comments[id])
 		case len(stands) > 0 && row.orphaned:
 			j.fault("row: the %s comment stands on %s, and its row is an orphan", what, stands[0].place)
-		case len(stands) > 1 && row.block != was.block && (row.block != "" || j.left.ids[was.block] == 1):
+		case len(stands) > 1 && !j.mayName(row.block, was):
 			j.fault("row: the %s comment stands on %v, and its row names %q, not the block %q that it named", what, j.settled.comments[id], row.block, was.block)
 		case len(stands) > 1 && row.quote != was.quote && slices.ContainsFunc(left, func(marked markedWords) bool { return strings.Contains(marked.words, was.quote) }):
 			j.fault("row: the %s comment stands on %v, and its row has the quote %q, not %q", what, j.settled.comments[id], row.quote, was.quote)
+		case len(stands) == 1 && row.block == was.block && j.standsOnAMovedWord(id, stands[0]):
+			j.limits[limitByMove] = stands[0].place.String()
 		case len(stands) == 1 && row.block != stands[0].paragraph:
 			j.fault("row: the %s comment stands on %s in the block %s, and its row names %q", what, stands[0].place, stands[0].paragraph, row.block)
 		case len(stands) == 0 && !row.orphaned && !row.resolved:

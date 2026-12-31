@@ -136,7 +136,7 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "two edited words of another block, the quote left in its block", text: "own:the blue|red:the [azure] and [green]", quote: "blue", block: "own"},
 		{name: "a wider run", text: "own:the [blue!]", quote: "blue", block: "own", want: "own:the [blue!]", reads: "blue!"},
 		{name: "no quote", text: "own:the [blue]", block: "own", want: "own:the [blue]", reads: "blue"},
-		{name: "no quote, two places in its block", text: "own:the [blue] and [red]", block: "own", want: "own:the [blue and red]", reads: "blue and red", torn: true},
+		{name: "no quote, two places in its block", text: "own:the [blue] and [red]", block: "own", want: "own:the [blue and red]", reads: "blue red", torn: true, parts: []string{"blue and red"}},
 		{name: "one run over two blocks", text: "own:the [bl]|:[ue] and", quote: "bl ue", block: "own", want: "own:the [bl]|:[ue] and", reads: "bl ue"},
 		{name: "one run over two blocks that does not hold the quote", text: "own:the [bl]|:[ue] and", quote: "blue", block: "own", want: "own:the [bl]|:[ue] and", reads: "bl ue"},
 
@@ -191,9 +191,9 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 			want: "own:[go on], and then at last go on", reads: "go on", beside: []string{"on"}, stays: true},
 		{name: "the phrase, and a word of another stretch of it", text: "own:[go on], and then at last go [on]", quote: "go on", block: "own",
 			want: "own:[go on], and then at last go on", reads: "go on", beside: []string{"on"}, stays: true},
-		{name: "a changed word between the marked ones", text: "own:the [b]LU[e]", quote: "blue", block: "own", want: "own:the [bLUe]", reads: "bLUe", torn: true},
+		{name: "a changed word between the marked ones", text: "own:the [b]LU[e]", quote: "blue", block: "own", want: "own:the [bLUe]", reads: "b e", torn: true, parts: []string{"bLUe"}},
 		{name: "a word typed between the words of the quote", text: "own:the [blue] red [sky]", quote: "blue sky", block: "own",
-			want: "own:the [blue red sky]", reads: "blue red sky", torn: true},
+			want: "own:the [blue red sky]", reads: "blue sky", torn: true, parts: []string{"blue red sky"}},
 		{name: "white space alone between the marked words", text: "own:the [b] [e]", quote: "blue", block: "own", want: "own:the [b e]", reads: "b e"},
 
 		{name: "the last of three words, two of them the quote", text: "own:ha ha [ha]", quote: "ha ha", block: "own", want: "own:ha [ha ha]", reads: "ha ha"},
@@ -204,9 +204,9 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the second and the third of five words", text: "own:ha [ha] [ha] ha ha", quote: "ha ha ha", block: "own", want: "own:ha [ha ha] ha ha", reads: "ha ha"},
 
 		{name: "two edited words in its block", text: "red:a [red]|x:x|own:the [azure] and [green]", quote: "blue", block: "own",
-			want: "red:a red|x:x|own:the [azure and green]", reads: "azure and green", torn: true, beside: []string{"red"}},
+			want: "red:a red|x:x|own:the [azure and green]", reads: "azure green", torn: true, parts: []string{"azure and green"}, beside: []string{"red"}},
 		{name: "two edited words of another block, the named block stands", text: "own:the|red:the [azure] and [green]", quote: "blue", block: "own",
-			want: "own:the|red:the [azure and green]", reads: "azure and green", torn: true},
+			want: "own:the|red:the [azure and green]", reads: "azure green", torn: true, parts: []string{"azure and green"}},
 		{name: "edited words in two other blocks, the named block stands", text: "own:the|red:a [red]|x:x|:a [green]", quote: "blue", block: "own",
 			want: "own:the|red:a [red]|x:[x]|:[a green]", reads: "red green", torn: true, parts: []string{"red", "green"}},
 		{name: "edited words in two blocks, the named block is gone", text: "red:a [red]|x:x|:a [green]", quote: "blue", block: "gone",

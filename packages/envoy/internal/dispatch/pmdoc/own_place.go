@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -20,12 +21,14 @@ type PlaceRow struct {
 }
 
 // OwnPlace is the one text of a document on which a comment, a suggestion or an ask stands.
-// Range runs from its first character to its last, and Quote is the text a quote of it reads.
+// Range runs from its first character to its last, and Quote is the text a quote of it reads: the marked words alone, where words
+// without the mark that are not in the row's quote stand between them.
 // Torn says that words without the mark stand between the marked ones, where all the text from the first to the last is not
 // the row's quote, or that something does which no quote shows: a picture, a footnote reference, HTML, a divider or a typed
 // block without text. It also says that Beside holds text.
-// Parts holds the text of each textblock where the marked text stands in several table cells, or where that of several
-// textblocks is one place only because nothing tells one part from another; it is nil for every other place.
+// Parts holds the text of each textblock, from its first marked character to its last, where the marked text stands in several
+// table cells, where that of several textblocks is one place only because nothing tells one part from another, or where Quote
+// leaves out words of its one textblock; it is nil for every other place.
 // Beside holds the marked text outside Range that is no copy of the quote, and that keeps the mark.
 // Pieces holds the marked text of Range, that of each textblock apart, where words without the mark stand between it or Beside
 // holds text; it is nil for every other place. First is the first run of marked text in Range.
@@ -572,7 +575,7 @@ func (f *PlaceFinder) together(runs []MarkFound, parts []markedPart) (OwnPlace, 
 		return OwnPlace{}, err
 	}
 	place.Torn = words.holdWordOutside(parts)
-	if parts[0].block == parts[len(parts)-1].block {
+	if parts[0].block == parts[len(parts)-1].block && !place.Torn {
 		place.Quote = words.String()
 		return place, nil
 	}
@@ -683,11 +686,18 @@ func joinedText(parts []markedPart) string {
 	if len(parts) == 1 {
 		return parts[0].text
 	}
-	texts := make([]string, len(parts))
+	var joined strings.Builder
+	spaced := true
 	for index, part := range parts {
-		texts[index] = part.text
+		first, _ := utf8.DecodeRuneInString(part.text)
+		if index > 0 && !(part.block == parts[index-1].block && (spaced || unicode.IsSpace(first))) {
+			joined.WriteByte(' ')
+		}
+		joined.WriteString(part.text)
+		last, _ := utf8.DecodeLastRuneInString(part.text)
+		spaced = unicode.IsSpace(last)
 	}
-	return strings.Join(texts, " ")
+	return joined.String()
 }
 
 func overlap(one, other Range) bool { return one.From < other.To && other.From < one.To }

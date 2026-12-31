@@ -392,7 +392,7 @@ var onePlaceInPieces = []onePlacePieces{
 	{"one paragraph, words written inside", "Intro.\n\nblue sky\n\nTail.\n", []int{1}, []onePlaceEdit{pasteUnmarked(1, "blue", " big")},
 		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | Tail.", quote: "blue", names: "block 1"},
 		changeWords(1, "blue", "azure"),
-		onePlaceWant{drawn: "Intro. | [azure] big[ sky] | Tail.", quote: "azure big sky", names: "block 1"}, "Intro. | green | Tail."},
+		onePlaceWant{drawn: "Intro. | [azure] big[ sky] | Tail.", quote: "azure sky", names: "block 1"}, ""},
 	{"one paragraph, words written behind a small first word", "Intro.\n\nthe blue sky is the limit\n\nTail.\n", []int{1}, []onePlaceEdit{pasteUnmarked(1, "the", " very")},
 		onePlaceWant{drawn: "Intro. | [the] very[ blue sky is the limit] | Tail.", quote: "the", names: "block 1"},
 		changeWords(1, "the", "that"),
@@ -635,28 +635,24 @@ func TestAnUploadPutsNoMarkOnWordsWithoutIt(t *testing.T) {
 		pasted         []onePlaceEdit
 		find, with     string
 		drawn          string
-		shown          string
 	}{
 		{"inside the first of two paragraphs", paragraphs, []int{1, 2}, []onePlaceEdit{inTheFirst},
-			"Tail.", "End.", "Intro. | [blue ]big [sky] | [green sea] | End.", ""},
+			"Tail.", "End.", "Intro. | [blue ]big [sky] | [green sea] | End."},
 		{"inside the second of two paragraphs", paragraphs, []int{1, 2}, []onePlaceEdit{inTheSecond},
-			"Tail.", "End.", "Intro. | [blue sky] | [green ]deep [sea] | End.", ""},
+			"Tail.", "End.", "Intro. | [blue sky] | [green ]deep [sea] | End."},
 		{"inside the first of two list items", "Intro.\n\n- blue sky\n- green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{inTheFirst},
-			"Tail.", "End.", "Intro. | [blue ]big [sky] | [green sea] | End.", ""},
+			"Tail.", "End.", "Intro. | [blue ]big [sky] | [green sea] | End."},
 		{"inside the first of two cells", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| blue sky | green sea |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "blue ", "big ")},
-			"Tail.", "End.", "Intro. | h1 | h2 | [blue ]big [sky] | [green sea] | End.", ""},
+			"Tail.", "End.", "Intro. | h1 | h2 | [blue ]big [sky] | [green sea] | End."},
 		{"inside its one paragraph", one, []int{1}, []onePlaceEdit{inTheFirst},
-			"Tail.", "End.", "Intro. | [blue ]big [sky] | End.", "blue big sky"},
+			"Tail.", "End.", "Intro. | [blue ]big [sky] | End."},
 		{"inside the first of two paragraphs, which the upload changes", paragraphs, []int{1, 2}, []onePlaceEdit{inTheFirst, pasteUnmarked(1, "sky", " now")},
-			"sky now", "sky then", "Intro. | [blue ]big [sky] then | [green sea] | Tail.", ""},
+			"sky now", "sky then", "Intro. | [blue ]big [sky] then | [green sea] | Tail."},
 		{"inside its one paragraph, which the upload changes", one, []int{1}, []onePlaceEdit{inTheFirst, pasteUnmarked(1, "sky", " now")},
-			"sky now", "sky then", "Intro. | [blue ]big [sky] then | Tail.", "blue big sky"},
+			"sky now", "sky then", "Intro. | [blue ]big [sky] then | Tail."},
 	} {
-		for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete, onePlaceOpenComment} {
+		for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete, onePlaceOpenComment, onePlaceOpenAsk} {
 			for _, settled := range []bool{false, true} {
-				if settled && row.shown != "" {
-					continue
-				}
 				t.Run(fmt.Sprintf("%s, %s, a settlement before it %t", kind.name, row.name, settled), func(t *testing.T) {
 					d := newOnePlaceText(t, service, row.markdown)
 					d.anchorOnBlocks(t, kind, row.blocks...)
@@ -668,14 +664,82 @@ func TestAnUploadPutsNoMarkOnWordsWithoutIt(t *testing.T) {
 					if drawn := drawPlaces(liveTree(t, service, d.artifactID), d.anchors[0].mark, d.anchors[0].id); drawn != row.drawn {
 						t.Errorf("after the upload the marks stand on\n\t%s\nwant\n\t%s", drawn, row.drawn)
 					}
-					if stored := d.row(t, d.anchors[0]); row.shown != "" && stored.quote != row.shown {
-						t.Errorf("the row is %s, want the quote %q, with the word that an accept takes", stored.raw, row.shown)
-					}
-					if kind.suggests != "" && row.shown == "" {
+					if kind.suggests != "" {
 						d.requireRefusedAccept(t, bob)
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestAWordPastedIntoMarkedTextKeepsTheTextAndEachCommentOnIt(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	pasted := pasteUnmarked(1, "blue ", "zzbig ")
+	for _, row := range []struct {
+		name, quote       string
+		edits             []onePlaceEdit
+		find, with, drawn string
+		accepted          string
+	}{
+		{"a pasted word", "blue sky", []onePlaceEdit{pasted}, "", "", "Intro. | A [blue ]zzbig [sky] over town. | Other. | Tail.", ""},
+		{"a pasted word, an upload changes the paragraph beside it", "blue sky", []onePlaceEdit{pasted},
+			"over town.", "over town today.", "Intro. | A [blue ]zzbig [sky] over town today. | Other. | Tail.", ""},
+		{"a pasted word, which the upload changes", "blue sky", []onePlaceEdit{pasted},
+			"zzbig", "zzbug", "Intro. | A [blue ]zzbug [sky] over town. | Other. | Tail.", ""},
+		{"a pasted word, an upload changes another paragraph", "blue sky", []onePlaceEdit{pasted},
+			"Tail.", "End.", "Intro. | A [blue ]zzbig [sky] over town. | Other. | End.", ""},
+		{"a pasted word, a marked copy stands elsewhere", "blue sky", []onePlaceEdit{copyWords(1, "blue sky", 2, "Other."), pasted},
+			"", "", "Intro. | A [blue ]zzbig [sky] over town. | Other.blue sky | Tail.", ""},
+		{"a pasted word, deleted again", "blue sky", []onePlaceEdit{pasted, deleteWords(1, "zzbig ")},
+			"", "", "Intro. | A [blue sky] over town. | Other. | Tail.", "Intro. | A [green] over town. | Other. | Tail."},
+		{"a pasted space", "blue sky", []onePlaceEdit{pasteUnmarked(1, "blue ", " ")},
+			"", "", "Intro. | A [blue ] [sky] over town. | Other. | Tail.", "Intro. | A [green] over town. | Other. | Tail."},
+		{"a word of the quote without the mark", "blue zzbig sky", []onePlaceEdit{unmarkWords(1, "zzbig ")},
+			"", "", "Intro. | A [blue ]zzbig [sky] over town. | Other. | Tail.", "Intro. | A [green] over town. | Other. | Tail."},
+	} {
+		for _, settled := range []string{"no settlement", "a settlement after each edit", "a settlement before the accept"} {
+			if settled == "no settlement" && strings.Contains(row.name, "copy") {
+				continue
+			}
+			t.Run(row.name+", "+settled, func(t *testing.T) {
+				d := newOnePlaceText(t, service, "Intro.\n\nA "+row.quote+" over town.\n\nOther.\n\nTail.\n")
+				for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceOpenComment, onePlaceResolvedComment, onePlaceOpenAsk} {
+					d.anchorOn(t, row.quote, kind)
+				}
+				for _, edit := range row.edits {
+					d.peerEdits(t, edit)
+					if settled == "a settlement after each edit" {
+						d.settle(t)
+					}
+				}
+				if row.find != "" {
+					d.upload(t, row.find, row.with)
+				}
+				if settled == "a settlement before the accept" {
+					d.settle(t)
+				}
+				d.requireDrawn(t, "before the accept", row.drawn)
+				if row.accepted == "" {
+					d.requireRefusedAccept(t, bob)
+					d.settle(t)
+					d.requireDrawn(t, "after the refused accept", row.drawn)
+				} else {
+					if err := d.accept(bob); err != nil {
+						t.Fatalf("accept the suggestion: %v", err)
+					}
+					d.anchors = d.anchors[1:]
+					d.requireDrawn(t, "after the accept", row.accepted)
+					d.settle(t)
+				}
+				for _, anchor := range d.anchors {
+					if stored := d.row(t, anchor); stored.orphaned || row.accepted == "" && stored.quote != row.quote {
+						t.Errorf("%s is %s, want it on its own words %q", anchor.name, stored.raw, row.quote)
+					}
+				}
+			})
 		}
 	}
 }

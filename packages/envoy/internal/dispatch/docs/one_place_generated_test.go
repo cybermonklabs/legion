@@ -171,8 +171,10 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 
 type onePersonRun struct {
 	blocks []int
-	text   string
+	texts  []string
 }
+
+func (r onePersonRun) text() string { return strings.Join(r.texts, " ") }
 
 func onePersonRuns(tree *pmdoc.Node, comment onePlaceAnchor) []onePersonRun {
 	var runs []onePersonRun
@@ -180,7 +182,10 @@ func onePersonRuns(tree *pmdoc.Node, comment onePlaceAnchor) []onePersonRun {
 	for index, block := range onePlaceTextblocks(tree) {
 		for _, node := range block.Children {
 			if !carriesOnePlaceMark(node, comment.mark, comment.id) {
-				open = open && node.Type == "hardbreak"
+				if open = open && node.Type == "hardbreak"; open {
+					texts := runs[len(runs)-1].texts
+					texts[len(texts)-1] = strings.TrimSuffix(texts[len(texts)-1], " ") + " "
+				}
 				continue
 			}
 			if !open {
@@ -188,10 +193,9 @@ func onePersonRuns(tree *pmdoc.Node, comment onePlaceAnchor) []onePersonRun {
 			}
 			run := &runs[len(runs)-1]
 			if !slices.Contains(run.blocks, index) {
-				run.blocks = append(run.blocks, index)
-				run.text += " "
+				run.blocks, run.texts = append(run.blocks, index), append(run.texts, "")
 			}
-			run.text += node.Text
+			run.texts[len(run.texts)-1] += node.Text
 		}
 	}
 	return runs
@@ -203,7 +207,11 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	}
 	own := onePersonRuns(before, comment)
 	holdsQuote := slices.ContainsFunc(own, func(run onePersonRun) bool {
-		return strings.Contains(withoutSpace(run.text), withoutSpace(comment.quote))
+		return strings.Contains(withoutSpace(run.text()), withoutSpace(comment.quote))
+	})
+	quotedBesideOthers := slices.ContainsFunc(own, func(run onePersonRun) bool {
+		return len(own) > 1 && strings.Contains(run.text(), comment.quote) ||
+			len(run.texts) > 1 && slices.ContainsFunc(run.texts, func(text string) bool { return strings.Contains(text, comment.quote) })
 	})
 	named := namedBlock(before, comment.block)
 	ownInNamed := slices.ContainsFunc(own, func(run onePersonRun) bool {
@@ -231,7 +239,7 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	if row.block != "" && namedBlock(after, row.block) == "no block of the document" {
 		return "the row names a block that is gone"
 	}
-	if holdsQuote && len(own) > 1 {
+	if quotedBesideOthers {
 		if row.quote != comment.quote || row.block != comment.block && named != "no block of the document" {
 			return fmt.Sprintf("the row has the quote %q and names %s, want them as they were beside other words", row.quote, namedBlock(after, row.block))
 		}
@@ -246,7 +254,7 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 		quote := ""
 		for _, run := range own {
 			if len(own) == 1 || !ownInNamed || slices.ContainsFunc(run.blocks, func(block int) bool { return named == fmt.Sprintf("block %d", block) }) {
-				quote += run.text
+				quote += run.text()
 			}
 		}
 		if missing := wordsMissing(row.quote, quote); missing != "" {
@@ -265,7 +273,15 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	for !isOwn(marked[len(marked)-1]) {
 		marked = marked[:len(marked)-1]
 	}
-	if quote := onePersonText(marked[slices.IndexFunc(marked, isOwn):]); row.quote != quote {
+	marked = marked[slices.IndexFunc(marked, isOwn):]
+	quote := onePersonText(marked)
+	if words := withoutSpace(onePersonText(slices.DeleteFunc(slices.Clone(marked), func(run *pmdoc.Node) bool { return !isOwn(run) }))); words != withoutSpace(quote) {
+		if withoutSpace(row.quote) != words {
+			return fmt.Sprintf("the quote is %q, want the marked words alone of %q", row.quote, quote)
+		}
+		return ""
+	}
+	if row.quote != quote {
 		return fmt.Sprintf("the quote is %q, want %q", row.quote, quote)
 	}
 	return ""
@@ -307,7 +323,7 @@ func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row
 	textblocks, cells := onePlaceTextblocks(before), onePlaceTextblocks(part(before, true))
 	for _, run := range onePersonRuns(before, comment) {
 		if slices.ContainsFunc(run.blocks, func(block int) bool { return slices.Contains(cells, textblocks[block]) }) {
-			own += withoutSpace(run.text)
+			own += withoutSpace(run.text())
 		}
 	}
 	switch {
