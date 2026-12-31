@@ -620,6 +620,7 @@ func TestAResultThatAStoppedTurnDroppedGoesIntoTheNextOneOnce(t *testing.T) {
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			if turn.Text() == "Do it." {
+				turn.Forget(<-turn.Steers())
 				return turn.Hold()
 			}
 			select {

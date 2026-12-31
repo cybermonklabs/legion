@@ -908,6 +908,9 @@ func (m *model) play(turn *agentruntest.Turn) agentruntest.Outcome {
 	for left := m.one(3); ; left-- {
 		held := m.r.agent.Shown(m.opened)
 		if !works() {
+			for _, text := range waiting() {
+				turn.Forget(text)
+			}
 			return stopped
 		}
 		m.mu.Lock()
