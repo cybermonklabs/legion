@@ -857,7 +857,7 @@ function heldBy(
 function isClaimOut({ word, claims, cutAfter, lookedAt }: Lease, look: number): boolean {
   const after = Math.max(word.after, cutAfter);
   return claims.some(({ call, at, isOpen, putOffBy = 0 }) => {
-    const isWaiting = isOpen || look <= putOffBy;
+    const isWaiting = isOpen;
     return call > after && isWaiting && lookedAt < at + PLACE_MS;
   });
 }
