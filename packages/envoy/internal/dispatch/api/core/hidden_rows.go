@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func MissingRowV1(string) error { return pgx.ErrNoRows }
@@ -53,7 +54,7 @@ func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of ProjectP
 	return found && sees, err
 }
 
-func ReadCallerRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+func ReadCallerRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
 	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}

@@ -371,7 +371,7 @@ The four share one module, which pins their dependency versions, and one image; 
   They decide it from the loaders' own statements: each loader says which node a row of its statement is (`nodeLoad.identity`), and the summary selects that alone from the statement.
   So a kind's access rule stands in one place, and a new loader states its identity or the summary refuses its kind.
   A row that does not load fails the answers that hold it, and every other answer still counts it.
-  All statements of one answer read one snapshot, what the reader may read among them, so a count and its rows agree and no row stands under a grant the reader lost before.
+  All statements of one answer read one snapshot, what the reader may read among them, so a count and its rows agree, and neither the issue nor a row stands under a grant the reader lost before.
 
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.

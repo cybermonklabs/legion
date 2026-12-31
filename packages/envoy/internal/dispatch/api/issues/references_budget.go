@@ -40,17 +40,10 @@ func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read 
 
 func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
 	ctx = core.WithRequestViewer(ctx, who)
-	return s.inClosureRead(ctx, closureSnapshot, func(ctx context.Context, q store.Queryer) error {
-		ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
+	return s.inClosureRead(ctx, core.ReadOneSnapshot, func(ctx context.Context, q store.Queryer) error {
+		ctx, viewer, err := core.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
 		if err != nil {
 			return err
-		}
-		held, err := core.IssueHeld(ctx, q, issueKey)
-		if err != nil {
-			return err
-		}
-		if !held {
-			return core.IssueNotFoundV2(issueKey)
 		}
 		who.Viewer = &viewer
 		return read(ctx, q, who)
@@ -76,8 +69,6 @@ func (s *Server) closureMentions(ctx context.Context, who model.Actor, issueKey 
 }
 
 const summaryMentions = 50
-
-var closureSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"
 

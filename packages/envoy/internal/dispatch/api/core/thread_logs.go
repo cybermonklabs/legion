@@ -4,11 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ThreadPosition is the position of a log of an issue's threads.
@@ -24,19 +25,24 @@ func ThreadLogRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)...)
 }
 
-// SeenIssueV2 reads again, in the snapshot of tx, what the caller of a request may see, and refuses
-// the issue that its path names where it is not there or the caller may not see it. The context that
-// it returns holds what they may see, for the reads that follow in tx.
-func SeenIssueV2(ctx context.Context, tx pgx.Tx, path PathValues) (context.Context, error) {
-	ctx, viewer, err := SnapshotViewerOf(ctx, tx)
+// SeenIssueV2 reads again, in the snapshot of q, what the caller of a request may see, and refuses
+// the issue that its path names where it is not there or the caller may not see it, in the words of
+// the sight gate for a caller whom the gate refuses. It returns what they may see, which the context
+// that it returns holds too, for the reads that follow in q.
+func SeenIssueV2(ctx context.Context, q store.Queryer, path PathValues) (context.Context, model.Viewer, error) {
+	ctx, viewer, err := SnapshotViewerOf(ctx, q)
 	if err != nil {
-		return ctx, err
+		return ctx, model.Viewer{}, err
 	}
-	found, sees, err := ReadCallerRow(ctx, tx, ProjectPathIssueForAPI, path, viewer)
-	if err == nil && !(found && sees) {
-		err = IssueNotFoundV2(path.PathValue("key"))
+	found, sees, err := ReadCallerRow(ctx, q, ProjectPathIssueForAPI, path, viewer)
+	if err != nil || found && sees {
+		return ctx, viewer, err
 	}
-	return ctx, err
+	if access.SeesEveryRow(viewer) {
+		return ctx, viewer, IssueNotFoundV2(path.PathValue("key"))
+	}
+	code, message := SightNotFound(ProjectPathIssueForAPI, nil)
+	return ctx, viewer, Errorf(code, "%s", message)
 }
 
 // ThreadLogText describes a log of an issue's threads. entries says what a thread and an item of the
