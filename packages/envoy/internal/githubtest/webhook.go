@@ -68,6 +68,7 @@ type Webhook struct {
 	redeliver func(Attempt) int
 	refusals  map[int64]int
 	answers   map[int64]int
+	unlisted  map[int64]bool
 	limits    map[string]limit
 	requests  []int64
 	listings  int
@@ -91,6 +92,7 @@ func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliv
 		redeliver: redeliver,
 		refusals:  map[int64]int{},
 		answers:   map[int64]int{},
+		unlisted:  map[int64]bool{},
 		limits:    map[string]limit{},
 		now:       time.Now,
 	}
@@ -113,10 +115,39 @@ func (w *Webhook) Record(attempt Attempt, action string, repositoryID int64, sta
 
 func (w *Webhook) recordLocked(attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time, redelivery bool) Delivery {
 	w.nextID += 17
+	return w.insertLocked(len(w.log), newDelivery(w.nextID, attempt, action, repositoryID, statusCode, at, redelivery), attempt)
+}
+
+// RecordListedBelow records an attempt that GitHub lists right below newer, with an id one less
+// than newer's, at at, with the status code the receiver answered: an attempt that reached GitHub's
+// log after newer did, below it, so a listing that read newer before it never saw it.
+func (w *Webhook) RecordListedBelow(newer Delivery, attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time) Delivery {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	position, found := w.positions[newer.ID]
+	if !found {
+		w.t.Fatalf("RecordListedBelow: the log holds no attempt %d", newer.ID)
+	}
+	if _, taken := w.positions[newer.ID-1]; taken {
+		w.t.Fatalf("RecordListedBelow: the log already holds an attempt %d", newer.ID-1)
+	}
+	return w.insertLocked(position, newDelivery(newer.ID-1, attempt, action, repositoryID, statusCode, at, false), attempt)
+}
+
+func (w *Webhook) insertLocked(position int, delivery Delivery, attempt Attempt) Delivery {
+	w.log = slices.Insert(w.log, position, delivery)
+	for i := position; i < len(w.log); i++ {
+		w.positions[w.log[i].ID] = i
+	}
+	w.payloads[delivery.ID] = attempt
+	return delivery
+}
+
+func newDelivery(id int64, attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time, redelivery bool) Delivery {
 	installation := int64(135459902)
 	repo := repositoryID
 	delivery := Delivery{
-		ID:             w.nextID,
+		ID:             id,
 		GUID:           attempt.GUID,
 		DeliveredAt:    at.UTC(),
 		Redelivery:     redelivery,
@@ -130,9 +161,6 @@ func (w *Webhook) recordLocked(attempt Attempt, action string, repositoryID int6
 	if action != "" {
 		delivery.Action = &action
 	}
-	w.positions[delivery.ID] = len(w.log)
-	w.log = append(w.log, delivery)
-	w.payloads[delivery.ID] = attempt
 	return delivery
 }
 
@@ -178,6 +206,13 @@ func (w *Webhook) AnswerAfterRedelivering(id int64, status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.answers[id] = status
+}
+
+// LeaveRedeliveryUnlisted accepts requests for id without adding their result to the listing.
+func (w *Webhook) LeaveRedeliveryUnlisted(id int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unlisted[id] = true
 }
 
 type limit struct {
@@ -300,19 +335,9 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 		}
 		perPage = min(parsed, 100)
 	}
-	status := query.Get("status")
-	if status != "" && status != "success" && status != "failure" {
-		http.Error(rw, "bad status", http.StatusUnprocessableEntity)
+	if query.Has("status") {
+		http.Error(rw, "unsupported status filter", http.StatusUnprocessableEntity)
 		return
-	}
-	matches := func(row Delivery) bool {
-		switch status {
-		case "success":
-			return row.StatusCode >= 200 && row.StatusCode <= 399
-		case "failure":
-			return row.StatusCode >= 400 && row.StatusCode <= 599
-		}
-		return true
 	}
 	w.mu.Lock()
 	from := len(w.log) - 1
@@ -324,7 +349,7 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		position, found := w.positions[id]
-		if !found || !matches(w.log[position]) {
+		if !found {
 			position = -1
 		}
 		from = position
@@ -332,21 +357,17 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 	page := make([]Delivery, 0, perPage)
 	var next *Delivery
 	for i := from; i >= 0; i-- {
-		if row := w.log[i]; matches(row) {
-			if len(page) == perPage {
-				next = &row
-				break
-			}
-			page = append(page, row)
+		row := w.log[i]
+		if len(page) == perPage {
+			next = &row
+			break
 		}
+		page = append(page, row)
 	}
 	w.mu.Unlock()
 
 	if next != nil {
 		link := url.Values{"per_page": {strconv.Itoa(perPage)}, "cursor": {"v1_" + strconv.FormatInt(next.ID, 10)}}
-		if status != "" {
-			link.Set("status", status)
-		}
 		rw.Header().Set("Link", fmt.Sprintf(`<%s/app/hook/deliveries?%s>; rel="next"`, w.server.URL, link.Encode()))
 	}
 	rw.Header().Set("Content-Type", "application/json")
@@ -398,7 +419,9 @@ func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 		code = redeliver(original)
 	}
 	w.mu.Lock()
-	w.recordLocked(original, action, repo, code, w.now(), true)
+	if !w.unlisted[id] {
+		w.recordLocked(original, action, repo, code, w.now(), true)
+	}
 	answer, lost := w.answers[id]
 	w.mu.Unlock()
 	if lost {

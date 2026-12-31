@@ -2,24 +2,13 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"log/slog"
 	"math/big"
-	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func mapWithout(base map[string]string, keys ...string) map[string]string {
@@ -275,10 +264,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("out-of-mode %s=%q: err = %v, want %q", fileVar, blank, err, want)
 				}
-				var stdout, stderr bytes.Buffer
-				if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{fileVar: blank}), &stdout, &stderr); code == 0 || !strings.Contains(stdout.String(), want) {
-					t.Errorf("redeliver-webhooks %s=%q: exit %d, stdout %q; want non-zero exit and %q", fileVar, blank, code, stdout.String(), want)
-				}
 			}
 			missing := filepath.Join(t.TempDir(), "missing-out-of-mode")
 			_, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{fileVar: missing})))
@@ -307,10 +292,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 				if _, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{row.Name: blank}))); err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("out-of-mode %s=%q: err = %v, want %q", row.Name, blank, err, want)
-				}
-				var stdout, stderr bytes.Buffer
-				if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{row.Name: blank}), &stdout, &stderr); code == 0 || !strings.Contains(stdout.String(), want) {
-					t.Errorf("redeliver-webhooks %s=%q: exit %d, stdout %q; want non-zero exit and %q", row.Name, blank, code, stdout.String(), want)
 				}
 			}
 
@@ -426,77 +407,4 @@ func TestASubcommandRefusesEachBlankNATSFileSettingInTheTable(t *testing.T) {
 			t.Errorf("%s set to white space: err = %v, want %q", name, err, want)
 		}
 	}
-}
-
-// redeliver-webhooks reads NATS_NKEY_SEED_FILE once through Dispatch's settings table and hands
-// the seed to the bus: an empty file produces Dispatch's refusal with no path in anything the
-// subcommand writes, its log lines included, and a FIFO written once and closed connects as that
-// user without blocking on a second read. It runs beside no other test, since the empty file's case
-// replaces the process's default logger.
-func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
-	seed, public := testnats.User(t)
-	natsURL := testnats.StartNkeyAuthorized(t, public)
-	database := storetest.Open(t)
-	key, pemText := githubtest.Key(t)
-	github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.redeliver-seed", nil)
-
-	baseEnv := func(seedFile string) settingValues {
-		return envGetter(map[string]string{
-			"NATS_URLS":                natsURL,
-			"DATABASE_URL":             database.Pool.Config().ConnString(),
-			"XDG_CONFIG_HOME":          t.TempDir(),
-			"DISPATCH_APP_CLIENT_ID":   "Iv1.redeliver-seed",
-			"DISPATCH_APP_PEM_B64":     pemText,
-			"DISPATCH_GITHUB_API_BASE": github.URL(),
-			"NATS_NKEY_SEED_FILE":      seedFile,
-		})
-	}
-
-	t.Run("empty seed file", func(t *testing.T) {
-		emptyFile := writeFile(t, "empty.seed", "")
-		var stdout, stderr, logged cmdtest.LockedBuffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, baseEnv(emptyFile), &stdout, &stderr)
-		const want = "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"
-		if code == 0 || !strings.Contains(stdout.String(), want) {
-			t.Fatalf("redeliver-webhooks with empty seed file: exit %d, stdout %q, stderr %q; want non-zero exit and %q", code, stdout.String(), stderr.String(), want)
-		}
-		for name, written := range map[string]string{"stdout": stdout.String(), "stderr": stderr.String(), "log lines": logged.String()} {
-			if strings.Contains(written, emptyFile) {
-				t.Errorf("redeliver-webhooks wrote the seed file's path %q to its %s: %q", emptyFile, name, written)
-			}
-		}
-	})
-
-	t.Run("FIFO read once", func(t *testing.T) {
-		fifoPath, written := fifoWrittenOnce(t, seed+"\n")
-		github.Record(githubtest.Attempt{GUID: "guid-failed", Event: "check_run", Payload: []byte(`{}`)},
-			"completed", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-		var logged cmdtest.LockedBuffer
-		logtest.SetDefault(t, logging.NewCloudHandler(&logged))
-
-		type result struct {
-			code   int
-			stdout string
-			stderr string
-		}
-		done := make(chan result, 1)
-		go func() {
-			var stdout, stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, baseEnv(fifoPath), &stdout, &stderr)
-			done <- result{code: code, stdout: stdout.String(), stderr: stderr.String()}
-		}()
-		res := testwait.Receive(t, "redeliver-webhooks to read the FIFO once and finish the sweep", done)
-		written()
-		if res.code != 0 {
-			t.Fatalf("redeliver-webhooks over FIFO: exit %d, stdout %q, stderr %q; want 0", res.code, res.stdout, res.stderr)
-		}
-		const redelivered = "webhook redelivered"
-		if !strings.Contains(res.stdout, "redeliver-webhooks: since=") || strings.Contains(res.stdout, redelivered) {
-			t.Errorf("redeliver-webhooks' stdout is %q, want its report and no log line", res.stdout)
-		}
-		if !slices.ContainsFunc(dispatchlog.ServerLines(logged.String()), func(line dispatchlog.Line) bool { return line.Message == redelivered }) {
-			t.Errorf("the log holds no %q line:\n%s", redelivered, logged.String())
-		}
-	})
 }

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -116,29 +114,6 @@ var mainFields = []string{
 	"moved_to", "move_committed", "interest_until", "claim", "closed", "closed_at", "merged",
 }
 
-// fieldsBeyondMain lists, sorted, the JSON names of this version's Record fields that main's Record
-// lacks: the fields a main-version rewrite drops.
-func fieldsBeyondMain() []string {
-	var beyond []string
-	var walk func(reflect.Type)
-	walk = func(t reflect.Type) {
-		for i := range t.NumField() {
-			field := t.Field(i)
-			if field.Anonymous {
-				walk(field.Type)
-				continue
-			}
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if !slices.Contains(mainFields, name) {
-				beyond = append(beyond, name)
-			}
-		}
-	}
-	walk(reflect.TypeFor[Record]())
-	slices.Sort(beyond)
-	return beyond
-}
-
 // rewriteAsMain rewrites p's record as a process of main's version does when it writes it: it keeps
 // only main's fields. It returns the names of the fields it dropped.
 func rewriteAsMain(t *testing.T, b Bucket, p PullRequest) []string {
@@ -229,8 +204,8 @@ func TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead(t *testing.T) {
 		return []PullRequest{canonical}
 	})
 	r.scansUntil(listener, r.at()+2*time.Minute)
-	if beyond := fieldsBeyondMain(); !slices.Equal(dropped, beyond) {
-		t.Fatalf("control: the rewrite during discovery dropped %v, want the fields this version adds to main's, %v", dropped, beyond)
+	if !slices.Equal(dropped, []string{"incarnation"}) {
+		t.Fatalf("control: the rewrite during discovery dropped %v, want [incarnation]", dropped)
 	}
 	if got, found := queriesNaming(r, canonical)-reads, lookups-discoveries; got != 2 || found != 2 {
 		t.Errorf("after a main-version rewrite during discovery, %s/%s#%s was read %d times and its topic looked up %d times, want 2 and 2",

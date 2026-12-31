@@ -26,11 +26,15 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags ratewindowlong
+# gazelle:build_tags redeliverylong
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 # gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude rate_windows_long_test.go
+# gazelle:exclude twobuild_redelivery_long_test.go
 # gazelle:exclude version_size_test.go
 # gazelle:exclude versions_repack_check_test.go
 
@@ -259,7 +263,6 @@ go_library(
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/push/webpush",
         "//packages/envoy/internal/dispatch/readiness",
-        "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -289,6 +292,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redeliver",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenerwire",
@@ -366,6 +370,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/dispatchlog:testdata/text.stderr",
     "//packages/envoy/githubreceipts:all_files",
     "//packages/envoy/going:decision_models.json",
+    "//packages/envoy/infra/gcp:dispatch.go",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
@@ -1059,11 +1064,14 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/githubratetest",  # keep
         "//packages/envoy/githubrateevents",
         "//packages/envoy/githubreceipts",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
@@ -1120,6 +1128,8 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/githubreads/githubreadstest",
@@ -1161,7 +1171,6 @@ go_test(
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
         "//packages/envoy/internal/dispatch/readiness",
-        "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -1210,6 +1219,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redeliver",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1245,6 +1255,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
@@ -1720,6 +1731,16 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.webhookRedeliveryIntervalBuild=1s -X main.webhookRedeliveryHoldBackoffBuild=10s",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_redelivery_compat)",
+            }],
+            "command": "envoy-listener",
+        },
     ]),
 }
 
@@ -1728,6 +1749,7 @@ _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
+    "//packages/envoy/cmd/listener:listener_test_redelivery_compat",
 ]
 
 _CURRENT_DECLARE = {

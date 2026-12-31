@@ -5,14 +5,17 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -21,12 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func (startup *startupState) startGitHubLoops() func() {
 	stopCIPolling := func() {}
+	stopRedelivery := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -70,24 +73,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		runner.startJob(jobGitHubReadsCopy, func() { gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default()) })
 	}
 
-	var sweeper *redeliver.Sweeper
-	var err error
-	if runner.allows(jobWebhookRedelivery) {
-		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional)
-		if err != nil {
-			slog.Error("dispatch: open webhook redelivery", "error", err)
-			startup.exitBoot()
-		}
-		redeliveryInterval := cmp.Or(boot.RedeliveryInterval, redeliver.Interval)
-		if sweeper != nil {
-			sweeper.GitHubReads = recordGitHubRead
-			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
-			runner.startJob(jobWebhookRedelivery, func() { sweeper.Run(ctx, redeliveryInterval, leases.jobs[jobWebhookRedelivery]) })
-		} else {
-			slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
-		}
-	}
-
 	if startup.ciPollingAvailable && recordCIPollingJobs(runner) {
 		pollCtx, cancel := context.WithCancel(ctx)
 		stopped := make(chan struct{})
@@ -117,6 +102,28 @@ func (startup *startupState) startGitHubLoops() func() {
 		} else {
 			slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
 		}
+	}
+	switch {
+	case !runner.allows(jobRedeliveryGate):
+	case natsClient == nil:
+		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
+	default:
+		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
+		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}
+		stop, err := serveRedelivery(ctx, natsClient, authority.handle)
+		if err != nil {
+			slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)
+			startup.exitBoot()
+			return stopCIPolling
+		}
+		stopRedelivery = stop
+		slog.Info("dispatch: carrying the webhook redelivery hold between the GitHub rate limits and the listener's bucket",
+			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
+		runner.startJob(jobRedeliveryHoldCarry, func() { duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass}) })
+		gate := newRedeliveryGate(leases.jobs[jobRedeliveryGate], carry)
+		gate.start = startup.serving
+		startup.redeliveryGate = gate.stopped
+		runner.startJob(jobRedeliveryGate, func() { gate.run(ctx) })
 	}
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
 		slog.Error("dispatch: start the merge bot", "error", err)
@@ -244,8 +251,68 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
-	startup.sweeper = sweeper
-	return stopCIPolling
+	return func() {
+		stopRedelivery()
+		stopCIPolling()
+	}
+}
+
+// redeliveryServiceWait bounds how long a start waits for the webhook redelivery service's
+// subscription. The subscription waits for NATS, so a NATS that falls silent as Dispatch starts
+// would keep Dispatch from serving; after this wait Dispatch serves, and the subscription comes up
+// when NATS answers again.
+const redeliveryServiceWait = 5 * time.Second
+
+// serveRedelivery starts the webhook redelivery service and waits for its subscription for at most
+// redeliveryServiceWait. The stop it returns ends the service, also one whose subscription is still
+// waiting for NATS.
+func serveRedelivery(ctx context.Context, client *bus.Client, handle func(context.Context, bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error)) (func(), error) {
+	service, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var mu sync.Mutex
+	stopped := false
+	var end func()
+	result := make(chan error, 1)
+	go func() {
+		served, err := bus.ServeDispatchRedelivery(service, client, handle)
+		if err == nil {
+			mu.Lock()
+			if stopped {
+				mu.Unlock()
+				served()
+			} else {
+				end = served
+				mu.Unlock()
+			}
+		}
+		result <- err
+	}()
+	stop := sync.OnceFunc(func() {
+		mu.Lock()
+		stopped = true
+		served := end
+		mu.Unlock()
+		cancel()
+		if served != nil {
+			served()
+		}
+	})
+	wait := time.NewTimer(redeliveryServiceWait)
+	defer wait.Stop()
+	select {
+	case err := <-result:
+		if err != nil {
+			stop()
+			return nil, err
+		}
+	case <-wait.C:
+		slog.Warn("dispatch: the webhook redelivery hold and attempt service waits for NATS, and Dispatch serves meanwhile", "waited", redeliveryServiceWait)
+		go func() {
+			if err := <-result; err != nil && service.Err() == nil {
+				slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)
+			}
+		}()
+	}
+	return stop, nil
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {

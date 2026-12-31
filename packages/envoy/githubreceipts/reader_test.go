@@ -209,8 +209,9 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, _, want := nativeFixture(t)
 	lines, own := emitFixtureReceipts(t, manifest, want, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) })
-	if !maps.Equal(own, map[string]int{"merge_window": 1}) {
-		t.Fatalf("legacy drift filter: Own counted %v, want merge_window 1", own)
+	wantOwn := map[string]int{"merge_window": 2, "api": 1}
+	if !maps.Equal(own, wantOwn) {
+		t.Fatalf("Own counted %v across both windows, want %v", own, wantOwn)
 	}
 	got := decodeNativeReceipts(t, lines)
 	if !reflect.DeepEqual(got, want) {

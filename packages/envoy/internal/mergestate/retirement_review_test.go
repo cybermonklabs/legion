@@ -23,7 +23,7 @@ func observeRetirementClose(t *testing.T, listener *Listener, merged bool) {
 	t.Helper()
 	body := pullRequestBody("closed", "closed", "main")
 	body["pull_request"].(map[string]any)["merged"] = merged
-	if err := listener.Observe(context.Background(), "pull_request", body); err != nil {
+	if err := listener.Observe(context.Background(), "", "pull_request", body); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,7 +112,7 @@ func TestReviewObservedReopenWinsAgainstClosedCompaction(t *testing.T) {
 	subs[testPR] = []string{"s1"}
 	race := &retirementRaceBucket{Bucket: b}
 	race.beforeRetire = func() {
-		if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
+		if err := listener.Observe(context.Background(), "", "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
 			t.Fatal(err)
 		}
 	}

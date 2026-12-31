@@ -1,6 +1,8 @@
 package mergestate
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -89,6 +91,7 @@ type Record struct {
 	Closed        bool                `json:"closed,omitempty"`
 	ClosedAt      int64               `json:"closed_at,omitempty"`
 	Merged        bool                `json:"merged,omitempty"`
+	InFlight      map[string]int64    `json:"in_flight,omitempty"`
 	// Incarnation is set once, when a scan makes a topic record. Discovery marks a topic record
 	// resolved, or makes it wait, only while it still holds the incarnation discovery listed: a
 	// topic record removed and made again starts its OwedSeq at 1 again, so only this tells the new
@@ -96,6 +99,33 @@ type Record struct {
 	// when it writes the record; discovery then looks the topic up once more, and with no incarnation
 	// on either side it compares OwedSeq alone, as before the field.
 	Incarnation string `json:"incarnation,omitempty"`
+}
+
+const receiptLifetime = 73 * time.Hour
+
+const receiptPrefix = "receipt."
+
+func receiptKey(token string) string { return receiptPrefix + token }
+
+// Receipt says the listener applied a delivery to every record it reached (Listener.Observe). At
+// is when the listener last took the delivery, Unix milliseconds: a receipt older than
+// receiptLifetime says nothing, whether or not the bucket has removed it yet.
+type Receipt struct {
+	At int64 `json:"at"`
+}
+
+const deliveryTokenBytes = 64
+
+func deliveryToken(delivery string) string {
+	if len(delivery) <= deliveryTokenBytes && !strings.ContainsFunc(delivery, notTokenRune) {
+		return delivery
+	}
+	sum := sha256.Sum256([]byte(delivery))
+	return "_" + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func notTokenRune(c rune) bool {
+	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-')
 }
 
 // Answer is what GitHub answered for one pull request, or in Err why it answered nothing for this one
@@ -129,7 +159,7 @@ func RepositoryKeys(owner, repo string) string {
 	return KeyPrefix + "." + keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo) + ".*." + keySuffix
 }
 
-const AllKeys = ">"
+const AllKeys = "*.*.*.*." + keySuffix
 
 const pullKeys, topicKeys = KeyPrefix + ".>", topicKeyPrefix + ".>"
 
@@ -218,7 +248,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED"}
+			Merged: r.Merged || a.State == "MERGED", InFlight: r.InFlight}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}

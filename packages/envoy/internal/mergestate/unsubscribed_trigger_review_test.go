@@ -33,10 +33,10 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			case "head":
 				delete(subs, testPR)
 				github.head, github.mergeable = "new-head", Conflicting
-				err = listener.headPushed(testPR, "main")
+				_, err = listener.headPushed("", listener.now(), testPR, "main")
 			case "base":
 				delete(subs, testPR)
-				err = listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+				_, err = listener.basePushed(context.Background(), "", listener.now(), testPR.Owner, testPR.Repo, "main")
 			case "refresh":
 				listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 					delete(subs, testPR)
@@ -96,7 +96,7 @@ func TestReviewUnsubscribedObservedReopenCancelsRetirement(t *testing.T) {
 	listener.Now = func() time.Time { return now }
 	seedRetirementRecord(t, listener, bucket)
 	observeRetirementClose(t, listener, false)
-	if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
+	if err := listener.Observe(context.Background(), "", "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
 		t.Fatal(err)
 	}
 	r, kept := readRecord(t, bucket, testPR)

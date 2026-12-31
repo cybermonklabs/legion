@@ -78,16 +78,13 @@ If Dispatch cannot connect or cannot read the stream, it logs the problem and st
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
 These startup and read rules hold whatever `ENVOY_STREAMS_OPERATOR_MADE` says.
 
-Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), it creates the bucket or raises its replica count when the first connected sweep opens it, not during boot.
-Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
-Dispatch ignores the setting and warns at startup if it is set.
+Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch ignores both settings and warns at startup for each one that is set.
+Dispatch creates and raises no bucket. Its redelivery handoff only opens the existing bucket.
 
-With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch makes no stream or bucket: it opens the existing redelivery bucket without creating it or raising its replicas.
-The topology Job (`envoy-infra topology apply`) makes that bucket from its table, and the hub's session listener makes the notification stream at its start.
-A missing redelivery bucket does not end Dispatch's boot.
-It fails the sweep's open, and the next sweep tries again.
-The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
+With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0`, the [listener's redelivery sweep](/legion/dispatch/server/webhook-redelivery/) can create its bucket or raise its replica count when it opens the bucket.
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, the listener opens the bucket with the configuration the topology Job (`envoy-infra topology apply`) gave it.
+If the bucket is missing in that mode, the listener logs the name of the bucket's stream and the topology Job, then tries again on the next sweep.
 
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`.
 The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's, the session listener's among them.
@@ -278,8 +275,9 @@ On `gcp:Dispatch`, two inputs set how the server's pod stops:
 - `preStopSeconds`, 5 by default, is how long the pod waits before the signal.
   The server keeps answering during the wait, while the pod's removal from routing reaches every proxy and load balancer that sends to it.
 
-- `terminationGracePeriodSeconds`, 35 by default, is the pod's grace period.
-  It holds the wait and then the server's 30 seconds, so `gcp:Dispatch` refuses one under `preStopSeconds` plus 30.
+- `terminationGracePeriodSeconds`, 60 by default, is the pod's grace period.
+  It holds the wait and a 55-second shutdown allowance, including the webhook redelivery gate’s hand-back.
+  `gcp:Dispatch` refuses a grace period under `preStopSeconds` plus 55.
 
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
 
@@ -720,10 +718,13 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 
 ### GitHub reads
 
-`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+`github` is `null` when Dispatch has no GitHub App configured or the server has no `worker` role.
 
-- `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
-  failed, every 2 minutes.
+`github` reports four background reads, in the order below.
+The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) runs in the Envoy listener; each of the other three runs under a lease, so one server makes the read in each period.
+
+- `webhook_redelivery`: the redelivery sweep. The listener sends each sweep's attempt to Dispatch
+  over NATS, and Dispatch records it.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour, and one whose latest sync refused the source's notes (below).
@@ -742,9 +743,10 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All four are `off` without the App's private key;
-    `webhook_redelivery` and `ci_reconcile` are also `off` without NATS. In event serving,
-    `ci_reconcile` is `off` even when both are configured.
+  - `off`: this server does not run the read.
+    `architecture_import`, `delivery_reconcile` and `ci_reconcile` are `off` without the App's private key.
+    `webhook_redelivery` is `off` without NATS, since the server then keeps no webhook redelivery gate.
+    `ci_reconcile` is also `off` without NATS or when Dispatch serves the event-fed record.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`. Judge by it how old the
   attempt is, rather than treating a stored success as a check made now.
@@ -768,7 +770,7 @@ failed read is only in the ERROR line `dispatch delivery: replay owed deliveries
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, the sweep before NATS connects, an architecture import
+nothing and met no failure: for example, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import leaves a
@@ -802,9 +804,9 @@ that the GitHub client counts on every request a pass sends, except the [CI repa
 
 The second kind is a part of its read that a loop gives up:
 
-- The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
-  redelivery request, or a rate limit stops the sweep.
-- The legacy CI reconcile: a project's default repository without a live App installation (looked for about once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
+- The legacy CI reconcile: a project's default repository has no live App installation, a read of a head, workflow run or commit status fails, or a rate limit ends the pass.
+  It checks App installations about once an hour, so a pass between checks can report `succeeded`.
+  Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
   fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for about once an hour), or a rate limit ends the repair, also one already in force when it
@@ -1083,8 +1085,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
-  `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
-  it calls with the App's own credential alone. The merge-group cancel calls with the cancel
+  The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
   prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
   group cancel request` lines carry those calls and their rate headers instead.
@@ -1145,7 +1146,7 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+the installation list, an installation lookup or a token mint, is
 charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
 calls instead, every one GitHub answered since the server started, by the part of Dispatch that
 made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,

@@ -149,6 +149,21 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
+	reply := bus.DispatchRedeliveryReplyPrefix + ">"
+	request := bus.DispatchRedeliverySubject
+	queue := request + " " + bus.DispatchRedeliveryQueue
+	for _, row := range []struct {
+		entry string
+		count int
+	}{
+		{request, 2},
+		{reply, 3},
+		{queue, 1},
+	} {
+		entry := `, "` + row.entry + `"`
+		require.Equal(t, row.count, strings.Count(withoutBarriers, entry), "%s grant count", row.entry)
+		withoutBarriers = strings.ReplaceAll(withoutBarriers, entry, "")
+	}
 	lines := strings.Split(withoutBarriers, "\n")
 	for i := 1; i < len(lines); i++ {
 		switch strings.TrimSpace(lines[i-1]) {
@@ -201,9 +216,14 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 		}
 		hears := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, bus.TransferReplyPrefix+">")
 		require.Equal(t, u.Name != "example-edge" && slices.Contains(recordReaders, u.Name), hears, "%s subscribes to the replies about the records of moves", u.Name)
-		reply := natsgrant.DispatchReplyPrefix("example-dispatch") + ".>"
-		holds := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply)
-		require.Equal(t, u.Name == "example-dispatch", holds, "%s's subscribe allow holds %s", u.Name, reply)
+		webhook, dispatch := u.Name == "example-webhook", u.Name == "example-dispatch"
+		require.Equal(t, webhook || dispatch, u.Publish != nil && slices.Contains(u.Publish.Allow, request), "%s may ask Dispatch about redelivery", u.Name)
+		require.Equal(t, dispatch, u.Publish != nil && slices.Contains(u.Publish.Allow, reply), "%s may answer a redelivery request", u.Name)
+		require.Equal(t, webhook || dispatch, u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply), "%s may read a redelivery answer", u.Name)
+		require.Equal(t, dispatch, u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, queue), "%s may serve redelivery requests", u.Name)
+		outboxReply := natsgrant.DispatchReplyPrefix("example-dispatch") + ".>"
+		holds := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, outboxReply)
+		require.Equal(t, dispatch, holds, "%s's subscribe allow holds %s", u.Name, outboxReply)
 	}
 
 	require.NotContains(t, text, "accounts {")

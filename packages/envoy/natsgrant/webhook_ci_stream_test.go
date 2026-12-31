@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -15,11 +16,11 @@ func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
 	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	redelivery := KVWrite(bus.WebhookRedeliveryBucket)
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,
@@ -31,10 +32,12 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		"WebhookListenerHost": {ListenerHost("example-hub", nil), WebhookListenerHost("example-hub", nil)},
 	} {
 		base, grant := pair[0], pair[1]
-		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "%s publish adds nothing to its listener set's", name)
+		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(redelivery)+len(created), "%s publish adds nothing to its listener set's", name)
 		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
+		added := grant.Publish[len(base.Publish):]
+		require.Equal(t, redelivery, added[:len(redelivery)], "%s publish after its listener set's", name)
 		for _, subject := range created {
-			require.Contains(t, grant.Publish[len(base.Publish):], subject, "%s publish after its listener set's", name)
+			require.Contains(t, added[len(redelivery):], subject, "%s publish after the redelivery bucket's", name)
 		}
 		for _, subject := range forbidden {
 			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)

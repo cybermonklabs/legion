@@ -70,7 +70,7 @@ const (
 	defaultDispatchMigrateDeadlineSeconds = 1800
 	dispatchMigrateDeadlineFloorSeconds   = 120
 
-	dispatchStopGraceSeconds = 30
+	dispatchStopGraceSeconds = 55
 )
 
 var (
@@ -2818,11 +2818,11 @@ func mebibytes(bytes *big.Rat) string {
 // An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
 // waits for its rollout up to that Deployment's Create and Update timeouts:
 // terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, envoy-dispatch's startup
-// bound (1,800 seconds, or 60 with migrateStep) and a 600-second margin, 2,735 seconds with the
-// default grace period, 995 with migrateStep, and longer with a longer grace period. With
+// bound (1,800 seconds, or 60 with migrateStep) and a 600-second margin, 2,760 seconds with the
+// default grace period, 1,020 with migrateStep, and longer with a longer grace period. With
 // migrateStep every app Deployment depends on the migrate Job, so the apply first waits for the
 // Job, up to its own Create and Update timeouts, which equal its activeDeadlineSeconds
-// (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,795 seconds with
+// (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,820 seconds with
 // the default grace period and deadline. With migrateStep and roles, the merge-window, front-door
 // and listener Deployments depend on the Job too, so a Job that fails changes no Deployment of the
 // component; without roles, those three do not wait for it. With replaceUnderHold true,

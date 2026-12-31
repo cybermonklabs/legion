@@ -64,7 +64,7 @@ func (s *heldStop) start() {
 	documentService := docs.New(docs.Deps{Store: s.database, Events: events.NewBroker()})
 	go func() {
 		defer close(s.done)
-		shutdown(s.progress, s.server, documentService, s.database.Pool, s.waits, s.deregister, nil, httpDrainBeforeDocuments, s.exitDeadline(), s.probes)
+		shutdown(s.progress, s.server, documentService, s.database.Pool, s.waits, s.deregister, nil, nil, httpDrainBeforeDocuments, s.exitDeadline(), s.probes)
 		s.after()
 	}()
 }

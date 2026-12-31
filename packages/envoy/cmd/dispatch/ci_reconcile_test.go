@@ -184,18 +184,28 @@ func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string
 
 func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	t.Helper()
+	seedCIReconcileHeadOf(t, database, 7)
+}
+
+func seedCIReconcileHeadOf(t *testing.T, database *store.Store, number int) {
+	t.Helper()
 	eventAt := time.Now().Add(-time.Hour)
 	read := time.Now()
 	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
-		Repo: ciReconcileRepository, Number: 7, HeadSHA: ciReconcileHeadSHA, HeadRef: "topic", BaseRef: "main",
+		Repo: ciReconcileRepository, Number: number, HeadSHA: ciReconcileHeadSHA, HeadRef: "topic", BaseRef: "main",
 		State: "open", AttributionSource: "none", AttributionComplete: true, Title: "the work",
-		URL: "https://github.com/" + ciReconcileRepository + "/pull/7", EventAt: &eventAt, CheckedAt: &read,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", ciReconcileRepository, number), EventAt: &eventAt, CheckedAt: &read,
 	}); err != nil {
-		t.Fatalf("store the head row of %s#7: %v", ciReconcileRepository, err)
+		t.Fatalf("store the head row of %s#%d: %v", ciReconcileRepository, number, err)
 	}
 }
 
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
+	t.Helper()
+	return githubtest.Serve(t, githubtest.Spec{Handle: ciReconcileGitHub(t)})
+}
+
+func ciReconcileGitHub(t *testing.T) http.HandlerFunc {
 	t.Helper()
 	installation := map[string]any{
 		"id":          1,
@@ -251,14 +261,10 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 			},
 		}})
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/app/hook/deliveries" {
-			write(w, http.StatusOK, []any{})
-			return
-		}
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	})
-	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return mux.ServeHTTP
 }

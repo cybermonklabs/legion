@@ -1,0 +1,146 @@
+kind: Changed
+body: |-
+  The GitHub App webhook redelivery sweep runs in Envoy's webhook listener (package
+  `internal/redeliver`), no longer in Dispatch. A listener with `ENVOY_WEBHOOK_REDELIVERY=on`
+  sweeps every two minutes, signing its calls with the App's key from
+  `ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID` and `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, and keeps the
+  redelivery bucket `envoy_webhook_redelivery` as Dispatch left it: its cursor, records, claims,
+  index and listing progress are read and written as they were, so the first sweep takes up where
+  Dispatch's last one stopped. Only the holder of the hook's lease (the bucket key `lease`) sweeps,
+  however many listeners run the sweep; every redelivery is also claimed by a compare-and-set on
+  the delivery's record, so two processes sweeping at once ask GitHub for no delivery twice.
+
+  The App's key comes from `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, read once at start, or from the file
+  `ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE` names, a PEM or its base64, such as a synced Secret's
+  `private-key.pem` mounted read-only; both set refuses startup naming both. The sweep reads the
+  file again at the start of each sweep, before it reads its gate or sends GitHub anything, and no
+  request reads it, so a read that stalls cannot hold a request past the gate's check; a rotated
+  key reaches the sweep within one sweep of the file's change, with no restart. A new key logs
+  `webhook redelivery App key changed` at INFO with `key_file`, `public_key_sha256` and
+  `previous_public_key_sha256` (the first 8 hex digits of
+  the SHA-256 of each key's public half); a rewrite that holds no key, or a file that cannot be
+  read, keeps the last key that read and logs a WARN naming the file once for each change of it. At
+  start a file that cannot be read or holds no key refuses startup, naming the setting and the path
+  and quoting none of the file. The start line names `key_from` (`env` or `file`, with `key_file`)
+  and the key's `public_key_sha256`.
+
+  Each sweep lists the App webhook's failed attempts alone (`status=failure`, status codes 400 to
+  599), where it listed every status: at about 700 to 4,500 deliveries a minute nearly every
+  attempt is OK, and in Dispatch's logs of 2026-12-18T23:25Z to 2026-12-20T01:24Z the sweep read a
+  median of 68 pages to find 0 or 1 failure. The listing runs down
+  to 30 seconds below the newest failed attempt the last complete sweep judged, by GitHub's own id
+  and `delivered_at`, and by time never further back than that sweep's start less two minutes; an
+  attempt GitHub lists above the judged one is listed whatever its time. The bucket's `cursor`
+  holds the judged attempt as `judged` (`id`, `delivered_at`); the `listing` progress holds as
+  `judged` the id of the newest attempt the sweep that left it unfinished judged, and each owed
+  stretch the judged id of the listing it is the rest of. A cursor without `judged` lists back to
+  that sweep's start less two minutes by time alone.
+
+  A redelivery's OK answer is not in that listing, so each request GitHub accepted, or whose
+  answer was lost or was a server error, marks its record `awaiting` (the request's time); a
+  request GitHub refused with a client error (4xx) sent nothing and awaits nothing. GitHub sends
+  the redelivery to the listener itself under the delivery's GUID, so when the listener's
+  `/webhook/github` route answers a POST 2xx it closes that GUID's open record as delivered
+  (`settled_by: "event"`) in the same compare-and-set write a sweep uses, and no sweep reads for
+  it. Only a record still open twice the sweep interval (4 minutes) after its request is read
+  back: the first sweep after that reads the OK attempts (`status=success`) logged since the last
+  read began, less 30 seconds (the bucket key `answers` keeps that start as `top`), and closes the
+  record on its OK answer; a failed answer is in the listing of failed attempts. The costs below
+  are those of such reads, which a redelivery whose event arrived no longer pays. A read settles
+  that no OK answer came only for a
+  request claimed 30 seconds or more before the read began, so another listener's request made
+  while a sweep reads is left to the sweep after. A read that finds no answer before the next
+  request is due marks the record `unanswered` (the read's start) and moves its index entry to the
+  next request's time; no sweep reads for it until then. Once that request is due, a sweep reads
+  the OK attempts back to the request less 30 seconds, and asks again only if that read-back finds
+  no answer, so an OK answer GitHub lists late, below newer attempts, is read before the delivery
+  is asked for again. The read-back starts at GitHub's newest page as the first sweep at or after
+  the due time finds it, so no page a read passed before the request fell due counts; a request
+  that falls due while another read-back is unfinished waits for that one and is read back by the
+  next. A record is not asked for again while its read-back is unfinished, however long it takes:
+  what the 600-page cap leaves unread is kept under `answers` (`top`, `owed`, and the unfinished
+  read-back's start and bound, `back` and `low`), and each sweep reads every owed stretch, then its
+  newest OK attempts down to the last read's start less 30 seconds. A sweep with no request
+  awaiting a read reads no OK attempt and deletes `answers`, so it nearly always sends one listing
+  request. The read after a request costs a page for each 100 OK attempts since the last read: at
+  700 to 4,500 deliveries a minute, 18 to 113 pages two minutes after the last sweep. A request
+  whose answer neither listing returns costs a read-back when its next request is due, up to 54
+  minutes on at the longest backoff: 382 to 2,453 pages, 392 to 3,484 with the OK attempts logged
+  while the cap spreads it over 1 to 6 sweeps. From such a request to its next the sweeps send
+  about 420 listing requests for OK attempts at 700 deliveries a minute and 3,660 at 4,500, where
+  reads back to the request at every sweep sent about 4,300 and 7,500; one such request at a time
+  costs about 490 listing requests an hour at 700 and 2,930 at 4,500. Several at once each cost a
+  read-back while those do not overlap, and one due while another is unfinished waits for it: 3
+  with their next requests spread over the hour cost about 1,380 an hour at 700 deliveries a
+  minute and 8,540 at 4,500, 10 about 4,550 and 8,510, and the cap and the pace hold one sweeper to
+  about 9,000 an hour however many await. At 4,500 a minute more of them cost time instead: a
+  read-back of 6 capped sweeps takes about 22 minutes, so from 3 at once one can be asked for again
+  up to about 45 minutes after its next request's time. The summary line counts the pages of OK
+  attempts in `answer_requests=`. An attempt that got no HTTP answer, for which GitHub documents
+  no status code, is in neither listing and is not
+  redelivered; every failed attempt Dispatch's sweep redelivered in the seven days before
+  2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
+
+  Listing requests are paced 200 ms apart, at most 300 a minute. A hold write that meets another
+  sweep's reads the hold again and keeps the later `until`, and a sweep that stops short keeps the
+  widening it measured.
+
+  The sweep measures how late GitHub logs failed attempts below the judged attempt, from what it
+  reads anyway: each record keeps `seen`, the newest failed attempt a sweep decided the delivery
+  from, and the cursor `measured`. The summary line `webhook redelivery sweep` counts late attempts
+  the look-back caught in `late_caught=` and the most look-back any needed in `max_lateness=`. One
+  that needed more than 15 seconds widens the look-back for a day (`widened_until` in the cursor,
+  `widened=true` on the line, a WARN line when it starts): every sweep then lists back to the
+  cursor less two minutes, and a late attempt found past the 30 seconds is decided as any other,
+  logged at WARN (`webhook redelivery found a failed attempt the look-back missed`, with
+  `lateness=`) and counted in `late=`.
+
+  A rate limit holds every sweep in the bucket's `hold` key (`until`, `strikes`, `struck_at`) on
+  the sweeper's clock, a minute or GitHub's wait, doubled per strike up to 64 minutes, the run
+  reset after an hour without one; the App budget floor holds there too. The listener counts the
+  sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total` by `call` (`list`,
+  `redeliver`) and `caller` (`webhook_redelivery`, `webhook_redelivery_late`), and counts each
+  sweep in `envoy_webhook_redelivery_sweeps_total` by `result` (`complete`, `cut_short`, `gated`,
+  `standby`, `failed`), all five series from the listener's start, so a sweep that fails every run
+  shows; `standby` is a sweep that found another sweeper's lease and sent GitHub nothing.
+  `gated` is a sweep the gate stopped (below), which sends GitHub nothing, and no sweep after it
+  anything, until a Dispatch of this release holds the gate open; its summary line carries
+  `gated=true` and `gated_since`, the start of the first of the sweeps the gate stopped in a row,
+  and is a WARN once that is more than 5 minutes back. The summary line drops `would_redeliver`.
+
+  One sweep reads at most 600 pages of GitHub's listing and leaves the rest to the next, which
+  bounds the first listing after a gap in which every delivery failed, the listener down: at 4,500
+  deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep. While
+  stretches a capped sweep left unfinished wait, the newest attempts and the OK attempts take at
+  most half of those pages; a sweep whose newest attempts that half cuts short moves the `listing`
+  start to its own and keeps the pages it did not reach as a stretch of their own. `listing` keeps
+  at most four stretches (`owed`, newest first), each read from its own page down to its own end,
+  the oldest first; two that start at the same page are kept as one, and past four the two oldest
+  are. An older build reads them as one stretch from the first one's page. Owed stretches of OK
+  attempts that start at the same page are read as one.
+
+  GitHub sends a redelivery under the delivery's own GUID, and the listing of failed attempts asks
+  once more for a delivery a person redelivered before any sweep decided its failure. The webhook
+  listener's merge state now applies each delivery to each record at most once while GitHub can
+  redeliver it: each record the delivery reaches takes its GUID (`in_flight`) in the same write as
+  its effect, and once every record has it the listener writes the delivery's receipt,
+  `receipt.<GUID>`, in the merge-state bucket, which the bucket removes 73 hours after the
+  listener last took the delivery. A repeat with a receipt writes no record and renews the
+  receipt; one without skips each record that holds the GUID and applies the rest. A record drops
+  a GUID at its next delivery once the receipt exists, so its size does not grow with its
+  deliveries. A delivery of a merged pull request whose record the scan retired owes no read. A
+  new merge-state bucket is created with per-message TTLs (`allow_msg_ttl`); the first start of
+  this release gives an existing one them in one update of the same stream, which keeps its
+  records. nats-server refuses any update that turns them off, and an earlier build's open leaves
+  them on.
+
+  An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting`, `unanswered`,
+  `settled_by`, `hold`, `answers`, `gate`, `lease` and a merge-state record's `in_flight`, and its
+  scans skip receipts. An older build takes no lease, so while one sweeps beside this release's
+  holder each sends its own listing requests. An older Dispatch or listener drops a record's
+  `in_flight` when it writes the record, so until both
+  take this release, a redelivery after a crash between a record's write and the receipt owes that
+  record one read.
+time: 2026-12-20T23:14:00Z
+custom:
+  Issue: INFRA-3663

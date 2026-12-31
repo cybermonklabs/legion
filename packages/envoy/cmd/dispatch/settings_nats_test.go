@@ -1,10 +1,7 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -16,11 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
@@ -92,44 +87,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
-			t.Errorf("unset: NATSReplicas = %d, want 1", boot.NATSReplicas)
-		}
-		if boot := resolveWith(t, map[string]string{"ENVOY_NATS_REPLICAS": " 3 "}); boot.NATSReplicas != 3 {
-			t.Errorf("NATSReplicas = %d, want 3", boot.NATSReplicas)
-		}
-		for _, value := range []string{"0", "-1", "6", "x"} {
-			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("ENVOY_NATS_REPLICAS=%q (expected a whole number of copies from 1 to 5)", value))
-		}
-		_, url := testnats.Start(t)
-		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
-		client := connectSettingsBus(t, url)
-		key, pemText := githubtest.Key(t)
-		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
-		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil, nil)
-		if err != nil {
-			t.Fatalf("build the webhook sweeper: %v", err)
-		}
-		if _, err := sweeper.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3: ") {
-			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
-		}
-		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `ENVOY_NATS_REPLICAS="6" (expected a whole number of copies from 1 to 5)`} {
-			var stdout logtest.Buffer
-			var stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-				"NATS_URLS":                url,
-				"DATABASE_URL":             database.Pool.Config().ConnString(),
-				"XDG_CONFIG_HOME":          t.TempDir(),
-				"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
-				"DISPATCH_APP_PEM_B64":     pemText,
-				"DISPATCH_GITHUB_API_BASE": github.URL(),
-				"ENVOY_NATS_REPLICAS":      value,
-			}), &stdout, &stderr)
-			if code != 1 || !strings.Contains(stdout.String(), want) {
-				t.Errorf("redeliver-webhooks with ENVOY_NATS_REPLICAS=%s on one server: exit %d, stdout %q; want 1 and %q", value, code, stdout.String(), want)
+		log := &logtest.Recorder{}
+		logtest.SetDefault(t, log)
+		slog.Info("unrelated background record")
+		resolveWith(t, nil)
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "ENVOY_NATS_REPLICAS") {
+				t.Fatalf("an unset retired setting logged %v", record)
 			}
+		}
+		before := len(log.Records())
+		slog.Info("unrelated background record")
+		resolveWith(t, map[string]string{"ENVOY_NATS_REPLICAS": "6"})
+		var got []slog.Record
+		for _, record := range log.Records()[before:] {
+			if strings.Contains(record.Message, "ENVOY_NATS_REPLICAS") {
+				got = append(got, record)
+			}
+		}
+		const want = "ENVOY_NATS_REPLICAS is no longer read by Dispatch: Dispatch creates and raises no bucket; the replica count is the listener's setting"
+		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
+			t.Errorf("boot logged %v, want one warning: %s", got, want)
 		}
 	},
 	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
@@ -176,31 +154,41 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if got, _ := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
 		}
-		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
+		const redeliveryStream = "KV_" + envoybustest.WebhookRedeliveryBucket
+		_, err = openRedeliveryBucket(client)(t.Context())
 		var notMade *envoybustest.StoreNotMadeError
-		if !errors.Is(err, envoybustest.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != "KV_"+envoybustest.WebhookRedeliveryBucket || !notMade.ProcessMakesIt || notMade.Repair() == envoybustest.RepairBucketsCreate {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want a *envoybustest.StoreNotMadeError of the bucket, which the sweep makes with the variable unset, whose repair is no copied bucket's", err)
+		if !errors.Is(err, envoybustest.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != redeliveryStream || notMade.ProcessMakesIt || notMade.Repair() != bus.RepairTopologyJob {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: Dispatch's handoff open of the missing bucket returned %v, want %s with the topology Job as maker", err, redeliveryStream)
 		}
-		for _, stream := range []string{testnatsstream.NotificationsStream, "KV_" + envoybustest.WebhookRedeliveryBucket} {
+		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
+		if !errors.Is(err, envoybustest.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != redeliveryStream || !notMade.ProcessMakesIt || notMade.Repair() != bus.RepairTopologyJob {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the listener's sweep open of the missing bucket returned %v, want %s with the topology Job as maker in this mode", err, redeliveryStream)
+		}
+		for _, stream := range []string{testnatsstream.NotificationsStream, redeliveryStream} {
 			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
-				t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: %s after Dispatch's start: %v, want none made", stream, err)
+				t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: %s after the startup and missing-bucket checks: %v, want none made", stream, err)
 			}
 		}
 		if got := writes.Take(t); len(got) != 0 {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: Dispatch asked for stream writes: %v", got)
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the startup and missing-bucket checks asked for stream writes: %v", got)
 		}
 		fixture := connectSettingsBus(t, url)
 		envoybustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
 			Bucket: envoybustest.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
 			Storage: natsgo.FileStorage, Replicas: 1,
 		})
-		writes.Take(t)
+		if got, want := writes.Take(t), "$JS.API.STREAM.CREATE."+redeliveryStream; !slices.Contains(got, want) {
+			t.Fatalf("the stream-write watch saw %v when the fixture created the redelivery bucket, want %s", got, want)
+		}
+		if _, err := openRedeliveryBucket(client)(t.Context()); err != nil {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the Dispatch handoff could not open the provisioned bucket: %v", err)
+		}
 		if _, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 3); err != nil {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing one-copy bucket at replica setting 3: %v", err)
 		}
 		client.Close()
 		if got := writes.Take(t); len(got) != 0 {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing bucket asked for stream writes: %v", got)
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the handoff and sweep opens asked for stream writes: %v", got)
 		}
 	},
 	"NATS_NKEY_SEED": func(t *testing.T) {

@@ -78,7 +78,8 @@ const (
 	jobRefsFormsReconciliation
 	jobIssueAskRepair
 	jobGitHubReadsCopy
-	jobWebhookRedelivery
+	jobRedeliveryHoldCarry
+	jobRedeliveryGate
 	jobCIReconcile
 	jobCIVerify
 	jobKeptCounts
@@ -177,7 +178,8 @@ var jobs = [...]struct {
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
-	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
+	jobRedeliveryHoldCarry:            {"webhook redelivery hold carry", workerRole, nil, nil},
+	jobRedeliveryGate:                 {"webhook redelivery gate", workerRole, []string{"webhook redelivery gate"}, []string{earlierSweepLease}},
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},

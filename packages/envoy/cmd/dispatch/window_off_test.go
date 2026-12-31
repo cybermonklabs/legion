@@ -588,7 +588,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	window, status, answer := true, http.StatusOK, ""
 	switch label {
-	case "GET /app/installations", "GET /app/hook/deliveries":
+	case "GET /app/installations":
 		window, answer = false, `[]`
 	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
 		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":

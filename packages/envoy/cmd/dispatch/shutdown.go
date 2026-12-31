@@ -28,6 +28,24 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
+const gateHandBackExitWait = gateStatementTimeout + gateRenewEvery + gateHandBackBound + time.Second
+
+func exitDeadlineAt(now time.Time, handBack <-chan struct{}) time.Time {
+	deadline := now.Add(stopGrace - shutdownExitReserve)
+	if handBack == nil {
+		return deadline
+	}
+	select {
+	case <-handBack:
+		return deadline
+	default:
+	}
+	if waited := now.Add(gateHandBackExitWait); waited.After(deadline) {
+		return waited
+	}
+	return deadline
+}
+
 func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
 	timer := clk.NewTimer(natsExitCloseBound)
 	defer timer.Stop()
@@ -195,7 +213,7 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress *stopProgress, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped, handBack <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
 	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
@@ -204,11 +222,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress 
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	exitDeadline := exitDeadlineAt(time.Now(), handBack)
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(progress, server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(progress, server, documentService, pool, waits, deregister, outboxStopped, handBack, httpDrain, exitDeadline, probes)
 	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
@@ -218,7 +236,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress 
 	}
 }
 
-func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped, handBack <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	c := progress.clock
 	progress.begin("requests in flight")
 	progress.reportPast(exitDeadline, pool)
@@ -243,6 +261,12 @@ func shutdown(progress *stopProgress, server *http.Server, documentService *docs
 	for _, step := range waits {
 		progress.wait(step.name, step.wait)
 	}
+	if handBack != nil {
+		progress.begin("webhook redelivery gate's hand-back")
+		if !stoppedBy(c, handBack, exitDeadline) {
+			slog.Warn("dispatch: exit with the webhook redelivery gate still handing the earlier sweep back its lease", "deadline", exitDeadline)
+		}
+	}
 	progress.beginNamed(func() string { return stillOpen(drained, pool) })
 	if waitUntilIdle(drained, pool, probes) {
 		progress.begin("events outbox")
@@ -265,20 +289,27 @@ func waitAll(steps []stopStep) {
 }
 
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
-	if outboxStopped == nil {
-		return
+	if !stoppedBy(c, outboxStopped, by) {
+		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
+	}
+}
+
+func stoppedBy(c clock.Clock, stopped <-chan struct{}, by time.Time) bool {
+	if stopped == nil {
+		return true
 	}
 	deadline, cancel := c.WithDeadline(context.Background(), by)
 	defer cancel()
 	select {
-	case <-outboxStopped:
+	case <-stopped:
+		return true
 	case <-deadline.Done():
 		select {
-		case <-outboxStopped:
-			return
+		case <-stopped:
+			return true
 		default:
+			return false
 		}
-		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
 	}
 }
 

@@ -219,7 +219,7 @@ func rolesBootJobs(set roles.Set) []string {
 	for id, job := range jobs {
 		switch jobID(id) {
 		case jobPprof, jobNATSStreamPresence, jobGitHubRatePublisher, jobSignIn, jobServiceTokens, jobGitHubRateReading,
-			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
+			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobRedeliveryHoldCarry, jobRedeliveryGate,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
 			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
@@ -1278,7 +1278,7 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
-	{name: "webhook-redelivery"},
+	{name: earlierSweepLease},
 	{name: cireconcile.Lease, fenced: true},
 	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
@@ -1426,7 +1426,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
-	github, webhook := takeoverGitHub(t, architecture.server.URL)
+	github := takeoverGitHub(t, architecture.server.URL)
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
 	a := startTaggedRole(t, database, "takeover-a", "api,rooms", options)
 	a.waitHealthy(t)
@@ -1440,8 +1440,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	maps.Copy(options.Env, listener.processEnv())
 	maps.Copy(options.Env, pushSenderEnv(t, push))
 	for _, name := range []string{
-		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
-		"DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_PROCESS_HEARTBEAT", "DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	} {
 		options.Env[name] = "2s"
@@ -1486,6 +1485,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				rig.wakeAfterPass(c, row)
 			case row.name == takeoverPushHold:
 				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.holder(takeoverPushHold) != "" })
+			case row.name == earlierSweepLease:
+				testwait.Eventually(t, "C to hold the earlier sweep's lease", func() bool { return rig.leaseHeld(row, c, takeoverWorkerC) })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return c.loggedLine(row.passRan())
@@ -1521,14 +1522,13 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if err := rig.ci.Purge(ciKey); err != nil {
 		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
 	}
-	fail := webhook.Record(githubtest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
-		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	revision := rig.requestVerify()
 	rig.publishIntakes()
+	generations := make(map[string]int64)
 	for _, row := range workerTakeovers {
 		switch {
 		case row.fill != "":
-			if !rig.fillHeld(row, c, takeoverWorkerC) || !rig.fillPending(row) {
+			if !rig.leaseHeld(row, c, takeoverWorkerC) || !rig.fillPending(row) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
@@ -1556,16 +1556,27 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			if !workerHoldIs(t, database, row.name, rig.pushC) || !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
 				t.Fatalf("%s: C no longer holds its live hold over the due unsent delivery, or a push was sent before SIGKILL", row.name)
 			}
+		case row.name == earlierSweepLease:
+			if !rig.leaseHeld(row, c, takeoverWorkerC) {
+				t.Fatalf("%s: C no longer holds the earlier sweep's lease before SIGKILL", row.name)
+			}
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
+		}
+		if row.fenced {
+			generation := rig.leaseGeneration(row.name)
+			if generation < 1 {
+				t.Fatalf("%s: C did not advance the lease generation before SIGKILL", row.name)
+			}
+			generations[row.name] = generation
 		}
 	}
 	if _, err := rig.ci.Get(ciKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("ci-reconcile record %s was not absent before SIGKILL: %v", ciKey, err)
 	}
-	if rig.verified(revision) || len(webhook.Requests()) != 0 {
-		t.Fatal("the verify or redelivery work was already done before SIGKILL")
+	if rig.verified(revision) {
+		t.Fatal("the verify work was already done before SIGKILL")
 	}
 
 	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
@@ -1611,10 +1622,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "D to record a completed CI reconcile pass", func() bool {
 					return rig.sqlBool(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete' and heads >= 1)`, dInstance)
 				})
-			case row.name == "webhook-redelivery":
-				testwait.Eventually(t, "D to request exactly the failed delivery", func() bool {
-					return slices.Equal(webhook.Requests(), []int64{fail.ID})
-				})
+			case row.name == earlierSweepLease:
+				testwait.Eventually(t, "D to take the earlier sweep's lease", func() bool { return rig.leaseHeld(row, d, takeoverWorkerD) })
+				return
 			case row.name == cireconcile.VerifyLease:
 				testwait.Eventually(t, "D to answer the waiting verify request", func() bool {
 					return rig.verified(revision)
@@ -1659,7 +1669,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			}
 			if row.fenced {
 				testwait.Eventually(t, "D to move the generation past C's", func() bool {
-					return rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, row.name)
+					return rig.leaseGeneration(row.name) > generations[row.name]
 				})
 			}
 		})
@@ -1697,6 +1707,17 @@ func (r *workerTakeoverRig) sqlBool(query string, args ...any) bool {
 	return yes
 }
 
+func (r *workerTakeoverRig) leaseGeneration(name string) int64 {
+	r.t.Helper()
+	var generation int64
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
+		select coalesce((select generation from duty_lease_generations where name = $1), 0)
+	`, name).Scan(&generation); err != nil {
+		r.t.Fatalf("read the generation of %s: %v", name, err)
+	}
+	return generation
+}
+
 func (r *workerTakeoverRig) holder(hold string) string {
 	r.t.Helper()
 	var holder string
@@ -1720,7 +1741,7 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 	return r.sqlBool("select not done from " + row.fill)
 }
 
-func (r *workerTakeoverRig) fillHeld(row workerTakeover, p *dispatchProcess, tag string) bool {
+func (r *workerTakeoverRig) leaseHeld(row workerTakeover, p *dispatchProcess, tag string) bool {
 	return r.sqlBool(`select exists (
 		select from pg_locks l join pg_stat_activity a using (pid)
 		where a.application_name = $1 and a.datname = current_database()
@@ -1735,7 +1756,7 @@ func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, p *dispatchProce
 		if !r.fillPending(row) {
 			r.t.Fatalf("%s finished before %s was observed holding its lock", row.name, tag)
 		}
-		return r.fillHeld(row, p, tag)
+		return r.leaseHeld(row, p, tag)
 	})
 }
 
@@ -2153,16 +2174,14 @@ func publishEnvelope(t *testing.T, js natsgo.JetStreamContext, source, subject, 
 	}
 }
 
-func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *githubtest.Webhook) {
+func takeoverGitHub(t *testing.T, architectureURL string) map[string]string {
 	t.Helper()
 	return workerGitHub(t, architectureURL, newMergedPullRequestFake(), nil)
 }
 
-func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rate *serverRateGitHub) (map[string]string, *githubtest.Webhook) {
+func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rate *serverRateGitHub) map[string]string {
 	t.Helper()
-	key, pem := githubtest.Key(t)
-	const clientID = "Iv1.multiprocess"
-	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	_, pem := githubtest.Key(t)
 	ci := startCIReconcileGitHub(t)
 	proxy := func(address string) *httputil.ReverseProxy {
 		target, err := url.Parse(address)
@@ -2171,13 +2190,11 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 		}
 		return httputil.NewSingleHostReverseProxy(target)
 	}
-	hookProxy, architectureProxy, ciProxy := proxy(webhook.URL()), proxy(architectureURL), proxy(ci.URL)
+	architectureProxy, ciProxy := proxy(architectureURL), proxy(ci.URL)
 	pullProxy := proxy(pulls.serve(t, "worker"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
 		switch {
-		case strings.HasPrefix(path, "/app/hook/deliveries"):
-			hookProxy.ServeHTTP(w, req)
 		case strings.HasPrefix(path, "/repos/acme/arch/"), strings.HasPrefix(path, "/app/installations/77/"):
 			architectureProxy.ServeHTTP(w, req)
 		case rate != nil && (path == "/app" || path == "/app/installations" ||
@@ -2206,7 +2223,7 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	env := githubAppEnv(t, server.URL)
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pem))
 	env["DISPATCH_VERDICT_APP_ID"] = ciReconcileVerdictApp
-	return env, webhook
+	return env
 }
 
 type workerAloneRow struct {
@@ -2288,7 +2305,14 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
-	{job: jobWebhookRedelivery, wait: 2 * time.Second, seed: (*workerAloneRig).seedRedelivery, check: (*workerAloneRig).checkRedelivery},
+	{job: jobRedeliveryHoldCarry, unitTests: []string{
+		"TestAnEarlierDispatchsRateLimitHoldsTheListenersSweepAfterTheHandoff",
+		"TestTheListenersRateLimitHoldsAnEarlierDispatchAfterARollback",
+	}},
+	{job: jobRedeliveryGate, check: (*workerAloneRig).checkRedeliveryGate, unitTests: []string{
+		"TestTheGateTakesTheLeaseTheEarlierSweepRunsUnder",
+		"TestTwoImagesADispatchRolloutPausesTheListenersSweep",
+	}},
 	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
 	{job: jobCIVerify, unitTests: []string{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
@@ -2400,12 +2424,12 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	architecture.holdBlobs(takeoverArchitecture)
 	pulls := newMergedPullRequestFake()
 	rate := &serverRateGitHub{graphQLReset: time.Now().Add(time.Hour).Unix(), coreResetReady: make(chan struct{})}
-	env, webhook := workerGitHub(t, architecture.server.URL, pulls, rate)
+	env := workerGitHub(t, architecture.server.URL, pulls, rate)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
 	defer cancel()
 	r := workerAloneRig{
 		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
-		natsServer: natsServer, webhook: webhook, pulls: pulls, push: webpushtest.New(t),
+		natsServer: natsServer, pulls: pulls, push: webpushtest.New(t),
 	}
 	r.seedIssues()
 	for _, row := range workerAloneWork {
@@ -2417,7 +2441,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, listener.quickSweepEnv())
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
-		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
+		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
 		"DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	} {
@@ -2504,7 +2528,6 @@ type workerAloneRig struct {
 	natsServer *testnats.Server
 	js         natsgo.JetStreamContext
 	ci         natsgo.KeyValue
-	webhook    *githubtest.Webhook
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
@@ -2517,7 +2540,6 @@ type workerAloneRig struct {
 	highAt                                                             time.Time
 	outboxIDs                                                          []int64
 	subs                                                               []*natsgo.Subscription
-	redelivery                                                         int64
 	owed                                                               deliveryUnderTest
 	unsendable                                                         string
 	keptAsk                                                            string
@@ -3383,20 +3405,13 @@ func (r *workerAloneRig) checkGitHubReads() {
 	})
 }
 
-func (r *workerAloneRig) seedRedelivery() {
-	attempt := r.webhook.Record(githubtest.Attempt{GUID: "worker-alone-redelivery", Event: "push", Payload: []byte(`{}`)},
-		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-	r.redelivery = attempt.ID
-}
-
-func (r *workerAloneRig) checkRedelivery() {
-	r.waitFor("one request to redeliver the failed webhook", func() bool { return len(r.webhook.Requests()) > 0 })
-	r.waitFor("the worker's completed redelivery pass", func() bool {
-		return countLease(r.p, leaseRan, "webhook-redelivery") > 0
-	})
-	if got := r.webhook.Requests(); !slices.Equal(got, []int64{r.redelivery}) {
-		r.t.Errorf("webhook redelivery requests = %v, want only %d", got, r.redelivery)
-	}
+func (r *workerAloneRig) checkRedeliveryGate() {
+	r.waitSQL(`select exists (
+		select from pg_locks l join pg_stat_activity a using (pid)
+		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
+		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
+		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
+	)`, "worker-alone", earlierSweepLease, advisorystore.LeaseNamespace)
 }
 
 func (r *workerAloneRig) seedCI() {
@@ -5163,13 +5178,13 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		lease := workerTakeover{name: api.BM25CountsFillLease}
 		rig := workerTakeoverRig{t: t, database: database}
-		if !rig.fillHeld(lease, c, "fill-take-c") {
+		if !rig.leaseHeld(lease, c, "fill-take-c") {
 			t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
 		d.waitForLoggedLine(t, 30*time.Second, logLine(leaseSkipped, "lease", api.BM25CountsFillLease))
-		if !rig.fillHeld(lease, c, "fill-take-c") {
+		if !rig.leaseHeld(lease, c, "fill-take-c") {
 			t.Fatal("C lost the search-items-fill lease before its SIGKILL, so D's takeover would not follow from the kill")
 		}
 		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
@@ -5177,7 +5192,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		defer cancel()
 		rig.cancelStagedWaiters(takeover, gate, c, "fill-take-c")
 		untilWithin(t, time.Until(deadline), testwait.Poll, fmt.Sprintf("D to resume the BM25 counts fill, which C left at (comment, bm25-take-01), within %v of C's SIGKILL", keywordFillTakeOverWithin), func() (workerFillProgress, bool) {
-			return readWorkerFillProgress(t, database), rig.fillHeld(lease, d, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+			return readWorkerFillProgress(t, database), rig.leaseHeld(lease, d, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
 		})

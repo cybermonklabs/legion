@@ -2242,8 +2242,11 @@ Every line, a mark among them, carries these keys:
 A line holds no message body, message header, full subject, credential or hook URL: a line about a stored message names its subject family (`eventline.SubjectFamily`), never its subject.
 
 A program starts its `Log` once (`eventline.Start`), before its first NATS connection, so that no answer of its start goes unwritten: the listener and Dispatch in `main`, the intake receiver in `run` once its settings are read, and the daemon in its command's `start` right before `daemon.Run`.
-Each Dispatch subcommand that connects to NATS, `ci-purge`, `ci-backfill`, `ci-lane` and `redeliver-webhooks`, sets `writesLines` in its row of the subcommand table (`cmd/dispatch/subcommands.go`), and `subcommandMain` starts the `Log` before it runs such a subcommand and stops it before the process exits with the subcommand's code; no other subcommand starts a `Log` or writes a line.
-The listener's `main` starts its `Log` before it reads its one command besides serving, `envoy-listener raise-holder-epochs`, which connects to NATS, writes no census record and exits through `exitListener`; the `Log` awaits a count of roles held that the raise never registers, so the raise writes no mark.
+The Dispatch subcommands `ci-purge`, `ci-backfill`, `ci-lane` and `redelivery-handoff` set `writesLines` in the subcommand table (`cmd/dispatch/subcommands.go`).
+`subcommandMain` starts the `Log` before running these commands and drains it before the process exits.
+The listener's `main` starts its `Log` before running `raise-holder-epochs` or `redeliver-webhooks`.
+The listener drains the log before `redeliver-webhooks` exits so it writes the sweep's JetStream API errors.
+The `Log` waits for a count of roles held before it writes marks, and neither command registers a count.
 A second start in one process panics, since a process has one lifetime.
 Before the start, and in a program that never starts one (`envoy-infra`, `envoy-mcp`, `natstail`), every write does nothing.
 
@@ -2950,9 +2953,9 @@ at most its own body. A delivery whose next bytes do not fit waits for room at m
 room wait, in all: Slack 1 s, GitHub 5 s. It is then answered `503` with
 `Retry-After: 1`, the listener logs `webhook body refused path=<route> ...`, and
 `envoy_webhook_body_refused_total{path}` counts it. Slack retries a failed event nearly at once,
-then after one minute and after five. GitHub does not redeliver: the redelivery sweep
-(`internal/dispatch/redeliver`) asks again only for the GitHub App webhook's failed deliveries, so
-a delivery from any other GitHub webhook is lost.
+then after one minute and after five. GitHub does not redeliver: the listener's redelivery sweep
+(`internal/redeliver`) asks again only for the GitHub App webhook's failed deliveries, so a
+delivery from any other GitHub webhook is lost.
 
 Anonymous senders can keep the budget full. One read that holds the total past the limit stops
 every other read from charging a byte, and a stalled GitHub read keeps its charge for 60 s at a

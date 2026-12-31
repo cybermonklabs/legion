@@ -24,7 +24,6 @@ type AppRequest struct {
 	Method string
 	Path   string
 	Query  url.Values
-	Once   bool
 }
 
 var (
@@ -58,10 +57,6 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	response, err := m.sendAsApp(ctx, client, request, token.token)
 	if err != nil || response.StatusCode != http.StatusUnauthorized || token.again == nil {
 		return response, err
-	}
-	if request.Once {
-		m.KMS.forget(appID, token.token)
-		return response, nil
 	}
 	renewed, err := token.again(ctx)
 	if err != nil {

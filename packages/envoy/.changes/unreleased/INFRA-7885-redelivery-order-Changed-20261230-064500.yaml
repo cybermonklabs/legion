@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch's webhook redelivery sweep asks for due deliveries in a new order: every event that is not a CI result, then the CI results (`check_run`, `check_suite` and `workflow_job`), then every delivery whose last answer was a 422.
+  The Envoy listener's webhook redelivery sweep asks for due deliveries in a new order: every event that is not a CI result, then the CI results (`check_run`, `check_suite` and `workflow_job`), then every delivery whose last answer was a 422.
   In each group a delivery that no sweep has asked for comes before one that a sweep has, and among equals the oldest comes first.
   Of the CI results never asked for, those with 24 hours or less of their 72 left come first, and then the newest.
   A delivery last answered 422 waits up to 12 hours for its next request; others still wait up to an hour.

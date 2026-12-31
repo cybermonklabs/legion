@@ -51,8 +51,8 @@ const (
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
 	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
 	MergeStateBucket = "envoy_merge_state"
-	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
-	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
+	// WebhookRedeliveryBucket holds the cursor and records of the listener's sweep of a GitHub App
+	// webhook's failed deliveries (internal/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
@@ -78,6 +78,9 @@ type Store struct {
 	Owner     string
 	Source    string
 	Limit     *ByteLimit
+
+	// BucketMessageTTLs enables per-message expiry on a row declared with Bucket.
+	BucketMessageTTLs bool
 }
 
 type Consumer struct {
@@ -254,8 +257,9 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-8494",
-			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+			BucketMessageTTLs: true,
+			Owner:             "dispatch://INFRA-8494",
+			Source:            "internal/mergestate/bound.go, Open: file storage, no bucket age, and per-message expiry for receipts",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -266,7 +270,7 @@ func Declared() []Store {
 				Replicas: 3,
 			},
 			Owner:  "dispatch://INFRA-7173",
-			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+			Source: "internal/redeliver/sweep.go, OpenState and its retention of 72 hours",
 		},
 		{
 			Stream: presenceStream(),
@@ -360,7 +364,9 @@ func (s Store) Name() string {
 
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
-		return bucketStream(s.Bucket)
+		config := bucketStream(s.Bucket)
+		config.AllowMsgTTL = s.BucketMessageTTLs
+		return config
 	}
 	if s.Object != nil {
 		return objectStream(s.Object)

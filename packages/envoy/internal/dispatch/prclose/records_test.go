@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -148,9 +149,9 @@ type watchedLimits struct {
 	read func()
 }
 
-func (l watchedLimits) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (l watchedLimits) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	l.read()
-	return l.Limits.Wait(ctx, scope)
+	return l.Limits.Held(ctx, scope)
 }
 
 func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
@@ -211,7 +212,8 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 			const lease = "close-test"
 			fence, err := duty.AdvanceGeneration(r.ctx, r.pool, lease)
 			must(t, err)
-			want, minted := "", false
+			var minted atomic.Bool
+			want := ""
 			move := func() {
 				if want != "" {
 					return
@@ -222,13 +224,14 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 				want = stored()
 			}
 			r.client = newRulesClient(t, r.github, githubapp.WithLimits(watchedLimits{ratelimit.New(r.pool), func() {
-				if minted && tc.stall == limitRead {
+				if tc.stall == limitRead && minted.Load() {
 					move()
 				}
 			}}))
 			r.github.beforeRequest = func(method, path, body string) {
 				if strings.HasSuffix(path, "/access_tokens") && strings.Contains(body, `"pull_requests":"write"`) {
-					path, minted = mint, true
+					path = mint
+					minted.Store(true)
 				}
 				if method == tc.method && path == tc.stall {
 					move()
@@ -264,7 +267,8 @@ func TestACloseCommentThatWaitedNamesNoIssueWhoseProjectTurnedPrivate(t *testing
 	t.Parallel()
 	r := newRulesRig(t)
 	key := r.seedReason("done", testRepo)
-	minted, turned := false, false
+	var minted atomic.Bool
+	turned := false
 	turn := sync.OnceFunc(func() {
 		tag, err := r.pool.Exec(r.ctx, `update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -274,11 +278,11 @@ func TestACloseCommentThatWaitedNamesNoIssueWhoseProjectTurnedPrivate(t *testing
 	})
 	r.github.beforeRequest = func(_, path, body string) {
 		if strings.HasSuffix(path, "/access_tokens") && strings.Contains(body, `"pull_requests":"write"`) {
-			minted = true
+			minted.Store(true)
 		}
 	}
 	r.client = newRulesClient(t, r.github, githubapp.WithLimits(watchedLimits{ratelimit.New(r.pool), func() {
-		if minted {
+		if minted.Load() {
 			turn()
 		}
 	}}))

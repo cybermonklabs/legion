@@ -217,6 +217,16 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 	}
 }
 
+func TestTheLegacyRedeliveryReadRemainsWritable(t *testing.T) {
+	t.Parallel()
+	const legacy githubreads.Read = "webhook_redelivery"
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(t.Context(),
+		`insert into github_read_attempts (read, at, succeeded) values ($1, now(), true)`, legacy); err != nil {
+		t.Fatalf("record the legacy redelivery attempt: %v", err)
+	}
+}
+
 func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)

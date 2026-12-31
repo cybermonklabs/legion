@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The `gcp:Dispatch` component's app pod has a `terminationGracePeriodSeconds` of 60 by default,
+  not 35, and the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus
+  55, not plus 30. At SIGTERM a Dispatch process that holds the webhook redelivery gate hands the
+  earlier sweep back its lease: a renewal in flight can take up to 7 seconds, the hand-back is
+  bounded at 40 seconds (every statement in it, the lowering of the fence too, gets 5 seconds or
+  the time left, whichever is shorter), and the process keeps 5 seconds after it to close NATS. So
+  its exit deadline moves out to 48 seconds after SIGTERM while the gate runs, and its shutdown
+  waits for the hand-back before it closes the pool. A process killed before the hand-back ends
+  leaves the earlier sweep's passes fenced until `envoy-dispatch redelivery-handoff` runs. A
+  consumer that sets both inputs must raise `terminationGracePeriodSeconds` to at least
+  `preStopSeconds` plus 55: agent-infra's 80 and 120 are refused, and need a grace period of at
+  least 135.
+time: 2026-12-24T17:04:12Z
+custom:
+  Issue: INFRA-3663

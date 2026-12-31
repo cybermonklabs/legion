@@ -115,7 +115,7 @@ func (r *eventLinesRig) finish(t *testing.T) {
 }
 
 // Dispatch starts its Log in each subcommand that connects to NATS (writesLines), here
-// redeliver-webhooks, so that its JetStream answers have their lines, and stops it before the
+// redelivery-handoff, so that its JetStream answers have their lines, and stops it before the
 // process exits, which writes each line it queued: a run refused before it connects still writes
 // its Log's first mark. Every other subcommand, settings among them, starts no Log and writes no
 // line.
@@ -127,7 +127,7 @@ func TestDispatchStartsItsLogBeforeEachSubcommandThatConnectsToNATS(t *testing.T
 		exit  int
 		marks int
 	}{
-		{[]string{"redeliver-webhooks", "--since", "1h"}, 2, 1},
+		{[]string{"redelivery-handoff"}, 2, 1},
 		{[]string{"settings"}, 0, 0},
 	} {
 		t.Run(row.args[0], func(t *testing.T) {

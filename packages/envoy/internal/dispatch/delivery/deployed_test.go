@@ -54,22 +54,17 @@ func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, 
 
 func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion DeliveryJobConclusion) {
 	t.Helper()
-	seedDeployRunAttempt(t, ctx, pool, runID, nil, created, done, conclusion)
-}
-
-func seedDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, attempt *int, created, done time.Time, conclusion DeliveryJobConclusion) {
-	t.Helper()
 	const repo = "acme/widgets"
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: repo, RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", runID),
 		HeadCommitAt: created, StartedAt: created, CreatedAt: &created, CompletedAt: &done,
-		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"), RunAttempt: attempt,
+		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("seed run %d: %v", runID, err)
 	}
-	if err := UpsertRunJobs(ctx, pool, repo, runID, attempt, []DeliveryRunJob{{
-		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
-	}}, ListedAfterEnd(attempt)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repo, runID, nil, []DeliveryRunJob{{
+		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", RunAttempt: new(1), StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
+	}}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
 	}
 }
@@ -316,7 +311,7 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 		mustEncode(t, w, shippedRun(900))
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, shippedRunJobs())
+		mustEncode(t, w, shippedRunJobs(900))
 	})
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 
@@ -354,7 +349,7 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 
 func shippedRun(id int64) map[string]any {
 	return map[string]any{
-		"id": id, "head_sha": fmt.Sprintf("%040d", id), "html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
+		"id": id, "run_attempt": 1, "head_sha": fmt.Sprintf("%040d", id), "html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
 		"status": "completed", "conclusion": "success",
 		"created_at": "2024-01-01T02:00:00Z", "run_started_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:10:00Z",
 		"head_branch": "main", "event": "push",
@@ -363,10 +358,11 @@ func shippedRun(id int64) map[string]any {
 	}
 }
 
-func shippedRunJobs() map[string]any {
+func shippedRunJobs(id int64) map[string]any {
 	return map[string]any{
 		"jobs": []map[string]any{
-			{"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:00:00Z", "completed_at": "2024-01-01T02:10:00Z", "conclusion": "success", "steps": []any{}},
+			{"id": id*10 + 1, "run_attempt": 1, "head_sha": fmt.Sprintf("%040d", id), "name": "widgets-release / widgets-release",
+				"started_at": "2024-01-01T02:00:00Z", "completed_at": "2024-01-01T02:10:00Z", "conclusion": "success", "steps": []any{}},
 		},
 	}
 }

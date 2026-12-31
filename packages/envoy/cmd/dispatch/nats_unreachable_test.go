@@ -96,7 +96,6 @@ func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *te
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
-	process.waitForLoggedLine(t, 30*time.Second, logLine("webhook redelivery sweep failed").holding("error", "NATS is not connected"))
 
 	restore()
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {

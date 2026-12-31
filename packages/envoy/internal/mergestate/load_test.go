@@ -196,6 +196,10 @@ func (b *loadBucket) Get(key string) ([]byte, uint64, error) {
 
 func (b *loadBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
 
+func (b *loadBucket) PutExpiring(string, []byte, time.Duration) error {
+	return errors.New("the load fixture does not accept delivery receipts")
+}
+
 func (b *loadBucket) Create(key string, value []byte) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -234,7 +238,7 @@ func (b *loadBucket) Delete(key string, revision uint64) error {
 }
 
 func (b *loadBucket) Scan(_ context.Context, filter string, visit func(string, []byte) error) error {
-	prefix, _, _ := strings.Cut(strings.TrimSuffix(filter, AllKeys), "*")
+	prefix, _, _ := strings.Cut(strings.TrimSuffix(filter, ">"), "*")
 	type entry struct {
 		key   string
 		value []byte
@@ -246,7 +250,9 @@ func (b *loadBucket) Scan(_ context.Context, filter string, visit func(string, [
 		if !strings.HasPrefix(key, prefix) {
 			break
 		}
-		entries = append(entries, entry{key, b.values[key].value})
+		if keyMatches(filter, key) {
+			entries = append(entries, entry{key, b.values[key].value})
+		}
 	}
 	b.mu.Unlock()
 	for _, kept := range entries {
@@ -440,6 +446,13 @@ func (p *loadProcess) Get(key string) ([]byte, uint64, error) {
 
 func (p *loadProcess) GetFromLeader(key string) ([]byte, uint64, error) { return p.Get(key) }
 
+func (p *loadProcess) PutExpiring(key string, value []byte, ttl time.Duration) error {
+	if err := p.reach(true); err != nil {
+		return err
+	}
+	return p.load.bucket.PutExpiring(key, value, ttl)
+}
+
 func (p *loadProcess) Create(key string, value []byte) (uint64, error) {
 	if err := p.reach(true); err != nil {
 		return 0, err
@@ -628,7 +641,7 @@ func (l *loadSimulation) drawConflicts(t *testing.T, base loadBase, pulls []Pull
 
 func (l *loadSimulation) push(ctx context.Context, base loadBase) error {
 	l.github.push(base)
-	return l.listener.Observe(ctx, "push", map[string]any{
+	return l.listener.Observe(ctx, "", "push", map[string]any{
 		"ref":        "refs/heads/" + base.name,
 		"repository": map[string]any{"name": base.repo, "owner": map[string]any{"login": base.owner}},
 	})

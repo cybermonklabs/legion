@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -122,9 +123,14 @@ type windowTestSlot struct {
 	takes *int
 }
 
-func (s windowTestSlot) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (s windowTestSlot) InForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	s.clock.Advance(2 * time.Second)
-	return s.Limits.Wait(ctx, scope)
+	return s.Limits.InForce(ctx, scopes...)
+}
+
+func (s windowTestSlot) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	s.clock.Advance(2 * time.Second)
+	return s.Limits.SharedInForce(ctx, scopes...)
 }
 
 func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {

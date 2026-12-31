@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -135,7 +134,6 @@ type startupState struct {
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
-	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
 	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
@@ -160,6 +158,7 @@ type startupState struct {
 	serving          chan struct{}
 	exitDeadline     time.Time
 	stopping         stopProgress
+	redeliveryGate   <-chan struct{}
 }
 
 type startupWakes struct {

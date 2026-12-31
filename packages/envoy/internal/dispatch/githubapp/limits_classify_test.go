@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -79,6 +82,48 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 			requireHeld(t, client.Redeliver(ctx, 7), "second redelivery")
 			if got := requests.Load(); got != 1 {
 				t.Fatalf("GitHub received %d requests under the hold, want only the first", got)
+			}
+		})
+	}
+}
+
+type refusingLimitWrite struct{ Limits }
+
+func (refusingLimitWrite) Record(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
+	return limitstate.Limit{}, errors.New("test: ledger write refused")
+}
+
+func TestARefusalWithoutARecordedRowKeepsTheClassificationDeadline(t *testing.T) {
+	for _, failedWrite := range []bool{false, true} {
+		name := "no ledger"
+		if failedWrite {
+			name = "write refused"
+		}
+		t.Run(name, func(t *testing.T) {
+			const path = "/repos/acme/web/pulls/1"
+			now := time.Unix(1800000000, 0)
+			fake := startLimitGitHub(t)
+			fake.mu.Lock()
+			fake.limitPath = path
+			fake.limitAnswer = func(w http.ResponseWriter) {
+				w.Header().Set("Retry-After", now.Add(2*time.Hour).UTC().Format(http.TimeFormat))
+				w.WriteHeader(http.StatusTooManyRequests)
+			}
+			fake.mu.Unlock()
+			options := []Option{WithRateLimitClock(clocktest.New(now))}
+			if failedWrite {
+				options = append(options, WithLimits(refusingLimitWrite{ratelimit.New(storetest.Open(t).Pool)}))
+			}
+			client := fake.newClient(t, options...)
+			token, err := client.RepositoryToken(t.Context(), "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, status, _, err := client.ReadLimited(t.Context(), token, path)
+			limited, ok := err.(*RateLimitError)
+			if !ok || status != http.StatusTooManyRequests || limited.Scope != "installation:7" ||
+				limited.Wait != 2*time.Hour || !limited.Until.Equal(now.Add(2*time.Hour)) {
+				t.Fatalf("ReadLimited = status %d, error %+v; want the refusal ending two hours after %v", status, err, now)
 			}
 		})
 	}

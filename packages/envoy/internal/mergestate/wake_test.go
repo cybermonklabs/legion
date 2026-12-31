@@ -535,7 +535,7 @@ func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 	if asked := github.queries(); len(asked) != 0 {
 		t.Fatalf("the reader asked GitHub before anything was owed: %v", asked)
 	}
-	if err := listener.Observe(ctx, "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
+	if err := listener.Observe(ctx, "", "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
 		t.Fatalf("observe the pull_request webhook: %v", err)
 	}
 	waitForAnswer := func(count uint64) {
@@ -550,7 +550,7 @@ func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 	waitForAnswer(1)
 
 	stopWatch()
-	if err := listener.Observe(ctx, "push", map[string]any{
+	if err := listener.Observe(ctx, "", "push", map[string]any{
 		"ref":        "refs/heads/main",
 		"repository": map[string]any{"name": testPR.Repo, "owner": map[string]any{"login": testPR.Owner}},
 	}); err != nil {
@@ -658,7 +658,7 @@ func TestTheWriteWatchRecoversItsLastDroppedDelivery(t *testing.T) {
 	listener := &Listener{Bucket: bucket, Subscribers: staticSubscribers{testPR: {"s1"}}, Log: log}
 	write := func() {
 		t.Helper()
-		if err := listener.Observe(ctx, "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
+		if err := listener.Observe(ctx, "", "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -24,9 +24,32 @@ func namedRequest(request string, err error) error {
 	return fmt.Errorf("%s: %w", request, err)
 }
 
-func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, opts ...BucketOption) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, config)
+	ctx = withWaitClock(ctx, owner.ownClock())
+	for _, opt := range opts {
+		ctx = opt(ctx)
+	}
+	return ensureKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, config)
+}
+
+// BucketOption carries a bucket stream setting on the context to EnsureKeyValue's create or
+// ClearKeyValueMaxAge's update.
+type BucketOption func(context.Context) context.Context
+
+type messageTTLsKey struct{}
+
+// WithMessageTTLs sets allow_msg_ttl so a write with a Nats-TTL header expires on its own.
+// EnsureKeyValue sets it in the stream's create request because nats.go's KeyValueConfig has no
+// field for it. ClearKeyValueMaxAge sets it in the same update that clears the bucket's age.
+// NATS Server 2.11 and later accept it and refuse updates that turn it off once it is enabled.
+func WithMessageTTLs() BucketOption {
+	return func(ctx context.Context) context.Context { return context.WithValue(ctx, messageTTLsKey{}, true) }
+}
+
+func messageTTLsOf(ctx context.Context) bool {
+	asked, _ := ctx.Value(messageTTLsKey{}).(bool)
+	return asked
 }
 
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
@@ -232,13 +255,13 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	return setKeyValueMaxAge(ctx, conn, js, bucket, maxAge)
 }
 
-// ClearKeyValueMaxAge sets the existing bucket's stream to no maximum age when it carries one, on
-// SetKeyValueMaxAge's path: the update writes back the stream's deployed configuration with only
-// its MaxAge changed, its read and its update wait and end as SetKeyValueMaxAge's do, and its error
-// names the bucket's stream the same way, `set KV_envoy_merge_state max age: ...`. On the
-// connection of a client with StreamsOperatorMadeEnvVar set it writes nothing, and the bucket keeps
-// the age its maker gave it.
-func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) error {
+// ClearKeyValueMaxAge clears the existing bucket's maximum age and, with WithMessageTTLs, enables
+// per-message expiry. The update preserves the rest of the deployed configuration. On a connection
+// with StreamsOperatorMadeEnvVar set it writes nothing, leaving the bucket as its maker configured it.
+func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...BucketOption) error {
+	for _, opt := range opts {
+		ctx = opt(ctx)
+	}
 	_, err := setKeyValueMaxAge(ctx, conn, js, bucket, 0)
 	return err
 }
@@ -258,15 +281,20 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
-	if info.Config.MaxAge == maxAge || operatorMade {
+	allowMessageTTLs := messageTTLsOf(ctx)
+	matches := func(current *nats.StreamInfo) bool {
+		return current.Config.MaxAge == maxAge && (!allowMessageTTLs || current.Config.AllowMsgTTL)
+	}
+	if operatorMade || matches(info) {
 		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 		aged := current.Config
 		aged.MaxAge = maxAge
+		aged.AllowMsgTTL = aged.AllowMsgTTL || allowMessageTTLs
 		return aged, true
 	}
-	if _, err := updateStream(ctx, logger, reads, info, age, func(again *nats.StreamInfo) bool { return again.Config.MaxAge == maxAge }); err != nil {
+	if _, err := updateStream(ctx, logger, reads, info, age, matches); err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, err)
 	}
 	return maxAge, nil

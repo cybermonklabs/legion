@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,14 +129,14 @@ func (l *unevenLookups) lookUp(ctx context.Context) {
 	}
 }
 
-func (l *unevenLookups) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (l *unevenLookups) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	l.lookUp(ctx)
-	return l.Limits.Wait(ctx, scope)
+	return l.Limits.Held(ctx, scope)
 }
 
-func (l *unevenLookups) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (l *unevenLookups) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	l.lookUp(ctx)
-	return l.Limits.SharedWait(ctx, scope)
+	return l.Limits.SharedInForce(ctx, scopes...)
 }
 
 func (c *lateWaits) releaseLate(by time.Duration) {

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const mergeStateStream = "KV_" + bus.MergeStateBucket
-
 func noEnvironment(string) (string, bool) { return "", false }
 
 func operatorMade(name string) (string, bool) {
@@ -86,9 +84,8 @@ func TestApplyAndOpenAgreeOnTheMergeStateBucket(t *testing.T) {
 	})
 }
 
-// With StreamsOperatorMadeEnvVar set, Open sends no update of a merge-state bucket that carries an
-// age: the bucket keeps the age its maker gave it. With the variable unset, Open sets the age to
-// none with one update.
+// With StreamsOperatorMadeEnvVar set, Open leaves the operator's bucket configuration in place.
+// With the variable unset, one update clears its age and enables per-message expiry.
 func TestOpenSendsNoAgeUpdateWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -101,13 +98,13 @@ func TestOpenSendsNoAgeUpdateWhenStreamsAreOperatorMade(t *testing.T) {
 	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.MergeStateBucket, Storage: nats.FileStorage, TTL: time.Hour}); err != nil {
 		t.Fatalf("make %s with an age: %v", mergeStateStream, err)
 	}
-	age := func() time.Duration {
+	config := func() nats.StreamConfig {
 		t.Helper()
 		info, err := js.StreamInfo(mergeStateStream)
 		if err != nil {
 			t.Fatalf("read %s: %v", mergeStateStream, err)
 		}
-		return info.Config.MaxAge
+		return info.Config
 	}
 	writes := testnats.WatchStreamWrites(t, url)
 
@@ -117,8 +114,8 @@ func TestOpenSendsNoAgeUpdateWhenStreamsAreOperatorMade(t *testing.T) {
 	if got := writes.Take(t); len(got) > 0 {
 		t.Fatalf("Open with the variable set sent %v, want no stream write", got)
 	}
-	if got := age(); got != time.Hour {
-		t.Fatalf("after Open with the variable set %s has the age %s, want the hour its maker gave it", mergeStateStream, got)
+	if got := config(); got.MaxAge != time.Hour || got.AllowMsgTTL {
+		t.Fatalf("after Open with the variable set %s has age %s and per-message expiry %t, want an hour and false", mergeStateStream, got.MaxAge, got.AllowMsgTTL)
 	}
 
 	if err := Open(testwait.Context(t), connect(t, url, noEnvironment), 1); err != nil {
@@ -127,7 +124,7 @@ func TestOpenSendsNoAgeUpdateWhenStreamsAreOperatorMade(t *testing.T) {
 	if got, want := writes.Take(t), []string{"$JS.API.STREAM.UPDATE." + mergeStateStream}; len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("Open with the variable unset sent %v, want %v", got, want)
 	}
-	if got := age(); got != 0 {
-		t.Fatalf("after Open with the variable unset %s has the age %s, want none", mergeStateStream, got)
+	if got := config(); got.MaxAge != 0 || !got.AllowMsgTTL {
+		t.Fatalf("after Open with the variable unset %s has age %s and per-message expiry %t, want no age and true", mergeStateStream, got.MaxAge, got.AllowMsgTTL)
 	}
 }

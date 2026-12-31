@@ -114,7 +114,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	deadline, err := serveUntilStopped(ctx, stop, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		arm, nil, func() {}, nil, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -492,7 +492,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}}}, func() {}, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace-shutdownExitReserve), shutdownProbes(0))
+		}}}, func() {}, nil, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace-shutdownExitReserve), shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -603,7 +603,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, []stopStep{{"background work", background.Wait}}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, []stopStep{{"background work", background.Wait}}, func() {}, outboxStopped, nil, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -643,7 +643,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, nil, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, nil, func() {}, outboxStopped, nil, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -789,7 +789,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, []stopStep{{"delivery intakes", stopIntakes}}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+			database.Pool, func(time.Time) {}, []stopStep{{"delivery intakes", stopIntakes}}, func() {}, nil, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()
@@ -1042,7 +1042,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, fake), server, documentService, pool, nil, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(stopProgressOn(t, fake), server, documentService, pool, nil, func() {}, nil, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1960,6 +1960,19 @@ func (p *dispatchProcess) waitPromptExit(t *testing.T, signalled time.Time) {
 
 func asUser(login string) http.Header {
 	return http.Header{"X-Dispatch-User": {login}}
+}
+
+func (p *dispatchProcess) proxyRead(t *testing.T, path string) (status int, retryAfter, code string) {
+	t.Helper()
+	answered, err := p.trySend(http.MethodGet, path, "", asUser(dispatchTestLogin))
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(answered.body, &body)
+	return answered.status, answered.header.Get("Retry-After"), body.Code
 }
 
 func asKeyed(login, key string) http.Header {

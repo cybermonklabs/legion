@@ -87,6 +87,9 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 		webhook.URL() + "/app/hook/deliveries/5/attempts",
 		"::not a link",
 		webhook.URL() + "/app/hook/deliveries?per_page=100",
+		webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1&status=failure",
+		webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1&status=success",
+		webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1&status=pending",
 	} {
 		if _, err := client.DeliveryPage(context.Background(), link); !errors.Is(err, githubapp.ErrPageLink) {
 			t.Errorf("delivery page %q: got %v, want ErrPageLink", link, err)

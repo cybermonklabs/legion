@@ -99,6 +99,7 @@ go_test(
         "privatehub_test.go",
         "protected_server_test.go",
         "protected_test.go",
+        "redelivery_authority_live_test.go",
         "role_leases_test.go",
         "role_storage_test.go",
         "role_stores_test.go",

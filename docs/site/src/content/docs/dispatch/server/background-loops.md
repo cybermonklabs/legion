@@ -19,19 +19,19 @@ A loop that follows the event log with a cursor must move it only up to the safe
 The horizon is right only if each writer takes its transaction id before its insert draws the event's id, so the migration runner takes one before a transactional migration's first statement.
 The horizon cannot use its fast path while the attempt holds that id; a baseline inserts no event, so its run takes none early.
 
-GitHub does not announce a webhook that failed or never arrived, so the delivery reconcile, the architecture import and the webhook redelivery sweep keep a timer.
+GitHub does not announce a webhook that failed or never arrived, so the delivery reconcile and the architecture import keep a timer.
 It does not announce its rate counters either, so the GitHub rate reading keeps one too.
 A failed rate reading in a counter's last minute schedules no further reading for that reset, because retries could keep asking GitHub until the reset.
 Every server with the App's private key, but one that runs `rooms` alone, takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
-The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
-The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
-A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
-That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
+The delivery reconcile and architecture import draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
 The passes that record their GitHub reads give `githubreads.Finish` the context from before their own deadline, so that a pass that meets its deadline still records the attempt.
+
+The Envoy listener runs the [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/).
+Dispatch holds the lease for the earlier sweep so it can open the listener's gate and carry rate holds across a handoff.
 
 Keep the maintenance sweep's lease name `suggestion-outcomes` while a build that runs that work under that name can serve beside it, so that both builds exclude one another.
 Keep the repeat pass of `meaning_vectors` (`store.MarkMeaningVectorRepeats`) last in the maintenance pass, because with a full queue it takes all the time that is left of the pass's minute.

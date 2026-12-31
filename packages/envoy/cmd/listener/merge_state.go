@@ -124,11 +124,10 @@ func newMergeStateReadiness() *mergeStateReadiness {
 	return &mergeStateReadiness{opened: make(chan struct{})}
 }
 
-func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
+func (s *mergeStateReadiness) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	s.missed.Store(true)
-	listener := s.listener.Load()
-	if listener != nil {
-		return listener.Observe(ctx, event, body)
+	if listener := s.listener.Load(); listener != nil {
+		return listener.Observe(ctx, delivery, event, body)
 	}
 	return nil
 }

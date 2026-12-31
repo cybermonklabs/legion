@@ -292,7 +292,7 @@ func TestConstructRendersTheNewInputsInAPreview(t *testing.T) {
 	inputs["formerOrigins"] = stringArray(dispatchFormerOrigin)
 	inputs["trustedProxyRanges"] = stringArray("10.129.0.0/23")
 	inputs["preStopSeconds"] = property.New(20.0)
-	inputs["terminationGracePeriodSeconds"] = property.New(50.0)
+	inputs["terminationGracePeriodSeconds"] = property.New(75.0)
 	m, response, err := constructDispatch(t, inputs, true)
 	require.NoError(t, err)
 	require.Equal(t, []string{
@@ -302,7 +302,7 @@ func TestConstructRendersTheNewInputsInAPreview(t *testing.T) {
 		"DISPATCH_TRUSTED_PROXY_RANGES=10.129.0.0/23",
 	}, appOriginEnv(t, m))
 	grace, wait := appDrain(t, m)
-	require.Equal(t, 50.0, grace)
+	require.Equal(t, 75.0, grace)
 	require.Equal(t, 20.0, wait)
 	url, ok := response.State.GetOk("url")
 	require.True(t, ok, "url is in the state")

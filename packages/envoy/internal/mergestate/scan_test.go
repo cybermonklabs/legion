@@ -54,7 +54,8 @@ var passes = []pass{
 	{"scan", (*Listener).Scan},
 	{"refresh at start", func(l *Listener) error { return l.RefreshSubscribed(context.Background()) }},
 	{"push to the base", func(l *Listener) error {
-		return l.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+		_, err := l.basePushed(context.Background(), "", l.now(), testPR.Owner, testPR.Repo, "main")
+		return err
 	}},
 }
 
@@ -332,8 +333,8 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 	started := time.Unix(100, 0)
 	pushed := started.Add(20 * time.Second)
 	pushes := []pass{
-		{"push to the head", func(l *Listener) error { return l.headPushed(testPR, "main") }},
-		{"close", func(l *Listener) error { return l.closePushed(testPR, "main", false) }},
+		{"push to the head", func(l *Listener) error { _, err := l.headPushed("", l.now(), testPR, "main"); return err }},
+		{"close", func(l *Listener) error { _, err := l.closePushed("", l.now(), testPR, "main", false); return err }},
 	}
 	for _, p := range slices.Concat(passes, pushes) {
 		for _, stays := range []bool{false, true} {
@@ -349,7 +350,7 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 					if !stays {
 						delete(subs, testPR)
 					}
-					if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
+					if err := listener.Observe(context.Background(), "", "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
 						t.Error(err)
 					}
 				}}
@@ -382,7 +383,7 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}})
 	listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 		delete(subs, testPR)
-		if err := listener.headPushed(testPR, "main"); err != nil {
+		if _, err := listener.headPushed("", listener.now(), testPR, "main"); err != nil {
 			t.Error(err)
 		}
 	}}

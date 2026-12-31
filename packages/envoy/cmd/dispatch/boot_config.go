@@ -26,7 +26,6 @@ type bootConfig struct {
 	NATSDisabled                  bool
 	NATSCredential                natscred.Credential
 	NATSSeedRead                  bool
-	NATSReplicas                  int
 	MachineID                     string
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -48,7 +47,6 @@ type bootConfig struct {
 	DBSizeInterval                time.Duration
 	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
-	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
 	DeliveryReconcilePassDeadline clock.Deadline

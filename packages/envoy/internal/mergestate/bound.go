@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -81,6 +82,14 @@ func (b *Bound) Update(key string, value []byte, last uint64) (uint64, error) {
 	return kv.Update(key, value, last)
 }
 
+func (b *Bound) PutExpiring(key string, value []byte, ttl time.Duration) error {
+	kv, err := b.bucket()
+	if err != nil {
+		return err
+	}
+	return kv.PutExpiring(key, value, ttl)
+}
+
 func (b *Bound) Delete(key string, revision uint64) error {
 	kv, err := b.bucket()
 	if err != nil {
@@ -100,9 +109,9 @@ func (b *Bound) Scan(ctx context.Context, filter string, visit func(string, []by
 func Open(ctx context.Context, client Connection, replicas int) error {
 	_, err := bus.EnsureKeyValue(ctx, client.Connection(), client.JS(), &nats.KeyValueConfig{
 		Bucket: bus.MergeStateBucket, Replicas: replicas, Storage: nats.FileStorage,
-	})
+	}, bus.WithMessageTTLs())
 	if err != nil {
 		return err
 	}
-	return bus.ClearKeyValueMaxAge(ctx, client.Connection(), client.JS(), bus.MergeStateBucket)
+	return bus.ClearKeyValueMaxAge(ctx, client.Connection(), client.JS(), bus.MergeStateBucket, bus.WithMessageTTLs())
 }

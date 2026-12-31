@@ -34,6 +34,7 @@ func CICopyAdvisories() []string {
 
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
+	grant.Publish = append(grant.Publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
 	grant.Subscribe = append(grant.Subscribe, CICopyAdvisories()...)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
@@ -48,6 +49,8 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
 		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
 	)
+	grant.Publish = append(grant.Publish, bus.DispatchRedeliverySubject)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchRedeliveryReplyPrefix+">")
 	return built(grant)
 }
 

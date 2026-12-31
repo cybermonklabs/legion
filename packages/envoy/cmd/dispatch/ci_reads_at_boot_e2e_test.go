@@ -60,7 +60,6 @@ type bootReadsLoop struct {
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
 	{"the CI-results repair", logLine("dispatch: CI-results repair pass"), false},
-	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
 	{"the GitHub rate reading", logLine("github_rate_reading"), false},
 	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
 	{"the merge window reconcile", bootReadsWindowPassLine, true},
@@ -70,7 +69,6 @@ var bootReadsLoops = []bootReadsLoop{
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
-	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	settings["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"

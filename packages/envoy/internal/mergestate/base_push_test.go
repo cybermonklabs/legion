@@ -809,7 +809,7 @@ func pausePushWatch(t *testing.T, index *pushIndex) func() {
 }
 
 func observePush(ctx context.Context, listener *Listener, owner, repo, branch string) error {
-	return listener.Observe(ctx, "push", map[string]any{
+	return listener.Observe(ctx, "", "push", map[string]any{
 		"ref":        "refs/heads/" + branch,
 		"repository": map[string]any{"name": repo, "owner": map[string]any{"login": owner}},
 	})

@@ -103,7 +103,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	go func() {
 		ids <- goroutinetest.ID()
 		deadline, err := serveUntilStopped(ctx, signal, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-			func(time.Time) {}, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+			func(time.Time) {}, nil, func() {}, nil, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		returned <- stopped{deadline, err, time.Now()}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)

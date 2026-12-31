@@ -154,14 +154,14 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		}
 	}
 
-	sweeps := run.awaitRequests(t, "the webhook redelivery sweep's listing", func(r groupCancelRequest) bool { return r.Kind == "sweep" })
-	for _, r := range sweeps {
+	listings := run.awaitRequests(t, "the rate reading's installation listing", func(r groupCancelRequest) bool { return r.Kind == "installations" })
+	for _, r := range listings {
 		if r.App != "primary" || r.Auth != "app_jwt" {
 			t.Errorf("%s went as %s %s, want the primary App's JWT", r, r.App, r.Auth)
 		}
 	}
 	for _, name := range groupCancelProcesses {
-		if line := logLine("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", groupCancelPrimaryClientID); !run.processes[name].loggedLine(line) {
+		if line := logLine("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", groupCancelPrimaryClientID); !run.processes[name].loggedLine(line) {
 			t.Errorf("%s did not log %s", name, line)
 		}
 	}

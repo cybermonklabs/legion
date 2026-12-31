@@ -17,8 +17,13 @@ func TestEachProcessNamesItsStart(t *testing.T) {
 		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 		reading := Reading{Program: "dispatch", Process: "dispatch-0", Error: "a line of this process"}
 		Write(log, reading)
+		reading.Error = ""
+		reset := time.Unix(1_900_000_000, 0)
+		reading.Core = Bucket{Used: 1, Limit: 5000, Reset: reset}
+		reading.CoreWindows = []Window{{Used: 1, Limit: 5000, Reset: reset}}
 		Write(log, reading)
-		WriteConflict(log, &reading, Core, &Bucket{Used: 1, Limit: 5000, Reset: time.Unix(1_900_000_000, 0)}, os.ErrInvalid)
+		reading.CoreWindows = append(reading.CoreWindows, Window{Used: 2, Limit: 5000, Reset: reset.Add(30 * time.Minute)})
+		Write(log, reading)
 		return
 	}
 	var starts []string
@@ -44,7 +49,7 @@ func TestEachProcessNamesItsStart(t *testing.T) {
 			named = append(named, started)
 		}
 		if len(named) != 3 {
-			t.Fatalf("a process wrote %d lines, want two readings and a conflict:\n%s", len(named), out)
+			t.Fatalf("a process wrote %d lines, want three readings:\n%s", len(named), out)
 		}
 		for _, started := range named {
 			if started != named[0] {

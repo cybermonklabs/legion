@@ -31,6 +31,7 @@ type fakeGitHub struct {
 
 	mu              sync.Mutex
 	installID       int64
+	installs        map[string]int64
 	mints           int
 	repos           map[string]fakeRepository
 	pulls           map[string]string
@@ -39,6 +40,7 @@ type fakeGitHub struct {
 	statuses        map[string][]object
 	workflowRuns    map[string][]object
 	runJobs         map[string][]object
+	runJobStatuses  []int
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
@@ -56,8 +58,11 @@ type fakeGitHub struct {
 	clock           *clocktest.Fake
 	answerCodes     map[string]int
 	countable       bool
+	used            int
+	windows         map[string]time.Duration
 	unmintable      map[string]unmintableInstallation
 	arrived         map[string]func()
+	once            map[string]http.HandlerFunc
 }
 
 type unmintableInstallation struct {
@@ -128,6 +133,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		_, known := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		installID := f.installID
+		if id, own := f.installs[r.PathValue("owner")+"/"+r.PathValue("repo")]; own {
+			installID = id
+		}
 		granted := maps.Clone(f.granted)
 		f.mu.Unlock()
 		if !known {
@@ -305,7 +313,10 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		jobs := f.runJobs[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("id")]
 		f.mu.Unlock()
 		page := onePage(w, r, jobs)
-		f.answer(w, r, map[string]any{"total_count": len(jobs), "jobs": page})
+		status := f.answer(w, r, map[string]any{"total_count": len(jobs), "jobs": page})
+		f.mu.Lock()
+		f.runJobStatuses = append(f.runJobStatuses, status)
+		f.mu.Unlock()
 	})
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -458,13 +469,23 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		queried = f.queried
 	}
 	status := f.answerCodes[r.URL.Path]
-	countable := f.countable
+	countable, used := f.countable, f.used
+	reset := f.coreReset()
+	if after, named := f.windows[r.URL.Path]; named {
+		reset = f.clock.Now().Add(after)
+	}
 	arrived := f.arrived[r.URL.Path]
 	delete(f.arrived, r.URL.Path)
+	once := f.once[r.URL.Path]
+	delete(f.once, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
 	if arrived != nil {
 		arrived()
+	}
+	if once != nil {
+		once(w, r)
+		return
 	}
 	if beforeAnswer != nil {
 		beforeAnswer(r)
@@ -474,7 +495,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		if used > 0 {
+			w.Header().Set("X-RateLimit-Used", strconv.Itoa(used))
+		}
 	}
 	if stall {
 		if stalled != nil {
@@ -485,7 +509,9 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if limited {
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
+		if !countable {
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
+		}
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -503,11 +529,21 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mux.ServeHTTP(w, r)
 }
 
-func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any) {
+func (f *fakeGitHub) coreReset() time.Time {
+	return f.clock.Now().Add(time.Hour)
+}
+
+func (f *fakeGitHub) answerOnWindow(path string, after time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.windows, path, after)
+}
+
+func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any) int {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		f.t.Errorf("encode the answer to %s: %v", r.URL.RequestURI(), err)
-		return
+		return 0
 	}
 	digest := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(digest[:8]) + `"`
@@ -517,11 +553,12 @@ func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any)
 	w.Header().Set("ETag", etag)
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
-		return
+		return http.StatusNotModified
 	}
 	if _, err := w.Write(body); err != nil {
 		f.t.Errorf("write the answer to %s: %v", r.URL.RequestURI(), err)
 	}
+	return http.StatusOK
 }
 
 func (f *fakeGitHub) encode(w http.ResponseWriter, payload any) {
@@ -581,6 +618,12 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
+}
+
+func (f *fakeGitHub) installOn(repository string, id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.installs, repository, id)
 }
 
 func (f *fakeGitHub) setPull(repository string, number int64, state, sha string) {
@@ -676,6 +719,25 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.stalled = stalled
 }
 
+func (f *fakeGitHub) answerOnce(path string, answer http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.once, path, answer)
+}
+
+func cutShort(status int, header http.Header, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		for name, values := range header {
+			w.Header()[name] = values
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body[:len(body)/3])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+}
+
 func (f *fakeGitHub) onRequest(path string, step func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -748,6 +810,12 @@ func (f *fakeGitHub) sincePath(from int, path string) []fakeRequest {
 		}
 	}
 	return found
+}
+
+func (f *fakeGitHub) jobStatuses() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.runJobStatuses)
 }
 
 func (f *fakeGitHub) etagOf(requestURI string) string {

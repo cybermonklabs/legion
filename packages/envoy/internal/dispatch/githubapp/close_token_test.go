@@ -270,6 +270,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		{"ListWorkflowRunJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunJobs(ctx, "acme", "web", 5, 100, nil, noActionsItems)
 		}},
+		{"ListWorkflowRunJobsOfEveryAttempt", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunJobsOfEveryAttempt(ctx, "acme", "web", 5, 100, nil, noActionsItems)
+		}},
 		{"ListWorkflowRunAttemptJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "web", 5, 1, 100, nil, noActionsItems)
 		}},

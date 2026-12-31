@@ -889,7 +889,6 @@
 //packages/envoy/internal/dispatch/prompttags:prompttags_test	medium	moderate	-
 //packages/envoy/internal/dispatch/rank:rank_test	medium	moderate	-
 //packages/envoy/internal/dispatch/readiness:readiness_test	medium	moderate	-
-//packages/envoy/internal/dispatch/redeliver:redeliver_test	medium	moderate	-
 //packages/envoy/internal/dispatch/refs:refs_test	large	long	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	medium	moderate	-
 //packages/envoy/internal/dispatch/retry:retry_test	medium	moderate	-

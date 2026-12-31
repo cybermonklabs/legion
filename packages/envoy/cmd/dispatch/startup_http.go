@@ -272,13 +272,12 @@ func (state *startupState) serve() {
 	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
-	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	var reads *gitHubReads
 	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
-			githubreads.WebhookRedelivery:  sweeper != nil,
+			githubreads.WebhookRedelivery:  state.redeliveryGate != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 		}, ciReconcileActive: state.ciPollingActive.Load}
@@ -397,7 +396,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, &state.stopping, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waits,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, state.redeliveryGate, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

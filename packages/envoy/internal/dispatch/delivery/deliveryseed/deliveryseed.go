@@ -726,12 +726,20 @@ func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error
 		branches, events, complete); err != nil {
 		return err
 	}
-	return exec("jobs", `
+	if err := exec("jobs", `
 		insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
 		select $1, run, name, started, completed, conclusion
 		from unnest($2::bigint[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[])
 			as seeded(run, name, started, completed, conclusion)`,
-		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions)
+		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions); err != nil {
+		return err
+	}
+	return exec("job observations", `
+		insert into delivery_job_observations (repo, run_id, name, listing_attempt, started_at, completed_at, conclusion)
+		select j.repo, j.run_id, j.name, 1, j.started_at, j.completed_at, j.conclusion
+		from delivery_run_jobs j
+		join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
+		where j.repo = $1 and r.kind = 'deploy'`, s.fixture.DeployRepo)
 }
 
 func maxTime(a, b time.Time) time.Time {

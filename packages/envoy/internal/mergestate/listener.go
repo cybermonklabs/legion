@@ -55,6 +55,7 @@ type Listener struct {
 	Now         func() time.Time
 	scanned     sync.Map
 	retired     map[PullRequest]bool
+	retiredMu   sync.Mutex
 	pushes      atomic.Pointer[pushIndex]
 }
 
@@ -102,33 +103,140 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-func (l *Listener) Observe(ctx context.Context, event string, body map[string]any) error {
+func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
 	}
-	if trigger.pull.Number == "" {
-		return l.basePushed(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+	now := l.now()
+	token := ""
+	if delivery != "" {
+		token = deliveryToken(delivery)
+		if taken, err := l.received(token, now); err != nil || taken {
+			if err != nil {
+				return err
+			}
+			return l.receive(token, now)
+		}
 	}
-	if trigger.closed {
-		return l.closePushed(trigger.pull, trigger.base, trigger.merged)
+	var reached bool
+	var err error
+	switch {
+	case trigger.pull.Number == "":
+		reached, err = l.basePushed(ctx, token, now, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+	case trigger.closed:
+		reached, err = l.closePushed(token, now, trigger.pull, trigger.base, trigger.merged)
+	default:
+		reached, err = l.headPushed(token, now, trigger.pull, trigger.base)
 	}
-	return l.headPushed(trigger.pull, trigger.base)
+	if err != nil || !reached || token == "" {
+		return err
+	}
+	return l.receive(token, now)
 }
 
-func (l *Listener) headPushed(p PullRequest, base string) error {
+func (l *Listener) received(token string, now time.Time) (bool, error) {
+	value, _, err := l.Bucket.GetFromLeader(receiptKey(token))
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the merge-state receipt %s: %w", receiptKey(token), err)
+	}
+	var receipt Receipt
+	if err := json.Unmarshal(value, &receipt); err != nil {
+		return false, fmt.Errorf("decode the merge-state receipt %s: %w", receiptKey(token), err)
+	}
+	return ms(now)-receipt.At <= receiptLifetime.Milliseconds(), nil
+}
+
+func (l *Listener) receive(token string, now time.Time) error {
+	value, err := json.Marshal(Receipt{At: ms(now)})
+	if err != nil {
+		return err
+	}
+	if err := l.Bucket.PutExpiring(receiptKey(token), value, receiptLifetime); err != nil {
+		return fmt.Errorf("write the merge-state receipt %s: %w", receiptKey(token), err)
+	}
+	return nil
+}
+
+func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
+	if token == "" {
+		return true, nil
+	}
+	if at, held := r.InFlight[token]; held {
+		r.InFlight[token] = max(at, ms(now))
+		return false, nil
+	}
+	if taken, err := l.received(token, now); err != nil || taken {
+		if err != nil {
+			return false, err
+		}
+		return false, ErrUnchanged
+	}
+	if err := l.settle(r, now); err != nil {
+		return false, err
+	}
+	if r.InFlight == nil {
+		r.InFlight = map[string]int64{}
+	}
+	r.InFlight[token] = ms(now)
+	return true, nil
+}
+
+func (l *Listener) settle(r *Record, now time.Time) error {
+	for token, at := range r.InFlight {
+		if ms(now)-at > receiptLifetime.Milliseconds() {
+			delete(r.InFlight, token)
+			continue
+		}
+		taken, err := l.received(token, now)
+		if err != nil {
+			return err
+		}
+		if taken {
+			delete(r.InFlight, token)
+		}
+	}
+	return nil
+}
+
+func (l *Listener) retiredNow(p PullRequest) bool {
+	l.retiredMu.Lock()
+	defer l.retiredMu.Unlock()
+	return l.retired[p]
+}
+
+func (l *Listener) headPushed(token string, now time.Time, p PullRequest, base string) (bool, error) {
+	if l.retiredNow(p) {
+		return false, nil
+	}
+	reached := false
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
+		reached = true
+		if owed, err := l.take(r, token, now); err != nil || !owed {
+			return err
+		}
 		r.Owe(base)
 		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
 	})
-	return err
+	return reached, err
 }
 
-func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
+func (l *Listener) closePushed(token string, now time.Time, p PullRequest, base string, merged bool) (bool, error) {
+	if l.retiredNow(p) {
+		return false, nil
+	}
+	reached := false
 	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
+		reached = true
+		if owed, err := l.take(r, token, now); err != nil || !owed {
+			return err
+		}
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
@@ -138,18 +246,18 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 		r.InterestUntil = l.leaseEnd(p)
 		return nil
 	})
-	return err
+	return reached, err
 }
 
-func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
+func (l *Listener) basePushed(ctx context.Context, token string, now time.Time, owner, repo, branch string) (bool, error) {
 	filter := RepositoryKeys(owner, repo)
 	index := l.pushes.Load()
 	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
-		return l.oweEach(pulls)
+		return l.oweEach(pulls, token, now)
 	}
 	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
-		return err
+		return false, err
 	}
 	var pulls []PullRequest
 	for _, r := range recs {
@@ -157,7 +265,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return l.oweEach(pulls)
+	return l.oweEach(pulls, token, now)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
@@ -171,18 +279,28 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return l.oweEach(pulls)
+	_, err = l.oweEach(pulls, "", l.now())
+	return err
 }
 
-func (l *Listener) oweEach(pulls []PullRequest) error {
-	return onEachKey(pulls, func(p PullRequest) error {
+// oweEach owes a read of each pull request's merge state. With a delivery's token, a record that
+// the delivery already reached is not owed again (take); reached says whether any record's update
+// ran.
+func (l *Listener) oweEach(pulls []PullRequest, token string, now time.Time) (bool, error) {
+	var reached atomic.Bool
+	err := onEachKey(pulls, func(p PullRequest) error {
 		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+			reached.Store(true)
+			if owed, err := l.take(r, token, now); err != nil || !owed {
+				return err
+			}
 			r.Owe("")
 			r.InterestUntil = l.leaseEnd(p)
 			return nil
 		})
 		return err
 	})
+	return reached.Load(), err
 }
 
 func (l *Listener) leaseEnd(p PullRequest) int64 {
@@ -233,6 +351,7 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(r.PullRequest)] = append(byTopic[Topic(r.PullRequest)], r.PullRequest)
 		}
 	}
+	l.retiredMu.Lock()
 	for p := range l.retired {
 		if len(l.Subscribers.Sessions(p)) == 0 {
 			delete(l.retired, p)
@@ -240,6 +359,7 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
+	l.retiredMu.Unlock()
 	var pulls []PullRequest
 	sessions := map[string][]string{}
 	add := func(p PullRequest, of []string) {
@@ -291,9 +411,12 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 		if err != nil || !r.prunable(now) {
 			return err
 		}
+		if err := l.settle(&r, now); err != nil {
+			return err
+		}
 		if !r.TopicOnly && !r.Merged {
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
-				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued}
+				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, InFlight: r.InFlight}
 			value, err = json.Marshal(compact)
 			if err != nil {
 				return err
@@ -304,6 +427,9 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			}
 			return err
 		}
+		if len(r.InFlight) != 0 {
+			return nil
+		}
 		err = l.Bucket.Delete(key, revision)
 		if bus.IsCASConflict(err) {
 			continue
@@ -312,10 +438,12 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return nil
 		}
 		if err == nil && r.Merged {
+			l.retiredMu.Lock()
 			if l.retired == nil {
 				l.retired = map[PullRequest]bool{}
 			}
 			l.retired[p] = true
+			l.retiredMu.Unlock()
 		}
 		return err
 	}
@@ -344,7 +472,7 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 }
 
 func (l *Listener) scanOne(p PullRequest) error {
-	if l.retired[p] {
+	if l.retiredNow(p) {
 		return nil
 	}
 	_, renewed, err := update(l.Bucket, p, true, func(r *Record) error {

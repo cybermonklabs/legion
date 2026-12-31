@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,14 +14,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -114,40 +108,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if clientID, source, err := loadApp(t, map[string]string{"DISPATCH_APP_ID": "app"}); err != nil || clientID != "Iv1.file" || !strings.HasPrefix(source, "file:") {
 			t.Errorf("a leftover DISPATCH_APP_ID beside app.json: client %q from %q, %v; want app.json's App and no refusal", clientID, source, err)
-		}
-		_, url := testnats.Start(t)
-		database := storetest.Open(t)
-		key, pemText := githubtest.Key(t)
-		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
-		github.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
-		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
-			"NATS_URLS":                url,
-			"DATABASE_URL":             database.Pool.Config().ConnString(),
-			"XDG_CONFIG_HOME":          t.TempDir(),
-			"DISPATCH_APP_CLIENT_ID":   "Iv1.other",
-			"DISPATCH_APP_PEM_B64":     pemText,
-			"DISPATCH_APP_ID":          "4242",
-			"DISPATCH_GITHUB_API_BASE": github.URL(),
-		}), &stdout, &stderr)
-		limits := ratelimit.New(database.Pool)
-		own, _, ownErr := limits.Wait(t.Context(), githubapp.AppIDScope(4242))
-		primary, _, primaryErr := limits.Wait(t.Context(), githubapp.AppScope)
-		if ownErr != nil || primaryErr != nil || own == 0 || primary != 0 {
-			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\nstdout %q\nstderr %q",
-				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
-		}
-		t.Setenv("HOME", t.TempDir())
-		var noApp bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
-			"NATS_URLS":       url,
-			"DATABASE_URL":    database.Pool.Config().ConnString(),
-			"XDG_CONFIG_HOME": t.TempDir(),
-			"DISPATCH_APP_ID": "4242",
-		}), &noApp, &stderr)
-		if prefix := "redeliver-webhooks: no GitHub App private key"; code != 1 || !strings.HasPrefix(noApp.String(), prefix) {
-			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and a refusal starting with %q", code, noApp.String(), prefix)
 		}
 	},
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
@@ -251,30 +211,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}, "DISPATCH_GITHUB_READ_BROKER_SERVICE")
 	},
 })
-
-func TestRedeliverWebhooksNamesBothSettingsOfAMissingAppKey(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	_, url := testnats.Start(t)
-	databaseURL := storetest.Open(t).Pool.Config().ConnString()
-	_, key := githubtest.Key(t)
-	for name, app := range map[string]map[string]string{
-		"neither setting":   nil,
-		"client ID alone":   {"DISPATCH_APP_CLIENT_ID": "Iv1.keyless"},
-		"private key alone": {"DISPATCH_APP_PEM_B64": key},
-	} {
-		t.Run(name, func(t *testing.T) {
-			settings := map[string]string{"NATS_URLS": url, "DATABASE_URL": databaseURL, "XDG_CONFIG_HOME": t.TempDir()}
-			maps.Copy(settings, app)
-			var stdout logtest.Buffer
-			var stderr bytes.Buffer
-			code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(settings), &stdout, &stderr)
-			want := "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64\n"
-			if code != 1 || stdout.String() != want {
-				t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
-			}
-		})
-	}
-}
 
 func loadApp(t *testing.T, values map[string]string) (string, string, error) {
 	t.Helper()

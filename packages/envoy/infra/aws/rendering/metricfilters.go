@@ -50,7 +50,7 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "Envoy listener could not publish to JetStream (`listener exception publish failed` or " +
 			"`<webhook> publish failed`, e.g. `nats: no response from stream`) — a delivery from the " +
-			"Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is " +
+			"Dispatch GitHub App (legion-envoy) waits for the listener's redelivery sweep, a Slack event is " +
 			"retried by Slack three times with backoff and lost only if every attempt fails, any other " +
 			"GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub " +
 			"delivery is counted at its first failure in each listener task; a later failure of it is logged " +
@@ -74,7 +74,7 @@ var ListenerLogSignals = []LogSignal{
 			"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
 			"A CI record past its bound with nothing to trim overflows, never settles and is answered 200. " +
 			"A GitHub delivery is counted at its first refusal in each listener task; " +
-			"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
+			"the listener's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
 			"`redelivery <delivery>: <action> refused` and not counted. Read " +
 			"%s for the reason. An envelope past what NATS takes needs a cap in legion's normalizer, not larger " +
 			"NATS limits. `X-GitHub-Delivery is no GUID` means a signed body was replayed under a forged header: " +
