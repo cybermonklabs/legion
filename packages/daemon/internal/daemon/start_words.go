@@ -114,11 +114,7 @@ func (r *outbox) newsLooksAgain(tree string) error {
 }
 
 func (r *outbox) queueNewsLook(ctx context.Context, tx pgx.Tx, tree string) error {
-	look, err := record.NewOutboxRow(tree, record.DesignNewsReconcile{}, r.now().UTC())
-	if err != nil {
-		return err
-	}
-	return r.records.Enqueue(ctx, tx, look)
+	return record.QueueDesignNews(ctx, r.records, tx, tree, r.now().UTC())
 }
 
 func (r *outbox) lookAfterNews(ctx context.Context, tx pgx.Tx, row record.OutboxRow, alsoOfNewsAlone bool) error {
