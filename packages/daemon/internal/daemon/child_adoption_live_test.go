@@ -49,7 +49,7 @@ type childAdoptionLive struct {
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
+func TestAQueuedRootUnderALiveTreeJoinsItLiveScratchControl(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newChildAdoptionLive(t)
 	r.step("queued-root-leaves-the-line", r.queuedRootLeavesTheLine)
