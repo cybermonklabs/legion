@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Legion can read check verdicts and their comparison bases while result history comparisons are in progress.
+time: 2026-12-30T04:45:06Z
+custom:
+  Issue: INFRA-1691
