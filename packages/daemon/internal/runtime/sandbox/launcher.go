@@ -415,8 +415,6 @@ const (
 	envoyProgram   = "/opt/legion/bin/envoy-agent"
 )
 
-// runsEnvoyProgram reports whether Envoy's own program runs beside an agent of the new way. It delivers
-// the agent's messages then, and Claude Code's plugin must not: each message would come twice.
 func (r *Runtime) runsEnvoyProgram() bool { return r.envoyURL != "" && len(r.natsURLs) > 0 }
 
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
@@ -517,7 +515,6 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
 		if r.runsEnvoyProgram() {
-			// The launcher makes this directory for the programs beside the agent.
 			command.Env = append(command.Env, "ENVOY_AGENT_SOCKET="+stateHome+"/agent/beside/envoy.sock")
 		}
 		return command

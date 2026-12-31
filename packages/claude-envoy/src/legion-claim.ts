@@ -133,7 +133,6 @@ export function startLegionClaim(deps: {
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
   readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
-  /** Envoy's program beside the agent claims the role. A second claim takes it from that program. */
   readonly programClaims?: boolean
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number

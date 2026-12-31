@@ -8,7 +8,6 @@ export function inboundOffChannelSession(options: {
   readonly identity: SessionIdentity
   readonly stateDirectory: string
   readonly why: string
-  /** Envoy's program beside the agent receives, and it claims the session's role. */
   readonly chosen?: boolean | undefined
   readonly stopping: () => boolean
 }): ChannelSession {

@@ -1055,7 +1055,6 @@ interface ChannelSessionOf<Event> {
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
-  /** Why this process takes no role for the session. */
   readonly claimsNoRole?: string
   rememberRole(role: string): Promise<void>
   role(): "held" | "none" | "not known"
