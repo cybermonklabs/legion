@@ -221,10 +221,11 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 	request := func(t *testing.T, session string, listed ...string) *http.Request {
 		t.Helper()
 		answer := apitest.LiveNamedToken(caller.Jkt)
-		answer.Session = session
 		if len(listed) != 0 {
+			answer = apitest.PersonScopedTokenAnswer(caller.Jkt)
 			answer.Projects = listed
 		}
+		answer.Session = session
 		rig.Broker.Says("token-of-"+session, answer)
 		return caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", "token-of-"+session, map[string]any{"body": "A note."})
 	}
