@@ -4134,7 +4134,7 @@ function installRoleRecord(
       if (sameRole(vars.heldRole, role)) return undefined
       return {
         role: vars.heldRole,
-        session_id: identity.id,
+        session_id: vars.roleTransferFrom ?? identity.id,
         left_by: options.clientInstanceID,
       }
     }
@@ -4142,7 +4142,7 @@ function installRoleRecord(
     return {
       role: recorded.role,
       session_id: recorded.session_id,
-      left_by: recorded.client_instance_id === askedBy ? askedBy : undefined,
+      left_by: recorded.client_instance_id,
     }
   }
 
@@ -4248,9 +4248,6 @@ function installRoleRecord(
     }
     const released = roleToLeave(role, own, (await olderRecord())?.record)?.role
     await writeRoleRecord(file, ownRecord(role))
-    if (vars.heldRole !== undefined) {
-      await giveBack({ role: vars.heldRole, session_id: identity.id, left_by: own })
-    }
     requestedRole = role
     return released
   }
@@ -4339,6 +4336,7 @@ function installRoleRecord(
       }
     }
     let settled: "settled" | "pending" | undefined
+    await restoreHeld()
     try {
       settled = await claimAskedRole(previousSessionID)
     } catch (error) {
@@ -5305,7 +5303,7 @@ export async function executeEnvoyTool(
         await runtime.session.rememberRole(args.role)
         return {
           ...result.interest,
-          ...(released === undefined ? {} : { released }),
+          ...(released === undefined ? {} : { released: args.role }),
           ...(result.warnings.length === 0 ? {} : { warnings: result.warnings }),
         }
       })
