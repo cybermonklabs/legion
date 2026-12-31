@@ -37,11 +37,28 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+The ask card's rewrite states are laid against each other in
+`e2e/ask-card-state-pictures.e2e.ts`, which runs in the `chromium` project on the real stack and
+which `//packages/dispatch:e2e_full_shard_1001` owns. It seeds one ask and walks it through four
+states at 1440 px, 1280 px, 1024 px and 390 px: a rewrite the stand-in model holds, the rewrite
+it then lands, a rewrite the server refuses because it renames an option, and the reader's
+answer held in the browser. In each state it takes a picture of the card and a picture of the
+head band, attaches both to the run, and reads them against each other: the head keeps the size
+of its picture and its place in the card, the card keeps the size of its picture, and the
+question, the words of the question and the first option keep their whole box. Every picture
+comes from the same browser in the same run, so the spec needs no approved file and no font
+setup.
+
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
+
+The file viewer's real sign-out rows require loopback Dispatch and a harness-owned database.
+If file storage is configured, it must also belong to the harness.
+An external `DATABASE_URL` or `PLAYWRIGHT_BASE_URL` skips both rows.
 
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+A spec of these groups that `browser-groups.bzl` does not list runs in the group that its name's hash, modulo the number of groups of its stack, picks: adding or deleting a real or stub group moves nearly every such spec of that stack to another group.
 
 `bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
@@ -105,6 +122,7 @@ For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/d
 
 `e2e/referenced-by-as-main.main-bundle.ts` draws each list of what references a node on this tree's dashboard and on the dashboard built at the merge base, on one seed against one server, and compares the two.
 No CI lane builds the merge base's dashboard, so no lane runs these rows and no listing of `e2e/playwright.config.ts` holds them; `e2e/main-bundle.config.ts` lists them.
+On a branch that removes a route that the merge base's dashboard still reads, that dashboard gets `410 API_V1_ENDED` and the rows cannot pass; they pass again once the removal is on `main`.
 Build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run this from `packages/dispatch`:
 
 ```bash

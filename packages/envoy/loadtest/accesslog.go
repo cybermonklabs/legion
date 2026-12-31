@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -82,28 +83,35 @@ func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) 
 
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-func jsonFields(line string) (map[string]string, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(line), &members); err != nil {
-		return nil, fmt.Errorf("the line is no JSON object: %w", err)
+func cloudFields(line string) (map[string]string, error) {
+	read, err := dispatchlog.CloudLineOrPayload(strings.TrimSpace(line))
+	if whole := read.Raw != ""; !whole {
+		return nil, err
 	}
-	fields := make(map[string]string, len(members)+1)
-	for key, raw := range members {
-		var text string
-		if json.Unmarshal(raw, &text) != nil {
-			text = string(raw)
-		}
-		fields[key] = text
+	fields := make(map[string]string, len(read.Attrs)+1)
+	for name := range read.Attrs {
+		fields[name], _ = read.Field(name)
 	}
-	if message, ok := fields["message"]; ok {
-		fields["msg"] = message
+	if read.Message != "" {
+		fields["msg"] = read.Message
+	}
+	return fields, nil
+}
+
+func looseLineFields(line string) (map[string]string, error) {
+	if isJSONLine(line) {
+		return cloudFields(line)
+	}
+	fields := openDocsParseLogfmt(line)
+	if fields["msg"] != accesslog.Message && dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return nil, errors.New("a request line that lost its front, or that lies behind another writer's text")
 	}
 	return fields, nil
 }
 
 func lineFields(line string) (map[string]string, error) {
 	if isJSONLine(line) {
-		return jsonFields(line)
+		return cloudFields(line)
 	}
 	fields := map[string]string{}
 	rest := strings.TrimSpace(line)

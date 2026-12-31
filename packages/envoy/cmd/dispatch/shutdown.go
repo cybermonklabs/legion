@@ -82,7 +82,7 @@ const logExitMargin = 500 * time.Millisecond
 
 const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
 
-const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the GitHub rate reading and the event log go through neither),"
+const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the event log goes through neither),"
 
 type switchedLines struct {
 	direct io.Writer
