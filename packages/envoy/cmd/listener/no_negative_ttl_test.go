@@ -188,8 +188,9 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			"message": "keyed live role frame", "idempotency_key": "ttl-live-role",
 		}, false, http.StatusOK)
 		notificationsTTLEvent(t, client, "keyed live role publish", contracts.LegacyAgentSubject(old), keyedRole.EventID)
+		// Dispatch classes each send it makes to a session; a person's role-marked send is deliberate.
 		markedRole := post("send", map[string]any{
-			"target_session": old, "role": role, "source": "dispatch",
+			"target_session": old, "role": role, "source": "dispatch", "controller_delivery": contracts.ControllerDeliveryDeliberate,
 			"message": "live role-marked send", "idempotency_key": "ttl-live-marked",
 		}, true, http.StatusOK)
 		notificationsTTLEvent(t, client, "live role-marked send", contracts.LegacyAgentSubject(old), markedRole.EventID)
@@ -266,6 +267,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			}
 			if row.keepFor != "" {
 				fields["source"], fields["keep_for"], fields["idempotency_key"] = "dispatch", row.keepFor, row.role
+				fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 			}
 			answer := post(row.path, fields, row.dispatch, http.StatusAccepted)
 			subject := bus.KeptRoleSubject(row.role)
@@ -353,8 +355,10 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		const handling = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 		standIn := startSessionStandIn(t, rig.url, holder, nil)
 		rig.register(t, holder, deliveryModes(map[string]any{"delivery": map[string]any{"consumer": true, "epoch": epoch}}))
+		// The route enrolls only a deliberate Dispatch send, which is the class Dispatch gives a person's message.
 		request := sendRequest(t, holder, map[string]any{
-			"source": "dispatch", "idempotency_key": "ttl-enrolled", "message": "an enrolled direct send",
+			"source": "dispatch", "controller_delivery": contracts.ControllerDeliveryDeliberate,
+			"idempotency_key": "ttl-enrolled", "message": "an enrolled direct send",
 			"direct_send": listenerwire.DirectSend{MessageID: message, Attempt: 1},
 		})
 		request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))

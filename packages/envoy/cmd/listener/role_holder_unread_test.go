@@ -33,6 +33,8 @@ func TestAnAnswerWhoseReadOfTheRolesHolderFailedNamesTheRoleAlone(t *testing.T) 
 		return string(encoded)
 	}
 	marked := func(fields map[string]any) *http.Request {
+		// Dispatch classes each send it makes to a session; a person's role-marked send is deliberate.
+		fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 		request := postJSON("/v1/messages/send", body(fields))
 		return request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
 	}
