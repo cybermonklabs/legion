@@ -887,7 +887,14 @@ func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oa
 	return request, nil
 }
 
+// DeleteRefreshTokenSession is the library's first step once a used refresh token comes again. It locks
+// the token's login before it deletes the token, since each end of a login takes them in that order, and
+// RevokeRefreshToken, the library's next step, ends the login.
 func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
+	if _, err := s.db(ctx).Exec(ctx, `select 1 from launcher_credentials
+		where id = (select credential_id from oauth_refresh_tokens where signature = $1) for no key update`, signature); err != nil {
+		return fmt.Errorf("lock the refresh token's login: %w", err)
+	}
 	if _, err := s.db(ctx).Exec(ctx, `delete from oauth_refresh_tokens where signature = $1`, signature); err != nil {
 		return fmt.Errorf("delete refresh token: %w", err)
 	}
