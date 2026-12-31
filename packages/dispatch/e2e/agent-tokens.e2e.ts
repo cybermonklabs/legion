@@ -590,10 +590,10 @@ function nameRoom(card: Locator): Promise<number> {
     });
 }
 
-async function mintExpiryNoticeTokens(shortLivedMs: number) {
+async function mintExpiryNoticeTokens() {
   const now = Date.now();
   const shortLived = await mintAsAlice({
-    expires_at: new Date(now + shortLivedMs).toISOString(),
+    expires_at: new Date(now + 15_000).toISOString(),
     name: "Short-lived token",
   });
   const sixDays = await mintAsAlice({
@@ -629,12 +629,12 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// SLOW(>=2s): the 30-second token must expire before the ended rows are read.
+// SLOW(>=2s): the short-lived token must expire before the ended rows are read.
 test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const tokens = await mintExpiryNoticeTokens(30_000);
+  const tokens = await mintExpiryNoticeTokens();
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
   const reads: {
@@ -701,6 +701,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
+  await expect(tokenCard(page, "Short-lived token")).toBeVisible();
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   await page
     .getByRole("region", { name: "Agent tokens" })
@@ -872,12 +873,12 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expectOneLineEach(["Short-lived token", "Revoked before the read"]);
 });
 
-// SLOW(>=2s): six tokens minted and a 30-second one waited out before the cards are read.
+// SLOW(>=2s): six tokens are minted and the short-lived one expires before the cards are read.
 test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines, four where its scopes wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const tokens = await mintExpiryNoticeTokens(30_000);
+  const tokens = await mintExpiryNoticeTokens();
   await expiryPassed(tokens.shortLived);
   await page.goto("/settings");
   const cards = page.getByRole("list", { name: "Agent tokens" });
