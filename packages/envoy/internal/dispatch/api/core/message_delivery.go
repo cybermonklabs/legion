@@ -77,7 +77,7 @@ var withheldAttemptsSQL = `
 var hiddenAnswerSQL = `(reply_id is not null and ` + access.ViewerFlag(attemptVisibility, "private") + ` and not exists (
 			select 1 from messages answer where answer.id = reply_id and ` + access.MessageClause("answer", attemptVisibility) + `))`
 
-var hiddenReasonSQL = `(error is not null and error_author->>'kind' = 'session' and ` + access.ViewerFlag(attemptVisibility, "private") + `
+var hiddenReasonSQL = `(error is not null and error_author->>'kind' is not distinct from 'session' and ` + access.ViewerFlag(attemptVisibility, "private") + `
 			and not ` + access.SessionClause(`error_author->>'id'`, attemptVisibility) + ` and exists (
 			select 1 from messages failed where failed.id = message_id and failed.issue_key is null))`
 
