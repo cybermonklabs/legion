@@ -3418,7 +3418,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 				if unrecorded {
 					withdrawn = append(withdrawn, record.DispatchReading{
 						Key: summary.Key, Project: a.project, Seq: summary.Seq, Status: record.Carry(summary.Status),
-						CancelledCloseSeq: summary.CancelledCloseSeq, Applied: true,
+						CancelledCloseSeq: summary.CancelledCloseSeq, Applied: false,
 					})
 				}
 			}
