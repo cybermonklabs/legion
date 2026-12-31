@@ -25,6 +25,8 @@ type Facts interface {
 	// Head is the check runs and workflow runs of repository at the commit sha, as GitHub lists
 	// them at that commit.
 	Head(ctx context.Context, repository, sha string) (Head, bool, error)
+	// RepositoryName is the owner/name that the repository of GitHub's id has now.
+	RepositoryName(ctx context.Context, id int64) (string, bool, error)
 }
 
 // PullRequest is a pull request as the proxy answers it from Facts: the fields the dashboard reads

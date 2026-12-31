@@ -4,13 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: core.CallerRule{Kind: core.CallerServiceAloneForAPI},
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadNoHistory,
+		Sight:      core.SightOpenOnlyForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCoveredRepositories},
+		Read:       core.ReadNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
 			"request head, open, merged or closed, and every project's default repository, each owner/name in lower " +
 			"case, once each, sorted by name. A pull request of a fork's parent that Dispatch read through the fork " +

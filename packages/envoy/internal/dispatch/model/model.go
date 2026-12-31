@@ -242,7 +242,9 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 //carry:part projects_model.go
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
-// project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
+// project it sees, sorted. EveryProject is whether those were every project when they were read. Only
+// the read that answers Sees sets it: nothing that builds a viewer or adds a project to one does, and
+// false grants nothing. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
 // sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project at
@@ -257,6 +259,7 @@ type Viewer struct {
 	Open            bool
 	All             bool
 	Sees            []string
+	EveryProject    bool
 	AnyPrivate      bool
 	Lists           []string
 }

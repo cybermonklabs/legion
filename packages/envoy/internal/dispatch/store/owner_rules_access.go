@@ -56,3 +56,8 @@ const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies th
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.
 const OwnerFindsCopiedProjects OwnerRule = "find which names in a run's copies are projects"
+
+// OwnerReadsCoveredRepositories lists the repository names of every stored pull request head and
+// project default for a caller that proves a service alone. The CI intake must keep the evidence of
+// repositories that only private projects use, which such a caller does not see.
+const OwnerReadsCoveredRepositories OwnerRule = "list every covered repository for a verified service"

@@ -176,6 +176,8 @@ const ReasonNoRepositoryForTest = reasonNoRepository
 
 var RefusedIssuesHoldsForTest = (*refusedIssues).holds
 
+var RepositoriesHoldForTest = repositoriesHold
+
 type ResolvedCheckFieldsForTest struct {
 	CheckBlockRef checkBlockRef
 }

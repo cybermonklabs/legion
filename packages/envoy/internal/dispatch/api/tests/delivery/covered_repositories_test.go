@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func coveredRepos(answer core.PageForTest[api.CoveredRepositoryForTest]) []string {
@@ -281,4 +284,65 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			t.Error("provesServiceAlone admitted scopelessCredential paired with a Service")
 		}
 	})
+}
+
+func TestTheCoveredRepositoriesUseTheirDeclaredOwnerRuleUnderRowSecurity(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	handler, database := rig.Handler, rig.Database
+	const privateKey, privateDefault, privateHead = "COVERT", "acme/covert-default", "acme/covert-head"
+	apitest.WantStatus(t, "create private project", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": privateKey, "name": "Covert project",
+	}, "alice"), http.StatusCreated)
+	apitest.SeedExec(t, database, "set private project default repository", `
+		update projects set owner = 'alice', visibility = 'private', default_repo = $1 where key = $2
+	`, privateDefault, privateKey)
+	apitest.WritePullRequestHeads(t, database,
+		apitest.PullRequestHead{Repo: privateHead, Number: 1, State: "open"},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 2, State: "merged"},
+	)
+	apitest.SeedExec(t, database, "install restrictive pull_request_heads policy for the request role", `
+		alter table public.pull_request_heads enable row level security;
+		create policy test_hide_covered_heads on public.pull_request_heads as restrictive to dispatch_app using (false) with check (false);
+	`)
+
+	requests := storetest.Request(t, database)
+	viewerCtx := store.WithViewer(t.Context(), store.Viewer{Open: true})
+	plainNames, err := core.SpecFormStrings(viewerCtx, requests.Pool, api.CoveredRepositoriesStatementForTest)
+	if err != nil {
+		t.Fatalf("plain request-role read of covered repositories: %v", err)
+	}
+	if slices.Contains(plainNames, privateHead) || slices.Contains(plainNames, "acme/widgets") {
+		t.Fatalf("plain request-role read without owner rule saw %q, want no repository of a pull request head", plainNames)
+	}
+	undeclared := store.WithOwnerRules(viewerCtx, "GET /api/v2/covered-repositories", nil)
+	if _, err := api.CoveredRepositoriesForTest(undeclared, core.Deps{Store: requests}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("coveredRepositories without route declaration = %v, want ErrOwnerRuleNotDeclared", err)
+	}
+
+	want := []string{privateDefault, privateHead, "acme/widgets"}
+	serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+	caller := testserver.NewBrokerCaller(t)
+	const accountToken = "covered-repos-account-token"
+	rig.Broker.Says(accountToken, apitest.PersonlessAccountToken(caller.Jkt))
+
+	for _, version := range []string{"/api/v2", "/api/v1"} {
+		target := version + "/covered-repositories"
+		serviceAns := readCoveredRepositories(t, handler, target, serviceToken)
+		if got := coveredRepos(serviceAns); !slices.Equal(got, want) {
+			t.Errorf("GET %s as service account = %q, want %q", target, got, want)
+		}
+		accountResp := rig.Serve(caller.Presenting(t, http.MethodGet, target, accountToken, nil))
+		if accountResp.Code != http.StatusOK {
+			t.Fatalf("GET %s as personless account = %d %s", target, accountResp.Code, accountResp.Body.String())
+		}
+		if got := coveredRepos(apitest.DecodeBody[core.PageForTest[api.CoveredRepositoryForTest]](t, accountResp)); !slices.Equal(got, want) {
+			t.Errorf("GET %s as personless account = %q, want %q", target, got, want)
+		}
+		refused := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.ServiceCallerRequired.Name() {
+			t.Errorf("GET %s as person = %d %s, want 403 SERVICE_CALLER_REQUIRED", target, refused.Code, refused.Body.String())
+		}
+	}
 }

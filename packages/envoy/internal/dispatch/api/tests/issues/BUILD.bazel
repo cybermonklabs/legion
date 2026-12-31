@@ -9,6 +9,7 @@ go_test(
     # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
+        "architecture_tree_hidden_parent_test.go",
         "ask_roster_read_test.go",
         "chosen_label_trees_test.go",
         "close_checks_test.go",

@@ -18,9 +18,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func treeProjectScope(r *http.Request) string {
-	viewer, _ := core.ViewerFrom(r.Context())
-	return string(access.VisibilityArgument(viewer))
+func treeProjectScope(viewer model.Viewer) string {
+	name := func(value string) *string {
+		if value == "" {
+			return nil
+		}
+		return &value
+	}
+	encoded, _ := json.Marshal(struct {
+		Person  *string  `json:"person"`
+		Session *string  `json:"session"`
+		Open    bool     `json:"open"`
+		All     bool     `json:"all"`
+		Sees    []string `json:"sees"`
+		Private bool     `json:"private"`
+		Lists   []string `json:"lists"`
+	}{
+		name(viewer.Person), name(viewer.Session), viewer.Open, viewer.All,
+		append([]string{}, viewer.Sees...), viewer.AnyPrivate, append([]string{}, viewer.Lists...),
+	})
+	return string(encoded)
 }
 
 func visibleTreeIssue(alias string) string {

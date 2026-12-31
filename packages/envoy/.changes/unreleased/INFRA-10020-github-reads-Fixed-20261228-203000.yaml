@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Once a project is private, Dispatch's reads of GitHub tell nothing of it to a person who may not see it.
+  `GET /api/github/rest/` answers `404 GITHUB_APP_NOT_INSTALLED` for a repository that only hidden projects name, and a missing pull request, issue or commit for one that a hidden issue claims. That holds under a repository's earlier name too, and for the repository that GitHub's redirect leads to.
+  `GET /api/v2/repositories/{owner}/{repo}/forward-merge` answers `read=false` for such a repository, a commit of such a pull request and its branch, as for ones that do not exist.
+  Setting an architecture or a spec source (`PUT /projects/{key}/architecture-sources/{owner}/{repo}` in v1 and v2, `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`) answers `409 SOURCE_ACCESS` for such a branch, and for one whose name holds the key of a hidden issue. The default branch is exempt.
+  Until Dispatch has read a pull request's words, a person who does not see every project gets these answers for it where a hidden project names its repository.
+  A recorded result, its dry run, a carried result and a recorded deploy judge the commits and linked pull requests that they ask GitHub for in the same way: `400 RESULT_COMMIT_UNKNOWN` and `400 DEPLOY_COMMIT_UNKNOWN` answer a hidden one as one that does not exist. The configured recorder of a deploy is exempt.
+  While every project is public, each answer is as before.
+time: 2026-12-28T20:30:00Z
+custom:
+  Issue: INFRA-10020

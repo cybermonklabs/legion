@@ -183,10 +183,11 @@ type Installation struct {
 func (i Installation) Live() bool { return i.SuspendedAt.IsZero() }
 
 // Source is a successful access check: the installation that covers the
-// repository and the slug of the App it belongs to.
+// repository, the slug of the App it belongs to and the repository's default branch.
 type Source struct {
 	InstallationID int64
 	AppSlug        string
+	DefaultBranch  string
 }
 
 type cachedToken struct {
@@ -1192,11 +1193,17 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 // answer: it sends If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which
 // costs none of the rate limit. A 304 is a status the caller reads, with an empty body, never an
 // error. An empty etag sends no If-None-Match header, which is an unconditional read.
-func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
+//
+// final is the path that GitHub's redirects led to, without its query, and path's own where there was
+// none: GitHub answers a renamed repository's old name from /repositories/{id}. It is set beside an
+// error too, and it is a whole URL where a redirect left the API.
+func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) (body []byte, status int, header http.Header, final string, err error) {
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return nil, 0, nil, "", ErrNoAppKey
 	}
-	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
+	body, status, header, err = c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token,
+		restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true, final: &final})
+	return body, status, header, final, err
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -1605,7 +1612,13 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	if status != http.StatusOK {
 		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
-	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
+	var repository struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := json.Unmarshal(body, &repository); err != nil {
+		return Source{}, fmt.Errorf("decode repository %s/%s: %w", owner, repo, ShownErr(err))
+	}
+	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug, DefaultBranch: repository.DefaultBranch}, nil
 }
 
 // AppID is the numeric id of the App this client signs as, 0 where its configuration names none.

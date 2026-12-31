@@ -16,11 +16,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func precursorCursorFields(t *testing.T, token string) map[string]any {
@@ -91,6 +93,125 @@ func precursorRootChildIDs(page displaymodel.IssueTreeRead, issue string) []stri
 		}
 	}
 	return ids
+}
+
+func TestTreeCursorKeepsThePrecursorsReaderText(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, want string
+		viewer     model.Viewer
+	}{
+		{
+			"a full member while every project is public",
+			`{"person":"alice","session":null,"open":true,"all":false,"sees":["CORE","OPS"],"private":false,"lists":[]}`,
+			model.Viewer{Person: "alice", Open: true, Sees: []string{"CORE", "OPS"}, EveryProject: true},
+		},
+		{
+			"a session whose credential lists a project beside a private one",
+			`{"person":"alice","session":"s-1","open":true,"all":false,"sees":["CORE"],"private":true,"lists":["CORE"]}`,
+			model.Viewer{Person: "alice", Session: "s-1", Open: true, Sees: []string{"CORE"}, AnyPrivate: true, Lists: []string{"CORE"}},
+		},
+		{
+			"the server",
+			`{"person":null,"session":null,"open":true,"all":true,"sees":[],"private":false,"lists":[]}`,
+			model.Viewer{Open: true, All: true},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := api.TreeProjectScopeForTest(test.viewer); got != test.want {
+				t.Errorf("the cursor's reader text is %s, want %s: the release beside this one refuses the cursor", got, test.want)
+			}
+		})
+	}
+}
+
+// The gate of the tree route and the read of an issue's children hash the reader of a cursor each for themselves. Where
+// their texts differ, the route refuses every cursor that its own answer holds.
+func TestEachCallerReadsOnByTheCursorsOfAChildPage(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
+	root := apitest.CreateAtCutIssue(t, rig.Handler, apitest.BrokerTestProject, "Parent", nil)
+	var children []string
+	for n := range 21 {
+		children = append(children, apitest.CreateAtCutIssue(t, rig.Handler, apitest.BrokerTestProject, fmt.Sprintf("Child %02d", n), map[string]any{"parent": root}))
+	}
+	slices.Sort(children)
+	grandchild := apitest.CreateAtCutIssue(t, rig.Handler, apitest.BrokerTestProject, "Grandchild", map[string]any{"parent": children[0]})
+	const limited = "carol@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.BrokerTestProject)
+
+	type sendRead func(t *testing.T, target string) *httptest.ResponseRecorder
+	browser := func(login string) sendRead {
+		return func(t *testing.T, target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
+		}
+	}
+	bearer := func(token string) sendRead {
+		return func(t *testing.T, target string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
+		}
+	}
+	caller := testserver.NewBrokerCaller(t)
+	broker := func(token string, says ciphertoken.Introspection) sendRead {
+		rig.Broker.Says(token, says)
+		return func(t *testing.T, target string) *httptest.ResponseRecorder {
+			return rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
+		}
+	}
+	page := func(t *testing.T, send sendRead, query url.Values) (branchPageTestAnswer, []string) {
+		t.Helper()
+		query.Set("kind", "issue")
+		response := send(t, "/api/v2/issues/"+root+"/tree?"+query.Encode())
+		apitest.RequireTaken(t, "a page of child issues by "+query.Encode(), response, http.StatusOK)
+		answer := apitest.DecodeBody[branchPageTestAnswer](t, response)
+		var ids []string
+		for _, node := range answer.Nodes {
+			ids = append(ids, node.ID)
+		}
+		return answer, ids
+	}
+	for _, reader := range []struct {
+		name string
+		send sendRead
+	}{
+		{"a person's browser", browser("alice")},
+		{"a limited member's browser", browser(limited)},
+		{"the deployment's shared token", bearer("agent-token")},
+		{"a person's token holding the person scope", bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))},
+		{"a person's token holding no scope", bearer(testserver.PersonalTokenHolding(t, rig.Database))},
+		{"a broker token for a person", broker("a-broker-token-person", apitest.PersonScopedTokenAnswer(caller.Jkt))},
+		{"a broker token for one project", broker("a-broker-token-project", apitest.LiveNamedToken(caller.Jkt))},
+		{"a broker token for a service", broker("a-broker-token-service", apitest.ServiceOnlyToken(caller.Jkt))},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			first, ids := page(t, reader.send, url.Values{"branch": {root}})
+			if !slices.Equal(ids, children[:20]) || first.Cursor == nil || first.Nodes[0].ChildrenCursor == nil {
+				t.Fatalf("the first page is %+v, want 20 children, its own cursor and one below the first child", first)
+			}
+			if _, ids := page(t, reader.send, url.Values{"branch": {root}, "cursor": {*first.Cursor}}); !slices.Equal(ids, children[20:]) {
+				t.Errorf("the page's own cursor reads %v, want %v", ids, children[20:])
+			}
+			if _, ids := page(t, reader.send, url.Values{"branch": {children[0]}, "cursor": {*first.Nodes[0].ChildrenCursor}}); !slices.Equal(ids, []string{grandchild}) {
+				t.Errorf("the cursor of the first child reads %v, want %v", ids, grandchild)
+			}
+		})
+	}
+
+	t.Run("a cursor of the release beside this one", func(t *testing.T) {
+		identity, err := json.Marshal([]byte(`{"kind":"user","id":"alice","owner":null,"service":null,"author":{"kind":"person","id":"alice"},"person_scope":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := `{"person":"alice","session":null,"open":true,"all":false,"sees":["` + apitest.BrokerTestProject + `"],"private":false,"lists":[]}`
+		reader := sha256.Sum256([]byte(string(identity) + "\x00" + scope))
+		cursor := precursorCursorToken(t, map[string]any{
+			"Issue": root, "Branch": root, "Kind": "issue", "Reader": hex.EncodeToString(reader[:16]), "Source": children[19], "Before": "",
+		})
+		if _, ids := page(t, browser("alice"), url.Values{"branch": {root}, "cursor": {cursor}}); !slices.Equal(ids, children[20:]) {
+			t.Errorf("the other release's cursor reads %v, want %v", ids, children[20:])
+		}
+	})
 }
 
 func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {

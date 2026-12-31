@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -598,7 +599,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 	return stored.Text, stored.SchemaVersion, nil
 }
 
-func SpecFormStrings(ctx context.Context, q Queryer, query string) ([]string, error) {
+func SpecFormStrings(ctx context.Context, q store.Queryer, query string) ([]string, error) {
 	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, err

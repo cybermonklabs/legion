@@ -505,5 +505,6 @@ func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 
 func viewersEqual(a, b model.Viewer) bool {
 	return a.Person == b.Person && a.Session == b.Session && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate &&
+		a.EveryProject == b.EveryProject && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
 }

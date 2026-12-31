@@ -57,7 +57,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, GitHubProxyCaller)), client, nil, cache)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, GitHubProxyCaller)), client, nil, namedByNobody, allowItem, cache)
 		}()
 		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
 	}
@@ -138,7 +138,7 @@ func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
-	proxyREST(response, request, client, nil, cache)
+	proxyREST(response, request, client, nil, namedByNobody, allowItem, cache)
 	return response
 }
 
@@ -638,7 +638,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	leaderDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, nil, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, nil, namedByNobody, allowItem, cache)
 		leaderDone <- response
 	}()
 	testwait.Receive(t, "the first caller to reach GitHub", entered)
@@ -646,7 +646,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, nil, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, nil, namedByNobody, allowItem, cache)
 		waiterDone <- response
 	}()
 	testwait.Receive(t, "the second caller to join the shared read", waiter.joined)

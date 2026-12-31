@@ -152,7 +152,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(r))
+	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(viewer))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

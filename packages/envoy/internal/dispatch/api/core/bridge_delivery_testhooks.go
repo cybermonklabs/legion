@@ -124,7 +124,7 @@ func DeliveryViewReadingForTest(v *deliveryView) bool { return v.reading }
 
 var DeliveryViewTouchedByForTest = (*deliveryView).touchedBy
 
-var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
+var DeployRecorderRowsAllowsForTest = DeployRecorderRows.Allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
 

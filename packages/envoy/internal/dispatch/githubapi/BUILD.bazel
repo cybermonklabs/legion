@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubapi",
     srcs = [
+        "admission.go",
         "cache.go",
         "doc.go",
         "facts.go",
@@ -31,8 +32,10 @@ go_test(
         "proxy_facts_test.go",
         "proxy_names_test.go",
         "proxy_no_answer_test.go",
+        "proxy_redirect_test.go",
         "proxy_refusals_test.go",
         "proxy_test.go",
+        "proxy_unobserved_item_test.go",
         "proxy_upstream_test.go",
         "sha256_commits_test.go",
     ],
@@ -56,6 +59,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

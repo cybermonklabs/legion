@@ -399,8 +399,8 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-token-unavailable", "GITHUB_TOKEN_UNAVAILABLE", 503, request(handler, http.MethodGet, pull, person))
 
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted')`); err != nil {
-		t.Fatalf("seed a restricted member: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted'), ('`+person+`', 'full')`); err != nil {
+		t.Fatalf("seed a restricted and a full member: %v", err)
 	}
 	members, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.Store = database
@@ -448,7 +448,9 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, ctx := newTestRouter(t)
+	handler, ctx := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.Store = database
+	})
 	ctx.apiDeps.GitHub = client
 	rows.record(t, "github-upstream-too-large", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, pull, person))
 	rows.record(t, "github-upstream-undecodable", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/commits/0123456789abcdef0123456789abcdef01234567/check-runs", person))

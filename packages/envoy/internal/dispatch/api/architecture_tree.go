@@ -161,7 +161,8 @@ var treeIssuesQuery = `
 		with recursive subjects as (select i.key from issues i where i.project_key = $1),
 		` + core.IssueComponentsTerms + `,
 		` + refs.IssuePriorityTerms + `
-		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `, i.parent_key, i.updated_at,
+		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `,
+		       (select parent.key from issues parent where parent.key = i.parent_key), i.updated_at,
 		       ` + core.IssueRowLinksColumn + `,
 		       ` + core.IssueComponentsColumns + `
 		from issues i

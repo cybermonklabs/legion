@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
-
-// GitHub (refuseUnknownCommit, linkedRepositoryHolds). Each read is a GitHub call the record
 const linkedPullRequestReads = 10
 
 type resultCommitLookup struct {
@@ -49,27 +46,32 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		return lookup.linked, nil
 	}
 	heads := lookup.heads
-	held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), *repo, sha)
-	if err == nil && held {
+	held, readErr, err := s.askRepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), *repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	if held {
 		return nil, nil
 	}
 	if headsErr != nil {
 		return nil, headsErr
 	}
-	unread := err != nil
+	unread := readErr != nil
 	if unread {
 		slog.Info("dispatch: GitHub could not say whether a recorded result's commit is held",
-			"repo", *repo, "commit", sha, "error", err)
+			"repo", *repo, "commit", sha, "error", readErr)
 	}
 	checked := []string{*repo}
 	asked := []string{*repo}
 	for _, other := range otherHeadRepositories(heads, *repo) {
 		asked = append(asked, other)
-		held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), other, sha)
+		held, readErr, err := s.askRepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), other, sha)
 		switch {
 		case err != nil:
+			return nil, err
+		case readErr != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
-				"issue", issueKey, "repo", other, "commit", sha, "error", err)
+				"issue", issueKey, "repo", other, "commit", sha, "error", readErr)
 			unread = true
 		case held:
 			return &other, nil
@@ -88,13 +90,15 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		if slices.ContainsFunc(asked, func(name string) bool { return strings.EqualFold(name, link.Repo) }) {
 			continue
 		}
-		counts, held, err := s.linkedRepositoryHolds(ctx, link, sha, &reads)
+		counts, held, readErr, err := s.linkedRepositoryHolds(ctx, link, sha, &reads)
 		switch {
 		case err != nil:
+			return nil, err
+		case readErr != nil:
 			slog.Info("dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
-				"issue", issueKey, "repo", link.Repo, "commit", sha, "error", err)
+				"issue", issueKey, "repo", link.Repo, "commit", sha, "error", readErr)
 			if failed == nil {
-				failed, failedRepo = err, link.Repo
+				failed, failedRepo = readErr, link.Repo
 			}
 		case held:
 			return &link.Repo, nil
@@ -239,35 +243,36 @@ func (r linkedReads) setAside() string {
 		core.JoinAnd(r.misnamed))
 }
 
-// or merged, which refuseUnknownCommit refuses the record for, to be made again.
-func (s *server) linkedRepositoryHolds(ctx context.Context, link core.LinkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
+func (s *server) linkedRepositoryHolds(ctx context.Context, link core.LinkedRepository, sha string, reads *linkedReads) (counts, held bool, unread, err error) {
 	for index, number := range link.Numbers {
 		if reads.left == 0 {
 			reads.unread += len(link.Numbers) - index
-			return false, false, err
+			return false, false, unread, nil
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, number)
+		open, readErr, err := s.askPullRequestOpenOrMerged(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, number)
 		switch {
+		case err != nil:
+			return false, false, nil, err
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
-			return false, false, nil
+			return false, false, nil, nil
 		case delivery.RepositoryUnreadable(readErr):
 			reads.cannotRead(link)
-			return false, false, nil
+			return false, false, nil, nil
 		case errors.Is(readErr, delivery.ErrPullRequestNotFound):
 		case readErr != nil:
-			if err == nil {
-				err = readErr
+			if unread == nil {
+				unread = readErr
 			}
 		case open:
-			held, err = delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, sha)
-			if delivery.RepositoryUnreadable(err) {
+			held, unread, err = s.askRepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, sha)
+			if delivery.RepositoryUnreadable(unread) {
 				reads.cannotReadCommit(link, number)
-				return false, false, nil
+				return false, false, nil, nil
 			}
-			return true, held, err
+			return true, held, unread, err
 		}
 	}
-	return false, false, err
+	return false, false, unread, nil
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type coveredRepositoriesQuery struct {
@@ -32,7 +33,12 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
-	names, err := core.SpecFormStrings(ctx, s.Deps.Store.Pool, coveredRepositoriesStatement)
+	var names []string
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerReadsCoveredRepositories, func(q store.Queryer) error {
+		var err error
+		names, err = core.SpecFormStrings(ctx, q, coveredRepositoriesStatement)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the covered repositories: %w", err)
 	}

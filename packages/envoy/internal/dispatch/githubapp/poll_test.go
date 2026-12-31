@@ -14,8 +14,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 type pollRequest struct {
@@ -105,7 +108,7 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	body, status, header, err := client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", `"v1"`, PollResponseLimit)
+	body, status, header, _, err := client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", `"v1"`, PollResponseLimit)
 	if err != nil {
 		t.Fatalf("conditional read with the ETag: %v", err)
 	}
@@ -119,12 +122,75 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 		t.Fatalf("If-None-Match sent = %q (present=%v), want %q", sent.ifNoneMatch, sent.sent, `"v1"`)
 	}
 
-	body, status, _, err = client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", "", PollResponseLimit)
+	body, status, _, _, err = client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", "", PollResponseLimit)
 	if err != nil || status != http.StatusOK || string(body) != `{"full_name":"acme/web"}` {
 		t.Fatalf("unconditional read: status=%d body=%q err=%v, want GitHub's whole 200", status, body, err)
 	}
 	if sent := fake.last(t); sent.sent {
 		t.Fatalf("an empty ETag sent If-None-Match: %q", sent.ifNoneMatch)
+	}
+}
+
+// The answer alone can't tell which repository gave it: a 304, a failure and an empty list name none.
+func TestReadConditionalWithinSaysWhereItsRedirectsEnded(t *testing.T) {
+	t.Parallel()
+	refused := "http://" + testport.Refused(t) + "/elsewhere"
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch path, _ := strings.CutPrefix(r.URL.EscapedPath(), "/api/v3"); path {
+		case "/repos/acme/web/issues/1", "/repos/acme/new/issues/12", "/repositories/9/issues/200", "/repositories/9/issues/large":
+			fmt.Fprint(w, `{"title":"an answer"}`)
+		case "/repos/acme/moved/issues/7":
+			w.Header().Set("Location", githubtest.URL(r, "/api/v3/repos/acme/new/issues/12"))
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/repos/acme/old/issues/refused":
+			w.Header().Set("Location", refused)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case "/repositories/9/issues/304":
+			w.WriteHeader(http.StatusNotModified)
+		case "/repositories/9/issues/404":
+			w.WriteHeader(http.StatusNotFound)
+		case "/repositories/9/issues/500":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/repositories/9/issues/limited":
+			githubtest.WriteSecondaryLimit(w, "30")
+		default:
+			issue, renamed := strings.CutPrefix(path, "/repos/acme/old")
+			if !renamed {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			w.Header().Set("Location", githubtest.URL(r, "/api/v3/repositories/9"+issue+"?"+r.URL.RawQuery))
+			w.WriteHeader(http.StatusMovedPermanently)
+		}
+	}})
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ID: 42, ClientID: "Iv1.testclient", PEM: pemText}, base+"/api/v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []struct {
+		path, final string
+		status      int
+		limit       int64
+	}{
+		{path: "/repos/acme/web/issues/1?page=2", final: "/repos/acme/web/issues/1", status: http.StatusOK},
+		{path: "/repos/acme/moved/issues/7", final: "/repos/acme/new/issues/12", status: http.StatusOK},
+		{path: "/repos/acme/old/issues/200?page=2", final: "/repositories/9/issues/200", status: http.StatusOK},
+		{path: "/repos/acme/old/issues/304", final: "/repositories/9/issues/304", status: http.StatusNotModified},
+		{path: "/repos/acme/old/issues/404", final: "/repositories/9/issues/404", status: http.StatusNotFound},
+		{path: "/repos/acme/old/issues/500", final: "/repositories/9/issues/500", status: http.StatusInternalServerError},
+		{path: "/repos/acme/old/issues/limited", final: "/repositories/9/issues/limited", status: http.StatusForbidden},
+		{path: "/repos/acme/old/issues/large", final: "/repositories/9/issues/large", limit: 4},
+		{path: "/repos/acme/old/issues/refused", final: refused},
+	} {
+		limit := read.limit
+		if limit == 0 {
+			limit = PollResponseLimit
+		}
+		_, status, _, final, err := client.ReadConditionalWithin(t.Context(), "unregistered-token", read.path, `"v1"`, limit)
+		if final != read.final || status != read.status || (err != nil) != (read.status == 0) {
+			t.Errorf("read of %s: status %d, final address %q, error %v; want status %d from %q", read.path, status, final, err, read.status, read.final)
+		}
 	}
 }
 

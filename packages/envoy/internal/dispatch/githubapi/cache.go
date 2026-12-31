@@ -34,12 +34,14 @@ type proxyResponse struct {
 	status      int
 	contentType string
 	etag        string
+	final       string
 }
 
 type proxyRead struct {
 	proxyResponse
 	keptAge      time.Duration
 	failedStatus int
+	failedFinal  string
 	failedErr    error
 }
 
@@ -84,11 +86,27 @@ func newResponseCache() *responseCache {
 }
 
 func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
+	return c.shared(ctx, key, true, stales, fetch)
+}
+
+func (c *responseCache) ask(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
+	answer, err := c.shared(ctx, key, false, stales, fetch)
+	failed := proxyRead{proxyResponse: proxyResponse{status: answer.failedStatus, final: answer.failedFinal}}
+	switch {
+	case answer.failedErr != nil:
+		return failed, answer.failedErr
+	case answer.failedStatus != 0:
+		return failed, nil
+	}
+	return answer, err
+}
+
+func (c *responseCache) shared(ctx context.Context, key responseKey, freshAnswers bool, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	c.mu.Lock()
 	if element := c.entries[key]; element != nil {
 		entry := element.Value.(*cachedResponse)
 		c.lru.MoveToFront(element)
-		if !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
+		if freshAnswers && !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
 			answer := entry.answer
 			c.mu.Unlock()
 			return proxyRead{proxyResponse: answer}, nil
@@ -129,8 +147,9 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	}
 	answer, err := fetch(ctx, etag)
 	if err == nil && answer.status == http.StatusNotModified && held != nil {
-		nextETag := answer.etag
+		nextETag, final := answer.etag, answer.final
 		answer = *held
+		answer.final = final
 		if nextETag != "" {
 			answer.etag = nextETag
 		}
@@ -177,7 +196,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 		} else {
 			entry := element.Value.(*cachedResponse)
 			if age := now.Sub(entry.validated); !entry.stale && age <= proxyStaleIfError {
-				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedErr: failedErr}
+				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedFinal: answer.final, failedErr: failedErr}
 				err = nil
 			}
 		}

@@ -36,3 +36,16 @@ func WritePullRequestHeads(t *testing.T, database *store.Store, heads ...PullReq
 		}
 	}
 }
+
+func StorePullRequestWords(t *testing.T, database *store.Store, repo string, number int, attributed string, named ...string) {
+	t.Helper()
+	branch := []string{}
+	if attributed != "" {
+		branch = []string{attributed}
+	}
+	SeedExec(t, database, "store a pull request's words", `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		values ($1, $2, 'Work', $3, 'octocat', nullif($4, ''), '{}', '{}', $5, $6, '{}', '{}', '{}', $1)`,
+		repo, number, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), attributed, branch, append([]string{}, named...))
+}

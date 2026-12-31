@@ -181,7 +181,7 @@ func (f *fakeGitHub) handler() http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	requireInstallationToken := func(r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
@@ -719,7 +719,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 				limit = responseLimit
 			}
 			read := func(ctx context.Context) string {
-				body, status, _, err := client.ReadConditionalWithin(ctx, "installation-token", tc.path, tc.etag, limit)
+				body, status, _, _, err := client.ReadConditionalWithin(ctx, "installation-token", tc.path, tc.etag, limit)
 				return fmt.Sprintf("status %d, body %q, error %v", status, body, err)
 			}
 			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
@@ -1270,7 +1270,7 @@ func TestCheckSourceVerifiesJWTAndResolvesInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check source: %v", err)
 	}
-	if source.InstallationID != 4242 || source.AppSlug != "dispatch-test" {
+	if source.InstallationID != 4242 || source.AppSlug != "dispatch-test" || source.DefaultBranch != "main" {
 		t.Fatalf("source: got %+v", source)
 	}
 }

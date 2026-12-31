@@ -68,6 +68,8 @@ go_test(
         "event_stream_relay_test.go",
         "finding_delivery_test.go",
         "forward_merges_error_redaction_test.go",
+        "forward_merges_repository_names_test.go",
+        "forward_merges_stand_in_test.go",
         "forward_merges_test.go",
         "main_test.go",
         "merge_bot_groups_test.go",

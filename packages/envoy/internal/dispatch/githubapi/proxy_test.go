@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -135,10 +137,48 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	return client, fake
 }
 
+func namedByNobody(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func allowItem(context.Context, string, RepositoryItem) (RepositoryItemUse, error) {
+	return RepositoryItemUse{}, nil
+}
+
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil, namedByNobody, allowItem)
 	return response
+}
+
+// A read of who names a repository that fails must not pass for one that found nobody, which every
+// reader is served. Postgres quotes the stored value a statement failed on, which can be a hidden
+// project's, so neither the answer nor the log repeats the error's words: the log keeps its SQLSTATE.
+//
+//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
+func TestProxyReadsNothingWhereWhoNamesTheRepositoryIsUnread(t *testing.T) {
+	const stored = "words of a hidden project"
+	client, fake := newProxyRig(t)
+	logged := captureProxyLog(t)
+	response := httptest.NewRecorder()
+	ProxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/711", nil), client, nil,
+		func(context.Context, string) (bool, error) {
+			return false, fmt.Errorf("read which projects name acme/web: %w", &pgconn.PgError{
+				Severity: "ERROR", Code: "22P02", Message: `invalid input syntax for type integer: "` + stored + `"`, Detail: "the row holds " + stored,
+			})
+		}, allowItem)
+	if code, _ := errorBody(t, response); response.Code != http.StatusInternalServerError || code != apicode.InternalError.V1Name() || strings.Contains(response.Body.String(), stored) {
+		t.Errorf("answered %d %s, want 500 %s with no stored value in it", response.Code, response.Body.String(), apicode.InternalError.V1Name())
+	}
+	if lookups, reads := fake.lookedUp(), fake.seen(); lookups != 0 || len(reads) != 0 {
+		t.Errorf("GitHub was asked for %d installations and %q, want nothing", lookups, reads)
+	}
+	if faults := logged.Lines("level=ERROR"); strings.Count(faults, "\n") != 1 || !strings.Contains(faults, " pg_code=22P02 ") {
+		t.Errorf("ERROR lines %q, want one that keeps the database's SQLSTATE as a field", faults)
+	}
+	if written := logged.String(); strings.Contains(written, stored) {
+		t.Errorf("the log repeats the stored value the read failed on:\n%s", written)
+	}
 }
 
 func errorCode(t *testing.T, response *httptest.ResponseRecorder) string {
@@ -401,7 +441,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, nil, cache)
+		proxyREST(w, r, client, nil, namedByNobody, allowItem, cache)
 	}, nil)
 }
 

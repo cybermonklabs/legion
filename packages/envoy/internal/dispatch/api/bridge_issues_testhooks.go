@@ -438,6 +438,8 @@ var TreeCursorEncodeForTest = treeCursor.encode
 
 type TreeCursorForTest = treeCursor
 
+var TreeProjectScopeForTest = treeProjectScope
+
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON
 
 var ZeroPriorityStatusCountsForTest = zeroPriorityStatusCounts

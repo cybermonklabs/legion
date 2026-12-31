@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // fakeFacts holds the pull requests and heads a test stores, by number and by commit, and records
@@ -22,6 +23,7 @@ type fakeFacts struct {
 	mu    sync.Mutex
 	pulls map[int]PullRequest
 	heads map[string]Head
+	names map[int64]string
 	err   error
 	asked []string
 }
@@ -42,6 +44,14 @@ func (f *fakeFacts) Head(_ context.Context, repository, sha string) (Head, bool,
 	return head, ok, f.err
 }
 
+func (f *fakeFacts) RepositoryName(_ context.Context, id int64) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, fmt.Sprintf("name of %d", id))
+	name, ok := f.names[id]
+	return name, ok, f.err
+}
+
 func (f *fakeFacts) set(change func(f *fakeFacts)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -60,7 +70,7 @@ func factsRequest(client *githubapp.Client, facts Facts, cache *responseCache, p
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, namedByNobody, allowItem, cache)
 	return response
 }
 
@@ -242,7 +252,7 @@ func TestAReadPinnedToGitHubIsReadFromGitHub(t *testing.T) {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1", nil)
 	request.Header.Set(SourceHeader, SourceGitHub)
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, namedByNobody, allowItem, cache)
 	if response.Code != http.StatusOK || response.Body.String() != checkRunsTrimmed || response.Header().Get(SourceHeader) != SourceGitHub {
 		t.Fatalf("a pinned read: status %d source %q body %q, want GitHub's answer", response.Code, response.Header().Get(SourceHeader), response.Body.String())
 	}
@@ -290,5 +300,61 @@ func TestStoredRunsArePagedAsGitHubPagesThem(t *testing.T) {
 		`{"total_count":2,"workflow_runs":[{"check_suite_id":8,"event":"push","path":".github/workflows/ci.yml"}]}`)
 	if seen := fake.seen(); len(seen) != 0 {
 		t.Fatalf("the proxy read GitHub %d times (%q), want none", len(seen), seen)
+	}
+}
+
+// GitHub gives a redirected repository by its id alone, so its name costs a read unless a rename event stored it.
+func TestProxyReadsARedirectedRepositorysNameOnlyWhereItIsNeededAndNotStored(t *testing.T) {
+	t.Parallel()
+	hidden, visible := true, false
+	stored := map[int64]string{9: "acme/new"}
+	for _, tc := range []struct {
+		name          string
+		names         map[int64]string
+		destination   bool
+		everyProject  bool
+		status, reads int
+	}{
+		{"a stored name that is hidden", stored, hidden, false, http.StatusNotFound, 0},
+		{"a stored name that is visible", stored, visible, false, http.StatusOK, 0},
+		{"no stored name, and GitHub's is hidden", nil, hidden, false, http.StatusNotFound, 1},
+		{"no stored name, and GitHub's is visible", nil, visible, false, http.StatusOK, 1},
+		{"a reader from whom nothing is hidden", nil, visible, true, http.StatusOK, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, fake := newProxyRig(t)
+			fake.read = func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/web/pulls/7":
+					w.Header().Set("Location", githubtest.URL(r, "/repositories/9/pulls/7"))
+					w.WriteHeader(http.StatusMovedPermanently)
+				case "/repositories/9":
+					answering(`{"id":9,"full_name":"acme/new"}`)(w, r)
+				default:
+					answering(`{"number":7,"title":"renamed"}`)(w, r)
+				}
+			}
+			response := httptest.NewRecorder()
+			proxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/7", nil), client, &fakeFacts{names: tc.names},
+				func(_ context.Context, repository string) (bool, error) {
+					if repository == "acme/new" {
+						return tc.destination, nil
+					}
+					return false, nil
+				},
+				func(context.Context, string, RepositoryItem) (RepositoryItemUse, error) {
+					return RepositoryItemUse{EveryProject: tc.everyProject}, nil
+				}, newResponseCache())
+			reads := 0
+			for _, read := range fake.seen() {
+				if strings.HasPrefix(read, "GET /repositories/9 ") {
+					reads++
+				}
+			}
+			if response.Code != tc.status || reads != tc.reads {
+				t.Errorf("answered %d %s after %d reads of the name, want %d after %d", response.Code, response.Body.String(), reads, tc.status, tc.reads)
+			}
+		})
 	}
 }

@@ -772,7 +772,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Which issues claim a pull request is kept with it in `pull_request_items`: each issue that links it, whose plan binds it to a task, that links an address which it cites, or that its own words name, whichever issue attribution chose.
   None of these asks for the repository of the issue's project, GitHub's id of it, or whether the pull request comes from a fork, as attribution does (`attributionHeld`): a claim can only hide a pull request, so a condition that drops one shows it to somebody who must not see it.
-  Nothing answers from these rows yet.
   The first settled write of a pull request makes its item, and one stored before these tables gets its item from its next write.
   An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
   Until there is an item, the triggers record a commit that a write replaces or deletes.
@@ -787,6 +786,26 @@ The three share one module, which pins their dependency versions, and one image;
   The save of an issue, a link or a project waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
+
+- The GitHub proxy, the forward-merge read, the setting of an architecture or spec source and the record of a result or a deploy tell a reader nothing of a repository or an item that is hidden from them (`internal/dispatch/api/repository_admission.go`).
+  A repository that only hidden projects name answers as one that the App is not installed on.
+  An item that a hidden issue claims answers as one that the repository does not hold.
+  A full member from whom no project is hidden is answered before any of this is read.
+  The gates decide in Go, by the projects that the reader sees in the gate's own snapshot, and they decide again after every wait, because the access can end meanwhile.
+  They read the names and claims as the tables' owner (`OwnerReadsRepositoryReferences`), and that read answers no project and no issue.
+  The proxy stands beside the API's routes, so it attaches its reader itself, for the API and for the request pool (`browserReader`).
+  It reads the grants for a statement outside a transaction as the server's own work, because the request pool would otherwise ask for the reader again.
+
+- A branch is judged by the pull requests that it heads and by the issue keys in its name, because a branch is often pushed before its pull request is opened.
+  The repository's default branch is known to each of its readers and is not judged.
+  Naming a repository as a source opens it, so for a source only the branch is judged.
+  A hidden branch or commit is asked of GitHub or the conflict worker under an id that nobody has, because only they know how they answer a missing one (`askGitHub`, `forwardMergeStandIns`).
+
+- GitHub keeps a renamed repository's id, and Dispatch stores its links and pull requests under the name of their time.
+  The item decisions in Go (`delivery.ReadPullRequestItemUses`) judge a pull request under every stored name with that id, and one hidden item under any of them hides it.
+  A GitHub issue that a pull request cites is compared by its exact address, so a hidden link to it under another name does not count.
+  A hidden project's use of a former name does not close the present one.
+  The GitHub proxy also judges each reader by the repository and item that GitHub's redirects ended at, before any answer, a kept or failed one included.
 
 - A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
   A head of the commit opens such rows in its own transaction.

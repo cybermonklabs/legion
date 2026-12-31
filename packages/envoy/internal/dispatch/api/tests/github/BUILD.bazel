@@ -21,6 +21,7 @@ go_test(
         "github_snippet_viewers_test.go",
         "github_test_hooks_test.go",
         "main_test.go",
+        "repository_answers_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/github/github_test.tsv",  # keep

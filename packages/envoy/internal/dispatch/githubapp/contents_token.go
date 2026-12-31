@@ -14,8 +14,9 @@ import (
 )
 
 type scopedRepository struct {
-	ID       int64  `json:"id"`
-	FullName string `json:"full_name"`
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	DefaultBranch string `json:"default_branch,omitempty"`
 }
 
 type scopedMintBody struct {
@@ -25,11 +26,13 @@ type scopedMintBody struct {
 }
 
 // scopedToken is a repository-scoped token GitHub minted and the mint's answer proved holds only
-// what it asked for (mintScoped), with GitHub's expiry for it.
+// what it asked for (mintScoped), with GitHub's expiry for it. defaultBranch is empty where no read
+// of the repository came before the mint, or where GitHub's answer named none.
 type scopedToken struct {
-	token        string
-	expires      time.Time
-	repositoryID int64
+	token         string
+	expires       time.Time
+	repositoryID  int64
+	defaultBranch string
 }
 
 // ErrNoChecksWrite means the installation has not granted the merge window Checks write.
@@ -44,6 +47,14 @@ func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string
 func (c *Client) RepositoryContentsAccess(ctx context.Context, owner, repo string) (string, int64, error) {
 	minted, err := c.repositoryScopedAccess(ctx, owner, repo, "contents", "read", nil)
 	return minted.token, minted.repositoryID, err
+}
+
+// RepositoryContentsTokenWithDefaultBranch is RepositoryContentsToken with the default branch that
+// the mint's own read of the repository answered, so a caller that needs both reads it once. The
+// branch is empty where GitHub's answer named none.
+func (c *Client) RepositoryContentsTokenWithDefaultBranch(ctx context.Context, owner, repo string) (token, defaultBranch string, err error) {
+	minted, err := c.repositoryScopedAccess(ctx, owner, repo, "contents", "read", nil)
+	return minted.token, minted.defaultBranch, err
 }
 
 // RepositoryChecksToken mints the merge-window writer's token with Checks write on one
@@ -112,6 +123,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 		return scopedToken{}, err
 	}
 	minted.repositoryID = intended.ID
+	minted.defaultBranch = intended.DefaultBranch
 	return minted, nil
 }
 

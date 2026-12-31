@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -18,6 +19,12 @@ import (
 type CapabilityCheckRequestForTest = capabilityCheckRequest
 
 var CiPassesWithinForTest = ciPassesWithin
+
+func CoveredRepositoriesForTest(ctx context.Context, deps core.Deps) ([]coveredRepository, error) {
+	return (&server{Server: &core.Server{Deps: deps}}).coveredRepositories(ctx)
+}
+
+const CoveredRepositoriesStatementForTest = coveredRepositoriesStatement
 
 type CoveredRepositoryForTest = coveredRepository
 
@@ -38,6 +45,8 @@ type DeployResponseForTest = deployResponse
 type EditCommentInputForTest = editCommentInput
 
 var ErrStaleFixFindingForTest = errStaleFixFinding
+
+var ForwardMergeStandInsForTest = forwardMergeStandIns
 
 type ForwardMergesResponseForTest = forwardMergesResponse
 
