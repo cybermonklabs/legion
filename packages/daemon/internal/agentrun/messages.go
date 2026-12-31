@@ -60,12 +60,12 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
-		case a.free() && a.stopHolds(m.ID):
-			a.mu.Unlock()
-			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonStopped}, nil
 		case !a.admits():
 			a.mu.Unlock()
 			return answer, acphub.AdmissionClosed()
+		case a.free() && a.stopHolds(m.ID):
+			a.mu.Unlock()
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonStopped}, nil
 		case a.free():
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
 			a.mu.Unlock()
