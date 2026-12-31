@@ -322,11 +322,11 @@ func TestTheReferenceOfAVariantsPlanNamesEachPlanTheLoaderTakes(t *testing.T) {
 	}
 }
 
-func TestTheReferenceOfDefaultStepsNamesTheGroupThatRunsThem(t *testing.T) {
+func TestTheReferenceOfDefaultStepsNamesTheGroupThatRunsItsOwnersTasks(t *testing.T) {
 	t.Parallel()
 	row := referenceRow(t, "projects.<KEY>", "default_steps")
-	if !strings.Contains(row.Description, "`"+string(PlanGroupDefault)+"`") {
-		t.Errorf("the config reference describes projects.<KEY>.default_steps as %q, which names no `%s`, the experiment group whose issues run these steps", row.Description, PlanGroupDefault)
+	if !strings.Contains(row.Description, "`"+string(PlanGroupOwnerAlone)+"`") {
+		t.Errorf("the config reference describes projects.<KEY>.default_steps as %q, which names no `%s`, the experiment group whose issues Legion gives their owner's tasks instead of these steps", row.Description, PlanGroupOwnerAlone)
 	}
 }
 
