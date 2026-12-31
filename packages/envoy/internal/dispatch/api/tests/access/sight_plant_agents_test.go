@@ -277,6 +277,27 @@ func (p sightPlanter) plantAskedOfHidden() {
 	}
 }
 
+func (p sightPlanter) plantRefusedSends(visible string) {
+	p.t.Helper()
+	target := "session:" + p.f.HiddenSession
+	refusal := "session " + p.f.HiddenSession + " (An agent." + p.f.Plant("planted126title", "the title of a hidden agent, in the reason why a mention of it and a message to it on a visible issue failed",
+		"comment_deliveries and message_deliveries of "+visible) + ") does not advertise btw"
+	message, sent := p.wrote("a message on a visible issue to the hidden agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/issues/"+visible+"/messages",
+		map[string]any{"body": "Is it ready?", "target": target, "delivery": "btw"}), http.StatusCreated)
+	comment, mentioned := p.wrote("a comment on a visible issue that mentions the hidden agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/issues/"+visible+"/comments",
+		map[string]any{"body": "Is this ready?", "mentions": []map[string]any{{"target": target}}, "delivery": "btw"}), http.StatusCreated)
+	testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
+	if sent {
+		p.exec("why that message failed, as an earlier release wrote it", `update message_deliveries set state = 'failed', error = $2 where message_id = $1`, message.ID, refusal)
+		p.reply(message.ID)
+	}
+	if mentioned {
+		p.exec("why that mention failed, as an earlier release wrote it", `update comment_deliveries set state = 'failed', error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, refusal)
+		p.call("GET /api/v1/comments/{id}", "/api/v1/comments/"+comment.ID, nil)
+		p.call("GET /api/v2/comments/{id}", "/api/v2/comments/"+comment.ID, nil)
+	}
+}
+
 func (p sightPlanter) plantSearches() {
 	p.t.Helper()
 	p.f.Plant("planted91agentsearch", "the words of a search by the member's agent in HIDDEN", "search_records")

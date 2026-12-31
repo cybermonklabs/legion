@@ -64,6 +64,7 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 	p.plantMembersAgents()
 	p.plantAnsweredByBoth(hub.Issue)
 	p.plantAskedOfHidden()
+	p.plantRefusedSends(hub.Issue)
 	acted, undone := p.plantPublicActs()
 	routed = p.plantRouted()
 	p.askByMeaning()

@@ -196,6 +196,7 @@ var sightShownAt = map[string]string{
 var sightNeverShown = map[string]string{
 	"planted46outsiderword": "the outsider alone reads the words they looked up; the seeds hold that they do while HIDDEN is public",
 	"planted111stage":       "the board shows nobody a stage of a private project, its member neither, and says so in its note",
+	"planted126title":       "no read gives the title in the reason of a failed send, to the member neither",
 	"planted122outsiderrow": "the outsider alone reads their own run; the seeds hold that it shows them this while HIDDEN is public",
 	"planted92request":      "no row gives back the words of a question to the command bar, not even to the person who asked",
 }
