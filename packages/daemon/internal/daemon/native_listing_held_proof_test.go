@@ -302,3 +302,31 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 			writeChild, got.StoppedBy, got.LastDispatchSeq, got.Generation, listedProofSource)
 	}
 }
+
+func TestAnOwedAdmissionPassReturnsTheParentOfAChildHeldInItsReadmittedRun(t *testing.T) {
+	t.Parallel()
+	parent := writeRoot
+	done := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+		Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B", LastDispatchSeq: 3,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	r := newListedProofRig(t, []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		issueEvent(writeChild, 4, "message.created", listedProofPerson, map[string]any{"body": "a note"}),
+		listedProofMove(5, listedProofPerson, "todo", false),
+		listedProofNotice(6, 9),
+	}, done)
+	r.listing(5, false)
+	r.notice(6)
+	held := r.child()
+	if held.StoppedBy != listedProofSource || held.Generation != done.Generation+1 || held.ReadmittedSeq != 5 {
+		t.Fatalf("%s after the listing at 5 and its notice at 6 = stopped by %q, generation %d, re-admitted at %d; want the run the move at 5 opened (generation %d) held by %s",
+			writeChild, held.StoppedBy, held.Generation, held.ReadmittedSeq, done.Generation+1, listedProofSource)
+	}
+	if _, err := r.w.applyOwedAdmissionPass(t.Context(), "held-child-pass-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("the owed admission pass while %s is held in its readmitted run under %s: %v; want the pass to settle", writeChild, writeRoot, err)
+	}
+	if got := r.child(); got.StoppedBy != listedProofSource || got.Generation != held.Generation {
+		t.Fatalf("%s after the owed admission pass = stopped by %q, generation %d; want it as it stood: held by %s at generation %d",
+			writeChild, got.StoppedBy, got.Generation, listedProofSource, held.Generation)
+	}
+}
