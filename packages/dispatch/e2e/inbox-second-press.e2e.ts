@@ -16,6 +16,7 @@ import { expect, test } from "./test";
 
 const PROJECT = "TWICE";
 const AFTER_THE_HOLD_MS = 1_100;
+const DOCUMENT_HELD_MS = 3_000;
 
 const stateOf = async (askId: string) => (await getAsk(askId)).ask.state;
 
@@ -74,6 +75,11 @@ async function centreOf(control: Locator): Promise<Spot> {
   const { height, width, x, y } = await boxOf(control);
   return { x: x + width / 2, y: y + height / 2 };
 }
+
+const paneApprove = (page: Page, askId: string) =>
+  inboxPane(page)
+    .locator(`[data-ask-card="${askId}"]`)
+    .getByRole("button", { exact: true, name: "Approve" });
 
 async function pressTwice(
   page: Page,
@@ -174,22 +180,58 @@ test("the second press on Approve never approves the next request", async ({ pag
   const asked = [await approval("Ledger"), await approval("Mirror")];
   await page.goto("/");
   const [first, next] = await inListOrder(inboxList(page), asked);
-  const approve = (id: string) =>
-    inboxPane(page)
-      .locator(`[data-ask-card="${id}"]`)
-      .getByRole("button", { exact: true, name: "Approve" });
   for (const id of [next, first]) {
     await selectRow(page, id);
-    await expect(approve(id)).not.toHaveAttribute("aria-disabled", "true");
+    await expect(paneApprove(page, id)).not.toHaveAttribute("aria-disabled", "true");
   }
 
-  const spot = await centreOf(approve(first));
-  const pressAgain = await pressTwice(page, POINTERS.click, spot, approve(next));
+  const spot = await centreOf(paneApprove(page, first));
+  const pressAgain = await pressTwice(page, POINTERS.click, spot, paneApprove(page, next));
   await expectOnlyTheFirst(page, first, next);
 
-  await expect(approve(next)).not.toHaveAttribute("aria-disabled", "true");
+  await expect(paneApprove(page, next)).not.toHaveAttribute("aria-disabled", "true");
   await pressAgain();
   await expect.poll(() => stateOf(next)).toBe("answered");
+});
+
+// SLOW(>=2s): seeds two documents, holds the next one's read for 3 s, approves the first, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("a click beside Approve and one on its other side as soon as the next request's document lands never approve it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = [await approval("Ledger"), await approval("Mirror")];
+  await page.goto("/");
+  const [first, next] = await inListOrder(inboxList(page), asked);
+  await selectRow(page, first);
+  await expect(paneApprove(page, first)).not.toHaveAttribute("aria-disabled", "true");
+  await page.route("**/api/v1/artifacts/**", async (route) => {
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    setTimeout(release, DOCUMENT_HELD_MS);
+    await held;
+    await route.continue();
+  });
+
+  const spot = await centreOf(paneApprove(page, first));
+  const across = { x: spot.x - 12, y: spot.y };
+  await POINTERS.click(page, spot);
+  await POINTERS.click(page, { x: spot.x + 20, y: spot.y });
+  await expect(paneApprove(page, next)).toHaveAttribute("aria-disabled", "true");
+  const nextControl = await paneApprove(page, next).elementHandle();
+  await page.waitForFunction(
+    ({ control, spot: { x, y } }) =>
+      control?.getAttribute("aria-disabled") !== "true" &&
+      control?.contains(document.elementFromPoint(x, y)) === true,
+    { control: nextControl, spot: across },
+    { polling: "raf" }
+  );
+  await POINTERS.click(page, across);
+  await expectOnlyTheFirst(page, first, next);
+
+  await POINTERS.click(page, across);
+  await expect.poll(() => stateOf(next)).toBe("answered");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 // SLOW(>=2s): seeds a question and an answered one, answers the first, and waits out the hold.
