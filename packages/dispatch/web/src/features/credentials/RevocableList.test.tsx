@@ -177,7 +177,9 @@ const sections: Section[] = [
 
 async function renderSection(section: Section): Promise<HTMLElement> {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+  await act(async () => {
+    render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+  });
   const region = within(await screen.findByRole("region", { name: section.heading }));
   return region.findByRole("button", { name: "Revoke" });
 }
@@ -529,7 +531,11 @@ for (const section of sections) {
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
-      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      await act(async () => {
+        render(
+          <QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>
+        );
+      });
       const region = within(await screen.findByRole("region", { name: section.heading }));
       await user.click(await region.findByRole("button", { name: "Revoke" }));
       expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
@@ -568,26 +574,36 @@ for (const section of sections) {
   });
 }
 
-test("Live grants: a list that loaded stays, under its line, when a later answer is broken", async () => {
-  const grants = sections.find(({ heading }) => heading === "Live grants");
-  if (grants === undefined) throw new Error("no section of the live grants");
-  const stubs = grants.stub(async () => undefined);
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    render(<QueryClientProvider client={queryClient}>{grants.section()}</QueryClientProvider>);
-    const revoke = await screen.findByRole("button", { name: "Revoke" });
-
-    stubs.readList(Promise.resolve(null as never));
-    await act(() => queryClient.invalidateQueries());
-    await screen.findByText("Could not refresh the grants. Showing what was last loaded.");
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    expect(revoke).toBeInTheDocument();
-  } finally {
-    cleanup();
-    queryClient.clear();
-    stubs.restore();
-  }
-});
+for (const [when, says] of [
+  ["first", "Couldn't load grants."],
+  ["later", "Could not refresh the grants. Showing what was last loaded."],
+] as const) {
+  test(`Live grants: a ${when} answer that is broken counts as no answer`, async () => {
+    const grants = sections.find(({ heading }) => heading === "Live grants");
+    if (grants === undefined) throw new Error("no section of the live grants");
+    const stubs = grants.stub(async () => undefined);
+    const broken = () => stubs.readList(Promise.resolve(null as never));
+    if (when === "first") broken();
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{grants.section()}</QueryClientProvider>);
+      if (when === "later") {
+        await screen.findByRole("button", { name: "Revoke" });
+        broken();
+        await act(() => queryClient.invalidateQueries());
+      }
+      await screen.findByText(says);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(screen.queryAllByRole("button", { name: "Revoke" })).toHaveLength(
+        when === "later" ? 1 : 0
+      );
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stubs.restore();
+    }
+  });
+}
 
 test("Live grants: a list of grants nobody may revoke leaves the table's box with no tabindex", async () => {
   const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
