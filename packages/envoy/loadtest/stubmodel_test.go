@@ -51,8 +51,8 @@ var settledReply = regexp.MustCompile(`\{[^{}]*"answered"[^{}]*\}`)
 
 func TestAskComparisonModelGivesEachVerdictAfterItsOwnTime(t *testing.T) {
 	t.Parallel()
-	opts, err := stubModelArgs([]string{"-key-file", askComparisonFile(t, "model-key", "stub-key\n"),
-		"-verdicts", askComparisonFile(t, "verdicts", "2500000 yes\n\n1000000 no\n")})
+	opts, err := stubModelArgs([]string{"-key-file", credentialFileAt(t, "model-key", "stub-key\n"),
+		"-verdicts", credentialFileAt(t, "verdicts", "2500000 yes\n\n1000000 no\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,19 +116,19 @@ func TestAskComparisonModelRefusesAWrongKeyAndABadFile(t *testing.T) {
 		t.Errorf("a call with another key was answered: %q", result.Text)
 	}
 
-	keyFile := askComparisonFile(t, "model-key", "stub-key\n")
+	keyFile := credentialFileAt(t, "model-key", "stub-key\n")
 	for content, want := range map[string]string{
 		"1000 yes\n2000 maybe\n": `line 2: "2000 maybe"`,
 		"soon yes\n":             `line 1: "soon yes"`,
 		"-1 no\n":                `line 1: "-1 no"`,
 		"\n":                     "holds no verdict",
 	} {
-		_, err := stubModelArgs([]string{"-key-file", keyFile, "-verdicts", askComparisonFile(t, "verdicts", content)})
+		_, err := stubModelArgs([]string{"-key-file", keyFile, "-verdicts", credentialFileAt(t, "verdicts", content)})
 		if err == nil || !strings.Contains(err.Error(), "-verdicts") || !strings.Contains(err.Error(), want) {
 			t.Errorf("-verdicts of %q: error %v, want %q", content, err, want)
 		}
 	}
-	for _, args := range [][]string{{"-key-file", keyFile}, {"-verdicts", askComparisonFile(t, "verdicts", "1 no\n")}} {
+	for _, args := range [][]string{{"-key-file", keyFile}, {"-verdicts", credentialFileAt(t, "verdicts", "1 no\n")}} {
 		if _, err := stubModelArgs(args); err == nil || !strings.Contains(err.Error(), "is required") {
 			t.Errorf("args %q: error %v, want a refusal naming what is required", args, err)
 		}

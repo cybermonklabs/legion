@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -272,7 +273,7 @@ func (c *askComparisonCosts) failed(ofSide int) []string {
 			c.Late, lateTolerance, c.LatestMs, ofSide, max(1, ofSide/100)))
 	}
 	if c.NoRelatedCheck*1000 > ofSide {
-		why = append(why, fmt.Sprintf("%s no row in related_checks, so their time without that search is not known, and a side of %d may have %d",
+		why = append(why, fmt.Sprintf("%s no row in related_checks, so only their whole time is known, and a side of %d may have %d",
 			counted(c.NoRelatedCheck, "create has", "creates have"), ofSide, ofSide/1000))
 	}
 	return why
@@ -505,6 +506,7 @@ func (r *askComparisonRun) compare(ctx context.Context, reads clock.Clock, q *as
 		}
 		state, err = call(http.MethodGet, "/api/v2/ask-comparisons/"+q.comparison+"?session="+url.QueryEscape(q.session), nil)
 		if errors.Is(err, errCut) {
+			q.reads++
 			return fields
 		}
 		if err != nil {
@@ -588,6 +590,7 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 		if took, held := searched[q.ask]; held {
 			costs.CreateAloneMs = append(costs.CreateAloneMs, max(line.elapsedMs-took, 0))
 		} else {
+			costs.CreateAloneMs = append(costs.CreateAloneMs, line.elapsedMs)
 			costs.NoRelatedCheck++
 		}
 	}
@@ -597,7 +600,7 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 		sent, logged int
 	}{{"create", len(asks), len(asks) - unlogged}, {"start", starts, len(lines.starts)}, {"read", reads, len(lines.reads)}} {
 		if sent.logged < sent.sent {
-			costs.fail("%s holds the lines of %d %ss, and %d were answered", r.log, sent.logged, sent.what, sent.sent)
+			costs.fail("%s holds the lines of %d %ss, and %d were sent", r.log, sent.logged, sent.what, sent.sent)
 		}
 	}
 	return nil
@@ -631,7 +634,15 @@ func readAskComparisonLog(path string, questions []askComparisonQuestion) (askCo
 			continue
 		}
 		line, err := parseRequestLine(scanner.Text())
-		if err != nil || line.status/100 != 2 || line.aborted {
+		if err != nil {
+			continue
+		}
+		answered := line.status/100 == 2
+		if line.method == http.MethodGet && reads[line.path] && (answered || line.status == accesslog.StatusClientClosed) {
+			lines.reads = append(lines.reads, line.elapsedMs)
+			continue
+		}
+		if !answered || line.aborted {
 			continue
 		}
 		issue, create := creates[line.path]
@@ -643,8 +654,6 @@ func readAskComparisonLog(path string, questions []askComparisonQuestion) (askCo
 			lines.creates[issue] = line
 		case line.method == http.MethodPost && starts[line.path]:
 			lines.starts = append(lines.starts, line.elapsedMs)
-		case line.method == http.MethodGet && reads[line.path]:
-			lines.reads = append(lines.reads, line.elapsedMs)
 		}
 	}
 	return lines, scanner.Err()

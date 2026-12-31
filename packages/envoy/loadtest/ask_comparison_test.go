@@ -21,20 +21,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const askComparisonTestEmbedder = "azure:127.0.0.1:8443/example-embed"
-
-func askComparisonFile(t *testing.T, name, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
 
 type askComparisonFixture struct {
 	pool *store.Pool
@@ -92,7 +84,7 @@ type fakeAskComparisonDispatch struct {
 
 func startFakeAskComparisonDispatch(t *testing.T, f askComparisonFixture, acts map[int]string) *fakeAskComparisonDispatch {
 	t.Helper()
-	fake := &fakeAskComparisonDispatch{pool: f.pool, acts: acts, log: askComparisonFile(t, "dispatch.log", ""), asked: map[string]int{}, reads: map[string]int{}}
+	fake := &fakeAskComparisonDispatch{pool: f.pool, acts: acts, log: credentialFileAt(t, "dispatch.log", ""), asked: map[string]int{}, reads: map[string]int{}}
 	logged, err := os.OpenFile(fake.log, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -133,10 +125,14 @@ func (f *fakeAskComparisonDispatch) handle(route string, answer func(r *http.Req
 			}
 		}
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		a := answer(r, body)
 		_, _ = fmt.Fprintf(f.logged, "time=2026-01-04T00:00:00Z level=INFO msg=\"dispatch: request\" method=%s route=%s path=%s status=%d elapsed_ms=%d db_ms=1 db_wait_ms=%d\n",
 			r.Method, route, r.URL.EscapedPath(), a.status, a.elapsedMs, a.waitMs)
+		f.mu.Unlock()
+		if a.status == accesslog.StatusClientClosed {
+			<-r.Context().Done()
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(a.status)
 		_ = json.NewEncoder(w).Encode(a.body)
@@ -183,6 +179,8 @@ func (f *fakeAskComparisonDispatch) read(r *http.Request, _ map[string]any) fake
 	switch act := f.acts[at]; {
 	case act == "the read fails":
 		return fakeAskComparisonAnswer{status: http.StatusInternalServerError, body: map[string]any{"error": map[string]any{"code": "INTERNAL"}}}
+	case act == "the read hangs":
+		return fakeAskComparisonAnswer{status: accesslog.StatusClientClosed, elapsedMs: 14500}
 	case act == "named too late" || f.reads[id] < 2:
 	case act == "repeat":
 		state["state"], state["would_go_to"] = "repeat", "dana@example.com"
@@ -249,21 +247,27 @@ func (f *fakeAskComparisonDispatch) create(r *http.Request, body map[string]any)
 type askComparisonTestRun struct {
 	code           int
 	stdout, stderr string
+	out            string
 	block          askComparisonBlock
 }
 
 func (f askComparisonFixture) runBlock(t *testing.T, fake *fakeAskComparisonDispatch, run clock.Clock, side string, creates int) askComparisonTestRun {
 	t.Helper()
+	return f.runBlockAt(t, fake, askComparisonClocks{run: run, question: func() clock.Clock { return movingClock(t) }}, side, creates)
+}
+
+func (f askComparisonFixture) runBlockAt(t *testing.T, fake *fakeAskComparisonDispatch, clocks askComparisonClocks, side string, creates int) askComparisonTestRun {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "block.json")
 	var stderr, stdout bytes.Buffer
 	opts, code := askComparisonBlockArgs([]string{"-side", side, "-build", "example-build", "-creates", strconv.Itoa(creates), "-rate", "180", "-url", fake.URL,
-		"-pg-file", askComparisonFile(t, "pg", f.pg+"\n"), "-token-file", askComparisonFile(t, "token", "example-token\n"),
+		"-pg-file", credentialFileAt(t, "pg", f.pg+"\n"), "-token-file", credentialFileAt(t, "token", "example-token\n"),
 		"-log", fake.log, "-embedder", askComparisonTestEmbedder, "-model-url", fake.URL, "-out", out}, io.Discard, &stderr)
 	if code >= 0 {
 		t.Fatalf("the arguments of a block exited %d: %s", code, stderr.String())
 	}
-	got := askComparisonTestRun{}
-	got.code = runAskComparisonBlock(t.Context(), opts, askComparisonClocks{run: run, question: func() clock.Clock { return movingClock(t) }}, &stdout, &stderr)
+	got := askComparisonTestRun{out: out}
+	got.code = runAskComparisonBlock(t.Context(), opts, clocks, &stdout, &stderr)
 	got.stdout, got.stderr = stdout.String(), stderr.String()
 	if _, err := os.Stat(out); err == nil {
 		if err := readJSONFile(out, &got.block); err != nil {
@@ -386,6 +390,9 @@ func TestAskComparisonFailsOnAFailedRequest(t *testing.T) {
 			t.Errorf("its errors do not say %q:\n%s", want, got.stderr)
 		}
 	}
+	if want := []int64{60, 62, 103, 64, 65}; !slices.Equal(got.block.CreateAloneMs, want) {
+		t.Errorf("the creates without their search took %v, want %v: the one with no row in related_checks counts with its whole time", got.block.CreateAloneMs, want)
+	}
 	for _, body := range fake.creates {
 		at := askComparisonNumber(sessionOfAskComparison(body))
 		if unread := body["unread"] == true; unread != (at == 2) || body["comparison"] == nil {
@@ -394,10 +401,37 @@ func TestAskComparisonFailsOnAFailedRequest(t *testing.T) {
 	}
 }
 
+func TestAskComparisonCountsAReadThatTheServerNeverAnswers(t *testing.T) {
+	t.Parallel()
+	f := seedAskComparison(t)
+	const creates = 6
+	hangs := map[int]string{}
+	for at := range creates {
+		hangs[at] = "the read hangs"
+	}
+	head := startFakeAskComparisonDispatch(t, f, hangs)
+	almostLate := func() clock.Clock {
+		return slowClock{Clock: movingClock(t), least: askComparisonLimit - time.Second}
+	}
+	slow := f.runBlockAt(t, head, askComparisonClocks{run: movingClock(t), question: almostLate}, askComparisonHead, creates)
+	if slow.code != 0 || !slices.Equal(slow.block.ReadMs, slices.Repeat([]int64{14500}, creates)) {
+		t.Fatalf("a block whose reads the server never answers exited %d and holds the reads %v, want 0 and six of 14500 ms: %s", slow.code, slow.block.ReadMs, slow.stderr)
+	}
+	base := f.runBlock(t, startFakeAskComparisonDispatch(t, f, nil), movingClock(t), askComparisonBase, creates)
+	if base.code != 0 {
+		t.Fatalf("a block at the merge base exited %d: %s", base.code, base.stderr)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runAskComparison([]string{"report", "-judge", "-side", "head=6", "-side", "base=6", slow.out, base.out}, &stdout, &stderr)
+	if want := "the read took 14500 ms at p95, over 300"; code != 3 || !strings.Contains(stdout.String(), want) {
+		t.Errorf("the report exited %d, want 3 and %q:\n%s%s", code, want, &stdout, &stderr)
+	}
+}
+
 func TestAskComparisonSaysWhatAReadyDatabaseHolds(t *testing.T) {
 	t.Parallel()
 	f := seedAskComparison(t)
-	pg, out := askComparisonFile(t, "pg", f.pg+"\n"), filepath.Join(t.TempDir(), "ready.json")
+	pg, out := credentialFileAt(t, "pg", f.pg+"\n"), filepath.Join(t.TempDir(), "ready.json")
 	ready := func() (int, string) {
 		var stdout, stderr bytes.Buffer
 		opts, code := askComparisonReadyArgs([]string{"-pg-file", pg, "-embedder", askComparisonTestEmbedder, "-out", out}, io.Discard, &stderr)
@@ -569,10 +603,13 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 		{"a few very slow reads", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[head].ReadMs, 3, 1001) }, 3, "the read took 1001 ms at p99, over 1000"},
 		{"a slow create", []string{"-judge"}, func(b []askComparisonBlock) {
 			setLast(b[head].CreateAloneMs, 11, 501)
-			setLast(b[base].CreateAloneMs, 11, 501)
+			setLast(b[base].CreateAloneMs, 6, 501)
+			setLast(b[base+1].CreateAloneMs, 6, 501)
 		}, 3, "the create without its search took 501 ms at p95, over 500"},
 		{"a few very slow creates", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[head].CreateAloneMs, 3, 2001) }, 3, "the create without its search took 2001 ms at p99, over 2000"},
 		{"a create slower than at the merge base", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[head].CreateAloneMs, 11, 121) }, 3, "took 21 ms more at the head than at the merge base at p95, over 20"},
+		{"a merge base whose blocks lie at the bound", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[base+1].CreateAloneMs, 6, 120) }, 0, "base: the create without its search took 100 to 120 ms at p95 from block to block."},
+		{"a merge base that is not steady", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[base+1].CreateAloneMs, 6, 121) }, 1, "the merge base was not steady: its create without its search took 100 to 121 ms at p95 from block to block, 21 apart and not at most 20"},
 		{"shares outside their bounds at ten times today's rate", []string{"-judge"}, func(b []askComparisonBlock) { b[head].NotMade["time"], b[head].Refusals = 50, 1 }, 0, "comparisons not made: 50 of 200 (25.0%); time: 50."},
 		{"shares at their bounds", []string{"-judge"}, func(b []askComparisonBlock) { atToday(b); b[head].NotMade["time"], b[head].Refusals = 10, 16 }, 0, "Result: pass, inside every bound"},
 		{"too many comparisons not made", []string{"-judge"}, func(b []askComparisonBlock) { atToday(b); b[head].NotMade["time"] = 11 }, 3, "comparisons not made: 11 of 200 (5.5%), over 1 in 20"},
@@ -616,7 +653,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				args = append(args, askComparisonFile(t, fmt.Sprintf("block-%d.json", i), string(encoded)))
+				args = append(args, credentialFileAt(t, fmt.Sprintf("block-%d.json", i), string(encoded)))
 			}
 			var stdout, stderr bytes.Buffer
 			code := runAskComparison(args, &stdout, &stderr)
@@ -633,7 +670,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 
 func TestAskComparisonRefusesWrongArguments(t *testing.T) {
 	t.Parallel()
-	pg, token := askComparisonFile(t, "pg", "postgres://127.0.0.1/example\n"), askComparisonFile(t, "token", "example-token\n")
+	pg, token := credentialFileAt(t, "pg", "postgres://127.0.0.1/example\n"), credentialFileAt(t, "token", "example-token\n")
 	block := func(args ...string) []string {
 		return append([]string{"block", "-side", "head", "-creates", "20", "-rate", "180", "-url", "http://127.0.0.1:1", "-pg-file", pg, "-token-file", token,
 			"-log", "dispatch.log", "-embedder", askComparisonTestEmbedder, "-model-url", "http://127.0.0.1:2", "-out", "block.json"}, args...)

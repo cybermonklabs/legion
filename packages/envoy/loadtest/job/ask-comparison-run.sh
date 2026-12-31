@@ -18,7 +18,9 @@ with loadgen ask-comparison. ask-comparison-job.yaml runs it in a Kubernetes Job
       judged by what the comparisons cost the creates beside them
   3   5,000 questions a side at 180 a minute on each database, then 1,000 at the head at 18 a minute
       on today's, each judged; it begins with 200 at the negative control, and stops if those are
-      not slow
+      not slow; at 180 a minute a comparison may be left out for its time alone
+  help, -h, --help
+      prints this help
 
 It reads these variables:
 
@@ -483,8 +485,8 @@ case $step in
   1) measure_part first today 18 20 1 20 false -need comparisons-made,refusal,slow-control-median ;;
   2) measure_part overlap tenfold 180 200 1 0 false -judge-overlap -need made-but-for-time ;;
   3)
-    measure_part tenfold tenfold 180 5000 1 200 true -judge -need slow-control-p95
-    measure_part today today 180 5000 1 0 false -judge
+    measure_part tenfold tenfold 180 5000 1 200 true -judge -need slow-control-p95,made-but-for-time
+    measure_part today today 180 5000 1 0 false -judge -need made-but-for-time
     measure_part today-18 today 18 1000 0 0 false -judge
     ;;
 esac

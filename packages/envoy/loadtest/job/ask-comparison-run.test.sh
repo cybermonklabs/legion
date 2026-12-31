@@ -324,7 +324,8 @@ case_third() {
   TEST_FAIL_BLOCK='head-2 at 18' run_script 1 3
   blocks_are 'base-2 head-2 head-3 base-3 base-4 head-4 head-5 base-5 head-1 head-2'
   called '^block head-1 creates 334 of 1000 rate 18 on 0.1 after base$'
-  called '^report .*-side head=5000 .*-side base=5000 .*-side control=200 .*-judge .*-need slow-control-p95'
+  called '^report .*-side head=5000 .*-side base=5000 .*-side control=200 .*-judge .*-need slow-control-p95,made-but-for-time'
+  called '^report .*-side head=5000 -side base=5000 -judge -need made-but-for-time'
   called '^report .*1 block of this run failed before'
 
   TEST_VERDICT=3 run_script 3 3

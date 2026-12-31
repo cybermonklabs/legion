@@ -13,7 +13,7 @@
 #                         with pgvector, btree_gin and pg_textsearch
 #   ${ASK_LOAD_COMMIT} ${ASK_HEAD_COMMIT} ${ASK_BASE_COMMIT} ${ASK_RUN} ${ASK_BUCKET}
 #   ${ASK_EMBED_DELAYS} ${ASK_VERDICTS}
-#                         the script's own variables, which the README describes
+#                         the script's own variables, which its --help describes
 # Create it only after a server dry run prints kueue.x-k8s.io/multikueue in spec.managedBy.
 apiVersion: batch/v1
 kind: Job

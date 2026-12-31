@@ -239,6 +239,8 @@ Give each commit a `LOADTEST_ROOT` of its own.
 A block asks questions of one Dispatch at a steady rate: at the head it starts a comparison, reads it every 500 ms for at most 15 seconds and then creates the question, and at the merge base and the negative control it sends the same creates alone.
 It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
 The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`.
+A read that Dispatch does not answer within those 15 seconds counts with the time of its line, whose status is 499.
+`report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
 
 ### Reading the server's time

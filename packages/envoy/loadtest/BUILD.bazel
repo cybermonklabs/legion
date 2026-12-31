@@ -373,6 +373,7 @@ TENTH_CORPUS = [
 
 ASK_COMPARISON = [
     "TestAskComparisonAllowsAFewLateQuestionsAndMissingRows",
+    "TestAskComparisonCountsAReadThatTheServerNeverAnswers",
     "TestAskComparisonFailsADriverHeldToTwoThirdsOfItsRate",
     "TestAskComparisonFailsOnAFailedRequest",
     "TestAskComparisonMeasuresABlockOfEachSide",
@@ -902,6 +903,7 @@ tool_harness_test(
     size = "small",
     src = "stack.test.sh",
     data = [
+        "job/ask-comparison-run.sh",
         "job/continuation-run.sh",
         "job/issue-list-run.sh",
         "job/lists-run.sh",
