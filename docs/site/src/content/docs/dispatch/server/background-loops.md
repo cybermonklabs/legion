@@ -42,6 +42,9 @@ After its first pass, it picks no event or suggestion that is younger than its `
 The check states settler takes a lease for each issue instead of one for the loop, so that two processes can settle different issues at once.
 A `test` handoff does not wait for that settler, because Dispatch stores a `503 CHECK_STATES_UNSETTLED` under the request's `Idempotency-Key`: every retry with the key would get the refusal until the key expires.
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
+The tester wait notices take no lease either: a pass writes an issue's notices under the issue's owner lock, after it reads there which reports have no notice yet, and a notice's delivery intent carries the report's own dedupe id, so two processes, a restart or a pass tried again send each notice once.
+Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed; a report's age comes from its own `received_at`, which each write of a report sets, an import's and an earlier build's included, and which a report that waited across the release takes back from its acceptance event or from the handoff an import converted it from.
+Each issue waits at most five seconds for its turn at the owner lock, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass; the notices themselves are written under the pass's deadline of a minute.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
@@ -210,7 +213,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries and of the delivery change log before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads, records deliveries and logs their changes.
 It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
 A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.

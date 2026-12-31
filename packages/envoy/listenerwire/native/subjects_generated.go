@@ -118,6 +118,10 @@ var roleCallVerbs = []string{RoleCallVerbClaim, RoleCallVerbRead, RoleCallVerbCa
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
 const RoleChainVerb = "successors"
 
+// RoleHoldersVerb is the role service's verb of the read of the holders, which a Dispatch asks for on
+// RoleHoldersSubject and a listener on RoleServiceSubject. Generated from ENVOY_ROLE_HOLDERS_VERB.
+const RoleHoldersVerb = "holders"
+
 // The callers of the chain endpoint, each a token of its request subject and reply prefix.
 // Generated from ENVOY_ROLE_CHAIN_CALLERS.
 const (
@@ -252,3 +256,7 @@ const (
 )
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+func dispatchAgentSubject(project, sid string) string {
+	return "notifications.dispatch.agent." + project + "." + sid
+}

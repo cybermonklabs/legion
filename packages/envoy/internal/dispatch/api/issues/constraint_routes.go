@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -123,6 +124,10 @@ func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.writeConstraintFrom(w, r, input)
+}
+
+func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, input constraintInput) {
 	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
@@ -141,8 +146,8 @@ func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	if err := s.RequireIssueExists(ctx, key); err != nil {
-		s.WriteHandlerError(w, r, err)
+	if err := s.RefuseMissingIssueOnPool(ctx, key); err != nil {
+		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
 		return
 	}
 	tx, err := s.Begin(ctx)
@@ -164,12 +169,8 @@ func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 			ParentKind: graphstore.KindIssue, ParentID: key, Attributes: input.constraintAttributes(),
 		}},
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "issue not found"))
-		return
-	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -187,6 +188,16 @@ func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
+}
+
+func constraintIssueMissing(r *http.Request, err error) error {
+	switch {
+	case core.RequestAPIVersion(r) == core.ApiV2:
+		return core.IssueNotFoundOf(err, r.PathValue("key"))
+	case errors.Is(err, pgx.ErrNoRows):
+		return core.Errorf(apicode.NotFound, "issue not found")
+	}
+	return err
 }
 
 var issueConstraintsQuery = `
@@ -214,17 +225,31 @@ func (s *Server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	pool, err := s.ReadyPool()
+	constraints, err := s.readIssueConstraints(ctx, reader, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if len(constraints) == 0 {
+		if err := s.RequireIssueExists(ctx, key); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	s.shapeConstraints(r, constraints)
+	core.WriteJSON(w, http.StatusOK, issueConstraints{Issue: key, Constraints: constraints})
+}
+
+func (s *Server) readIssueConstraints(ctx context.Context, reader model.Actor, key string) ([]constraintRead, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
 	}
 	rows, err := pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	read := issueConstraints{Issue: key, Constraints: []constraintRead{}}
+	constraints := []constraintRead{}
 	for rows.Next() {
 		var constraint constraintRead
 		var authorKind, authorID *string
@@ -232,30 +257,25 @@ func (s *Server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 			&constraint.Measurement, &constraint.Value, &constraint.TakenWhere, &constraint.State, &constraint.Visibility,
 			&authorKind, &authorID); err != nil {
 			rows.Close()
-			s.WriteHandlerError(w, r, fmt.Errorf("scan a constraint of %s: %w", key, err))
-			return
+			return nil, fmt.Errorf("scan a constraint of %s: %w", key, err)
 		}
 		constraint.Address = refs.StoreRef(graphstore.KindConstraint, constraint.ID)
 		constraint.CreatedAt = constraint.CreatedAt.UTC()
 		if authorKind != nil && authorID != nil {
 			constraint.Author = &core.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
 		}
-		read.Constraints = append(read.Constraints, constraint)
+		constraints = append(constraints, constraint)
 	}
 	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the constraints of %s: %w", key, err))
-		return
+		return nil, fmt.Errorf("read the constraints of %s: %w", key, err)
 	}
-	if len(read.Constraints) == 0 {
-		if err := s.RequireIssueExists(ctx, key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	trees := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	for index := range read.Constraints {
-		read.Constraints[index].shape(trees)
+	return constraints, nil
+}
+
+func (s *Server) shapeConstraints(r *http.Request, constraints []constraintRead) {
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	for index := range constraints {
+		constraints[index].shape(trees)
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
 }

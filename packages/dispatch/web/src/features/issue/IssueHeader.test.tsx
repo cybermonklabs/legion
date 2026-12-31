@@ -9,7 +9,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
@@ -124,12 +124,20 @@ const closedDetails: IssueDetails = {
 
 type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>>;
 
-function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
+function CachedHeader({
+  isClosed,
+  ...menus
+}: { isClosed: boolean } & Pick<
+  ComponentProps<typeof IssueHeader>,
+  "priorityMenu" | "statusMenu"
+>): ReactNode {
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
   if (issue === undefined) return null;
   return (
     <IssueHeader
+      {...menus}
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={isClosed}
       issue={issue}
       priorityWrite={idlePriorityWrite}
@@ -138,7 +146,10 @@ function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   );
 }
 
-function header(drawn: IssueDetails = details): {
+function header(
+  drawn: IssueDetails = details,
+  page: (isClosed: boolean) => ReactNode = (isClosed) => <CachedHeader isClosed={isClosed} />
+): {
   patches: Patches;
   unmount: () => void;
   user: UserEvent;
@@ -161,7 +172,7 @@ function header(drawn: IssueDetails = details): {
       <QueryClientProvider client={client}>
         <MarginProvider>
           <main>
-            <CachedHeader isClosed={isClosed} />
+            {page(isClosed)}
             <p>{PAGE_TEXT}</p>
           </main>
         </MarginProvider>
@@ -443,6 +454,58 @@ test("a click on Edit title, Enter on it and Space on it each open the title's e
   }
 });
 
+function PageWithMenu({
+  isClosed,
+  menu,
+}: {
+  isClosed: boolean;
+  menu: "priorityMenu" | "statusMenu";
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [card, setCard] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={setCard} type="button">
+        Page's key
+      </button>
+      <output>{open ? "open" : "closed"}</output>
+      <CachedHeader
+        isClosed={isClosed}
+        {...{ [menu]: { onOpenChange: setOpen, open, restoreFocusTo: () => card } }}
+      />
+    </>
+  );
+}
+
+test.each([
+  ["statusMenu", "Status options"],
+  ["priorityMenu", "Priority of CORE-1 options"],
+] as const)(
+  "%s opens and closes its list with the page's own state, gives the focus back to the page's element, and opens nothing on a closed issue",
+  async (menu, list) => {
+    for (const drawn of [details, closedDetails]) {
+      const { patches, unmount, user } = header(drawn, (isClosed) => (
+        <PageWithMenu isClosed={isClosed} menu={menu} />
+      ));
+      try {
+        const opener = await screen.findByRole("button", { name: "Page's key" });
+        await user.click(opener);
+        if (drawn === details) {
+          expect(await screen.findByRole("listbox", { name: list })).toBeInTheDocument();
+          expect(opener.nextElementSibling).toHaveTextContent("open");
+          await user.keyboard("{Escape}");
+        }
+        expect(screen.queryByRole("listbox", { name: list })).not.toBeInTheDocument();
+        expect(opener.nextElementSibling).toHaveTextContent("closed");
+        expect(opener).toHaveFocus();
+        expect(patches).not.toHaveBeenCalled();
+      } finally {
+        unmount();
+      }
+    }
+  }
+);
+
 test("focusing Edit title does not open the title's editor", async () => {
   const { unmount } = header();
   try {
@@ -495,6 +558,7 @@ function Header({
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={idlePriorityWrite}
@@ -1072,7 +1136,7 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
   let state: "approved" | "awaiting" = "awaiting";
   const reread = Promise.withResolvers<void>();
   const review = Promise.withResolvers<unknown>();
-  const reviews = answerRoute("POST", "/api/v1/artifacts/*/reviews").mockImplementation(
+  const reviews = answerRoute("POST", "/api/v1/artifacts/*/versions/*/reviews").mockImplementation(
     () => review.promise
   );
   function Steps() {
@@ -1833,6 +1897,7 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       client,
       <IssueHeader
         documentArtifact={undefined}
+        documentPageVersion={undefined}
         isClosed={isClosed}
         issue={dated}
         priorityWrite={idlePriorityWrite}
