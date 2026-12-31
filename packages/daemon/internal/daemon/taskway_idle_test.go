@@ -272,15 +272,56 @@ func TestDispatchIsAskedSeldomAboutAnAgentThatWaits(t *testing.T) {
 	rig.declares(func(*report.TaskWait) {})
 	rig.endsTurn("turn-1", nil)
 	rig.passes(time.Hour)
-	if rig.snapshots == 0 || rig.snapshots > 20 {
-		t.Errorf("Dispatch was asked %d times in an hour about an agent that waits, want 1 to 20", rig.snapshots)
+	asked := func() int { return rig.snapshots + rig.authority.asked }
+	if rig.snapshots == 0 || asked() > 35 {
+		t.Errorf("Dispatch was asked %d times in an hour about an agent that waits, %d of them for its issue, want at most 35 and at least one", asked(), rig.snapshots)
 	}
 	reportWith(report.Applied)(rig)
 	rig.passes(10 * time.Minute)
-	asked := rig.snapshots
+	before := asked()
 	rig.passes(time.Hour)
-	if again := rig.snapshots - asked; again != 0 {
+	if again := asked() - before; again != 0 {
 		t.Errorf("the agent reported, and Dispatch was asked %d times more", again)
+	}
+}
+
+func TestAnAgentThatIsNoLongerIdleWhenItsQuestionIsSavedHearsNothing(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ goes, back func(*taskNoticeRig) }{
+		"its next turn began":    {func(rig *taskNoticeRig) { rig.beginsTurn("turn-3") }, func(rig *taskNoticeRig) { rig.endsTurn("turn-3", nil) }},
+		"its launcher went away": {func(rig *taskNoticeRig) { rig.away = true }, func(rig *taskNoticeRig) { rig.away = false }},
+		"its launcher has a new connection": {
+			func(rig *taskNoticeRig) {
+				rig.notices.idle.connection = func(claim.Token) (uint64, bool) { return 2, true }
+			},
+			func(rig *taskNoticeRig) {
+				rig.notices.idle.connection = func(claim.Token) (uint64, bool) { return 1, true }
+			},
+		},
+	} {
+		for who, was := range map[string]int{"the agent": 0, "its architect": 1} {
+			t.Run(name+", and the word was for "+who, func(t *testing.T) {
+				t.Parallel()
+				rig := newAskedRig(t)
+				if was == 1 {
+					rig.endsTurn("turn-1", nil)
+					rig.passes(time.Hour)
+				}
+				rig.ends.asking = func() {
+					rig.ends.asking = nil
+					tc.goes(rig)
+				}
+				rig.endsTurn("turn-2", nil)
+				rig.passes(10 * time.Minute)
+				if rig.ends.asking != nil {
+					t.Fatal("nobody asked in ten minutes, so this shows nothing")
+				}
+				rig.wantHeard(t, "while it is not idle", was, 0)
+				tc.back(rig)
+				rig.passes(10 * time.Minute)
+				rig.wantHeard(t, "when it is idle again", 1, was)
+			})
+		}
 	}
 }
 

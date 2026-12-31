@@ -101,8 +101,9 @@ func (s *Store) TurnEndOf(ctx context.Context, session, turn string) (end shimwi
 }
 
 // AskedForReport keeps the end of a turn after which the agent of a launch is asked for its report. An
-// attempt keeps the first one, and the answer is whether that is this turn.
-func (s *Store) AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string) (asked bool, err error) {
+// attempt keeps the first one, and the answer is whether that is this turn. still is called last, and
+// after its error nothing is kept.
+func (s *Store) AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string, still func() error) (asked bool, err error) {
 	const source = "task-report-asked"
 	attempt := launch.Issue + "/" + launch.Attempt
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -112,10 +113,14 @@ func (s *Store) AskedForReport(ctx context.Context, launch claim.TaskLaunch, tur
 		}
 		if asked = tag.RowsAffected() == 1; asked {
 			_, err = tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2)`, source, attempt+"/"+turn)
+		} else {
+			err = tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+				source, attempt+"/"+turn).Scan(&asked)
+		}
+		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-			source, attempt+"/"+turn).Scan(&asked)
+		return still()
 	})
 	if err != nil {
 		return false, fmt.Errorf("keep that the agent of attempt %s is asked for its report: %w", attempt, err)

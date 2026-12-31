@@ -22,11 +22,12 @@ type savedEnd struct {
 }
 
 type endRecorder struct {
-	mu    sync.Mutex
-	saved []savedEnd
-	asked map[string]string
-	err   error
-	again bool
+	mu     sync.Mutex
+	saved  []savedEnd
+	asked  map[string]string
+	asking func()
+	err    error
+	again  bool
 }
 
 func (r *endRecorder) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
@@ -52,7 +53,13 @@ func (r *endRecorder) TurnEndOf(_ context.Context, session, turn string) (shimwi
 	return shimwire.LauncherTurnEnd{}, false, nil
 }
 
-func (r *endRecorder) AskedForReport(_ context.Context, launch claim.TaskLaunch, turn string) (bool, error) {
+func (r *endRecorder) AskedForReport(_ context.Context, launch claim.TaskLaunch, turn string, still func() error) (bool, error) {
+	if r.asking != nil {
+		r.asking()
+	}
+	if err := still(); err != nil {
+		return false, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.asked == nil {
