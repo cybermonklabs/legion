@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) hideAgentOrigins(_ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	stored := route.Shape.Opaque != "" && route.Shape.Response == nil
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, admitted := core.AdmittedCallerOf(r)
 		if !admitted {
@@ -24,7 +25,7 @@ func (s *server) hideAgentOrigins(_ core.ApiRoute, next http.HandlerFunc) http.H
 			return
 		}
 		r = core.RequestWithViewer(r, caller)
-		answer := &originWriter{ResponseWriter: w, ctx: r.Context()}
+		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
 		next(answer, r)
 		if answer.held != nil {
 			s.writeWithoutHiddenOrigins(answer, r)
@@ -34,31 +35,42 @@ func (s *server) hideAgentOrigins(_ core.ApiRoute, next http.HandlerFunc) http.H
 }
 
 func (s *server) writeWithoutHiddenOrigins(answer *originWriter, r *http.Request) {
-	ctx, header, body := r.Context(), answer.Header(), answer.held.Bytes()
-	agents, err := contracts.FindDispatchAgents(body)
+	ctx, header := r.Context(), answer.Header()
+	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
 	if err != nil {
 		header.Del("Content-Length")
 		header.Del("ETag")
 		s.WriteHandlerError(answer.ResponseWriter, r, fmt.Errorf("read the agents that the answer names: %w", err))
 		return
 	}
-	if placed := agents.Placed(); len(placed) > 0 {
-		_, err := s.RequestViewer(ctx)
-		if viewer, _ := core.ViewerFrom(ctx); !access.SeesEveryRow(viewer) {
-			hides, unasked := s.hiddenAgents(ctx, viewer, placed)
-			if err := errors.Join(err, unasked); err != nil {
-				s.Log().WarnContext(ctx, "dispatch: an answer leaves without the origins of agents, since it could not be read which of them its caller sees",
-					append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
-				header.Del("ETag")
-			}
-			body, _ = agents.HideOrigins(hides)
-			header.Del("Content-Length")
-		}
-	}
 	answer.ResponseWriter.WriteHeader(answer.status)
 	if len(body) > 0 {
 		_, _ = answer.ResponseWriter.Write(body)
 	}
+}
+
+func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, body []byte) ([]byte, error) {
+	agents, err := contracts.FindDispatchAgents(body)
+	if err != nil {
+		return nil, err
+	}
+	placed := agents.Placed()
+	if len(placed) == 0 {
+		return body, nil
+	}
+	_, unread := s.RequestViewer(ctx)
+	viewer, _ := core.ViewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
+		return body, nil
+	}
+	hides, unasked := s.hiddenAgents(ctx, viewer, placed)
+	if err := errors.Join(unread, unasked); err != nil {
+		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the origins of agents, since it could not be read which of them its caller sees",
+			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		header.Del("ETag")
+	}
+	header.Del("Content-Length")
+	return agents.HideOrigins(hides)
 }
 
 // hiddenAgents tells which of agents viewer does not see: by the projects that an agent names
@@ -86,9 +98,13 @@ func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents [
 	}, err
 }
 
+// originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
+// of a file, which every route that serves one sends as an attachment, and the answer of a route
+// that declares nothing but stored bytes.
 type originWriter struct {
 	http.ResponseWriter
 	ctx    context.Context
+	stored bool
 	status int
 	held   *bytes.Buffer
 }
@@ -99,7 +115,10 @@ func (w *originWriter) decide(status int) {
 	}
 	w.status = status
 	viewer, read := core.ViewerFrom(w.ctx)
-	if read && access.SeesEveryRow(viewer) || !compressibleAnswer(w.Header()) || w.Header().Get("Content-Disposition") != "" {
+	switch {
+	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
+		return
+	case w.stored && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return
 	}
 	w.held = holdAnswer()

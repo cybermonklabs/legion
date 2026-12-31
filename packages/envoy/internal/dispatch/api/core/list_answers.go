@@ -139,12 +139,13 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
 func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+	sight := listAnswerSight(r.Context())
 	return ListAnswerKey{
 		route: route,
 		owner: owner,
 		Etag:  etag,
-		Sight: listAnswerSight(r.Context()),
-		gzip:  !ViewerHidesRows(r.Context()) && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
+		Sight: sight,
+		gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 }
 

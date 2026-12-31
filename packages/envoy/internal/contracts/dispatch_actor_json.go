@@ -258,12 +258,13 @@ func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bo
 	return shown, true
 }
 
-// Placed are the agents of which the text gives an origin or a project. An object that says it is a
-// session but does not decode as one stands among them as the zero actor.
+// Placed are the agents of which the text gives an origin or a project, also by an id that spells
+// the project of a daemon. An object that says it is a session but does not decode as one stands
+// among them as the zero actor.
 func (a DispatchAgents) Placed() []DispatchWorkflowActor {
 	var agents []DispatchWorkflowActor
 	for _, place := range a.found {
-		if place.placed {
+		if place.placed || len(place.agent.Projects()) > 0 {
 			agents = append(agents, place.agent)
 		}
 	}
@@ -272,9 +273,21 @@ func (a DispatchAgents) Placed() []DispatchWorkflowActor {
 
 // HideOrigins takes the origin and the project out of every agent that hides reports, and out of
 // every object that says it is a session but does not decode as one. The agent keeps its kind and
-// its id. Every other byte stays, and text with nothing to take out is returned as it came, with
-// false.
-func (a DispatchAgents) HideOrigins(hides func(DispatchWorkflowActor) bool) ([]byte, bool) {
+// its id, except the daemon of a project, whose id spells the project: Hide takes it out whole.
+// Every other byte stays, and text with nothing to take out is returned as it came.
+func (a DispatchAgents) HideOrigins(hides func(DispatchWorkflowActor) bool) ([]byte, error) {
+	hidesDaemon := func(actor DispatchWorkflowActor) bool {
+		actor.Project = ""
+		return len(actor.Projects()) > 0 && hides(actor)
+	}
+	if slices.ContainsFunc(a.found, func(place namedAgent) bool { return hidesDaemon(place.agent) }) {
+		if shown, changed := a.Hide(hidesDaemon); changed {
+			var err error
+			if a, err = FindDispatchAgents(shown); err != nil {
+				return nil, err
+			}
+		}
+	}
 	var places []namedAgent
 	for _, place := range a.found {
 		if place.placed && (place.unread || hides(place.agent)) {
@@ -282,10 +295,10 @@ func (a DispatchAgents) HideOrigins(hides func(DispatchWorkflowActor) bool) ([]b
 		}
 	}
 	if len(places) == 0 {
-		return a.encoded, false
+		return a.encoded, nil
 	}
 	slices.SortFunc(places, func(x, y namedAgent) int { return x.start - y.start })
-	return a.withoutOrigins(textSpan{0, len(a.encoded)}, places), true
+	return a.withoutOrigins(textSpan{0, len(a.encoded)}, places), nil
 }
 
 func (a DispatchAgents) withoutOrigins(span textSpan, places []namedAgent) []byte {

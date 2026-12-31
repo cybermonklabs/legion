@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -208,7 +209,10 @@ func TestAHiddenAgentKeepsItsIDAndLosesItsOrigin(t *testing.T) {
 		bare   = `{"kind":"session","id":"private-writer","owner":"alice","proven":true}`
 		shown  = `{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"project":"PUB"}`
 	)
-	hides := func(actor DispatchWorkflowActor) bool { return actor.ID == "private-writer" }
+	const daemon = LegionDaemonSessionPrefix + "PRIV"
+	hides := func(actor DispatchWorkflowActor) bool {
+		return actor.ID == "private-writer" || slices.Contains(actor.Projects(), "PRIV")
+	}
 	for _, row := range []struct{ name, stored, want string }{
 		{"every actor of an answer", `{"author":` + hidden + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + hidden + `,` + shown + `]}`,
 			`{"author":` + bare + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + bare + `,` + shown + `]}`},
@@ -227,13 +231,17 @@ func TestAHiddenAgentKeepsItsIDAndLosesItsOrigin(t *testing.T) {
 			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer"}}`},
 		{"nothing hidden", `{"author":` + shown + `}`, `{"author":` + shown + `}`},
 		{"a hidden agent without an origin", `{"author":` + bare + `,"act":null}`, `{"author":` + bare + `,"act":null}`},
+		{"the daemon of a hidden project", `{"author":{"kind":"session","id":"` + daemon + `","proven":true},"resolved_by":` + hidden + `}`,
+			`{"author":` + dispatchHiddenActorJSON + `,"resolved_by":` + bare + `}`},
+		{"a person through the daemon of a hidden project", `{"kind":"user","id":"alice","act":{"session":"` + daemon + `","token_name":"ci"}}`,
+			`{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"ci"}}`},
 	} {
 		agents, err := FindDispatchAgents([]byte(row.stored))
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		if got, changed := agents.HideOrigins(hides); string(got) != row.want || changed != (row.stored != row.want) {
-			t.Errorf("%s: changed=%t\n got %s\nwant %s", row.name, changed, got, row.want)
+		if got, err := agents.HideOrigins(hides); err != nil || string(got) != row.want {
+			t.Errorf("%s: %v\n got %s\nwant %s", row.name, err, got, row.want)
 		}
 	}
 }
