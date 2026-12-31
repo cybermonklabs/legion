@@ -4,10 +4,19 @@ go_library(
     name = "slackpost",
     srcs = [
         "js.go",
+        "jsvalue.go",
+        "links.go",
+        "post.go",
+        "serve.go",
         "slackpost.go",
+        "whatwg.go",
     ],
     importpath = "github.com/sjawhar/envoy/slackpost",
     visibility = ["//visibility:public"],
+    deps = [
+        "@org_golang_x_net//http/httpproxy",
+        "@org_golang_x_net//idna",
+    ],
 )
 
 go_test(
