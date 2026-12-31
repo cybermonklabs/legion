@@ -179,7 +179,7 @@ func databaseState(ctx context.Context, server Server) (databaseReplica, error) 
 // Keeper, as its own.
 func awaitEntry(ctx context.Context, server Server, path string, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
-	bounded, cancel := context.WithDeadline(ctx, deadline.Add(5*time.Second))
+	bounded, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	state := "the state of its events database was not read"
 	for {
@@ -204,13 +204,17 @@ func awaitEntry(ctx context.Context, server Server, path string, wait time.Durat
 		}
 		state = fmt.Sprintf("its events database was at entry %d of %d", got.applied, got.last)
 		if got.applied >= got.last {
-			if time.Now().After(deadline) {
-				return fmt.Errorf("its events database reached entry %d of %d only after %s, the schema login's distributed_ddl_task_timeout", got.applied, got.last, wait)
+			if err := recorded(bounded, server, got); err != nil {
+				return fmt.Errorf("confirm entry %d of %d within %s, the schema login's distributed_ddl_task_timeout: %w", got.applied, got.last, wait, err)
 			}
-			return recorded(bounded, server, got)
+			if time.Now().After(deadline) {
+				return fmt.Errorf("its events database confirmed entry %d of %d only after %s, the schema login's distributed_ddl_task_timeout", got.applied, got.last, wait)
+			}
+			return nil
 		}
 		select {
 		case <-bounded.Done():
+			return fmt.Errorf("%s: %w", state, bounded.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
