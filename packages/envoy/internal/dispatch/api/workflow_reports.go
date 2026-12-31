@@ -233,15 +233,22 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, 
 	if repositoryID == 0 {
 		repositoryID = pull.RepositoryID
 	}
-	if requireIdentity && repositoryID == 0 {
-		if !placed {
-			return unknown, core.Errorf(apicode.RunReportInput,
-				"the launch recorded no matching repository, so the result pull request %s#%d must carry its repository_id and pull_id", pull.Repository, pull.Number)
-		}
-		return unknown, pendingReportPull(pull, unanchoredReportReason(pull.Repository))
+	if requireIdentity && repositoryID == 0 && !placed {
+		return unknown, core.Errorf(apicode.RunReportInput,
+			"the launch recorded no matching repository, so the result pull request %s#%d must carry its repository_id and pull_id", pull.Repository, pull.Number)
 	}
-	observed, otherRepositoryAtName, err := workflowstore.ReadReportPullIdentityInRepository(ctx, write.tx, write.Issue,
-		pull.Repository, pull.Number, repositoryID, allowOtherNames)
+	var observed workflowstore.ReportPullIdentity
+	var otherRepositoryAtName bool
+	var err error
+	if requireIdentity && unanchored && fixedRepositoryID == 0 {
+		observed, err = workflowstore.ReadNamedPullIdentity(ctx, write.tx, write.Issue, pull.Repository, pull.Number)
+		if observed.Known() && repositoryID > 0 && observed.RepositoryID != repositoryID {
+			observed, otherRepositoryAtName = unknown, true
+		}
+	} else {
+		observed, otherRepositoryAtName, err = workflowstore.ReadReportPullIdentityInRepository(ctx, write.tx, write.Issue,
+			pull.Repository, pull.Number, repositoryID, allowOtherNames)
+	}
 	if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
 		return unknown, conflictingReportPull(pull, "Dispatch holds observations of the pull request with different IDs")
 	}
@@ -296,7 +303,7 @@ func (write *runReportWrite) reportRepositoryID(pull *report.ResultPullRequest, 
 }
 
 func unanchoredReportReason(repository string) string {
-	return fmt.Sprintf("Dispatch needs a pull request under %s attributed to this issue, or repository_id and pull_id that match an observation under that name. After a rename, confirm a new launch that names the current repository if Dispatch cannot establish the old name's repository ID", repository)
+	return fmt.Sprintf("Dispatch needs a complete observation under %s. A newer complete observation under that name from another repository keeps the report pending. After a rename, confirm a new launch that names the current repository if Dispatch cannot establish the old name's repository ID", repository)
 }
 
 // recordLaunchIdentity fills a placement that still has no repository ID. A different pull

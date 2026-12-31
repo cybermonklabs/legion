@@ -397,25 +397,27 @@ func ReadProjectRepositoryID(ctx context.Context, q store.Queryer, project, repo
 	return id, err
 }
 
-// ReadNamedLaunchPullIdentity uses the named pull only if later complete observations
-// do not put the name in another repository. Use checked_at when event_at is missing.
-// A conflicting observation with no timestamp cannot establish which repository came first.
-func ReadNamedLaunchPullIdentity(ctx context.Context, q store.Queryer, repo string, number int) (ReportPullIdentity, error) {
+// ReadNamedPullIdentity uses the named pull only if later complete observations
+// do not put the name in another repository. A conflicting observation with no
+// timestamp cannot establish which repository came first.
+func ReadNamedPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
 	var id ReportPullIdentity
 	err := q.QueryRow(ctx, `
-		select named.pull_repository_id, named.pull_request_id from pull_request_heads named
-		where lower(named.repo) = lower($1) and named.number = $2
+		select named.pull_repository_id, named.pull_request_id,
+		       named.issue_key is not distinct from $1 and named.attribution_complete
+		from pull_request_heads named
+		where lower(named.repo) = lower($2) and named.number = $3
 		  and named.pull_repository_id > 0 and named.pull_request_id > 0
 		  and not exists (
 		    select from pull_request_heads newer
-		    where lower(newer.repo) = lower($1)
+		    where lower(newer.repo) = lower($2)
 		      and newer.pull_repository_id > 0 and newer.pull_request_id > 0
 		      and newer.pull_repository_id <> named.pull_repository_id
 		      and (coalesce(newer.event_at, newer.checked_at) > coalesce(named.event_at, named.checked_at)
 		           or coalesce(newer.event_at, newer.checked_at) is null
 		           or coalesce(named.event_at, named.checked_at) is null)
 		  )
-	`, repo, number).Scan(&id.RepositoryID, &id.PullID)
+	`, issue, repo, number).Scan(&id.RepositoryID, &id.PullID, &id.Attributed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReportPullIdentity{}, nil
 	}

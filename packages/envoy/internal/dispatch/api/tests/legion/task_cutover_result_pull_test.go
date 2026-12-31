@@ -5,6 +5,7 @@ package legion_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -643,6 +644,88 @@ func TestANameOnlyReportWaitsForTheCurrentRepositoryEvent(t *testing.T) {
 		t.Errorf("name-only report with only a previous repository's observation left %d receipts, want 0", count)
 	}
 	requireResultLaunchRepository(t, f, attempt, 0, "")
+}
+
+func TestAReportCanConfirmItsRepositoryAfterLaunch(t *testing.T) {
+	t.Parallel()
+	const repo, number = apitest.SettlementRepo, apitest.SettlementPull
+	pullID := apitest.TestPullID(currentResultRepositoryID, number)
+	for _, tc := range []struct {
+		name       string
+		launchPull bool
+		reused     bool
+	}{
+		{name: "the launch names the pull", launchPull: true},
+		{name: "the report names the pull"},
+		{name: "a newer observation from another repository keeps the report pending", reused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newResultRepositoryReuseFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true, "workspace": "issue"})
+			removeProjectRepositoryIdentity(t, f)
+			attempt := f.Take(t, "source", f.Team)
+			worker := f.Worker(t, "session-unanchored-result")
+			var binding string
+			var launchNumber int
+			facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+			if tc.launchPull {
+				binding = f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+				launchNumber = number
+			} else {
+				binding = f.Confirm(t, attempt, f.Team, worker)
+				facts.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number}
+			}
+			source := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			launch := source.LatestLaunch()
+			if launch == nil || launch.Placement == nil || launch.Placement.Workspace != "issue" ||
+				launch.Placement.Repository != repo || launch.Placement.RepositoryID != 0 ||
+				launch.Placement.PullID != 0 || launch.Placement.PullRequest != launchNumber {
+				t.Fatalf("launch = %+v, want an issue placement naming %s with pull number %d and no IDs", launch, repo, launchNumber)
+			}
+			submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
+			key := uuid.NewString()
+			submit := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Serve(f.ReportRequest(t, attempt, worker, submission, key))
+			}
+			const countReceipts = `select count(*) from workflow_run_reports where run_id = $1`
+			apitest.RequireRefused(t, submit(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			if got := apitest.CountRows(t, f.Database, countReceipts, attempt); got != 0 {
+				t.Fatalf("report before the observation wrote %d receipts, want zero", got)
+			}
+
+			observe := func(repositoryID int64, number int, at time.Time) {
+				t.Helper()
+				recordResultPullObservation(t, f, delivery.PullRequestHead{
+					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: apitest.TestPullID(repositoryID, number),
+					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+					EventAt: &at, CheckedAt: &at, FromEvent: true,
+				})
+			}
+			at := time.Now().UTC()
+			observe(currentResultRepositoryID, number, at)
+			if tc.reused {
+				observe(previousResultRepositoryID, number+1, at.Add(time.Second))
+				apitest.RequireRefused(t, submit(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if got := apitest.CountRows(t, f.Database, countReceipts, attempt); got != 0 {
+					t.Fatalf("report after repository name reuse wrote %d receipts, want zero", got)
+				}
+				return
+			}
+			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "retry after the observation with the same key", submit(), http.StatusOK))
+			if receipt.ID == "" || receipt.Status != report.Accepted {
+				t.Fatalf("report receipt = %+v, want acceptance", receipt)
+			}
+			var storedRepo, storedPull int64
+			var checked bool
+			if err := f.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id, pull_identity_checked
+				from workflow_run_reports where id = $1`, receipt.ID).Scan(&storedRepo, &storedPull, &checked); err != nil ||
+				storedRepo != currentResultRepositoryID || storedPull != pullID || checked {
+				t.Fatalf("stored receipt identity = (%d, %d), checked = %t, want (%d, %d) before attribution: %v",
+					storedRepo, storedPull, checked, currentResultRepositoryID, pullID, err)
+			}
+		})
+	}
 }
 
 func TestARepositoryNameReusedBeforeLaunchCannotDeliverFromThePreviousRepository(t *testing.T) {

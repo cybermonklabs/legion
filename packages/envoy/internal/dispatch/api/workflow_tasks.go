@@ -982,7 +982,7 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 		observed, _, err = workflowstore.ReadReportPullIdentityInRepository(ctx, write.tx, write.Issue,
 			pull.Repository, pull.Number, repositoryID, true)
 	default:
-		observed, err = workflowstore.ReadNamedLaunchPullIdentity(ctx, write.tx, pull.Repository, pull.Number)
+		observed, err = workflowstore.ReadNamedPullIdentity(ctx, write.tx, write.Issue, pull.Repository, pull.Number)
 	}
 	if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
 		return conflictingReportPull(&pull, "Dispatch holds observations of the pull request with different IDs")
