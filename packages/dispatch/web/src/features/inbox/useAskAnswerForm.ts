@@ -92,7 +92,7 @@ import {
   useAnswerPick,
   useAnswerQuestionBack,
 } from "./answer-drafts";
-import { answerFailure, withRefusalReason } from "./answer-failure";
+import { answerFailure, approvalFindingsFailure, withRefusalReason } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
@@ -941,12 +941,13 @@ export function useAskAnswerForm({
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({
-            asksChanges: findingsSend !== undefined || selected.includes("Request changes"),
-            error: formRefusal,
-            findingsSend: findingsChoice,
-            method: undefined,
-          })),
+        : findingsChoice !== undefined
+          ? approvalFindingsFailure(formRefusal, findingsChoice)
+          : answerFailure({
+              asksChanges: selected.includes("Request changes"),
+              error: formRefusal,
+              method: undefined,
+            })),
     answerFieldRef,
     answerOut,
     answerPlaceholder,

@@ -6,7 +6,7 @@ import {
   isSpecFormRefusal,
   type WriteMethod,
 } from "../../api/client";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
   endedWithoutVerdict,
   stoppedNote,
@@ -66,11 +66,16 @@ function dispatchReason(
   );
 }
 
+export function approvalFindingsFailure(error: Error, findingsSend: string): WriteFailure {
+  const { approval, approval_done } = ASK_APPROVAL_WORDS;
+  const reason = dispatchReason(error, true, findingsSend) ?? error.message;
+  return writeFailure({ error, method: undefined }, approval, approval_done, reason, reason);
+}
+
 export function answerFailure(answer: {
   readonly asksChanges?: boolean;
   readonly closed?: boolean;
   readonly error: Error;
-  readonly findingsSend?: string | undefined;
   readonly method: WriteMethod | undefined;
 }): WriteFailure {
   const closed = answer.closed === true && endedWithoutVerdict(answer.error);
@@ -80,11 +85,7 @@ export function answerFailure(answer: {
     "saved",
     apiErrorMessage(answer.error, "Could not save your answer."),
     cardReason(answer.error) ??
-      dispatchReason(
-        answer.error,
-        answer.asksChanges ?? true,
-        answer.findingsSend ?? ASK_FORM_WORDS.answer
-      ) ??
+      dispatchReason(answer.error, answer.asksChanges ?? true, ASK_FORM_WORDS.answer) ??
       (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
   );
   return apiErrorCodeIn(answer.error, HELD_BY_THE_CARD)

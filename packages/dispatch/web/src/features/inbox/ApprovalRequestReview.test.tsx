@@ -765,6 +765,7 @@ async function withKeptApproval(
           key={time}
           onAnswered={() => undefined}
         />
+        <CardRefusal ask={ask} />
       </div>
     </QueryClientProvider>
   );

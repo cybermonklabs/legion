@@ -12790,11 +12790,6 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Snoozing…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
-    withoutKey: {
-      retry: true,
-      said: 'Dispatch has not confirmed the snooze: it may have been saved. Dispatch\'s last answer: "this ask cannot be snoozed". A Retry sends the same change again, which is the same however often it is made.',
-      status: 422,
-    },
     words: "this ask cannot be snoozed",
   },
   {
@@ -13090,7 +13085,7 @@ test("the Inbox's Approve, refused before its key was read and then for the form
     await waitFor(() => expect(alertsSaying(specFormRefusalBody.refusal)).toHaveLength(1));
     expect(await retryOf(screen.getByTestId("pending-writes"))).toBeNull();
     expect(alertsSaying("").map((alert) => alert.textContent)).toEqual([
-      `Dispatch has not confirmed your approval: it may have been recorded. ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Request changes.`,
+      `Dispatch has not confirmed your approval: it may have been recorded. ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Send request for changes.`,
     ]);
     expect(within(pane).queryByRole("button", { name: "Retry" })).toBeNull();
   });

@@ -16,6 +16,7 @@ import {
   linkText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { approvalLabel } from "../doc/ApprovalChip";
@@ -71,8 +72,8 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
     "A document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   failed: "Could not send your approval.",
   late: stillSendingText("approval", "recorded"),
-  made: "recorded",
-  what: "your approval",
+  made: ASK_APPROVAL_WORDS.approval_done,
+  what: ASK_APPROVAL_WORDS.approval,
 } as const);
 
 export type RequestDocument =

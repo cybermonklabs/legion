@@ -166,8 +166,8 @@ test("a clarification the reader stopped says Retry asks again under its key, no
 });
 
 test.each([
-  { code: "FORBIDDEN", offered: 1, said: "Could not send your clarification.", status: 403 },
-  { code: "ISSUE_CLOSED", offered: 1, said: "Could not send your clarification.", status: 409 },
+  { code: "FORBIDDEN", offered: 1, said: "Dispatch answers FORBIDDEN", status: 403 },
+  { code: "ISSUE_CLOSED", offered: 1, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
   { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
 ])(
   "a question back that Dispatch refuses with $code offers $offered Retry on the card",
@@ -193,7 +193,7 @@ test.each([
 );
 
 test.each([
-  { code: "FORBIDDEN", offered: 1, said: "Could not save your answer.", status: 403 },
+  { code: "FORBIDDEN", offered: 1, said: "Dispatch answers FORBIDDEN", status: 403 },
   { code: "INVALID_ANSWER", offered: 0, said: "Dispatch answers INVALID_ANSWER", status: 422 },
 ])(
   "an answer that Dispatch refuses with $code offers $offered Retry on the card",

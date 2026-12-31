@@ -98,7 +98,7 @@ const INBOX_WRITES = [
     answers: answerAskAnswers,
     doubt: "Dispatch has not confirmed your answer: it may have been saved.",
     name: "answer",
-    refusal: "Could not save your answer.",
+    refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {
       const writes = useOutstandingAnswerWrites();
       return (ask) => {
