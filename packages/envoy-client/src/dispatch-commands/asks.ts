@@ -313,6 +313,8 @@ async function previousAnswers(
   }
 }
 
+const MEANING_CHECK_STARTS_WITHIN_MS = 11_000;
+
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -325,6 +327,8 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     writePictures,
     issue,
   } = context;
+  const now = input.now ?? Date.now;
+  const began = now();
   const anchorArgs = asObject(args.anchor);
   const owner = documentOwner();
   const artifactReference =
@@ -390,17 +394,20 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const asked = waitsOnPerson(ask);
   const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
   const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
-  const advice = await comparedByMeaning(
-    context,
-    {
-      line: askedLine,
-      project,
-      issue: ask.issue_key,
-      document: resolved?.artifact.id,
-      checked: { text: ask.question },
-    },
-    ask.advice
-  );
+  const advice =
+    now() - began > MEANING_CHECK_STARTS_WITHIN_MS
+      ? ask.advice
+      : await comparedByMeaning(
+          context,
+          {
+            line: askedLine,
+            project,
+            issue: ask.issue_key,
+            document: resolved?.artifact.id,
+            checked: { text: ask.question },
+          },
+          ask.advice
+        );
   const checkLines = relatedCheckLines(advice?.suggestions, {
     project,
     text: stringArg(args, "question"),

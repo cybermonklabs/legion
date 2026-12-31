@@ -13,6 +13,7 @@ The comparison is off until you set its model group.
 
 1. The command sends the question with an id that it made.
    Dispatch refuses here what it would refuse at the create, such as a question on a closed issue.
+   Only the create looks for an anchor's quote or mark in the document.
    Otherwise it answers at once and compares in the background.
 
 2. Dispatch finds the 20 nearest answered questions by meaning.
@@ -26,6 +27,7 @@ The comparison is off until you set its model group.
 4. The command reads the result every half second.
    It prints the refusal, or it creates the question.
    After 15 seconds it creates the question without a result, and a result that comes later changes nothing.
+   When more than 11 seconds have passed since the command started, it does not [run its related-item check again](/legion/dispatch/for-agents/#the-http-api), and it prints the create's own list.
 
 Dispatch refuses a question only where at least one of the named answers is the person's own.
 An answer that a session or a token gave for a person refuses nothing by itself.

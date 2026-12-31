@@ -62,6 +62,7 @@ export interface ExecuteDispatchToolInput {
   readonly fetchImpl?: typeof fetch;
   readonly writeRetry?: DispatchWriteRetry;
   readonly sleep?: Sleep;
+  readonly now?: () => number;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly onWritten?: (line: string) => void;

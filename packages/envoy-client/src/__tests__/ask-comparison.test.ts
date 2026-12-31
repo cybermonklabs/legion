@@ -82,6 +82,7 @@ interface Server {
   readonly start?: Answer;
   readonly read?: Answer;
   readonly create?: Answer;
+  readonly related?: Answer;
 }
 
 const running: Answer = ({ body }) =>
@@ -96,13 +97,14 @@ const lost: Answer = () => {
   throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
 };
 
-function created(comparison?: Record<string, unknown>): Answer {
+function created(comparison?: Record<string, unknown>, advice?: Record<string, unknown>): Answer {
   return ({ body }) =>
     Response.json(
       {
         ...storedAsk(),
         question: body.question,
         ...(comparison === undefined ? {} : { comparison: { id: body.comparison, ...comparison } }),
+        ...(advice === undefined ? {} : { advice }),
       },
       { status: 201 }
     );
@@ -152,6 +154,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     if (request.path.endsWith("/ask-comparisons")) return await answer(server.start);
     if (request.path.startsWith("/api/v2/ask-comparisons/")) return await answer(server.read);
     if (request.path.endsWith("/asks")) return await answer(server.create ?? created());
+    if (request.path.endsWith("/related")) return await answer(server.related);
     if (request.path.endsWith("/artifacts") && request.method === "POST") {
       return Response.json(
         { artifact: { id: "picture", slug: "shot-png", name: "shot.png" }, version: { number: 1 } },
@@ -179,6 +182,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     fetchImpl,
     writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
     sleep: clock.sleep,
+    now: clock.now,
   }).then(
     (result) => ({ result }),
     (error: unknown) => ({ error })
@@ -200,6 +204,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     starts: to("/ask-comparisons").filter(({ method }) => method === "POST"),
     reads: to("/api/v2/ask-comparisons/"),
     creates: to("/asks").filter(({ method }) => method === "POST"),
+    searches: to("/related"),
   };
 }
 
@@ -476,17 +481,89 @@ describe("a comparison that was not made", () => {
   });
 
   test.each([
-    ["a start", { start: silence }],
-    ["a read", { start: running, read: silence }],
-  ])("ends %s that never answers at 15 seconds", async (_what, server) => {
+    ["a start", "start", { start: silence }],
+    ["a read", "time", { start: running, read: silence }],
+  ])("ends %s that never answers at 15 seconds", async (_what, reason, server) => {
     const asked = await asking({
       ...server,
-      create: created({ outcome: "not_made", reason: "time" }),
+      create: created({ outcome: "not_made", reason }),
     });
     expect(asked.starts).toHaveLength(1);
     expect(asked.creates.map(({ at }) => at)).toEqual([ASK_COMPARISON_LIMIT_MS]);
     expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
   });
+});
+
+describe("the search by meaning after a create whose own ran out of time", () => {
+  const found = (key: string, title: string) => ({
+    kind: "issue",
+    owner: { kind: "issue", key, title, status: "backlog" },
+    id: key,
+    snippet: title,
+    href: `/issues/${key}`,
+  });
+  const notMade = (reason: string) => ({ outcome: "not_made", reason });
+  const noMatch = { outcome: "no_match" };
+  const create = (comparison: Record<string, unknown>) =>
+    created(comparison, {
+      suggestions: {
+        outcome: "found",
+        search: "keywords_only",
+        search_note: "meaning search did not answer within the write's 200ms search budget",
+        related: [found("DSP-7", "Found by its words")],
+      },
+    });
+  const related: Answer = () =>
+    Response.json({
+      outcome: "found",
+      search: "meaning_and_keywords",
+      related: [found("DSP-9", "Says it in other words")],
+    });
+
+  const clearAt =
+    (ms: number): Answer =>
+    ({ at }) =>
+      Response.json({ id: "comparison", state: at < ms ? "running" : "clear" });
+
+  test.each([
+    ["a start that never answers", ASK_COMPARISON_LIMIT_MS, { start: silence }, notMade("start")],
+    [
+      "no result in time",
+      ASK_COMPARISON_LIMIT_MS,
+      { start: running, read: silence },
+      notMade("time"),
+    ],
+    ["a clear result after 14 seconds", 14_000, { start: running, read: clearAt(14_000) }, noMatch],
+    ["a clear result past the limit", 11_500, { start: running, read: clearAt(11_500) }, noMatch],
+  ] satisfies [string, number, Server, Record<string, unknown>][])(
+    "is not sent after %s, and the create's list is printed",
+    async (_what, at, server, comparison) => {
+      const asked = await asking({ ...server, create: create(comparison), related });
+      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+      expect(asked.searches).toEqual([]);
+      expect(asked.text).toContain("DSP-7 [backlog] Found by its words");
+    }
+  );
+
+  test.each([
+    ["a start that fails at once", 0, { start: lost }, notMade("start")],
+    [
+      "a model that failed",
+      500,
+      { start: running, read: reading({ state: "not_made", reason: "model" }) },
+      notMade("model"),
+    ],
+    ["a clear result at the limit", 11_000, { start: running, read: clearAt(11_000) }, noMatch],
+  ] satisfies [string, number, Server, Record<string, unknown>][])(
+    "is sent once after %s",
+    async (_what, at, server, comparison) => {
+      const asked = await asking({ ...server, create: create(comparison), related });
+      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+      expect(asked.searches).toHaveLength(1);
+      expect(asked.text).toContain("DSP-9 [backlog] Says it in other words");
+      expect(asked.text).not.toContain("DSP-7");
+    }
+  );
 });
 
 describe("a failed call of the comparison", () => {
