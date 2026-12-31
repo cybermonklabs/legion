@@ -271,7 +271,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
 	case err != nil:
 		return err
-	case why != "" && (len(stored.News) == 0 || !record.ClaimEnded(held.State)):
+	case why != "" && (len(stored.News) == 0 || !record.ClaimEnded(held.State) || judgeFault("news-of-a-failed-agent-ends")):
 		r.log.Info("the words of a start end unsent, because they no longer hold", "row", row.ID, "claim", token, "why", why)
 		return nil
 	}

@@ -649,9 +649,6 @@ func (o *j2Orders) check(before map[*j2Agent]j2Before, mayStart bool) {
 	}
 	for _, a := range o.agents {
 		c, _, found := o.claimOf(a)
-		if found && c.State == supervise.StateFailed {
-			o.noLook[a] = true
-		}
 		var waiting, starts []string
 		for _, row := range rows {
 			if o.tokenOf(row) != a.token {
@@ -667,6 +664,12 @@ func (o *j2Orders) check(before map[*j2Agent]j2Before, mayStart bool) {
 					starts = append(starts, o.named(row))
 				}
 			}
+		}
+		switch {
+		case len(waiting) > 0:
+			delete(o.noLook, a)
+		case found && c.State == supervise.StateFailed:
+			o.noLook[a] = true
 		}
 		if len(waiting) > 1 {
 			o.bad("%d messages with news wait for the %s: %v", len(waiting), a.name, waiting)
