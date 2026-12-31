@@ -601,3 +601,81 @@ test.each([
     getInbox.mockRestore();
   }
 });
+
+test("Shift+F and Shift+V open the drawer's panels while a closed dialog stays mounted on the page", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  const closed = render(
+    <Dialog open={false}>
+      <DialogPopup aria-label="Thread" keepMounted>
+        <p>A kept reply</p>
+      </DialogPopup>
+    </Dialog>
+  );
+  const view = renderDrawer();
+  try {
+    expect(closed.baseElement.querySelector('[aria-modal="true"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await within(dialog).findByTestId("ask-ask-a");
+    for (const [key, panel] of [
+      ["{Shift>}F{/Shift}", "Filter"],
+      ["{Shift>}V{/Shift}", "View"],
+    ] as const) {
+      await user.keyboard(key);
+      expect(await screen.findByRole("dialog", { name: panel })).toBeVisible();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: panel })).toBeNull();
+    }
+  } finally {
+    view.unmount();
+    closed.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Shift+F and Shift+V in the drawer open its Filter panel and its View menu, and Escape hands the focus back and keeps the drawer", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    const row = card.closest<HTMLElement>("[data-inbox-row]");
+    if (row === null) throw new Error("ask-a row missing");
+    act(() => row.focus());
+
+    await user.keyboard("{Shift>}F{/Shift}");
+    const panel = screen.getByRole("dialog", { name: "Filter" });
+    expect(within(panel).getByRole("button", { name: "Filter by priority" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(row).toHaveFocus();
+
+    await user.keyboard("{Shift>}V{/Shift}");
+    const menu = await screen.findByRole("dialog", { name: "View" });
+    await waitFor(() =>
+      expect(within(menu).getAllByRole("radio", { name: "Newest first" })[0]).toHaveFocus()
+    );
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
+    expect(row).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
+
+    await user.click(within(dialog).getByRole("button", { name: "New message" }));
+    await screen.findByTestId("compose-dialog");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await user.keyboard("{Shift>}FV{/Shift}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
