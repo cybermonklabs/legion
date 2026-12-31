@@ -64,6 +64,10 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
+
+_TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["web/src/**"]),
@@ -120,7 +124,11 @@ web_test_shards(
     srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
-        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
+            _SIGN_OUT_TEST,
+            _TREE_ROW_EDITS_TEST,
+            _TREE_ROW_EDITS_2_TEST,
+        ],
     ),
     small = [
         "web/src/components/list",
@@ -171,6 +179,30 @@ test_suite(
         ":bun_test_web_inbox",
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
+        ":bun_test_web_tree_row_edits",
+        ":bun_test_web_tree_row_edits_2",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits_2",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_2_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
     ],
 )
 
@@ -368,6 +400,44 @@ bun_test(
     bun_args = ["e2e/heavy-bodies-digests.test.ts"],
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
     script = "test:harness",
+)
+
+_BROWSER_COST_TESTS = [
+    "e2e/__tests__/check-slow-rows.test.ts",
+    "e2e/__tests__/lane-cost.test.ts",
+]
+
+bun_test(
+    name = "browser_cost_tools_test",
+    size = "small",
+    srcs = _BROWSER_COST_TESTS,
+    bun_args = _BROWSER_COST_TESTS,
+    data = [
+        "e2e/configurations.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/tools/bep.ts",
+        "e2e/tools/check-slow-rows.ts",
+        "e2e/tools/lane-cost.ts",
+        "e2e/tools/population-index.ts",
+        "e2e/tools/row-identity.ts",
+        "web/src/__tests__/strip-comments.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+)
+
+# The block states' own tests, a database's included: the target supplies the database and psql,
+# and the test fails, not skips, where either is missing under Bazel.
+bun_test(
+    name = "block_state_test",
+    size = "small",
+    srcs = ["e2e/__tests__/block-state.test.ts"],
+    bun_args = ["e2e/__tests__/block-state.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    overlay = API_GENERATED,
+    script = "test:harness",
+    services = ["postgres_bun"],
+    tools = ["postgresql"],
 )
 
 bun_test(
@@ -734,7 +804,9 @@ filegroup(
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
+        "e2e/cross-build-channel.ts",
         "e2e/delivery-seed.ts",
+        "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
         "e2e/fake-broker-account-token",
@@ -754,11 +826,15 @@ filegroup(
         "e2e/fake-model.ts",
         "e2e/fake-model-helpers.ts",
         "e2e/filters.ts",
+        "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
+        "e2e/harness-bus.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-listeners.ts",
+        "e2e/harness-pool.ts",
         "e2e/harness-ports.ts",
+        "e2e/harness-postgres.ts",
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
         "e2e/harness-reaper.ts",
@@ -783,6 +859,7 @@ filegroup(
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",
+        "e2e/signal-ignores.ts",
         "e2e/subject-matches.ts",
         "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
         "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
@@ -794,7 +871,7 @@ filegroup(
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
-    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    ] + E2E_READS["e2e/hand-written-rows.ts"] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -969,6 +1046,7 @@ filegroup(
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
@@ -1030,9 +1108,17 @@ _REAL_BROWSER_SPECS = [
     if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
+_REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
+    {
+        "seconds": 30,
+        "size": "small",
+        "specs": ["e2e/block-state.e2e.ts"],
+    },
+]
+
 _REAL_GROUP_OF = {
     spec: index
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index, group in enumerate(_REAL_BROWSER_GROUPS)
     for spec in group["specs"]
 }
 
@@ -1050,6 +1136,7 @@ _BROWSER_GROUPS = [
         "mode": "real",
         "number": 1001 + index,
         "seconds": group["seconds"],
+        "size": group.get("size", "medium"),
         "specs": [
             spec
             for spec in _REAL_BROWSER_SPECS
@@ -1060,7 +1147,7 @@ _BROWSER_GROUPS = [
         ],
         "split": None,
     }
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index, group in enumerate(_REAL_BROWSER_GROUPS)
 ] + [
     {
         "id": "stub_%d" % (3001 + index),
@@ -2243,6 +2330,7 @@ e2e_import_closure(
         "e2e/fake-broker-token.ts",
         "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
+        "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
@@ -2262,7 +2350,14 @@ e2e_import_closure(
         "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
-    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    reads = {
+        path: module
+        for module in [
+            "e2e/hand-written-rows.ts",
+            "e2e/verified-identity.ts",
+        ]
+        for path in E2E_READS[module]
+    },
     specs = [
         "e2e/api.ts",
         "e2e/fake-broker.ts",

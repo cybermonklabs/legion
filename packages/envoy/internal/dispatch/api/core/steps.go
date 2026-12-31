@@ -39,14 +39,16 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		if project == "" || !ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		read, err = issueStepsInSnapshot(ctx, tx, key)
+		read, err = issueStepsInSnapshot(ctx, tx, key, project)
 		return err
 	})
 	return read, err
 }
 
-func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
-	steps, err := workflowstore.IssueSteps(ctx, q, key)
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key, project string) (model.IssueSteps, error) {
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, func(writer model.Actor) bool {
+		return !ViewerHidesRows(ctx) || !hidesDispatchActor(writer, project, ReferenceSeen(ctx))
+	})
 	if err != nil {
 		return model.IssueSteps{}, err
 	}

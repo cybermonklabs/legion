@@ -124,7 +124,7 @@ func refusal(differing string, uncompared error) error {
 
 func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, failure error) reading {
 	r := reading{complete: true, files: map[string]string{}, unread: map[accountOn]bool{}}
-	var causes []string
+	var causes, undeclared []string
 	missing := func(server, why string) {
 		r.complete = false
 		causes = append(causes, strconv.Quote(server)+" "+why)
@@ -136,7 +136,8 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, f
 			missing(server.Name, "answered twice")
 		}
 		if !slices.Contains(servers, server.Name) {
-			missing(server.Name, "answered and is no server of the hub")
+			r.complete = false
+			undeclared = append(undeclared, strconv.Quote(server.Name)+" answered and is no server of the hub")
 		}
 		answered[server.Name] = server
 	}
@@ -167,8 +168,13 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, f
 		}
 	}
 	if failure != nil {
-		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
+		cause := fmt.Errorf("read the servers' accounts: %w", failure)
+		if len(undeclared) > 0 {
+			cause = beside(cause, errors.New(strings.Join(undeclared, "; ")))
+		}
+		return reading{files: r.files, cause: cause}
 	}
+	causes = append(undeclared, causes...)
 	if r.complete {
 		for _, name := range servers {
 			causes = append(causes, r.compare(answered[name], d.accounts)...)
