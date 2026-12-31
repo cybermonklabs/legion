@@ -61,7 +61,7 @@ test("a person's message to a role no session has held, of a project that answer
       keep: true,
       message: body,
       source: "dispatch",
-      topic: `notifications.role.${token}`,
+      topic: `notifications.role.E2ELEGION.${token}`,
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {
@@ -94,7 +94,7 @@ test("a mention of a role no session has held, of a project that answers, is que
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
       dispatch_post: { id: comment.id, kind: "comment" },
-      topic: `notifications.role.${token}`,
+      topic: `notifications.role.E2ELEGION.${token}`,
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {
