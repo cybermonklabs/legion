@@ -17,6 +17,7 @@ import {
   session,
   withOptions,
 } from "../../test/native/session-bench";
+import { SessionRecord } from "../../test/native/session-record";
 import { changed, hear, running, signIns } from "../../test/native/session-rights-bench";
 import { heartbeatFence } from "../native/session";
 
@@ -241,6 +242,41 @@ test("rule 12: it begins no sooner either where a new token was asked for before
   hear(rig.advance(3 * MINUTE), 2n, { log_id: "l2" });
   expect(silentSince(rig.advance(5 * MINUTE - 1))).toEqual([]);
   expect(silentSince(rig.advance(5 * MINUTE))).toEqual([3 * MINUTE]);
+});
+
+test.each<[string, string, (host: SessionRecord, rig: Rig) => void]>([
+  ["the host is asked for its topics", "after no_list", (host, rig) => host.untilAsked(rig)],
+  ["the mark before that question is saved", "after no_list", () => {}],
+])("LO16, rule 12: the mail stands still while %s %s, and the host's answer alone ends no silence", (_what, _when, until) => {
+  const host = new SessionRecord({ changes: [], isNew: false });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
+  until(host, rig);
+  rig.advance(2 * MINUTE - 1);
+  expect(silentSince(rig)).toEqual([]);
+  rig.advance(3 * MINUTE);
+  expect(silentSince(rig)).toEqual([0]);
+  expect(lines(rig)).toEqual([{ what: "host-list", moves: false }]);
+  host.whole(rig, [{ id: "t", topic: T, kind: "follow" }]);
+  host.saveAll(rig);
+  const answers = () =>
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers").length;
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: [T] } });
+  expect(answers()).toBe(0);
+  rig.answer("mail", page([copy(1)]));
+  expect([answers(), silentSince(rig)]).toEqual([1, [0]]);
+});
+
+test("LO11, rule 12: while the host is asked for its topics and no sign-in is owed, the mail does not stand still", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [T] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  saveAll(rig.answer("list", { ...STORED, list: { ...list, topics: [T] } }));
+  rig.answer("mail", page([], 1n));
+  ack(rig);
+  beat(rig, { ...known(1n), list_seq: 0n });
+  rig.answer("list", changed(0n, "c"));
+  expect(rig.acts.some(({ kind }) => kind === "whole")).toBe(true);
+  rig.advance(5 * MINUTE);
+  expect(silentSince(rig)).toEqual([]);
 });
 
 test("RD8: the regular heartbeat lets a refused read go at once, also where new mail had shown before the refusal", () => {
