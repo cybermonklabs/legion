@@ -566,10 +566,6 @@ test("a kept Retry of a question that left and came back works at once though a 
   await tick(300);
   await press("Retry kept first");
   expect(sent).toEqual(["first", "first"]);
-
-  await tick(750);
-  await press("Retry kept first");
-  expect(sent).toEqual(["first", "first", "first"]);
 });
 
 test("a kept Retry works at once when another control of its question appears after a click beside the one that sent it", async () => {

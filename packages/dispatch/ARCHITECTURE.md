@@ -193,7 +193,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
-  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent and from every click at that spot since then.
+  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent, or from the click that opened the item when nothing was sent, and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
   An item takes at once a repeat of the action that sent it, so that a Retry works, also on a row that leaves during its send and comes back refused.
