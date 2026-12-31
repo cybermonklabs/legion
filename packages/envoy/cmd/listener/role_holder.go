@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -55,11 +56,13 @@ func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role str
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
 
-func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution) {
-	writeJSON(w, http.StatusNotFound, roleHolderRefusal(role, result))
+func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
+	writeJSON(w, http.StatusNotFound, roleHolderRefusal(role, result, held))
 }
 
-func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRefusal {
+// roleHolderRefusal is the refusal of a message to role as result found it. held are the topics on which other projects'
+// roles of that name are held.
+func roleHolderRefusal(role string, result roles.Resolution, held []string) listenerwire.RoleRefusal {
 	response := listenerwire.RoleRefusal{
 		Reason:        result.State,
 		ClaimRevision: result.ClaimRevision,
@@ -67,6 +70,9 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 	switch result.State {
 	case roles.Unclaimed:
 		response.Error = fmt.Sprintf("no holder for role %s", role)
+		if len(held) > 0 {
+			response.Error += "; a role of this name is held as " + strings.Join(held, " and as ")
+		}
 	case roles.Lapsed:
 		response.Holder = result.Holder
 		response.HolderEpoch = result.HolderEpoch
@@ -92,7 +98,7 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 }
 
 func roleLookupRefusal(ctx context.Context, d *listenerDeps, role string, result roles.Resolution) listenerwire.RoleRefusal {
-	refusal := roleHolderRefusal(role, result)
+	refusal := roleHolderRefusal(role, result, nil)
 	refusal.Answering = d.handoff.roleAnswers(ctx, role)
 	return refusal
 }
