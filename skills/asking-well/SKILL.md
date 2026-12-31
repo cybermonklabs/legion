@@ -30,15 +30,4 @@ Use a template if it helps. Different situations need different templates:
 - **You need a decision.** What is the situation? What is the background? What do you think? What do you recommend?
 - **You need the person to do something.** What must they do? Where? Why is it needed, not only for this task but in the bigger picture: what are you trying to accomplish?
 
-Put the question in the spec as an ask block. The list at its end holds the options. Leave the list out if there are none.
-
-```md
-:::ask{urgency="med"}
-The context, then the question.
-
-- First option: what it causes
-- Second option: what it causes
-:::
-```
-
-If no document fits, use `dispatch ask`.
+Put the question in the spec as an ask block. `dispatch doc-edit --help` shows how to write one. If no document fits, use `dispatch ask`.
