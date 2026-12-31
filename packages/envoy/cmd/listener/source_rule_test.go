@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,6 +47,16 @@ func sourceRuleContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func judgeRelayedFrame(t *testing.T, relays *sessionRelays, session string, msg bus.SessionMessage) (frameVerdict, roleFrameResult) {
+	t.Helper()
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	checked, rules := relays.sourceVerdict(msg, checked, refusal)
+	if refusal != "" {
+		return rules, roleFrameResult{}
+	}
+	return relays.judgeCheckedFrame(sourceRuleContext(t), session, bus.Stream, msg, checked, rules, nil)
 }
 
 func sourceRuleStore(t *testing.T, client *bus.Client, subject string, item contracts.Envelope, origin string) uint64 {

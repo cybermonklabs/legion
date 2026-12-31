@@ -104,7 +104,7 @@ func TestSourceRuleTakeoverKeepsPublisherOriginOrEndsTheCopy(t *testing.T) {
 							Subject: stored.Subject, Data: stored.Data, Header: header,
 							StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: 1, SessionAcker: acker,
 						}
-						verdict, taken := relays.judgeFrame(sourceRuleContext(t), previous, bus.Stream, msg, relays.readFrame(msg), framePasses(), nil)
+						verdict, taken := judgeRelayedFrame(t, relays, previous, msg)
 						if verdict.action != framePass || !taken.handled || !taken.ended || acker.acks.Load() != 1 {
 							t.Fatalf("relay verdict %+v, taken %+v, acknowledgments %d", verdict, taken, acker.acks.Load())
 						}

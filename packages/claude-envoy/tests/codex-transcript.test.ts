@@ -161,18 +161,76 @@ describe("transcriptReader", () => {
     ])
   })
 
-  test("a completed turn ends completed, and failed when it records an error", () => {
-    const ended = (error?: object): string =>
+  test("a completed turn ends completed, and a turn that records an error shows Codex's own error words in a notice before it ends failed", () => {
+    const ended = (error?: object, ordinal?: number): string =>
       JSON.stringify({
+        ...(ordinal === undefined ? {} : { ordinal }),
         payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
         type: "event_msg",
       })
     expect(transcriptEvents(ended())).toEqual([
       { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
     ])
-    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+    const failed = ended({ codex_error_info: "other", message: '{"error":"refused"}' }, 11)
+    const failure = {
+      at: 0,
+      content: '{"error":"refused"}',
+      eventKind: "notice",
+      id: "codex-line-11",
+      kind: "event",
+      origin: "Codex reply failed",
+    } as const
+    expect(transcriptEvents(failed)).toEqual([
+      failure,
       { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
+    expect(transcriptEvents(failed)).toEqual(transcriptEvents(failed))
+    expect(transcriptEvents(ended({ codex_error_info: "other" }, 12))).toEqual([
+      {
+        at: 0,
+        eventKind: "notice",
+        id: "codex-line-12",
+        kind: "event",
+        origin: "Codex reply failed",
+      },
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
+    ])
+  })
+
+  test("the failed turn of a real Codex rollout shows one failure notice, and a turn the person interrupted shows none", () => {
+    const failedChild = eventsOf(
+      join(
+        import.meta.dir,
+        "fixtures/codex/work-0.174.0-failed-child/01a2befc-5624-7361-8b04-fcd052a1b7b6.jsonl",
+      ),
+    )
+    expect(
+      failedChild.flatMap((event) =>
+        event.kind === "event" && event.origin === "Codex reply failed" ? [event] : [],
+      ),
+    ).toEqual([
+      {
+        at: Date.parse("2026-12-28T23:28:57.983Z"),
+        content:
+          '{"error":{"message":"stand-in refuses the child","type":"invalid_request_error"}}',
+        eventKind: "notice",
+        id: "codex-line-11",
+        kind: "event",
+        origin: "Codex reply failed",
+      },
+    ])
+    const interrupted = eventsOf(
+      join(
+        import.meta.dir,
+        "fixtures/codex/work-0.174.0-interrupt/01a2bf85-075c-7732-97b5-63ebf535d035.jsonl",
+      ),
+    )
+    expect(interrupted.some((event) => event.kind === "turn-ended")).toBe(true)
+    expect(
+      interrupted.filter(
+        (event) => event.kind === "event" && event.origin === "Codex reply failed",
+      ),
+    ).toEqual([])
   })
 
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {

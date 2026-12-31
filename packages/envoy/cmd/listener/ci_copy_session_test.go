@@ -170,11 +170,13 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		name, renames string
 		seq           uint64
 		ok            bool
+		doubled       string
 	}{
-		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true},
-		{"unconfigured alias", "", copy.Sequence, false},
-		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false},
-		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, false},
+		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true, ""},
+		{"configured alias with a topic in another case", "acme/old-widgets=acme/widgets", copy.Sequence, true, "notifications.team.a"},
+		{"unconfigured alias", "", copy.Sequence, false, ""},
+		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false, ""},
+		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			renames, err := ghrename.Parse(row.renames)
@@ -186,9 +188,14 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref := store(contracts.GitHubCICopyReference(delivery, receipt), `,"source_session":"ses_reference"`)
+			reference := contracts.GitHubCICopyReference(delivery, receipt)
+			ref := store(reference, `,"source_session":"ses_reference"`)
+			if row.doubled != "" {
+				ref.Data = withKeyAfter(t, reference, "Topic", row.doubled)
+			}
 			got, verdict, err := relays.resolveCICopy(ctx, "ses_test", bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time})
-			if ok := verdict.action == framePass; err != nil || ok != row.ok {
+			ok := verdict.action == framePass
+			if err != nil || ok != row.ok {
 				t.Fatalf("resolved=%t err=%v, want resolved=%t", ok, err, row.ok)
 			}
 			if !row.ok {

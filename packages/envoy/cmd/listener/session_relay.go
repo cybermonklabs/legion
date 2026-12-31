@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -2336,10 +2337,17 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	read := m.readFrame(msg)
-	verdict, taken := m.judgeFrame(callCtx, run.sessionID, frame.streamID, msg, read, framePasses(), func() bool {
-		return m.reserveProbeTakeover(run, frame)
-	})
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	checked, verdict := m.sourceVerdict(msg, checked, refusal)
+	taken := roleFrameResult{}
+	if refusal != "" && verdict.source == nil {
+		refuseStoredFrame(m.cfg, msg.Subject, msg.Data, refusal)
+	}
+	if refusal == "" {
+		verdict, taken = m.judgeCheckedFrame(callCtx, run.sessionID, frame.streamID, msg, checked, verdict, func() bool {
+			return m.reserveProbeTakeover(run, frame)
+		})
+	}
 	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2530,12 +2538,24 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
-		m.takeExpiry(run, streamID, msg)
+		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		checked, rules := m.sourceVerdict(msg, checked, refusal)
+		m.takeExpiry(run, streamID, msg, checked, rules.reason)
+		if refusal != "" {
+			role := ""
+			if rules.source != nil {
+				role = rules.source.role
+			}
+			m.refuse(run, streamID, msg, role, rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
+			continue
+		}
 		if m.answersRepeat(run, streamID, msg) {
 			continue
 		}
-		read := m.readFrame(msg)
-		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
+		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
+			rules = lane
+		}
+		verdict, taken := m.judgeCheckedFrame(ctx, sessionID, streamID, msg, checked, rules, nil)
 		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2559,11 +2579,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				continue
 			}
 			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
-			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
+			m.refuse(run, streamID, msg, checked.Role(), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			role := read.Role
+			role := checked.Role()
 			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
 				role = ""
 			}
@@ -2583,7 +2603,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if resolved.action != framePass {
 			acked := m.acknowledgeWithheld(sessionID, streamID, msg, resolved)
 			if resolved.source != nil {
-				m.refuse(run, streamID, msg, read.Role, resolved.reason, acked)
+				m.refuse(run, streamID, msg, checked.Role(), resolved.reason, acked)
 			} else if acked {
 				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
 			}
@@ -2614,7 +2634,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if notice != nil && notice.front {
 			m.frontFramed(run, notice.key)
 		}
-		source := frameSource{role: read.Role, streamID: streamID, judgedBy: verdict.judgedBy}
+		source := frameSource{role: checked.Role(), streamID: streamID, judgedBy: verdict.judgedBy}
 		if err := m.publishFrame(ctx, run, msg, source, gap, gapReason, owed, notice); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
@@ -2724,15 +2744,10 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) readFrame(msg bus.SessionMessage) roleframe.Frame {
-	read, err := roleframe.Read(msg.Data)
-	if err == nil && m.cfg.client.SourceCheckEnabled() {
-		read = sourceRole(msg.Subject, read)
+func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+	if refusal := checked.Refusal(); refusal != "" {
+		return frameDrops(refusal), roleFrameResult{}
 	}
-	return read
-}
-
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
 	}
@@ -2740,39 +2755,37 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID stri
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
-	if lane.action != framePass {
-		return lane, roleFrameResult{}
-	}
-	if m.cfg.client.SourceCheckEnabled() {
-		if judged := judgeSource(m.cfg, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data); judged.reason != "" {
-			return frameFailsSourceRule(judged), roleFrameResult{}
-		}
+	if rules.action != framePass {
+		return rules, roleFrameResult{}
 	}
 	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
 	if !afterTakeover {
-		if verdict = m.edgeWithholds(sessionID, msg); verdict.action != framePass {
+		if verdict = m.edgeCheckedWithholds(sessionID, msg, checked); verdict.action != framePass {
 			return verdict, roleFrameResult{}
 		}
 	}
-	if taken := m.takeOverFrame(ctx, sessionID, streamID, msg, read, reserve); taken.handled {
+	if taken := m.takeOverCheckedFrame(ctx, sessionID, streamID, msg, checked, reserve); taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {
-		verdict = m.edgeWithholds(sessionID, msg)
+		verdict = m.edgeCheckedWithholds(sessionID, msg, checked)
 	}
 	return verdict, roleFrameResult{}
 }
 
-func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+func (m *sessionRelays) edgeCheckedWithholds(sessionID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
+	if refusal := checked.Refusal(); refusal != "" {
+		return frameDrops(refusal)
+	}
 	if m.repositories == nil {
-		return m.privateWithholds(sessionID, msg)
+		return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
 	}
 	projects, verdict := m.edgeProjects(sessionID)
 	if verdict.action != framePass {
 		return verdict
 	}
-	scope := messageScope(sessionID, msg)
+	scope := checkedCopyScope(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
 	verdict = edgeFrameVerdict(m.repositories, projects, scope)
 	if verdict.action == framePass && scope.text.Event != nil {
 		verdict.judgedBy = oauthwire.JoinProjects(projects)
@@ -2890,8 +2903,10 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && roleframe.DecodeEnvelope(msg.Data, &frame.item) == nil {
-		frame.receipt = receipt
+	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" {
+		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
+			frame.item, frame.receipt = item, receipt
+		}
 	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
@@ -3452,8 +3467,10 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 }
 
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
-	if err := roleframe.DecodeEnvelope(data, item); err != nil {
-		return contracts.DecodeFault(err)
+	decoded, err := roleframe.DecodeEnvelope(data)
+	*item = decoded
+	if err != nil {
+		return err
 	}
 	if err := contracts.ValidateWire(data); err != nil {
 		return err

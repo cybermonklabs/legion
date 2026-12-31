@@ -71,11 +71,23 @@ func TestSourceRuleTakesARoleOnlyFromItsStoredSubject(t *testing.T) {
 	t.Parallel()
 	rig := sourceRuleRig(t, true)
 	const sid, role = "ses_source_role_subject", "PP.source-role-subject"
+	const follower, lane = "ses_source_role_follower", "notifications.legion.PP.controller"
 	standIn := startSessionStandIn(t, rig.url, sid, answerDone)
+	reader := startSessionStandIn(t, rig.url, follower, answerDone)
 	rig.register(t, sid, nil)
+	rig.register(t, follower, map[string]any{"topics": []string{lane}})
 	sourceRuleClaim(t, rig.harness, sid, role)
+	marked := listenerTestEnvelope(lane, "lane-marked-"+id.New())
+	marked.Role = role
+	sourceRuleStore(t, rig.harness.client, lane, marked, "")
+	requireFrames(t, reader.collect(t, 1, 10*time.Second), marked)
+	if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)); len(kept) != 0 {
+		t.Errorf("the lane of the role that a controller notice marks holds %+v, want nothing", kept)
+	}
 	item := listenerTestEnvelope("notifications.role."+role, "role-stored-"+id.New())
-	item.Role = "PP.some-other-mark"
+	refused := item
+	refused.EventID, refused.Role = "role-marked-"+id.New(), "PP.some-other-mark"
+	rig.harness.coreHandler(&natsgo.Msg{Subject: refused.Topic, Data: marshalListenerEnvelope(t, refused)})
 	rig.harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	rig.harness.config.roleForwards.settled(t)
 	frames := standIn.collect(t, 1, 10*time.Second)
@@ -213,7 +225,7 @@ func TestSourceRulePublisherAndOwnedLaneTopicsRemainIntentional(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
 	for _, subject := range []string{"notifications.dispatch.issue.PP.PP-1.changed", "notifications.github.owner.repo.pr.1.opened", "notifications.ci.owner.repo.workflow_job", "notifications.slack.channel.message", "notifications.whatsapp.chat.message", "notifications.ghostwispr.meeting.message", "notifications.envoy.kept.role.PP.writer", "notifications.envoy.takeover.role.PP.writer.old.new", "notifications.envoy.resume.old", "notifications.agent.ses_old"} {
 		item := listenerTestEnvelope("notifications.role.PP.writer", "intentional-"+id.New())
-		if refused := sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, data: marshalListenerEnvelope(t, item), mode: coreDelivery}, nil); refused {
+		if refused := sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, mode: coreDelivery}, &natsgo.Msg{Data: marshalListenerEnvelope(t, item)}); refused {
 			t.Errorf("compared an intentional topic difference on %s", subject)
 		}
 	}
