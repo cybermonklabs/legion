@@ -30,9 +30,9 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	documents := &personHandoverRig{t: t, baseURL: board.base}
 	const priorGeneration, nextGeneration = 3, 4
-	const delivered = ":::plan_task{#a role=\"implementer\" merges=\"true\"}\nBuild the widget.\n:::\n"
+	const delivered = ":::plan_task{#a merges=\"true\"}\nBuild the widget.\n:::\n"
 	needA := dispatch.DocumentRef(issue, false, "plan-md") + "#b-a"
-	successor := "\n:::plan_task{#x role=\"implementer\" needs=\"" + needA + "\"}\nHandle the empty widget.\n:::\n"
+	successor := "\n:::plan_task{#x needs=\"" + needA + "\"}\nHandle the empty widget.\n:::\n"
 	artifact := documents.writeDocument(issue, "plan.md", delivered)
 	a := dispatch.WorkflowTask{ID: "a", Role: "implementer", Merges: new(true), Needs: []string{}, Text: "Build the widget."}
 	selectPlan := func(generation uint64, version int, tasks ...dispatch.WorkflowTask) dispatch.WorkflowPlan {
