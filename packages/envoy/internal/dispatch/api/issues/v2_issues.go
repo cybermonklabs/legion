@@ -176,6 +176,7 @@ type IssueReachV2 struct {
 type PatchIssueV2Input struct {
 	core.UpdateIssueInput `dispatch:"private"`
 	DesignGates           *[]issueDesignGateInput `json:"design_gates"`
+	DesignGatesOpen       json.RawMessage         `json:"design_gates_open"`
 	IncludeChildren       *bool                   `json:"include_children,omitempty"`
 	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
 	DryRun                *bool                   `json:"dry_run,omitempty"`
@@ -201,6 +202,21 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 	return DesignGatesOf(*body.DesignGates, warn)
 }
 
+// CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
+func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
+	if body.DesignGatesOpen == nil {
+		return nil, nil
+	}
+	if body.DesignGates == nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open goes with design_gates, the set of documents whose gate it tells of")
+	}
+	var sent core.GatesOpen
+	if err := json.Unmarshal(body.DesignGatesOpen, &sent.Open); err != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open is true, false or null")
+	}
+	return &sent, nil
+}
+
 func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
 	statusChange := s.StatusChangeKeyedRoute()
 	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s.Server)}
@@ -219,7 +235,7 @@ func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool
 
 func (body PatchIssueV2Input) StatusChangeInput() (core.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
-	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
+	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.Assignee != nil ||
 		fields.Waits.Provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
@@ -445,7 +461,12 @@ func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates})
+	open, err := body.CheckedGatesOpen()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
