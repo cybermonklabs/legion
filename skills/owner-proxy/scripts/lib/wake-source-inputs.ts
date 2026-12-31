@@ -104,19 +104,23 @@ export function scopedSourceItems(scope: WakeScope, rows: readonly unknown[]) {
   }
   return { items, invalid };
 }
-export function scopedRead(scope: WakeScope, read: SourceRead) {
+
+export function scopedRead(
+  scope: WakeScope,
+  read: SourceRead
+): { read: SourceRead; invalid: boolean } {
   if (!read.result.ok) return { read, invalid: false };
   const { items, invalid } = scopedSourceItems(scope, read.result.items);
   return {
     invalid,
     read: {
       ...read,
-      invalidItems: invalid ? (true as const) : read.invalidItems,
+      invalidItems: invalid ? true : read.invalidItems,
       result: {
         ...read.result,
         items,
         count: items.length,
-        ...(!invalid && items.length === 0 && read.result.count > 0 && { emptyConfirmed: true }),
+        ...(!invalid && items.length === 0 && read.result.count > 0 && { emptyConfirmed: true as const }),
       },
     },
   };

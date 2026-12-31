@@ -32,18 +32,21 @@ function savedFactReads(reads: string): unknown[] {
 }
 
 function savedDispatchRequestMatches(first: ProxyEntry, item: DispatchItem): boolean {
-  if (first.revision_arrived !== undefined || item.kind === "approvals") {
-    return (
-      sameRequestArrival(first.revision_arrived, item.arrived) &&
-      (item.kind === "questions" ||
-        (item.request_seq !== undefined && first.request_seq === item.request_seq))
-    );
+  if (
+    (first.revision_arrived !== undefined && !sameRequestArrival(first.revision_arrived, item.arrived)) ||
+    (item.kind === "approvals" &&
+      (item.request_seq === undefined || first.request_seq !== item.request_seq))
+  ) {
+    return false;
   }
   try {
     const reads = savedFactReads(stringField(first, "initial_reads"));
     return (
       reads.length > 0 &&
-      reads.every((facts) => sameRequestArrival(field(facts, "revision_arrived"), item.arrived))
+      reads.every((facts) =>
+        sameRequestArrival(field(facts, "revision_arrived") ?? first.revision_arrived, item.arrived) &&
+        (item.kind === "questions" || field(facts, "request_seq") === item.request_seq)
+      )
     );
   } catch {
     return false;

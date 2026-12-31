@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -49,10 +49,12 @@ export async function prepareJudgePacket(
   owner: string,
   directory: string
 ): Promise<void> {
-  const packetDir = join(directory, "packet");
+  let packetDir = join(directory, "packet");
   if (job.work.packetDir) {
     const source = resolve(job.work.packetDir);
     if (source !== packetDir) {
+      if (await Bun.file(join(packetDir, "facts.json")).exists())
+        packetDir = await mkdtemp(join(directory, "packet-"));
       await mkdir(packetDir, { recursive: true, mode: 0o700 });
       await Promise.all(
         ["facts.json", "argument.json"].map(async (name) => {
@@ -68,15 +70,19 @@ export async function prepareJudgePacket(
   if (job.work.kind === "code_owner_reviews" || job.work.kind === "deployments") {
     throw new Error("A GitHub judge needs version-bound packets from its parent");
   }
-  const item = await describeDispatchItem(job.work.item);
-  if (item.kind !== job.work.kind || !isDeepStrictEqual(item.revision, job.work.revision)) {
+  const current = await describeDispatchItem(job.work.item);
+  if (
+    current.kind !== job.work.kind ||
+    current.project !== job.work.project ||
+    !isDeepStrictEqual(current.revision, job.work.revision)
+  ) {
     throw new Error("The Dispatch item revision moved before judgement");
   }
-  item.evidence_at = decisionEvidenceCut(item);
+  const item = { ...current, evidence_at: decisionEvidenceCut(current) };
   const facts = await dispatchFacts(item, owner);
   const argument = await dispatchArgument(item);
   const latest = await describeDispatchItem(job.work.item);
-  if (!isDeepStrictEqual({ ...item, evidence_at: latest.evidence_at }, latest))
+  if (!isDeepStrictEqual(current, latest))
     throw new Error("The Dispatch item revision moved while preparing judgement packets");
   const binding = { source: item.item, id: item.id, field: "argument" };
   const packet: FactsFile = { item, facts, withheld: argument ? [binding] : [] };
