@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +63,23 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
+	gitHub := planGitHubReads{
+		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
+			return s.verifyTaskArchives(r.Context(), input.Archives)
+		}),
+		pulls: originalTaskPulls{},
+	}
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.putIssuePlanUnderSchema(w, r, input, unchanged, gitHub)
+	})
+}
+
+type planGitHubReads struct {
+	archives func() (map[string]workflowstore.TaskArchive, error)
+	pulls    originalTaskPulls
+}
+
+func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
@@ -144,7 +162,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
 			return
 		}
-		archives, err = s.verifyTaskArchives(ctx, input.Archives)
+		archives, err = gitHub.archives()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -158,7 +176,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, func(preview []workflowstore.PlanTask) {
+		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})

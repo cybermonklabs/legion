@@ -219,7 +219,7 @@ test("Architecture Refresh keeps keyboard focus while syncing", async ({ page })
     "Architecture Refresh",
     /Refreshing/,
     "POST",
-    /\/api\/v1\/projects\/CORE\/architecture-sources\/legion\/arch\/sync$/
+    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
   );
 });
 
@@ -641,8 +641,8 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
     button(head, new RegExp(`^Un-snooze ${issue.key}`)),
     "Un-snooze",
     /Un-snoozing/,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 });
 
@@ -777,13 +777,13 @@ for (const scope of [
       `${scope} scope`,
       /Creating token/,
       "POST",
-      /\/api\/v1\/me\/agent-tokens$/,
+      /\/api\/v2\/me\/agent-tokens$/,
       { busyIn: button(dialog, "Creating token…") }
     );
   });
 }
 
-const mints = /\/api\/v1\/me\/agent-tokens$/;
+const mints = /\/api\/v2\/me\/agent-tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
@@ -866,7 +866,7 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
     "Edit token Save",
     /Saving/,
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 });
 
@@ -1272,7 +1272,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v1\/reference-rows\?/;
+  const url = /\/api\/v2\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },

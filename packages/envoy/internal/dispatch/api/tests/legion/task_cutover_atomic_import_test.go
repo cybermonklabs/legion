@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -381,24 +383,40 @@ func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
 
 func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
+	contract, workflowRoute := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
+	readWorkflow := func(caller testserver.TourCaller) legion.IssueWorkflowReadForTest {
+		t.Helper()
+		response := apitest.WantStatus(t, "read the question's workflow", rig.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
+		contract.Hold(t, workflowRoute, response)
+		return apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response)
+	}
 	architect := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
-	answer := rig.Call(t, http.MethodPost, "/asks", architect, map[string]any{
+	asked := apitest.WantStatus(t, "record the original question", rig.Call(t, http.MethodPost, "/asks", architect, map[string]any{
 		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
-	})
-	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "record the original question", answer, http.StatusCreated))
-	before := testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, architect).People
+	}), http.StatusCreated)
+	contract.Hold(t, rig.RequireMounted(t, http.MethodPost, "/issues/{key}/asks"), asked)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, asked)
+	before := readWorkflow(architect).People
 	if len(before.Asks) != 1 || before.Asks[0].ID != ask.ID || before.Asks[0].State != "open" || len(before.Waits) != 0 {
 		t.Fatalf("need one original unanswered question without its imported wait: %+v", before)
 	}
 	waitID, importID := uuid.NewString(), uuid.NewString()
 	input := map[string]any{"import_id": importID, "attempts": []any{},
 		"person_wait": map[string]any{"id": waitID, "ask_id": ask.ID, "ask_revision": before.Asks[0].Revision}}
-	apitest.WantStatus(t, "import the wait without a plan", rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), http.StatusOK)
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, "", 0)
-	got := testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, architect).People
+	imported := apitest.WantStatus(t, "import the wait without a plan", rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), http.StatusOK)
+	repeated := rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input)
+	apitest.CheckImportReceipt(t, repeated, importID, "", 0)
+	importRoute := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/import")
+	for _, response := range []*httptest.ResponseRecorder{imported, repeated} {
+		contract.Hold(t, importRoute, response)
+		if receipt := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, response); receipt.ID != importID || receipt.Plan != "" {
+			t.Fatalf("receipt = %+v, want import %s and no plan", receipt, importID)
+		}
+	}
+	got := readWorkflow(architect).People
 	if len(got.Asks) != 1 || got.Asks[0].ID != ask.ID || got.Asks[0].Answered != nil ||
 		len(got.Waits) != 1 || got.Waits[0].ID != waitID || got.Waits[0].AskRevision != before.Asks[0].Revision ||
-		got.Waits[0].AskID != ask.ID || !got.Waits[0].Current || got.Waits[0].Answer != nil {
+		got.Waits[0].AskID != ask.ID || !got.Waits[0].Current || got.Waits[0].Answered != nil {
 		t.Fatalf("import replaced the question, lost its wait, or selected work: %+v", got)
 	}
 	var declared string
@@ -409,8 +427,8 @@ func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 	`, rig.Issue.Key, waitID, ask.ID, before.Asks[0].Revision).Scan(&declared, &whole); err != nil || !whole {
 		t.Fatalf("the import recorded the declaration %s (%v), want wait %s on the original question alone", declared, err, waitID)
 	}
-	workflow := rig.Snapshot(t)
-	if len(workflow.Plan.Tasks) != 0 || len(workflow.Attempts) != 0 {
+	workflow := readWorkflow(testserver.TourPerson("alice"))
+	if workflow.Plan != nil && len(workflow.Plan.Tasks) != 0 || len(workflow.Attempts) != 0 {
 		t.Fatalf("importing the original question's wait selected tasks or created attempts on %s: %+v", rig.Issue.Key, workflow)
 	}
 	t.Logf("issue %s kept unanswered question %s and wait %s with no task attempt", rig.Issue.Key, ask.ID, waitID)
