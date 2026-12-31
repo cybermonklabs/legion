@@ -285,7 +285,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := g.s.readIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
+		previous, _, err := g.s.readIssueChecks(ctx, issue, prior, false, &core.CiGate{Reader: core.MergeGateReader}, nil)
 		if err != nil {
 			return err
 		}
