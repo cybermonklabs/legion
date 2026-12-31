@@ -2480,6 +2480,45 @@ test("the approval's foot holds Approve while the reply it sent is out", async (
   }
 });
 
+for (const edited of [true, false]) {
+  test(`a refused reply to an approval, sent again with Retry ${edited ? "after the reader changed the box" : "with the box unchanged"}, ${edited ? "leaves the new words and the caret" : "empties the box"}`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-reply-retry-${edited ? "edited" : "same"}` };
+    const sent = "Who signs off on the rollback?";
+    const typed = "The rollback has an owner now.";
+    const landed = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this reply." }))
+      .mockReturnValue(landed.promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const box = (await scope.findByRole("textbox", NOTE)) as HTMLTextAreaElement;
+      await user.type(box, sent);
+      await user.click(scope.getByRole("button", { name: "Reply" }));
+      const alert = await scope.findByRole("alert");
+      expect(alert).toHaveTextContent("Dispatch refused this reply.");
+      if (edited) {
+        await user.clear(box);
+        await user.type(box, typed);
+        box.setSelectionRange(4, 4);
+      }
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: sent });
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(scope.queryByRole("alert")).toBeNull());
+      await afterFrameAndTasks();
+      expect(posted).toHaveBeenCalledTimes(2);
+      expect(box).toHaveValue(edited ? typed : "");
+      expect(answerDraft(open.id)).toBe(edited ? typed : "");
+      if (edited) expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
 test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-upload-holds-approve" };
