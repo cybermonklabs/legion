@@ -26,6 +26,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
+	seedStarted := time.Now()
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
 	cut := cutReadsCutNow(t, database)
@@ -35,6 +36,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	})
 	defer api.ServerDetachedForTest(served).Wait()
 
+	t.Logf("SEARCH PROFILE past-document-seed wall=%s", time.Since(seedStarted))
 	bind := func(sql string) string {
 		t.Helper()
 		bound, err := asof.Bind(sql, cut)
@@ -45,6 +47,8 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
+		started := time.Now()
+		defer func() { t.Logf("SEARCH PROFILE past-document-explain %s wall=%s", label, time.Since(started)) }()
 		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
 		tree := apitest.NewSearchPlanTree(t, plan)
 		arms := map[int]struct{}{}
