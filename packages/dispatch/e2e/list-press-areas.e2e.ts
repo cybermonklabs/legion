@@ -313,12 +313,14 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
           expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
         }
         await expectClear(headings, count, `${where}, open`);
-        const open = headings.and(page.locator("[aria-expanded=true]"));
-        for (let left = count; left > 0; left -= 1) {
-          await open.first().tap();
-          await expect(open).toHaveCount(left - 1);
+        for (const state of ["true", "false"]) {
+          const unturned = headings.and(page.locator(`[aria-expanded=${state}]`));
+          for (let left = count; left > 0; left -= 1) {
+            await unturned.first().tap();
+            await expect(unturned).toHaveCount(left - 1);
+          }
+          if (state === "true") await expectClear(headings, count, `${where}, folded`);
         }
-        await expectClear(headings, count, `${where}, folded`);
       }
     }
   } finally {

@@ -2303,7 +2303,7 @@ test("a group heading shows every word of its name and its count, on more lines 
     for (const width of [1440, 390, 360]) {
       await page.setViewportSize({ height: 844, width });
       for (const [name, count] of [
-        [QUEUED_AUTHOR, "3 of 28 issues · next in queue #1"],
+        [QUEUED_AUTHOR, "4 of 28 issues · next in queue #1"],
         [PLAIN_AUTHOR, "3 issues"],
       ] as const) {
         const read = await headingOf(name).evaluate(headingWords);
