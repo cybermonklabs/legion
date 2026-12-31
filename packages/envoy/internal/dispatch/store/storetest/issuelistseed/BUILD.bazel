@@ -1,4 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+SEED_IN_BATCHES = [
+    "TestAProductionSeedInBatchesLeavesWhatItsTriggersWrite",
+    "TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite",
+    "TestASizedSeedInBatchesLeavesWhatItsTriggersWrite",
+    "TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite",
+]
 
 go_library(
     name = "issuelistseed",
@@ -18,6 +26,10 @@ go_test(
         "layout_test.go",
         "seed_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(SEED_IN_BATCHES),
+    ],  # keep
     embed = [":issuelistseed"],
     services = ["postgres_dispatch"],
     tags = ["cpu:4"],  # keep
@@ -29,5 +41,16 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issuelistseed_in_batches_test",
+    size = "small",
+    of = "issuelistseed_test",
+    args = [
+        "-test.run",
+        anchored(SEED_IN_BATCHES),
     ],
 )
