@@ -519,8 +519,8 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 	first, firstClient := r.newLane(cievidence.NotificationsDurable)
 	r.tuning = quick
 	second, secondClient := r.newLane(cievidence.NotificationsDurable)
-	takes := new(holdReads)
-	second.leases = takes.leasesNotingTakes(t, r.pool)
+	tried := &holdReads{}
+	second.leases = tried.leasesNotingTakes(t, r.pool)
 	applied := calls.count()
 	r.run(first, firstClient)
 	testwait.Until(t, "the first process to read the end before its position", func() (int, bool) {
@@ -533,7 +533,10 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 		last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
 	}
 	r.run(second, secondClient)
-	testwait.Eventually(t, "the second process to try for the hold", func() bool { return len(takes.writes(t)) > 0 })
+	testwait.Until(t, "the second process to try for the hold", func() (int, bool) {
+		takes := len(tried.writes(t))
+		return takes, takes > 0
+	})
 	if info := r.laneDurable(cievidence.NotificationsDurable); info != nil {
 		t.Fatalf("control: the first process created the durable %+v before the second one tried for the hold", info)
 	}
