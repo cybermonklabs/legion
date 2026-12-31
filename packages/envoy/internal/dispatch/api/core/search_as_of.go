@@ -132,7 +132,7 @@ func searchAsOfRankedTexts(cut string, seen int, depth string, kinds SearchKinds
      and ` + matched + ` is not null`
 		if deleted != "" {
 			arm += `
-     and not exists (select from public.` + deleted + ` d where d.id = ` + matched + ` and d.deleted_at is not null)`
+     and ` + matched + ` = any(array(select d.id from public.` + deleted + ` d where d.deleted_at is null))`
 		}
 		return arm
 	}
