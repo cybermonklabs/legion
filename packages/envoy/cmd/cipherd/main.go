@@ -513,7 +513,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: &groups.Directory{Pool: st.Pool},
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,

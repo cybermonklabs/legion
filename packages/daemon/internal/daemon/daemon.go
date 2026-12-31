@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/callerrecord"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -342,10 +343,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
+		workflow.modelTotalsJoined = o.modelTotalsJoined
 		workflow.taskConfirmedApplied, workflow.beforeAdmissionMove = o.taskConfirmedApplied, o.beforeAdmissionMove
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
+		plan.currentRepository = workflow.currentRepository
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
@@ -493,6 +496,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
+		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
@@ -510,11 +514,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
-		if writesMarks && err == nil {
+		var callers *callerrecord.Keeper
+		if err == nil {
+			callers, err = callerRecordsOf(cfg, s.runtime, st, plan.callerRecords, log)
+		}
+		if (writesMarks || callers != nil) && err == nil {
 			lane, endLane := context.WithCancel(ctx)
 			defer endLane()
 			context.AfterFunc(s.stopping, endLane)
-			err = workflow.startGatewayClassLane(lane, marks)
+			err = workflow.startGatewayClassLane(lane, marks, callers)
 		}
 		if err == nil {
 			bound := o.admissionReconcileBound

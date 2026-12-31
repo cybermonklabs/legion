@@ -77,7 +77,7 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			switch {
 			case row.closed:
 				rig.watched.Store(&notes)
-				rig.Served.AfterCloseSettlement = func(context.Context, string) { <-otherDone }
+				rig.Served.Hooks.AfterCloseSettlement = func(context.Context, string) { <-otherDone }
 			case row.full:
 				rig.documents.LimitRoomItemsForTest(1)
 				release = holdTriggerLock(t, rig.Database, 2)
@@ -523,7 +523,7 @@ func TestTheFencesRefusalStandsPastTheBodysLimit(t *testing.T) {
 			borrowedRaise(t, rig, 2)
 			if row.overtaken {
 				var raised atomic.Bool
-				rig.Served.AfterFenceCheck = func() {
+				rig.Served.Hooks.AfterFenceCheck = func() {
 					if raised.CompareAndSwap(false, true) {
 						borrowedRaise(t, rig, 3)
 					}

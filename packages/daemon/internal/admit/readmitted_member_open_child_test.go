@@ -274,15 +274,14 @@ func TestACarriedOrphansEarlierWorkerIsStoppedWhenItLeavesItsTree(t *testing.T) 
 			t.Fatalf("hand %s over from %s: %v", coOrphan, coRoot, err)
 		}
 	})
-	seedMirrorChild(t, pool, coOrphan, "todo", coRoot)
+	seedMirrorChild(t, pool, coOrphan, "in_progress", coRoot)
 	seedMirrorChild(t, pool, coOpenChild, "backlog", coOrphan)
 	if earlier := entryRun(t, pool, coOrphan, claim.RoleImplementer); earlier.Mark != record.RunOpen || earlier.Ref.Generation() != 1 ||
 		earlier.Entry.Entry != 1 || earlier.Claim != worker {
 		t.Fatalf("the implementer's run before the hand-over = %+v, want generation 1's open run of entry 1 on %s", earlier, worker)
 	}
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: coOrphan, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: coOrphan, Parent: coRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, admission.engine)
+	applyMirrored(t, pool, admission, "handover", handOverEvent(coOrphan, coRoot, 2), admission.engine)
 	spPass(t, pool, admission)
 
 	orphan := issue(t, pool, coOrphan)

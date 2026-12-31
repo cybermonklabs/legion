@@ -1,0 +1,5 @@
+kind: Changed
+body: ClickHouse plans repository CI and per-issue CI summary reads faster by expanding fewer nested queries.
+time: 2026-12-31T01:44:27Z
+custom:
+  Issue: INFRA-9347

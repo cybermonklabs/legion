@@ -281,7 +281,7 @@ type PartitionedIndexBuildError struct {
 }
 
 func (e *PartitionedIndexBuildError) Error() string {
-	return fmt.Sprintf("migration %s: %s %s on %s refused: the table is partitioned, and PostgreSQL builds no index of a partitioned table concurrently, so neither the step nor the background job can build it; fix: a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index (no task builds any other index of a partitioned table today, so such a task is new work)",
+	return fmt.Sprintf("migration %s: %s %s on %s refused: the table is partitioned, and PostgreSQL builds no index of a partitioned table concurrently, so neither the step nor the background job can build it; fix: a background task of the store that builds the index on each partition, as search.RunMeaningVectorIndexBuild builds each partition's HNSW index (no task builds any other index of a partitioned table today, so such a task is new work)",
 		e.Migration, e.Statement, e.Index, e.Table)
 }
 
@@ -394,7 +394,7 @@ func recordMarkedVersion(ctx context.Context, conn *pgx.Conn, build markedBuild)
 }
 
 func versionRecordedFirst(err error) bool {
-	pgErr := ReadSQLState(err).PgError()
-	return pgErr != nil && pgErr.Code == pgerrcode.UniqueViolation && pgErr.SchemaName == migrationSchema &&
-		pgErr.TableName == versionTable && pgErr.ConstraintName == versionTable+"_pkey"
+	state := ReadSQLState(err)
+	return state.Is(pgerrcode.UniqueViolation) && state.PgError().SchemaName == migrationSchema &&
+		state.PgError().TableName == versionTable && state.PgError().ConstraintName == versionTable+"_pkey"
 }

@@ -174,12 +174,14 @@ type ReplacedHold struct {
 // A renewal the context abandoned can still reach the database later, once whatever held its row
 // lets go. It renews only a live row (renewHold), so it never revives a row that Lapse or the TTL
 // ended; a live row it extends only to its own send time plus the TTL, which delays a take-over and
-// never lets two processes hold the name.
+// never lets two processes hold the name. A renewal still waiting at the loss deadline, for a
+// connection or for its answer, ends there (renew), so none sends its statement after the hold is
+// lost.
 //
 // A take that TryHold gave up on can reach the database late too. While a later hold of the same
 // holder has the row, it writes over it (takeHold), and that hold's Release still frees it. While the
 // holder has no hold, or once its hold is released, no hold ends the row it writes, and the name is
-// free at the TTL. One order of three late statements still frees a live hold's row: such a take from
+// free at the TTL. One order of two late statements still frees a live hold's row: such a take from
 // before hold A lands while the same holder's later hold B has the row, and puts its older id there,
 // and then a Release that A gave up on lands. B learns it at its next renewal.
 type Hold struct {
@@ -195,9 +197,9 @@ type Hold struct {
 	done chan struct{}
 
 	// mu guards deadline, expired, the timer that closes lost at the deadline, and newest: the last
-	// write id this hold made, the take's or a SetToken's. A SetToken's counts before its statement
-	// is sent, so a Release or a Lapse frees the row of one that has no answer yet, without waiting
-	// for tokenMu, which that SetToken holds.
+	// write id this hold made, the take's or a SetToken's, but for one the database refused. A
+	// SetToken's counts before its statement is sent, so a Release or a Lapse frees the row of one
+	// that has no answer yet, without waiting for tokenMu, which that SetToken holds.
 	mu       sync.Mutex
 	deadline time.Time
 	timer    clock.Timer
@@ -303,11 +305,18 @@ func (h *Hold) Deadline() time.Time {
 // A row of this holder's that has lapsed is written while nobody has taken it since: its token is
 // what the next holder reads. A row that names another holder, or records a write this hold did not
 // make, answers ErrHoldLost and closes Lost.
+//
+// A Release or a Lapse after ErrHoldLost leaves a later take of the same holder alone. One that runs
+// beside a SetToken that has no answer yet, or after one that ended in another error, still compares
+// with the id of that write, since the write can still land: it ends a take that the same holder made
+// before that SetToken too. No code of the server calls SetToken on a hold whose holder has taken the
+// name again.
 func (h *Hold) SetToken(ctx context.Context, token string) error {
 	h.tokenMu.Lock()
 	defer h.tokenMu.Unlock()
 	write := newWriteID()
 	h.mu.Lock()
+	earlier := h.newest
 	h.newest = write
 	h.mu.Unlock()
 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
@@ -317,6 +326,9 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	if tag.RowsAffected() == 0 {
+		h.mu.Lock()
+		h.newest = earlier
+		h.mu.Unlock()
 		h.lose()
 		return fmt.Errorf("set hold %q token: %w", h.name, ErrHoldLost)
 	}
@@ -394,10 +406,16 @@ func HoldToken(ctx context.Context, db Holds, name string) (token string, remain
 }
 
 // renew renews the hold every Renew until ctx ends or the hold is lost. Each renewal waits at most
-// Renew for its answer, and the renewals tick on a clock.Ticker on the hold's clock, whose next
-// tick is armed once this renewal is done. The send time is read before the statement leaves,
-// because the database stamps the new expiry no earlier than the statement arrives, and only that
-// order keeps the loss deadline Margin ahead of the row's lapse.
+// Renew for its answer, and never past the loss deadline, and the renewals tick on a clock.Ticker
+// on the hold's clock, whose next tick is armed once this renewal is done. The send time is read
+// before the statement leaves, because the database stamps the new expiry no earlier than the
+// statement arrives, and only that order keeps the loss deadline Margin ahead of the row's lapse.
+//
+// The loss deadline bounds a renewal because the one after a renewal that drew no answer starts at
+// once, with less than Renew left before the deadline. Past the deadline the hold is lost and
+// confirm takes no answer, so a renewal still waiting there, for a connection the pool has not
+// freed, could only extend a row whose holder has stopped acting on it: every process, the
+// holder too, would stand by that live row until its new expiry.
 func (h *Hold) renew(ctx context.Context) {
 	defer close(h.done)
 	renewals := clock.NewTicker(h.opts.Clock, h.opts.Renew, false)
@@ -411,7 +429,11 @@ func (h *Hold) renew(ctx context.Context) {
 		case <-renewals.C():
 		}
 		sent := renewals.Took()
-		bounded, cancel := h.opts.Clock.WithTimeout(ctx, h.opts.Renew)
+		end := sent.Add(h.opts.Renew)
+		if lost := h.Deadline(); lost.Before(end) {
+			end = lost
+		}
+		bounded, cancel := h.opts.Clock.WithDeadline(ctx, end)
 		tag, err := h.db.Exec(bounded, renewHold, h.name, h.holder, h.opts.TTL.Seconds())
 		cancel()
 		switch {

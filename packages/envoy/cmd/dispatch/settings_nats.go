@@ -32,7 +32,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
 				fmt.Sprintf("The hub ends each NATS login at most %g minutes after it began, and no later than the token's expiry; a hub that draws the length of each login can end one as soon as %g minutes after it began, or sooner on a token with less than %g minutes left. ",
 					natscred.LoginLife.Minutes(), natscred.ShortestCalloutLife(natscred.LoginLife).Minutes(), natscred.LoginLife.Minutes()) +
-				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest, and an attempt that begins in the last %g minutes of the token it presented probes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
+				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest. An attempt probes only a token that expires no sooner than the token Dispatch presented, and an attempt that begins in that token's last %g minutes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
 					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables; this variable or a seed variable set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
@@ -63,7 +63,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: machineIDSetting, Required: "no",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
 				" Unset, the outbox's connection takes its answers under `_INBOX.`, which Dispatch's grant admits too and where a session can publish, so the outbox sends one publish at a time and no fast batch, whatever `" + outboxLaneWindowSetting + "` says; Dispatch logs one Warn line at startup, and `/healthz` reports `outbox_one_at_a_time` true." +
-				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses startup."},
+				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, refuses startup, and so does one whose durable name `listener-<machine id>` is over NATS's 255-byte limit or is `listener-ci-repairs`, which the CI repair reader owns."},
 	},
 })
 

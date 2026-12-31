@@ -31,6 +31,11 @@ func (d Deps) releaseBound() time.Duration {
 // and the hold's renewal.
 func LeaseCallers() []string { return []string{"embedding queue", "embedding queue hold renewal"} }
 
+// Run works off the due items of embedding_queue while it holds the queue.
+//
+// markKeptRowsDead marks dead, in embeddings, the row that holds the vector of each item that a
+// confirmed failure makes dead in embedding_queue. While the kept triggers stand, a changed text
+// and a dead item are written to that row too, for a rollback.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return

@@ -53,11 +53,11 @@ func ServerRecordSpecCheckResultFuncForTest(v *server) func(w http.ResponseWrite
 }
 
 func ServerResultsClaimedForTest(v *server) *func(ctx context.Context, repo string, sha string) {
-	return &v.ResultsClaimed
+	return &v.Hooks.ResultsClaimed
 }
 
 func ServerResultsClaimingForTest(v *server) *func(ctx context.Context, repo string, sha string) {
-	return &v.ResultsClaiming
+	return &v.Hooks.ResultsClaiming
 }
 
 func ServerResultsClockForTest(v *server) *func() time.Time { return &v.ResultsClock }
@@ -65,11 +65,11 @@ func ServerResultsClockForTest(v *server) *func() time.Time { return &v.ResultsC
 var ServerResultsNowForTest = (*server).ResultsNow
 
 func ServerResultsReadingThroughForTest(v *server) *func(ctx context.Context, repo string, sha string) {
-	return &v.ResultsReadingThrough
+	return &v.Hooks.ResultsReadingThrough
 }
 
 func ServerResultsStoredForTest(v *server) *func(ctx context.Context, repo string, sha string) {
-	return &v.ResultsStored
+	return &v.Hooks.ResultsStored
 }
 
 var ServerRunCheckStatesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveDuty.Leases, arg2 <-chan struct{}) {
@@ -77,5 +77,5 @@ var ServerRunCheckStatesForTest = func(apiMoveServer *server, arg0 apiMoveContex
 }
 
 func ServerStoredHeadsReadContextForTest(v *server) *func(ctx context.Context, repo string, sha string) context.Context {
-	return &v.StoredHeadsReadContext
+	return &v.Hooks.StoredHeadsReadContext
 }

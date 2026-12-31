@@ -32,7 +32,7 @@ func TestTheScheduledSchemaRecheckClosesANoLongerWritableSocket(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunSchemaAdmission(ctx)
+		service.RunSchemaAdmission(ctx, 0)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()

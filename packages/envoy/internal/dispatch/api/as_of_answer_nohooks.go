@@ -2,4 +2,4 @@
 
 package api
 
-const misnamedAbsentPanics = false
+func beforeMisnamedAbsentReport(string, string) {}

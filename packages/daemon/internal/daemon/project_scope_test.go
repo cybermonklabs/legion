@@ -36,7 +36,6 @@ import (
 
 func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	t.Parallel()
-	// sweep is the outbox's sweep interval in this test, short so that the wait for a sweep stays short.
 	const sweep = 200 * time.Millisecond
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.AdmissionCap = 2
@@ -100,18 +99,10 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		}
 		board.ServeHTTP(w, r)
 	})))
-	// lanes follows the outbox's lane permits (outbox_lanes.go lanePermits). A lane asks for its permit when the
-	// sweep wakes it, inside the sweep, and holds it from its grant to the end of its pass. marked is set when a
-	// lane first lists the sweep marker (below); quiet is set when no lane holds a permit after that.
-	var lanes struct {
-		sync.Mutex
-		marked, quiet bool
-	}
+	var marked, quiet atomic.Bool
 	laneCount := func(held int) {
-		lanes.Lock()
-		defer lanes.Unlock()
-		if held == 0 && lanes.marked {
-			lanes.quiet = true
+		if held == 0 && marked.Load() {
+			quiet.Store(true)
 		}
 	}
 	hold := func(row record.OutboxRow) bool {
@@ -120,9 +111,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 			return true
 		}
 		if row.Issue == own && row.Kind == record.OutboxKindClaimRelease {
-			lanes.Lock()
-			lanes.marked = true
-			lanes.Unlock()
+			marked.Store(true)
 			return true
 		}
 		if row.Issue != own || row.Kind != record.OutboxKindSupervise {
@@ -188,12 +177,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		t.Errorf("Dispatch shows %s in_progress with no status write that checked its admission, want the move made by the admission check", own)
 	}
 	testwait.Eventually(t, "the outbox to take up the start of "+own, started.Load)
-	// The sweep marker is a claim release of own, a lane that nothing in the daemon wakes in this test. The test
-	// writes it to the store directly, so no lane takes it up until a sweep wakes the lanes of the unfinished rows.
-	// That sweep wakes them in the order of their issue keys (record UnfinishedLanes), and the other project's
-	// running root sorts before own: a lane that would take up the other project's row has asked for its permit
-	// before the marker's lane starts. When no lane holds a permit after the marker was listed, every lane that
-	// sweep woke has ended its pass.
 	if running >= own {
 		t.Fatalf("%s sorts after %s: the sweep would wake the marker's lane first", running, own)
 	}
@@ -206,11 +189,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the sweep marker of %s: %v", own, err)
 	}
-	testwait.Eventually(t, "a sweep of the outbox to wake the lanes, and each lane it woke to end its pass", func() bool {
-		lanes.Lock()
-		defer lanes.Unlock()
-		return lanes.quiet
-	})
+	testwait.Eventually(t, "a sweep of the outbox to wake the lanes, and each lane it woke to end its pass", quiet.Load)
 	var attempts int
 	var failure string
 	if err := st.Pool().QueryRow(ctx, `select attempts, last_error from outbox where issue = $1`, running).Scan(&attempts, &failure); err != nil {
@@ -720,8 +699,6 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	}
 	team := implementation.TeamRun
 
-	// Dispatch recorded the merge at the revision after the daemon's record of the issue. The board keeps that event
-	// in the issue's own log alone, as boot_check_state_snapshot_test.go does: no notice of it reaches the daemon.
 	finalized, err := json.Marshal(map[string]any{"id": 9001, "seq": revision, "type": "pull_request.finalized", "issue_key": own,
 		"payload": map[string]any{"repository": liveRepo, "number": 1, "state": "merged"}})
 	if err != nil {
@@ -742,8 +719,6 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	merged := dispatch.WorkflowPull{Repository: liveRepo, Number: 1, RepositoryID: repositoryID, PullID: pullID, Head: head,
 		Merge: merge, State: "merged", Base: "main", BaseCommit: base, Protected: true}
 	tester := dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production", Needs: []string{}, Repository: liveRepo, PullRequest: 1}
-	// workflow is Dispatch's workflow of own: the production task ready, or, once granted is set, its attempt checking
-	// taken by the team run and ready to launch, at the revision of the take.
 	workflow := func(granted bool) dispatch.WorkflowSnapshot {
 		check := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
 			ReadinessRevision: revision, Ready: true}
@@ -755,6 +730,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		if granted {
 			snapshot.Revision = revision + 1
 			check.Ready, check.LaunchReady, check.Attempt, check.TeamRun = false, true, checking, team
+			check.ReadinessRevision = revision + 1
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: checking, Task: production, TaskKey: production,
 				TeamRun: team, TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: tester, Current: true,
 				Inputs: []dispatch.WorkflowInput{{Attempt: implemented}}})
@@ -793,7 +769,6 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			first := len(takes) == 1
 			mu.Unlock()
 			if first {
-				// Dispatch records the take at the next revision and shows the granted attempt ready to launch.
 				r.board.logEvents(own, takenEvent)
 				r.board.sequence(own, root.Rank, revision+1)
 				r.board.showWorkflow(own, workflow(true))
@@ -810,13 +785,17 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			mu.Lock()
 			bindings = append(bindings, binding)
 			mu.Unlock()
-			// Dispatch places a production check at the merge commit of the pull request that delivered its source.
+			if binding.TeamRun != team || binding.ReadinessRevision != revision+1 {
+				t.Errorf("the launch binding of %s's production attempt = %+v, want team run %s at readiness revision %d, the slot's after the take",
+					own, binding, team, revision+1)
+				answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
+				return true
+			}
 			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 				Workspace: "issue", PlaceKey: own, Repository: liveRepo, Revision: merge, PullRequest: 1,
 				RepositoryID: repositoryID, PullID: pullID}})
 			return true
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
-			// Dispatch keeps an issue open while the production check of its merge has no standing pass.
 			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its checks "+production+" have no standing pass.")
 			return true
 		}
@@ -841,15 +820,17 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	if take := taken[0]; take.TeamRun != team || take.ReadinessRevision != revision || take.RequestID == "" {
 		t.Errorf("the take of %s's production task = %+v, want team run %s at readiness revision %d, the workflow's", own, take, team, revision)
 	}
-	var spawn fake.Call
-	testwait.Eventually(t, "the daemon to start the tester of "+own+"'s production attempt "+checking, func() bool {
-		for _, call := range r.rt.CallsOf("Spawn") {
-			if call.Spec.Issue == own && call.Spec.Role == claim.RoleTester {
-				spawn = call
-				return true
-			}
+	testers := func() []fake.Call {
+		return slices.DeleteFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool {
+			return call.Spec.Issue != own || call.Spec.Role != claim.RoleTester
+		})
+	}
+	spawn := testwait.Until(t, "the daemon to start the tester of "+own+"'s production attempt "+checking, func() (fake.Call, bool) {
+		started := testers()
+		if len(started) == 0 {
+			return fake.Call{}, false
 		}
-		return false
+		return started[0], true
 	})
 	launch, found, err := r.st.LatestTaskLaunch(ctx, own, production, checking)
 	if err != nil || !found || launch.Claim != spawn.Spec.Claim || launch.TeamRun != team {
@@ -891,6 +872,9 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	}
 	if rows != 0 {
 		t.Errorf("the boot queued %d outbox rows keyed %s, want none: OTHER's daemon runs every row of its issues", rows, theirIssue.Key)
+	}
+	if started := testers(); len(started) != 1 {
+		t.Errorf("the daemon started %d testers of %s's production attempt %s, want one", len(started), own, checking)
 	}
 }
 

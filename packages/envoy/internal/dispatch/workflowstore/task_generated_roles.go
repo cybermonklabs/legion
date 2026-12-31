@@ -304,6 +304,20 @@ func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, boo
 	return nil, true
 }
 
+func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
+	latest := a.LatestLaunch()
+	if a.Definition.PullRequest == 0 || latest != nil && !latest.Retired {
+		return true
+	}
+	duty, _ := generatedTaskOf(a.TaskKey)
+	for _, edge := range a.Inputs {
+		if source := w.Attempt(edge.Attempt); source != nil && source.TaskKey == duty.serves {
+			return source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report)
+		}
+	}
+	return false
+}
+
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
 	return pull != nil && receipt != nil && receipt.Commit != "" &&
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
@@ -423,7 +437,7 @@ func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPu
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
-	if attempt.Report.Commit != "" || !PlanTask(attempt.Definition).Checking() {
+	if checkedCommit(attempt) != "" || !PlanTask(attempt.Definition).Checking() {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {

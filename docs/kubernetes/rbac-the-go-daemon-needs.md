@@ -16,4 +16,9 @@ It needs:
 
 - a cluster-scoped get on `customresourcedefinitions` named `sandboxes.agents.x-k8s.io`, and a get on the `agent-sandbox-controller` Deployment in `agent-sandbox-system`, for the boot refusal when either is missing.
 
+- only where `legion.yaml` sets the top-level `caller_records` block: `configmaps`: get and update, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the model gateway reads the caller record.
+  This grant has no create, no delete, no list and no watch.
+  `<project>` is the project key in lower case.
+  [Caller records](configuration.md#caller-records) tells what the daemon writes in this ConfigMap, and what it does without the grant.
+
 It has no pod create or delete and no PVC verb (LEGION-206 Requirement 8).

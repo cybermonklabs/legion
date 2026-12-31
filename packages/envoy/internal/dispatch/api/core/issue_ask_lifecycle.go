@@ -24,7 +24,7 @@ func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) er
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(s.Deps.Store.Pool)); err != nil || !open {
 		return FenceRefusal(ctx)
 	}
-	err := s.Deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey)
+	err := s.Deps.Docs.SettleIssueDocuments(store.AsideFromRequest(ctx), issueKey)
 	if refused := FenceRefusal(ctx); refused != nil {
 		return refused
 	}

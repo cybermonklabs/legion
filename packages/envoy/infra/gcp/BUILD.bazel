@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags gcpautomation
@@ -181,6 +182,7 @@ go_test(
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
         "dispatch_regional_network_test.go",
+        "dispatch_role_delivery_test.go",
         "dispatch_roles_test.go",
         "dispatch_sandbox_test.go",
         "dispatch_secret_names_test.go",
@@ -511,17 +513,18 @@ go_tagged_test(
     for name, test in _GCPAUTOMATION_PARTS.items()
 ]
 
+# scripts/e2e/hub-file-restart-kind.sh runs this test on a kind cluster of its own. No Bazel run has
+# one, so this only compiles it.
 # keep
-go_tagged_test(
-    name = "gcp_hubkind_test",
-    size = "small",
+go_test_binary(
+    name = "gcp_hubkind_binary",
+    testonly = True,
     srcs = _GCPAUTOMATION_SRCS + ["clusteredhub_file_kind_test.go"],
-    of = "gcp_test",
-    data = [],
-    env = {},
-    gotags = ["gcpautomation"],
-    tag = "hubkind",
-    tags = ["manual"],
+    embed = [":gcp"],
+    gotags = [
+        "gcpautomation",
+        "hubkind",
+    ],
     deps = _GCPAUTOMATION_DEPS + [
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/natsproof",
@@ -535,5 +538,5 @@ go_tagged_test(
 build_test(
     name = "gcp_hubkind_build_test",
     size = "small",
-    targets = [":gcp_hubkind_test"],
+    targets = [":gcp_hubkind_binary"],
 )

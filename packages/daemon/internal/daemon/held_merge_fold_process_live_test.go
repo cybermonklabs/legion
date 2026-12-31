@@ -448,6 +448,24 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	old := start(0)
 	snapshot.Attempts[0].Report = &report.Receipt{ID: uuid.NewString(), Issue: old.launch.Issue, Run: old.launch.Attempt,
 		Launch: old.launch.Launch, Session: old.launch.Session, Status: report.Accepted}
+	oldMachine, unpinOld, found, err := r.sup.MachineOf(ctx, old.launch.Claim)
+	if err != nil || !found {
+		t.Fatalf("load the machine of %s: found %t, error %v", old.launch.Claim, found, err)
+	}
+	pending := oldMachine.View().Claim.Pending
+	if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != old.launch.TaskLaunch {
+		t.Fatalf("the old worker holds the delivery %+v, want the one of its launch %+v", pending, old.launch.TaskLaunch)
+	}
+	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: old.launch.Claim, DeliveryID: pending.ID},
+		supervise.StreamTurnEnd{Claim: old.launch.Claim},
+		supervise.StreamPromptResult{Claim: old.launch.Claim, DeliveryID: pending.ID, AgentInvoked: true, Status: "completed"},
+	} {
+		if err := oldMachine.Handle(ctx, ev); err != nil {
+			t.Fatalf("end the turn of the old task with %T: %v", ev, err)
+		}
+	}
+	unpinOld()
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		t.Fatalf("settle the completed task before reusing its named agent: %v", err)
 	}
@@ -471,7 +489,9 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	}
 	before := read(slots[0])
 	oldExecution := readFoldExecutionEnd(t, st, before)
-	if before.EndedAt != nil || oldExecution == nil || !reflect.DeepEqual(before, old.launch) {
+	bound := old.launch
+	bound.ExecutionEndedAt = oldExecution
+	if before.EndedAt != nil || oldExecution == nil || !reflect.DeepEqual(before, bound) {
 		t.Fatalf("need an observed old process end and a still-unreleased binding: old launch %+v, execution end %v", before, oldExecution)
 	}
 	if err := replacement.running(); err != nil {

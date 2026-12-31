@@ -293,7 +293,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			loop(ctx, func(context.Context, githubreads.Read, bool, string) error {
+			loop(ctx, func(context.Context, githubreads.Read, bool, githubreads.Failure) error {
 				once.Do(func() { close(ended) })
 				return nil
 			})
@@ -342,7 +342,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
 			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
-			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40), EventCIEvidence: true,
 			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
@@ -488,8 +488,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the push's transaction: %v", err)
+			}
+			start, err := importer.Pushed(t.Context(), tx, "acme/arch", "main")
+			if err != nil {
+				_ = tx.Rollback(t.Context())
 				t.Fatalf("hand the push to the importer: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the push's mark: %v", err)
+			}
+			if start != nil {
+				start()
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
@@ -603,6 +615,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"merge_bot_event_runs", "the merge bot's read of a staging commit's push runs (Bot.StagingGitHub.EventRuns)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.EventRuns(t.Context(), "acme/bot-event-runs", fmt.Sprintf("%040d", 24), mergebot.StagingRunEvent)
+		}},
+		{"merge_bot_event_run", "the merge bot's read of a staging's bound push run where the CI record lacks it (Bot.StagingGitHub.EventRun)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.EventRun(t.Context(), "acme/bot-event-run", fmt.Sprintf("%040d", 26), mergebot.StagingRunEvent, 26)
 		}},
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
@@ -742,6 +757,13 @@ func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event string) 
 	return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: stagingRun, Completed: true, Conclusion: "failure"}, Branch: stagingRef}}, nil
 }
 
+func (c censusStagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if run != stagingRun {
+		return nil, fmt.Errorf("unexpected staging run read: run %d", run)
+	}
+	return c.EventRuns(ctx, repo, sha, event)
+}
+
 func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	if repo != stagingRepo || run != stagingRun {
 		return nil, fmt.Errorf("unexpected staging jobs read: %s %d", repo, run)
@@ -749,7 +771,6 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 	return []mergebot.RunJob{
 		{Name: "test-arm64 (1)", HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
 		{Name: mergebot.CIOKCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "success"},
 	}, nil
 }
 

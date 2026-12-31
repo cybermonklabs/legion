@@ -117,7 +117,7 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 //     no row it was written for.
 //
 // It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
-// (server.FenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
+// (ServerHooks.FenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
 // them, whose answer alone cannot show the wrapper.
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
@@ -132,7 +132,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 
 	routes := api.ServerRoutesForTest(rig.Served)
 	mounted := map[string]bool{}
-	rig.Served.FenceMounted = func(name string) { mounted[name] = true }
+	rig.Served.Hooks.FenceMounted = func(name string) { mounted[name] = true }
 	keys := map[string]string{}
 	raises, writes, refusedOutside, fenced := 0, 0, 0, 0
 	outside := map[string]int{}

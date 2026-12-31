@@ -61,6 +61,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-list-refilling.e2e.ts",
             "e2e/prefix-links.e2e.ts",
+            "e2e/priority-status-keys.e2e.ts",
         ],
     },
     {
@@ -122,6 +123,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/authored-input-rules.e2e.ts",
             "e2e/autolink-backslash.e2e.ts",
             "e2e/block-places.e2e.ts",
+            "e2e/inbox-remembered-view.e2e.ts",
             "e2e/inbox-view.e2e.ts",
             "e2e/reading-inbox-asks.e2e.ts",
         ],
@@ -475,7 +477,6 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/dialog-owned-panel-focus.e2e.ts",
             "e2e/directive-like-text.e2e.ts",
-            "e2e/doc-links.e2e.ts",
             "e2e/doc-reload-line.e2e.ts",
             "e2e/post-corrections.e2e.ts",
         ],
@@ -686,6 +687,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
+        "dedicated": True,
         "seconds": 35,
         "specs": [
             "e2e/task-comment-drawing.e2e.ts",

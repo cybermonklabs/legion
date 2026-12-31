@@ -29,11 +29,7 @@ const issueLegionKind = "legion_issue"
 
 func legionIssueOf(t *testing.T, handler http.Handler, key string) apitest.WireLegionIssue {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/issues/%s/legion: status=%d body=%s, want 200", key, response.Code, response.Body.String())
-	}
-	answer := apitest.DecodeLegionIssue(t, response.Body.Bytes())
+	answer := apitest.DecodeLegionIssue(t, apitest.LegionIssueBody(t, handler, key))
 	requireLegionNames(t, key, answer)
 	return answer
 }
@@ -193,16 +189,10 @@ func requireLegionRead(t *testing.T, key string, answer apitest.WireLegionIssue,
 
 func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
-	issue := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	want := apitest.DecodeBody[apitest.RefusalAnswer](t, issue)
-	if issue.Code != http.StatusNotFound || want.Code != "NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/%s: status=%d body=%s, want 404 NOT_FOUND", key, issue.Code, issue.Body.String())
-	}
-	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
-	var got apitest.RefusalAnswer
-	if err := json.Unmarshal(routed.Body.Bytes(), &got); err != nil || routed.Code != http.StatusNotFound || got != want {
-		t.Fatalf("GET /api/v1/issues/%s/legion: status=%d body=%s, want 404 with GET /api/v1/issues/%s's refusal %+v",
-			key, routed.Code, routed.Body.String(), key, want)
+	target := "/api/v2/issues/" + key + "?include=legion"
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if code := apitest.ResponseCode(t, response); response.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
+		t.Fatalf("GET %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND", target, response.Code, response.Body.String())
 	}
 }
 
@@ -502,7 +492,7 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		}
 		requireLegionRead(t, "FULL-13", answer, fullRead)
 	})
-	t.Run("R-14 a key Dispatch does not hold is refused as its issue's read refuses it", func(t *testing.T) {
+	t.Run("R-14 a key Dispatch does not hold is refused as an issue that does not exist", func(t *testing.T) {
 		requireLegionIssueNotFound(t, handler, "FULL-999")
 	})
 	t.Run("R-15 a retired architect and a role Dispatch does not know are listed, the known roles first", func(t *testing.T) {
@@ -569,7 +559,7 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		}
 		requireLegionRead(t, "NODAEMON-2", answer, nil)
 	})
-	t.Run("P-5 a key Dispatch does not hold of a project that names no daemon is refused as its issue's read refuses it", func(t *testing.T) {
+	t.Run("P-5 a key Dispatch does not hold of a project that names no daemon is refused as an issue that does not exist", func(t *testing.T) {
 		requireLegionIssueNotFound(t, handler, "NODAEMON-999")
 	})
 	t.Run("B-1 each card of FULL, FAILED and NOLINE agrees with its issue's answer", func(t *testing.T) {

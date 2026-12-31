@@ -653,17 +653,16 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Four
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Three
 // connections dial through it - the event stream relay's listener, held only while something
-// subscribes to it, the events outbox's listener, the process's shared listener hub (pglisten.Hub,
-// on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken background
-// loops are registered, one connection for all of their channels) and the document rooms' NOTIFY
-// sender - and a fifth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the
-// build with -tags testhooks that production never runs. Each connection is hijacked as soon as it
-// is opened, so it leaves with its caller and the pool holds none between dials: what one bounds is
-// dials in flight, not connections held. A caller redialling while another dials waits that dial
-// out, which is what a loop that dials and then waits for notifications for the life of the process
-// can afford, and what the sender's first send after a failure can afford too.
+// subscribes to it, the events outbox's listener, and the process's shared listener hub
+// (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
+// background loops are registered, one connection for all of their channels) - and a fourth, the
+// test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
+// that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
+// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
+// connections held. A caller redialling while another dials waits that dial out, which is what a
+// loop that dials and then waits for notifications for the life of the process can afford.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
@@ -688,10 +687,10 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName, with the process's identity at the end (SessionName). The caller closes it. It is
 // outside the nested-acquire guard (poolguard.ErrNestedAcquire) for the reason the other separate
 // pools are: a connection that belongs to no shared-pool caller cannot close the cycle the guard
-// prevents, so a request holding one of the shared pool's transactions may use one. The hub and
-// room-sync sender keep their exact names, which end with that identity already, because room sync
-// discovers members by prefix. Other production listeners include the shared
-// pool's application name, if set.
+// prevents, so a request holding one of the shared pool's transactions may use one. The hub keeps
+// its exact name, which ends with that identity already, because a server of an earlier release
+// finds the other servers by its prefix (ListenerApplicationPrefix). Other production listeners
+// include the shared pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -700,7 +699,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 		if err := poolTable[kind].checkRoles(p.roles); err != nil {
 			return nil, err
 		}
-		if kind != hubListener && kind != roomSyncSenderListener {
+		if kind != hubListener {
 			applicationName = p.applicationName(applicationName)
 		}
 	}
@@ -744,9 +743,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
-//   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
+//   - issue-ask-repair: the repair of closed and reopened issues' asks (usecases.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
-//   - delivery-resume: the resume of owed deliveries (api.RunDeliveryResume), apart from the
+//   - delivery-resume: the resume of owed deliveries (conversations.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
 //   - settlement-resumption: the document settlement resumption
 //     (docs.Service.RunSettlementResumption).
@@ -769,7 +768,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
 //   - key-fill: the fill of the rows' keys (api.RunKeyFill).
-//   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
+//   - meaning-vectors-fill: the meaning vector fill (search.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
 //     goes before the BM25 counts fill in one job on one caller.
@@ -790,17 +789,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
 // takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
 // other caller.
-// The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
+// The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
-// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
-// The check states settler (api's runCheckStates) is one caller too, with leases of a name per
+// The check states settler (delivery.(*Server).RunCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
 // shared pool, which a connection of the shared pool held that long could not do
@@ -845,7 +844,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 142 connections
+// A process running all roles at the default sizes opens at most 141 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1170,9 +1169,9 @@ const registryPoolSize = 1
 // RegistryPoolSize returns the maximum number of connections in the server process registry's pool.
 func RegistryPoolSize() int32 { return registryPoolSize }
 
-// ListenerConnections counts the production listener rows for all roles: the shared hub,
-// room-sync sender, event relay and outbox LISTEN. The event relay holds its listener only while
-// subscribed. The test hooks' fan-out is not included because only dispatchd-test holds one.
+// ListenerConnections counts the production listener rows for all roles: the shared hub, event
+// relay and outbox LISTEN. The event relay holds its listener only while subscribed.
+// The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -1360,7 +1359,7 @@ type relayPoolKey struct{}
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
-// every statement of that transaction. The relay marks its own context (api.relayIntent) and so
+// every statement of that transaction. The relay marks its own context (conversations.(*Server).RelayIntent) and so
 // do the intent pass and the renewal of the claims it holds (internal/dispatch/outbox), so a
 // statement of a relay runs there wherever it is written.
 //
@@ -2377,7 +2376,7 @@ func CommitStoredNothing(err error) bool {
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
 		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
-			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
+			state.PLpgSQLError() || state.Is(pgerrcode.QueryCanceled))
 }
 
 type beforeCommitKey struct{}
@@ -2447,8 +2446,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
-// The records of a write's related checks and suggestions (api's insertRelatedChecks and
-// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
+// The records of a write's related checks and suggestions (core's insertRelatedChecks and
+// persistSuggestions), of a going run's posts and of each search (core's ExecRecord) take it too.
 // It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
 // request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
 // The writing-check log uses a detached context without the request's fence.

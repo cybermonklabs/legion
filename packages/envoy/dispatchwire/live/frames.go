@@ -17,7 +17,7 @@ type DeliveryLiveWindow struct {
 // Query, the query string the page would send to the GET route without from/to (search and every
 // facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
 // since the board has no window; and a legion_issue view names its Issue and nothing else, which
-// is all GET /api/v1/issues/{key}/legion reads.
+// is all GET /api/v2/issues/{key}?include=legion reads for it.
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`

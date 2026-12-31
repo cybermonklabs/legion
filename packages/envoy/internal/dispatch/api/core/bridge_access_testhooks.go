@@ -165,6 +165,8 @@ func SessionRecordPersonForTest(v *sessionRecord) string { return v.person }
 
 type SessionRecordsForTest = sessionRecords
 
+var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
+
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }

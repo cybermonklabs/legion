@@ -375,7 +375,7 @@ type Client struct {
 
 	Conn                        *nats.Conn
 	severable                   atomic.Pointer[severableConnection]
-	js                          nats.JetStreamContext
+	js                          servedJetStream
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
@@ -386,6 +386,7 @@ type Client struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	ciDeliveries                sync.Map
+	ciCopyFence                 atomic.Pointer[ciCopyFence]
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
 	lastStreamID                atomic.Pointer[string]
@@ -793,7 +794,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	return c, stepInstall, nil
 }
 
-func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
+func (c *Client) jetStreamOn(nc *nats.Conn) (servedJetStream, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0
@@ -855,7 +856,7 @@ const streamSubjectsRead = 10 * time.Second
 
 const streamSubjectsRereadGap = 250 * time.Millisecond
 
-func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
+func (c *Client) ensureStream(ctx context.Context, js servedJetStream, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
 	ensureCtx := c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
 	var subjects []string
@@ -887,7 +888,7 @@ func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(
 }
 
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
+	js, err := jetStreamOn(conn, 0, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, unwatchedJetStream(js)), atReconnect)
 	}
@@ -897,7 +898,7 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
-func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
+func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js servedJetStream, at streamEnsure) error {
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
 		return err
@@ -940,7 +941,7 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
+	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
 		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
@@ -1034,6 +1035,10 @@ func (c *Client) awaitingFirstConnection() bool {
 }
 
 func (c *Client) JS() nats.JetStreamContext {
+	return c.servedJS()
+}
+
+func (c *Client) servedJS() servedJetStream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.js
@@ -1171,7 +1176,7 @@ func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := flushUnder(ctx, conn); err != nil {
 		return fmt.Errorf("bus: flush %s within %s: %w", what, wait, err)
 	}
 	return nil
@@ -1322,7 +1327,7 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	return sub, err
 }
 
-func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js servedJetStream) (*nats.Subscription, error) {
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[next.transport]
 	c.awaitBindLocked(subscription)
@@ -1472,7 +1477,7 @@ func describeSubscription(subject, queue string) string {
 	return fmt.Sprintf("%q in queue group %q", subject, queue)
 }
 
-func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+func bind(registration recoverableSubscription, conn *nats.Conn, js servedJetStream) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
 		address, err := deliveryAddress(registration.consumer, js)
 		if err != nil {
@@ -1614,7 +1619,7 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
+func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js servedJetStream, reconnects uint64) (*nats.Subscription, bool, error) {
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		return nil, false, errSendSuperseded
 	}
@@ -2250,19 +2255,60 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.WriterCopy, keep.header(), keep.OriginDropped)
 }
 
+// PublishStoredEachWithin stores item on stream under privateKey's message id and tells published
+// of the stored message. It refuses the CI copy stream with an error and sends nothing: a copy is
+// stored only fenced to the stream's incarnation, by PublishCICopyWithin.
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	if stream == ciCopyStream {
+		return 0, fmt.Errorf("bus: publish %s on %s: %w", item.Topic, stream, errCICopyUnfenced)
+	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return 0, subjectNotDeployed(item.Topic)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
 	ack, err := c.publishJetStreamAs(ctx, item.Topic, item, header, physicalMessageID(ForwardMsgID(privateKey, item.Topic)))
+	return toldStored(item.Topic, ack, err, published)
+}
+
+func toldStored(topic string, ack StoredAck, err error, published func(string, bool, bool, int)) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
 	if published != nil {
-		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
+		published(topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
 	}
 	return ack.Sequence, nil
+}
+
+// PublishStoredOnceWithin stores item on stream with no Nats-Msg-Id, so the stream remembers no id
+// for it and deduplicates nothing. It sends the publish once, since a resend could store it twice.
+func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	if err := ownTopicTooLarge(int64(len(msg.Data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return 0, err
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return 0, err
+	}
+	ack, err := c.sendStoredWithin(ctx, msg, 0)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
+}
+
+func storedOnceMsg(item contracts.Envelope, stream string) (*nats.Msg, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}, nil
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
@@ -2333,7 +2379,7 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg, 0)
-	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+	if err == nil && expectedPublishStream(header) == ciCopyStream {
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
@@ -2350,8 +2396,9 @@ func sendUnanswered(err error) bool {
 
 // PublishUnanswered reports whether err leaves a publish without the stream's verdict: the stream
 // did not answer, an earlier publish under the same message id is still in process, or nothing was
-// sent because the connection was down. A repeat under that id can still succeed. Every other error
-// refuses the message, and a repeat is refused too.
+// sent because the connection was down, the client was stopped or the caller had ended. A repeat
+// under that id can still succeed. Every other error counts as a refusal, though a repeat is not
+// always refused too: a full stream can take one later.
 func PublishUnanswered(err error) bool {
 	return errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrDuplicateInProcess) || isNoStreamResponse(err) ||
 		errors.Is(err, ErrReconnecting) || errors.Is(err, errStopped) || RequestUnsent(err) || writeFailed(err) || sendUnanswered(err)
@@ -2366,8 +2413,15 @@ func unacknowledged(err error, mayHold bool) error {
 
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
+func expectedPublishStream(header nats.Header) string {
+	if stream := header.Get(nats.ExpectedStreamHdr); stream != "" || !ciCopyFenced(header) {
+		return stream
+	}
+	return ciCopyStream
+}
+
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {
-	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
+	once := msg.Header.Get(nats.MsgIdHdr) == "" || msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" && !ciCopyFenced(msg.Header)
 	type answer struct {
 		ack *nats.PubAck
 		err error
@@ -2412,8 +2466,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 			}
 		}
 	}
-	expected := msg.Header.Get(nats.ExpectedStreamHdr)
-	if expected == "" {
+	expected := expectedPublishStream(msg.Header)
+	verifyStream := expected != ""
+	if !verifyStream {
 		expected = Stream
 	}
 	willNotTake := func(ctx context.Context) bool {
@@ -2483,7 +2538,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
-	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+	if verifyStream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
@@ -2700,14 +2755,17 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	conn := watch.conn
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
 	forward.Reply = conn.NewInbox()
-	replies, err := conn.SubscribeSync(forward.Reply)
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
+	if !subscribed {
+		return nil, c.endedBeforeSend(ctx, conn, subject)
+	}
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	requestCtx, stopWatching := watch.bound(ctx)
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
-	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil

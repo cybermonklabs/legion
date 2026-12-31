@@ -21,7 +21,8 @@ func (s *Server) RecheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	if err != nil {
 		return s.VerifyRefusal(r, err)
 	}
-	if err := core.CheckBrokerAuthority(core.BrokerSessionActor(caller), prior); err != nil {
+	if err := core.RequireSameBrokerActor(caller, prior); err != nil {
+		return err
 		return err
 	}
 	return core.CheckBrokerSessionAssignment(r.Context(), q, caller)

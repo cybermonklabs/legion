@@ -142,7 +142,7 @@ func TestARaiseBetweenAVerifiedClosesTransactionsKeepsOnlyItsSettlement(t *testi
 	reached := make(chan struct{})
 	released, release := apitest.HeldUntilReleased(t)
 	var hold sync.Once
-	rig.Served.AfterIssueLoad = func(context.Context, string) {
+	rig.Served.Hooks.AfterIssueLoad = func(context.Context, string) {
 		hold.Do(func() {
 			close(reached)
 			<-released
