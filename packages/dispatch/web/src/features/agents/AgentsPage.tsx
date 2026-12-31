@@ -120,7 +120,13 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
-import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import {
+  AGENT_LIST_SELECTOR,
+  AGENT_ROW_SELECTOR,
+  foldToggleOf,
+  leaveAgentComposer,
+  useAgentsKeymap,
+} from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
@@ -1907,7 +1913,7 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <KeptSelection within="[data-agents-list]">
+          <KeptSelection within={AGENT_LIST_SELECTOR}>
             <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
           </KeptSelection>
         </>
