@@ -318,7 +318,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
-	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
+	if w.HeldRetro(a) || w.HeldProductionCheck(a) || retainedOutside && IsGeneratedRetro(a) {
 		return true
 	}
 	if !w.Open && !retainedOutside {

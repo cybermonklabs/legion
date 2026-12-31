@@ -159,6 +159,11 @@ type TaskWorkflow struct {
 	cancelledClose        bool
 	nextChangeHeld        bool
 	mergeInclusions       map[MergeInclusion]bool
+	// closeDisposition and closeFoldedInto are the close.disposition and close.folded_into of the
+	// issue.closed event that closed the workflow, the event cancelledClose reads; both are empty
+	// while the workflow is open.
+	closeDisposition string
+	closeFoldedInto  string
 }
 
 // FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
@@ -299,10 +304,19 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		                  and e.payload->'close'->>'disposition' = $2
 		           from events e where e.issue_key = i.key and e.type = 'issue.closed'
 		           order by e.seq desc limit 1), false) end,
+		       case when closing.closed_at = i.closed_at then closing.disposition else '' end,
+		       case when closing.closed_at = i.closed_at then closing.folded_into else '' end,
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key),
 		       coalesce(v.id, ''), coalesce(v.version, 0)
 		from issues i
 		join projects p on p.key = i.project_key
+		left join lateral (
+			select (e.payload->>'closed_at')::timestamptz as closed_at,
+			       coalesce(e.payload->'close'->>'disposition', '') as disposition,
+			       coalesce(e.payload->'close'->>'folded_into', '') as folded_into
+			from events e where e.issue_key = i.key and e.type = 'issue.closed'
+			order by e.seq desc limit 1
+		) closing on true
 		left join lateral (
 			select a.id::text as id, `+inboxsql.VerificationInputVersion+` as version
 			from artifacts a
@@ -310,7 +324,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			where a.issue_key = i.key and `+inboxsql.AliasedVerificationRole+` limit 1
 		) v on true
 		where i.key = $1`, issue, model.IssueCloseCancelled).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose,
-		&w.blockedBy, &w.verificationArtifact, &w.verificationVersion); err != nil {
+		&w.closeDisposition, &w.closeFoldedInto, &w.blockedBy, &w.verificationArtifact, &w.verificationVersion); err != nil {
 		return nil, err
 	}
 	var err error

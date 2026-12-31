@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After an ordinary close, which is a status write to done with no close request, Dispatch lets the daemon start a new launch of a generated production check that is still open: the check's attempt is current and has no report, and its slot holds it. Before, Dispatch refused every launch on a closed issue except a retro's, so the daemon could not replace the checker's process when it ended.
+  A cancelled close, a fold, and a verified close stay refused. A verified close while the check is open came too early, and a new launch must not hide it. On the closed issue the check's verdict is still kept only as a historical receipt.
+time: 2026-12-31T08:50:38Z
+custom:
+    Issue: INFRA-10393
