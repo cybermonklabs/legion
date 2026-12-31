@@ -1,5 +1,6 @@
 import type { RunContext } from "../going/plan-card/run-api";
 import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
+import { issueKeyPattern } from "../refs/page-routes";
 
 export interface NewIssueWrite {
   readonly context: RunContext;
@@ -41,4 +42,25 @@ export function filedTitle(run: ChangeRun | undefined): string {
 
 export function leftOut(steps: readonly string[]): readonly string[] {
   return steps.filter((step) => step.startsWith(LEFT_OUT));
+}
+
+export interface ReasonPart {
+  readonly at: number;
+  readonly issue: boolean;
+  readonly text: string;
+}
+
+const ISSUE_KEY = new RegExp(`\\b${issueKeyPattern}\\b`, "gu");
+
+export function reasonParts(reason: string): ReasonPart[] {
+  const parts: ReasonPart[] = [];
+  let at = 0;
+  for (const found of reason.matchAll(ISSUE_KEY)) {
+    const start = found.index;
+    if (start > at) parts.push({ at, issue: false, text: reason.slice(at, start) });
+    parts.push({ at: start, issue: true, text: found[0] });
+    at = start + found[0].length;
+  }
+  if (at < reason.length) parts.push({ at, issue: false, text: reason.slice(at) });
+  return parts;
 }

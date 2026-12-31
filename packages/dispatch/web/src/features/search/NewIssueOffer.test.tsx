@@ -64,12 +64,7 @@ async function fileIt(bar: Bar, end: Record<string, unknown> = {}): Promise<void
     state: "done",
     undoable: true,
   });
-  await give(bar, "run-1", "end", {
-    issue: "DEMO-31",
-    offers: ["undo"],
-    state: "done",
-    ...end,
-  });
+  await give(bar, "run-1", "end", { state: "done", ...end });
 }
 
 function said(): string {
@@ -158,7 +153,7 @@ test("while the run still writes the issue's other values, the notice says it is
     );
     expect(screen.queryByTestId("search-new-issue-said")).toBeNull();
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done", undoable: true });
-    await give(bar, "run-1", "end", { issue: "DEMO-31", offers: ["undo"], state: "done" });
+    await give(bar, "run-1", "end", { state: "done" });
     expect(said()).toContain("Filed “Write down the sextant rota” DEMO-31.");
   } finally {
     bar.restore();
@@ -215,22 +210,59 @@ test("the notice of a filed issue keeps the same Undo button once the search fin
   }
 });
 
-test("a run that files nothing says why, and offers no Undo", async () => {
+test("a create that copies an issue says why it filed nothing, links the copied issue, and offers no Undo", async () => {
   const bar = openBar();
+  const copied = "possible duplicate of DEMO-7: Write down the sextant rota";
 
   try {
     await pressFile(bar);
     bar.runs.set("run-1", {
       ...runOf(bar, "run-1"),
+      plan: changePlan(
+        [
+          {
+            ...planRow(0, {
+              after: { title: "Write down the sextant rota" },
+              class: "create_plain",
+              issue: undefined,
+              item: "DEMO",
+              reason: copied,
+              state: "failed",
+            }),
+          },
+        ],
+        { state: "done" }
+      ),
       state: "failed",
-      stop_reason: "NEW_ISSUE_NOT_FILED: the run proposed no issue to file",
+      stop_reason: "CALL_REFUSED: Dispatch refused a call this run made",
     });
     await give(bar, "run-1", "end", {
-      offers: [],
-      reason: "NEW_ISSUE_NOT_FILED: the run proposed no issue to file",
+      reason: "CALL_REFUSED: Dispatch refused a call this run made",
       state: "failed",
     });
-    expect(said()).toContain("Dispatch filed no issue: NEW_ISSUE_NOT_FILED");
+    expect(said()).toBe(`Dispatch filed no issue: ${copied}`);
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(screen.queryByRole("option", { name: /^Open / })).toBeNull();
+    const link = screen.getByRole("link", { name: "DEMO-7" });
+    expect(link.getAttribute("href")).toBe("/issues/DEMO-7");
+    await bar.user.click(link);
+    await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run that plans no issue says why from its end, and offers no Undo", async () => {
+  const bar = openBar();
+  const refused = "CALL_REFUSED: Dispatch refused a call this run made";
+
+  try {
+    await pressFile(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "failed", stop_reason: refused });
+    await give(bar, "run-1", "end", { reason: refused, state: "failed" });
+    expect(said()).toBe(`Dispatch filed no issue: ${refused}`);
+    expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   } finally {
     bar.restore();
@@ -250,7 +282,7 @@ test("what the run left out of the filed issue is part of its notice", async () 
       state: "done",
       undoable: true,
     });
-    await give(bar, "run-1", "end", { issue: "DEMO-31", offers: ["undo"], state: "done" });
+    await give(bar, "run-1", "end", { state: "done" });
     expect(said()).toContain("Left out: the spec of DEMO-31");
   } finally {
     bar.restore();

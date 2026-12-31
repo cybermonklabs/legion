@@ -1,11 +1,19 @@
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect } from "react";
+import { type MouseEvent, type ReactNode, useEffect } from "react";
 
 import { newSendKey } from "../../lib/send-key";
 import type { RunContext } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
-import { filedIssue, filedTitle, fileNewIssue, leftOut, unfiledReason } from "./new-issue";
+import { buildIssuePath } from "../refs/page-routes";
+import {
+  filedIssue,
+  filedTitle,
+  fileNewIssue,
+  leftOut,
+  reasonParts,
+  unfiledReason,
+} from "./new-issue";
 import {
   barNoteClassName,
   type Offer,
@@ -56,6 +64,7 @@ export function useNewIssueOffer({
     <FilingSaid
       issue={issue}
       notes={leftOut(live.local.steps)}
+      onOpen={onOpen}
       onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
       reason={unfiledReason(live.run)}
       state={here}
@@ -100,9 +109,40 @@ export function useNewIssueOffer({
   };
 }
 
+function KeyedReason({
+  onOpen,
+  reason,
+}: {
+  readonly onOpen: (key: string) => void;
+  readonly reason: string;
+}): ReactNode {
+  const open = (event: MouseEvent<HTMLAnchorElement>, key: string) => {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    event.preventDefault();
+    onOpen(key);
+  };
+  return reasonParts(reason).map((part) =>
+    part.issue ? (
+      <a
+        className="dispatch-inline-link font-mono underline"
+        href={buildIssuePath({ key: part.text, kind: "issue" })}
+        key={part.at}
+        onClick={(event) => open(event, part.text)}
+      >
+        {part.text}
+      </a>
+    ) : (
+      <span key={part.at}>{part.text}</span>
+    )
+  );
+}
+
 function FilingSaid({
   issue,
   notes = [],
+  onOpen,
   onUndo,
   reason,
   state,
@@ -112,6 +152,7 @@ function FilingSaid({
 }: {
   readonly issue: string;
   readonly notes?: readonly string[];
+  readonly onOpen: (key: string) => void;
   readonly onUndo?: (() => void) | undefined;
   readonly reason?: string | undefined;
   readonly state: OfferState | undefined;
@@ -154,9 +195,13 @@ function FilingSaid({
   if (issue === "") {
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
-        {reason === undefined || reason === ""
-          ? "Dispatch filed no issue."
-          : `Dispatch filed no issue: ${reason}`}
+        {reason === undefined || reason === "" ? (
+          "Dispatch filed no issue."
+        ) : (
+          <>
+            Dispatch filed no issue: <KeyedReason onOpen={onOpen} reason={reason} />
+          </>
+        )}
       </p>
     );
   }

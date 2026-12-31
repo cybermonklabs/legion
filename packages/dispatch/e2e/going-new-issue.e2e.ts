@@ -1,5 +1,5 @@
-/** @stack real the bar files an issue through a run of the server's planner, and the notice it
- *  leaves names the issue and undoes it */
+/** @stack real the bar files an issue through a run of the agent, and the notice it leaves names
+ *  the issue and undoes it */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,
