@@ -2,7 +2,6 @@ import { beforeAll, expect, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
 import type { AskRead } from "../../api/types";
@@ -26,7 +25,7 @@ function drawCard(served: () => AskRead) {
   );
 }
 
-test("an answer's Retry outside an Inbox that may have been made hands the focus to the form's nearest focusable ancestor once a later read draws it made", async () => {
+test("an answer's Retry outside an Inbox that may have been made hands the focus to a control of the card once a later read draws it made", async () => {
   const user = userEvent.setup();
   let served = thread(answeredAsk({ answer: null, state: "open" }));
   const answers = answerAskAnswers()
@@ -49,14 +48,14 @@ test("an answer's Retry outside an Inbox that may have been made hands the focus
     expect(document.activeElement).toBe(view.getByRole("button", { name: "More actions" }));
     await act(() => queryClient.refetchQueries({ queryKey: ["ask-thread", "ask-1"] }));
     await waitFor(() => expect(view.queryByRole("button", { name: "Answer" })).toBeNull());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(view.getByTestId("main-content"));
+    await waitFor(() => expect(view.getByTestId("main-content")).not.toHaveFocus());
+    expect(view.getByRole("link", { name: "session:session-…" })).toHaveFocus();
   } finally {
     view.unmount();
   }
 });
 
-test("guard: an answer's Retry outside an Inbox that lands with no answer to give hands the focus to the form's nearest focusable ancestor as the ask is read again", async () => {
+test("guard: an answer's Retry outside an Inbox that lands with no answer to give hands the focus to a control of the card as the ask is read again", async () => {
   const user = userEvent.setup();
   let served = thread(answeredAsk({ answer: null, state: "open" }));
   const answers = answerAskAnswers()
@@ -76,8 +75,8 @@ test("guard: an answer's Retry outside an Inbox that lands with no answer to giv
     await user.keyboard("{Enter}");
     await waitFor(() => expect(answers).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(view.queryByRole("button", { name: "Answer" })).toBeNull());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(view.getByTestId("main-content"));
+    await waitFor(() => expect(view.getByTestId("main-content")).not.toHaveFocus());
+    expect(view.getByRole("link", { name: "session:session-…" })).toHaveFocus();
   } finally {
     view.unmount();
   }

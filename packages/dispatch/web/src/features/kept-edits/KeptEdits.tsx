@@ -9,7 +9,7 @@ import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -142,6 +142,11 @@ function savedRange(entry: KeptEntry): string {
   return entry.to === entry.from ? from : `${from}–${exactTimeLabel(new Date(entry.to))}`;
 }
 
+function underPress(change: (press: WritePress) => Promise<void>): Promise<void> {
+  const press = pressOfWrite();
+  return change(press).finally(pressWriteOut(press));
+}
+
 function KeptEditEntry({
   entry,
   login,
@@ -167,14 +172,12 @@ function KeptEditEntry({
       : status === "copied"
         ? "Copied"
         : "";
-  const discard = async (press: WritePress) => {
+  const discard = async () => {
     try {
       const { discardPendingEdits } = await loadKeptStore(login);
       await discardPendingEdits(entry.keys);
       onDiscarded();
-      await pressThroughReads(queryClient, press, () =>
-        invalidateWaitingForPaused(queryClient, ["kept-edits"])
-      );
+      await invalidateWaitingForPaused(queryClient, ["kept-edits"]);
     } catch (error) {
       setRefusal(
         `These edits are still here: the browser refused to discard them. ${
@@ -229,7 +232,7 @@ function KeptEditEntry({
               armHeldClick(event);
               setApplying(true);
               setRefusal(undefined);
-              void onApply(pressOfWrite()).catch((error: unknown) => {
+              void underPress(onApply).catch((error: unknown) => {
                 console.error("Could not apply kept edits to the document", error);
                 setApplying(false);
                 setRefusal("These edits could not be applied.");
@@ -238,7 +241,7 @@ function KeptEditEntry({
             pending={applyHeld}
             variant="secondary-compact"
           >
-            Apply to this document
+            {applyHeld ? "Applying…" : "Apply to this document"}
           </Button>
         )}
         <Button
@@ -246,7 +249,7 @@ function KeptEditEntry({
             armHeldClick(event);
             setDiscarding(true);
             setRefusal(undefined);
-            void discard(pressOfWrite());
+            void underPress(discard);
           }}
           pending={discardHeld}
           variant="secondary-compact"
@@ -413,6 +416,7 @@ export function KeptEditsPanel({
   const rowsKey = ["kept-edits", "rows", artifactId, login];
   const kept = useQuery({
     enabled: login !== undefined,
+    networkMode: "always",
     queryFn: async (): Promise<KeptRows> =>
       (await loadKeptStore(login)).listKeptRows(artifactId, login),
     queryKey: rowsKey,

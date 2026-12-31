@@ -66,10 +66,13 @@ interface AskCardParts {
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
   approvalHold?: string | null;
+  approvalHoldQuiet?: boolean;
+  changesHold?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  documentRefusal?: string | null;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
@@ -79,6 +82,7 @@ interface AskCardParts {
   unread?: ReadonlySet<string>;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
+  threadSaysItsRead?: boolean;
   children?: ReactNode;
 }
 
@@ -104,10 +108,13 @@ export const AskCard = memo(function AskCard({
   documents,
   approvalFoot,
   approvalHold = null,
+  approvalHoldQuiet = false,
+  changesHold = null,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  documentRefusal = null,
   showHighUrgency = false,
   onAnswered,
   mode = "answer",
@@ -117,11 +124,13 @@ export const AskCard = memo(function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  threadSaysItsRead = false,
   children,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    documentRefusal,
     drawsRequest: approvalFoot !== undefined,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
@@ -251,6 +260,7 @@ export const AskCard = memo(function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
+        saysItsRead={threadSaysItsRead}
         framed={head !== undefined}
         thread={threadQuery}
         threadOn={threadOn}
@@ -272,6 +282,8 @@ export const AskCard = memo(function AskCard({
       documents={documents}
       approvalFoot={approvalFoot}
       approvalHold={approvalHold}
+      approvalHoldQuiet={approvalHoldQuiet}
+      changesHold={changesHold}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}

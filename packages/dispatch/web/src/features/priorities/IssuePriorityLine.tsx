@@ -4,6 +4,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
@@ -77,7 +78,11 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
-  const rows = useMemo(() => priorities.data?.items ?? [], [priorities.data]);
+  const { replaced } = usePageRead(prioritiesQuery().queryKey, priorities);
+  const rows = useMemo(
+    () => (replaced ? [] : (priorities.data?.items ?? [])),
+    [priorities.data, replaced]
+  );
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   const labelOf = (id: string) => {
     const known = places.get(id);
@@ -103,7 +108,8 @@ export function IssuePriorityLine({
   const live = rows
     .map((row) => row.id)
     .filter((id) => !advances.some((entry) => entry.inherited && entry.id === id));
-  const options = [...live, ...own.filter((id) => !live.includes(id))];
+  const chosen = new Set([...own, ...(draft?.ids ?? [])]);
+  const options = [...live, ...[...chosen].filter((id) => !live.includes(id))];
 
   const setOpen = (next: boolean) => {
     if (next) {
@@ -190,7 +196,7 @@ export function IssuePriorityLine({
   );
   const refusals = (
     <>
-      {priorities.isError ? (
+      {replaced ? (
         <span
           className={`${page === null ? "max-w-full [overflow-wrap:anywhere] " : ""}text-xs ${failed}`}
           role="alert"

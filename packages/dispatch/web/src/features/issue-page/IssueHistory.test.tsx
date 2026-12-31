@@ -31,6 +31,7 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   type IntersectionControl,
   installIntersectionObserver,
@@ -874,6 +875,7 @@ test("Show more says + while an older page is unread, and a press that would lea
     ).toHaveLength(PAGE_SIZE);
     await waitFor(() => expect(olderReads()).toBe(1));
     expect(more.getAttribute("aria-busy")).toBe("true");
+    expect(more.getAttribute("aria-disabled")).toBe("true");
     expect(more.textContent).toBe("Loading older");
 
     await act(async () => older.resolve([...olderPage]));
@@ -888,6 +890,7 @@ test("Show more says + while an older page is unread, and a press that would lea
       "the first entry drawn from the page read is not its newest"
     ).toBe("100");
     expect(left()).toBe("15");
+    expect(more.getAttribute("aria-disabled")).toBeNull();
     expect(olderReads()).toBe(1);
 
     await userEvent.click(more);
@@ -4679,7 +4682,7 @@ function drawHistoryPart({ key, list, own }: HistoryPart) {
         history,
         queryClient,
         refresh: () => act(() => queryClient.invalidateQueries({ queryKey: key })),
-        retry: () => history.getByRole("button", { name: CONTROL_LABELS.retry }),
+        retry: () => history.getByRole<HTMLButtonElement>("button", { name: CONTROL_LABELS.retry }),
       };
     },
     end: () => {
@@ -4735,9 +4738,10 @@ test.each(HISTORY_PARTS)(
       const answer = Promise.withResolvers<unknown[]>();
       read.mockReturnValue(answer.promise);
       const reads = read.mock.calls.length;
-      await user.click(retry());
-      await waitFor(() => expect(retry().getAttribute("aria-disabled")).toBe("true"));
-      await user.click(retry());
+      const pressed = retry();
+      await user.click(pressed);
+      await waitFor(() => expect(heldNotDisabled(pressed, "Retry")).toBe(true));
+      await user.click(pressed);
       expect(read.mock.calls.length).toBe(reads + 1);
       expect(history.getByText(words)).toBeDefined();
       await act(async () => answer.resolve(part.own()));
@@ -4883,6 +4887,8 @@ test.each(
       await userEvent.keyboard("{Enter}");
       expect(queryClient.getQueryState(part.key)?.fetchStatus).toBe("paused");
       expect(document.activeElement).toBe(pressed);
+      expect(heldNotDisabled(pressed, "Retry")).toBe(true);
+      expect(pressed.textContent).toBe("Retrying…");
 
       act(() => onlineManager.setOnline(true));
       await waitFor(() => expect(history.queryByText(words)).toBeNull());

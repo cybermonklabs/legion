@@ -17,21 +17,27 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   membersQuery,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectsQuery,
 } from "../../api/queries";
-import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient, queryRetry } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -83,7 +89,9 @@ function renderPage(
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
   beforeMe?: () => void | Promise<void>,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient: QueryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
 ) {
   const { list: boardIssues } = answerBoardReads([]);
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
@@ -138,13 +146,14 @@ function renderPage(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ProjectPage />
+          <main>
+            <ProjectPage />
+          </main>
           <LocationProbe />
           {entries.length > 1 ? <GoBack /> : null}
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>,
-    { container: document.body.appendChild(document.createElement("main")) }
+    </MemoryRouter>
   );
   const restore = () => {
     view.unmount();
@@ -272,6 +281,152 @@ test("Finished pages keep keyboard focus and a fresh read enforces project acces
     ).not.toBeInTheDocument();
     expect(offsets).toEqual(["0", "1", "0", "1"]);
   } finally {
+    page.restore();
+  }
+});
+
+function finishedPages() {
+  const held: { answer?: Promise<void>; status: number } = { status: 200 };
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async ({ request }) => {
+      const offset = Number(new URL(request.url).searchParams.get("offset"));
+      await held.answer;
+      if (held.status !== 200) {
+        return Response.json({ code: "REFUSED", error: "not now" }, { status: held.status });
+      }
+      const issue = {
+        attempts: null,
+        duration_seconds: null,
+        failures: null,
+        fixes: 0,
+        issue: `CORE-${offset + 1}`,
+        plan: null,
+        title: "Import statements",
+      };
+      return Response.json({ items: [issue], limit: 1, offset, total: 3 });
+    })
+  );
+  const page = renderPage("/projects/CORE/finished");
+  page.queryClient.setQueryDefaults(["project-plans"], { retryDelay: 1 });
+  return { held, page };
+}
+
+const FINISHED_OLD = "Could not refresh this project. Showing what was last loaded.";
+
+test("Next page of Finished keeps the page and the focus while its read is out, and when that read gets no answer", async () => {
+  const { held, page } = finishedPages();
+  const user = userEvent.setup();
+  const stopFixup = emulateChromiumFocusFixup();
+  const answer = Promise.withResolvers<void>();
+  try {
+    await screen.findByRole("link", { name: "CORE-1 Import statements" });
+    const next = screen.getByRole("button", { name: "Next page" });
+    act(() => next.focus());
+    held.answer = answer.promise;
+    held.status = 503;
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).toHaveTextContent(/^Loading next page…$/u);
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeInTheDocument();
+    answer.resolve();
+    expect(await screen.findByText(FINISHED_OLD)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    expect(next).not.toHaveAttribute("aria-disabled");
+    expect(next).toHaveTextContent(/^Next page$/u);
+    held.status = 200;
+    await user.keyboard("{Enter}");
+    await screen.findByRole("link", { name: "CORE-2 Import statements" });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus());
+    expect(screen.queryByText(FINISHED_OLD)).not.toBeInTheDocument();
+    const back = Promise.withResolvers<void>();
+    held.answer = back.promise;
+    const previous = screen.getByRole("button", { name: "Previous page" });
+    act(() => previous.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(previous).toHaveTextContent(/^Loading previous page…$/u));
+    expect(previous).toHaveFocus();
+    back.resolve();
+    await screen.findByRole("link", { name: "CORE-1 Import statements" });
+  } finally {
+    answer.resolve();
+    stopFixup();
+    page.restore();
+  }
+});
+
+test("Finished stays when a later read gets no answer, and goes when Dispatch refuses it", async () => {
+  const { held, page } = finishedPages();
+  const readAgain = () =>
+    act(async () => refreshQueries(page.queryClient, [{ queryKey: ["project-plans"] }]));
+  try {
+    await screen.findByRole("link", { name: "CORE-1 Import statements" });
+    const next = screen.getByRole("button", { name: "Next page" });
+    act(() => next.focus());
+    held.status = 503;
+    await readAgain();
+    expect(await screen.findByText(FINISHED_OLD)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Finished" })).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    held.status = 403;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(screen.queryByRole("link", { name: /Import statements/u })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  [403, 2],
+  [404, 2],
+  [403, 90],
+])(
+  "Next page of Finished, refused with %d after %d s, gives the focus to Back to inbox",
+  async (refusedWith, seconds) => {
+    const { held, page } = finishedPages();
+    const answer = Promise.withResolvers<void>();
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      await screen.findByRole("link", { name: "CORE-1 Import statements" });
+      act(() => screen.getByRole("button", { name: "Next page" }).focus());
+      held.answer = answer.promise;
+      held.status = refusedWith;
+      await onFakeClock(async () => {
+        await userOnFakeClock().keyboard("{Enter}");
+        await tick(seconds * 1_000, 1_000);
+      });
+      answer.resolve();
+      const back = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(back).toHaveFocus();
+      expect(screen.queryByRole("link", { name: /Import statements/u })).not.toBeInTheDocument();
+    } finally {
+      answer.resolve();
+      stopFixup();
+      page.restore();
+    }
+  }
+);
+
+test("a change of access while the next page of Finished is read takes the last page away", async () => {
+  const { held, page } = finishedPages();
+  const answer = Promise.withResolvers<void>();
+  try {
+    await screen.findByRole("link", { name: "CORE-1 Import statements" });
+    held.answer = answer.promise;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
+    await act(async () => refreshQueries(page.queryClient, accessSensitiveReads));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: /Import statements/u })).not.toBeInTheDocument()
+    );
+  } finally {
+    answer.resolve();
     page.restore();
   }
 });
@@ -864,6 +1019,48 @@ test("removing a person gives focus to the access list heading", async () => {
     page.restore();
   }
 });
+
+test.each([
+  ["Enter on a typed address in Add people", "Add people"],
+  ["Remove", "Remove guest@example.com"],
+] as const)(
+  "on the project's Access tab, %s, saved before, hands the focus to the error's Retry when Dispatch refuses the projects read after it",
+  async (_press, name) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const committed = async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      spyOn(api, "listProjects").mockRejectedValue(refusal());
+      return Response.json({ code: "KEY_COMMITTED", error: "already made" }, { status: 409 });
+    };
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+      http.all("/api/v2/projects/CORE/access/persons/:email", committed)
+    );
+    const listUsers = signedIn();
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      if (name === "Add people") {
+        await openAddPeople(user);
+        const search = screen.getByRole("combobox", { name: "Search people" });
+        act(() => search.focus());
+        await user.keyboard("carol@example.com{Enter}");
+      } else {
+        const control = await screen.findByLabelText(name);
+        act(() => control.focus());
+        await user.keyboard("{Enter}");
+      }
+      await screen.findByText("Could not load this project.");
+      await afterFrameAndTasks();
+      expectReplaced("Could not load this project.");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      listUsers.mockRestore();
+    }
+  }
+);
 
 test("while an access change is out, the Remove that sent it keeps the focus and no button of the panel sends another", async () => {
   const user = userEvent.setup();
@@ -1681,8 +1878,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
 
   const failed = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
-    expect(alert).toHaveAttribute("role", "alert");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     failed.listProjectArchitectureSources.mockResolvedValue([coreSource]);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
@@ -1691,6 +1888,40 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     failed.restore();
   }
 });
+
+test.each([
+  ["no source", []],
+  ["a source", [coreSource]],
+] as const)(
+  "Retry of the architecture check is held while its read is out, and gives the focus to the selected tab once the read answers with %s",
+  async (_answer, sources) => {
+    const user = userEvent.setup();
+    const stopFixup = emulateChromiumFocusFixup();
+    const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, noAnswer());
+    try {
+      const alert = await screen.findByText("Could not check for an architecture.");
+      const retry = screen.getByRole("button", { name: "Retry" });
+      const read = Promise.withResolvers<ArchitectureSource[]>();
+      page.listProjectArchitectureSources.mockClear();
+      page.listProjectArchitectureSources.mockReturnValue(read.promise);
+      await pressHeld(user, retry, {
+        name: "Retry",
+        sent: () => page.listProjectArchitectureSources.mock.calls.length,
+      });
+      expect(alert).toBeInTheDocument();
+      expect(retry).toHaveTextContent("Retrying…");
+
+      await act(async () => read.resolve([...sources]));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const selected = screen.getByRole("tab", { name: "Issues", selected: true });
+      expect(focusedName(selected, "the selected tab")).toBe("the selected tab");
+    } finally {
+      page.restore();
+      stopFixup();
+    }
+  }
+);
 
 test.each([
   "with a connection",
@@ -1703,7 +1934,8 @@ test.each([
     const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
     const online = onlineManager.isOnline();
     try {
-      const alert = await screen.findByText(/^Could not check for an architecture\./);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not check for an architecture.");
       const retry = within(alert).getByRole("button", { name: "Retry" });
       const answer = Promise.withResolvers<ArchitectureSource[]>();
       page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
@@ -1719,6 +1951,7 @@ test.each([
       await userEvent.setup().keyboard("{Enter}");
       await afterFrameAndTasks();
       expect(document.activeElement).toBe(retry);
+      expect(retry).toHaveAttribute("aria-disabled", "true");
       expect(alert).toBeInTheDocument();
       expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(
         connection === "with a connection" ? 2 : 1
@@ -1728,7 +1961,8 @@ test.each([
       await act(async () => answer.resolve([]));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "List" }));
+      const selected = screen.getByRole("tab", { name: "Issues", selected: true });
+      expect(focusedName(selected, "the selected tab")).toBe("the selected tab");
     } finally {
       onlineManager.setOnline(online);
       disarm();
@@ -1759,6 +1993,69 @@ test.each(["/projects/CORE", "/projects/CORE/architecture"])(
   }
 );
 
+test("the browser tab drops the project's name once Dispatch refuses the projects, and takes it back when they load", async () => {
+  const page = renderPage("/projects/CORE/documents");
+  const readProjects = () =>
+    act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+  try {
+    await waitFor(() => expect(document.title).toBe("CORE · Core · Dispatch"));
+    const projects = await api.listProjects();
+    page.listProjects.mockRejectedValue(noAnswer());
+    await readProjects();
+    expect(document.title).toBe("CORE · Core · Dispatch");
+
+    page.listProjects.mockRejectedValue(refusal());
+    await readProjects();
+    expect(document.title).toBe("Dispatch");
+    page.listProjects.mockRejectedValue(noAnswer());
+    await readProjects();
+    expect(document.title).toBe("Dispatch");
+
+    page.listProjects.mockResolvedValue(projects);
+    await readProjects();
+    await waitFor(() => expect(document.title).toBe("CORE · Core · Dispatch"));
+  } finally {
+    page.restore();
+  }
+});
+
+test("a project page keeps the focus, and itself, when a later read of the projects gets no answer", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = renderPage("/projects/CORE/documents");
+  try {
+    const tab = await screen.findByRole("tab", { name: "Documents" });
+    act(() => tab.focus());
+    page.listProjects.mockRejectedValue(noAnswer());
+    await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+    await afterFrameAndTasks();
+    expectKept("this project", tab, "Documents");
+  } finally {
+    page.restore();
+    stopFixup();
+  }
+});
+
+test("the Architecture tab keeps the focus, and itself, when a later read of its sources gets no answer", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [coreSource]);
+  try {
+    const tab = await screen.findByRole("tab", { name: "Architecture" });
+    act(() => tab.focus());
+    page.listProjectArchitectureSources.mockRejectedValue(noAnswer());
+    await act(() =>
+      page.queryClient.invalidateQueries({
+        queryKey: projectArchitectureSourcesQuery("CORE").queryKey,
+      })
+    );
+    await afterFrameAndTasks();
+    expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(2);
+    expectKept("this project", tab, "Architecture");
+  } finally {
+    page.restore();
+    stopFixup();
+  }
+});
+
 test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
   const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");
   try {
@@ -1767,7 +2064,7 @@ test("/architecture renders nothing while the source lookup is pending, like the
     );
     expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(1);
     expect(page.view.container.innerHTML).toBe(
-      '<output data-testid="location">/projects/CORE/architecture</output>'
+      '<main></main><output data-testid="location">/projects/CORE/architecture</output>'
     );
   } finally {
     page.restore();

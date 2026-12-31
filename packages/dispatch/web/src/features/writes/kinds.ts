@@ -6,6 +6,7 @@ import "../conversation-tree/tree-text-writes";
 import "../doc/review-write";
 import "../inbox/compose-broadcast-kind";
 import "../inbox/define-write";
+import "../inbox/request-approval-write";
 import "../inbox/unfollow-write";
 import "../issue/issue-field-writes";
 import "../issue/pin-write";

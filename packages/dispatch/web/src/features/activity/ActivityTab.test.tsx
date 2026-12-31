@@ -1,18 +1,24 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press must reach the window before the refetch notification.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { statesOf } from "../../__tests__/registry-states";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
+import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writesOf } from "../writes/write-store";
 import { ActivityTab } from "./ActivityTab";
@@ -49,10 +55,12 @@ function message(
   };
 }
 
+const QUERY_DEFAULTS = {
+  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+};
+
 function newQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  return new QueryClient(QUERY_DEFAULTS);
 }
 
 function issueState(lastReadSeq = 0): UserIssueState {
@@ -63,7 +71,9 @@ function renderTab(state: UserState, queryClient: QueryClient = newQueryClient()
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ActivityTab issueKey="CORE-1" state={state} />
+        <main>
+          <ActivityTab issueKey="CORE-1" state={state} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -104,7 +114,7 @@ test.each([
     name: "an unanswered Activity refresh keeps the cached list",
     error: new ApiError(503, { error: "Service unavailable" }),
     message: "Could not refresh the activity.",
-    retry: "Retry refresh",
+    retry: "Retry",
     keepRows: true,
   },
 ])("$name", async ({ error, message: failure, retry, keepRows }) => {
@@ -134,6 +144,192 @@ test.each([
     getIssueEvents.mockRestore();
   }
 });
+
+test.each([
+  ["the page lands", "to its first row", false],
+  ["Dispatch refuses it", "to the error's Retry", true],
+] as const)(
+  "Load older keeps the list and the focus when its read gets no answer, and once %s after longer than a press lasts, the focus goes %s",
+  async (_ending, _landing, refused) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const last = Promise.withResolvers<DispatchEvent[]>();
+    let down = true;
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+      if (page?.before === undefined) {
+        return Array.from({ length: 200 }, (_, index) => message(400 - index));
+      }
+      if (down) throw noAnswer();
+      return last.promise;
+    });
+    let drawEnd = false;
+    const layout = installRowLayout(() => drawEnd);
+    setScrollY(LIST_TOP + 196 * ROW_STEP);
+    const stop = emulateChromiumFocusFixup();
+    const view = renderTab({}, new DispatchQueryClient(QUERY_DEFAULTS));
+    try {
+      await tick(300, 100);
+      const older = screen.getByRole("button", { name: "Load older" });
+      act(() => older.focus());
+      await user.keyboard("{Enter}");
+      await tick(300, 100);
+      expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+        "Could not load older activity.",
+      ]);
+      expect(document.querySelectorAll("[data-event-seq]").length).toBeGreaterThan(0);
+      expect(older).toHaveAccessibleName("Retry");
+      expect(document.activeElement).toBe(older);
+      down = false;
+      await user.keyboard("{Enter}");
+      await tick(2 * ACTION_BOUND_MS, 1_000);
+      expect(older).toHaveAccessibleName("Loading…");
+      expect(document.activeElement).toBe(older);
+
+      drawEnd = true;
+      await act(async () => (refused ? last.reject(refusal()) : last.resolve([message(200)])));
+      await tick(300, 100);
+      expect(older.isConnected).toBe(false);
+      expect(document.activeElement).toHaveAccessibleName(refused ? "Retry" : "Pin");
+      expect(
+        document.activeElement?.closest("[data-event-seq]")?.getAttribute("data-event-seq") ?? null
+      ).toBe(refused ? null : "200");
+      expect(screen.queryByText("Could not load the activity.") !== null).toBe(refused);
+      expect(screen.queryByRole("list", { name: "Issue activity" }) === null).toBe(refused);
+    } finally {
+      view.unmount();
+      stop();
+      layout.restore();
+      getIssueEvents.mockRestore();
+      realClock();
+    }
+  }
+);
+
+for (const by of ["key", "click"] as const) {
+  test(`Load older pressed by ${by} while the list is refreshed for longer than a press lasts, then refused, hands the focus to the error's Retry`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const newest = Array.from({ length: 200 }, (_, index) => message(200 - index));
+    const refresh = Promise.withResolvers<DispatchEvent[]>();
+    const older = Promise.withResolvers<DispatchEvent[]>();
+    const getIssueEvents = spyOn(api, "getIssueEvents")
+      .mockReturnValue(older.promise)
+      .mockResolvedValueOnce(newest)
+      .mockReturnValueOnce(refresh.promise);
+    const stop = emulateChromiumFocusFixup();
+    const queryClient = new DispatchQueryClient(QUERY_DEFAULTS);
+    const view = renderTab({}, queryClient);
+    try {
+      await tick(300, 100);
+      const loadOlder = screen.getByRole("button", { name: "Load older" });
+      act(() => void queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+      await tick(300, 100);
+      if (by === "key") {
+        act(() => loadOlder.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await user.click(loadOlder);
+      }
+      await tick(2 * ACTION_BOUND_MS, 1_000);
+      expect(getIssueEvents).toHaveBeenCalledTimes(2);
+
+      await act(async () => refresh.resolve(newest));
+      await tick(300, 100);
+      expect(getIssueEvents.mock.lastCall?.[1]?.before).toBe(1);
+      await act(async () => older.reject(refusal()));
+      await tick(300, 100);
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not load the activity.");
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    } finally {
+      view.unmount();
+      stop();
+      getIssueEvents.mockRestore();
+      realClock();
+    }
+  });
+}
+
+test("Retry after a failed Load older reads the older events, not the newest ones again", async () => {
+  const user = userEvent.setup();
+  const asked: (number | undefined)[] = [];
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+    asked.push(page?.before);
+    if (page?.before === undefined) {
+      return Array.from({ length: 200 }, (_, index) => message(400 - index));
+    }
+    if (asked.length === 2) throw noAnswer();
+    return [message(200)];
+  });
+  const view = renderTab({}, new DispatchQueryClient(QUERY_DEFAULTS));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Load older" }));
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load older" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+    expect(asked).toEqual([undefined, 201, 201]);
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test.each([
+  ["loads", false],
+  ["fails", true],
+] as const)(
+  "a failed refresh warning survives Load older that %s, and Retry refreshes the newest activity",
+  async (_ending, olderFails) => {
+    const user = userEvent.setup();
+    const asked: (number | undefined)[] = [];
+    let refreshFails = false;
+    let newest = 400;
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+      asked.push(page?.before);
+      if (page?.before === undefined) {
+        if (refreshFails) throw noAnswer();
+        return Array.from({ length: 200 }, (_, index) => message(newest - index));
+      }
+      if (olderFails) throw noAnswer();
+      return Array.from({ length: 200 }, (_, index) => message((page.before ?? 0) - 1 - index));
+    });
+    const client = new DispatchQueryClient(QUERY_DEFAULTS);
+    const layout = installRowLayout();
+    setScrollY(0);
+    const view = renderTab({}, client);
+    const warning = "Could not refresh the activity. Showing what was last loaded.";
+    try {
+      const older = await screen.findByRole("button", { name: "Load older" });
+      refreshFails = true;
+      newest = 401;
+      await act(() => client.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+      await screen.findByText(warning);
+      const refresh = screen.getByRole("button", { name: "Retry" });
+      refreshFails = false;
+      await user.click(older);
+      await waitFor(() => expect(asked).toEqual([undefined, undefined, 201]));
+      await waitFor(() => expect(older.textContent).toBe(olderFails ? "Retry" : "Load older"));
+      expect(document.querySelector('[data-event-seq="401"]') !== null).toBe(false);
+      expect(screen.queryByText(warning)?.textContent).toBe(warning);
+
+      await user.click(refresh);
+      expect(asked[3], "Retry begins with the newest page").toBeUndefined();
+      await waitFor(() =>
+        expect(document.querySelector('[data-event-seq="401"]') !== null).toBe(true)
+      );
+      await waitFor(() => expect(screen.queryByText(warning) === null).toBe(true));
+      expect(asked).toEqual(
+        olderFails
+          ? [undefined, undefined, 201, undefined]
+          : [undefined, undefined, 201, undefined, 202]
+      );
+    } finally {
+      view.unmount();
+      layout.restore();
+      client.clear();
+      getIssueEvents.mockRestore();
+    }
+  }
+);
 
 test("ActivityTab mounts one window of its events, and Load older fetches the page before the oldest it holds", async () => {
   const user = userEvent.setup();
@@ -219,6 +415,7 @@ test("Load older keeps the focus, says it is busy and sends no second read while
     await pressHeld(user, loadOlder, { name: "Load older", sent: () => reads });
     expect(loadOlder).toHaveTextContent("Loading…");
     expect(loadOlder).toHaveAttribute("aria-busy", "true");
+    expect(loadOlder.getAttribute("data-acts-at-once")).toBeNull();
     await act(async () =>
       older.resolve(Array.from({ length: 200 }, (_, index) => message(200 - index)))
     );
@@ -314,6 +511,7 @@ function scrollTo(value: number): void {
 }
 
 function installRowLayout(drawEnd: () => boolean = () => true): { restore: () => void } {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -375,7 +573,8 @@ function installRowLayout(drawEnd: () => boolean = () => true): { restore: () =>
       }
       window.scrollBy = originalScrollBy;
       window.scrollTo = originalScrollTo;
-      Reflect.deleteProperty(window, "scrollY");
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
     },
   };
 }
@@ -421,8 +620,11 @@ test("an event arriving while the reader is in the history leaves their row wher
 async function withOlderRead(
   use: (tab: {
     fail: () => Promise<void>;
+    getIssueEvents: Mock<typeof api.getIssueEvents>;
     land: (...rows: readonly DispatchEvent[]) => Promise<void>;
     pinOf: (seq: number) => HTMLElement | null;
+    queryClient: QueryClient;
+    refuse: () => Promise<void>;
     user: UserEvent;
   }) => Promise<void>,
   startedBy: "press" | "press without a connection" | "scroll" = "press"
@@ -433,6 +635,7 @@ async function withOlderRead(
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
     options?.before === undefined ? firstPage : older.promise
   );
+  const queryClient = newQueryClient();
   let drawEnd = startedBy === "scroll";
   const layout = installRowLayout(() => drawEnd);
   setScrollY(LIST_TOP + (firstPage.length - 4) * ROW_STEP);
@@ -440,7 +643,7 @@ async function withOlderRead(
     <main>
       <button type="button">Watch</button>
       <MemoryRouter>
-        <QueryClientProvider client={newQueryClient()}>
+        <QueryClientProvider client={queryClient}>
           <ActivityTab issueKey="CORE-1" state={{}} />
         </QueryClientProvider>
       </MemoryRouter>
@@ -469,8 +672,11 @@ async function withOlderRead(
     }
     await use({
       fail: () => act(async () => older.reject(new Error("offline"))),
+      getIssueEvents,
       land: (...rows) => act(async () => older.resolve([...rows])),
       pinOf,
+      queryClient,
+      refuse: () => act(async () => older.reject(refusal())),
       user,
     });
   } finally {
@@ -561,6 +767,87 @@ test("rows that Load older adds leave the focus where the reader moved it during
     expect(pinOf(1)).toHaveFocus();
   });
 });
+
+test("a page of older events that Dispatch refuses after a scroll alone puts the error in place of the list, and its Retry reads that page again", async () => {
+  await withOlderRead(async ({ getIssueEvents, pinOf, refuse, user }) => {
+    const elsewhere = screen.getByRole("button", { name: "Watch" });
+    act(() => elsewhere.focus());
+    await refuse();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the activity.");
+    expect(screen.queryByRole("list", { name: "Issue activity" })).toBeNull();
+    expect(elsewhere).toHaveFocus();
+    const before = getIssueEvents.mock.calls.length;
+    getIssueEvents.mockResolvedValueOnce([message(0)]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(pinOf(0)).not.toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(getIssueEvents.mock.calls.slice(before).map(([, options]) => options?.before)).toEqual([
+      1,
+    ]);
+  }, "scroll");
+});
+
+const END_OF_LIST = LIST_TOP + 196 * ROW_STEP;
+
+test.each([
+  [
+    "Load older, pressed and scrolled out of sight,",
+    { lands: ["region", "Activity"], retryAt: undefined, scrolledTo: END_OF_LIST - 500 },
+  ],
+  [
+    "Retry of a refresh that failed once Load older was done, pressed and scrolled out of sight,",
+    { lands: ["region", "Activity"], retryAt: LIST_TOP - 40, scrolledTo: END_OF_LIST },
+  ],
+  [
+    "Retry of a refresh that failed once Load older was done, pressed and still in sight,",
+    { lands: ["button", "Watch"], retryAt: END_OF_LIST + 60, scrolledTo: END_OF_LIST },
+  ],
+] as const)(
+  "%s hands the focus to no Pin, though one is in sight, and scrolls nothing",
+  async (_pressed, { lands: [role, name], retryAt, scrolledTo }) => {
+    await withOlderRead(async ({ getIssueEvents, land, pinOf, queryClient, user }) => {
+      const standAt = (control: HTMLElement, top: number) => {
+        control.getBoundingClientRect = () => new DOMRect(0, top - window.scrollY, 60, 20);
+      };
+      standAt(screen.getByRole("button", { name: "Watch" }), scrolledTo + 8);
+      let pressed: HTMLElement = screen.getByRole("button", { name: "Loading…" });
+      let answer = () => land(message(0));
+      if (retryAt !== undefined) {
+        await answer();
+        await waitFor(() => expect(pinOf(0)).toHaveFocus());
+        getIssueEvents.mockRejectedValueOnce(noAnswer());
+        await act(async () => void queryClient.refetchQueries({ queryKey: ["events"] }));
+        pressed = await screen.findByRole("button", { name: "Retry" });
+        standAt(pressed, retryAt);
+        act(() => scrollTo(retryAt - 60));
+        await afterFrameAndTasks();
+        act(() => pressed.focus());
+        const newest = Promise.withResolvers<DispatchEvent[]>();
+        getIssueEvents.mockReturnValueOnce(newest.promise);
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(pressed).toHaveTextContent("Retrying…"));
+        answer = () =>
+          act(async () =>
+            newest.resolve(Array.from({ length: 200 }, (_, index) => message(200 - index)))
+          );
+      }
+      act(() => scrollTo(scrolledTo));
+      await afterFrameAndTasks();
+      expect(pressed).toHaveFocus();
+
+      await answer();
+      await waitFor(() => expect(pressed).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(pinOf(1), "no row of the end is drawn").not.toBeNull();
+      const landing = screen.getByRole(role, { name });
+      expect(landing).toHaveFocus();
+      await user.keyboard("{Enter} ");
+      expect(writesOf(queryClient).rows()).toEqual([]);
+      expect(landing).toHaveFocus();
+      expect(window.scrollY).toBe(scrolledTo);
+    });
+  }
+);
 
 test("a page of older events that fails keeps the events drawn and offers Retry beside them", async () => {
   const user = userEvent.setup();

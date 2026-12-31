@@ -14,17 +14,13 @@ import {
   armAcceptedPress,
   armHeldControl,
   holdHandOff,
-  pressIsArmedOwn,
-  pressOfWrite,
-  pressWriteOut,
+  isClickOfArmedField,
   type WritePress,
 } from "./focus-place";
 
 function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
   const { currentTarget, detail } = event;
-  const focused = document.activeElement;
-  if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
-  arm(currentTarget);
+  if (!isClickOfArmedField(currentTarget, detail)) arm(currentTarget);
 }
 
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {
@@ -34,9 +30,14 @@ export function armHeldClick(event: MouseEvent<HTMLElement>): void {
 export function heldPress(
   held: boolean,
   press: (control?: HTMLElement) => void
-): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
+): {
+  "aria-disabled": true | undefined;
+  "data-acts-at-once": "" | undefined;
+  onClick: (event: MouseEvent<HTMLElement>) => void;
+} {
   return {
     "aria-disabled": held || undefined,
+    "data-acts-at-once": "",
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
@@ -45,37 +46,18 @@ export function heldPress(
   };
 }
 
-export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
-  const press = useRef<WritePress>(null);
-  const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
-  useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
-  useEffect(
-    () => () => {
-      left.current?.resolve();
-      left.current = undefined;
-    },
-    []
-  );
-  return heldPress(reading, () => {
-    press.current = pressOfWrite();
-    const own = read();
-    if (!(own instanceof Promise)) return;
-    left.current ??= Promise.withResolvers<void>();
-    const readOut = pressWriteOut(press.current);
-    void Promise.race([own, left.current.promise]).then(readOut, readOut);
-  });
-}
-
 export function heldOrDisabled(
   held: boolean,
   idle: boolean
 ): {
   "aria-disabled": true | undefined;
+  "data-acts-at-once": "";
   disabled: boolean;
   onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
 } {
   return {
     "aria-disabled": held || undefined,
+    "data-acts-at-once": "",
     disabled: !held && idle,
     onClickCapture: held || idle ? undefined : armHeldClick,
   };
@@ -91,9 +73,14 @@ export function refusedFor<Reason>(reason: Reason | undefined): {
 export function heldChoice(
   held: boolean,
   change: (event: ChangeEvent<HTMLInputElement>) => void
-): { "aria-disabled": true | undefined; onChange: (event: ChangeEvent<HTMLInputElement>) => void } {
+): {
+  "aria-disabled": true | undefined;
+  "data-acts-at-once": "";
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+} {
   return {
     "aria-disabled": held || undefined,
+    "data-acts-at-once": "",
     onChange: (event) => {
       if (held) return;
       armAcceptedPress(event.currentTarget);

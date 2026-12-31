@@ -520,10 +520,12 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <>
         <ApprovalChip
+          read={["artifact", notes.id]}
           artifact={notesWith({ latest_version: 3, state: "awaiting" })}
           variant="header"
         />
         <ApprovalChip
+          read={["artifact", notes.id]}
           artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })}
           size="compact"
           variant="header"
@@ -778,6 +780,7 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, Details' size with versions and reasons",
     node: () => (
       <ApprovalSteps
+        read={["issue", "CORE-1"]}
         entries={stepEntries("sent back")}
         primaryArtifactId={SPEC_ID}
         versions={{ asks: [specRequest], issueKey: "CORE-1" }}
@@ -788,6 +791,7 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, Details' size with versions and a step not requested",
     node: () => (
       <ApprovalSteps
+        read={["issue", "CORE-1"]}
         entries={stepEntries("not requested")}
         primaryArtifactId={SPEC_ID}
         versions={{ asks: [specRequest], issueKey: "CORE-1" }}
@@ -798,6 +802,7 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, the header's compact size",
     node: () => (
       <ApprovalSteps
+        read={["issue", "CORE-1"]}
         entries={stepEntries("not requested")}
         primaryArtifactId={SPEC_ID}
         reasons={false}
@@ -809,6 +814,7 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, the header's compact size with a step sent back",
     node: () => (
       <ApprovalSteps
+        read={["issue", "CORE-1"]}
         entries={stepEntries("sent back")}
         primaryArtifactId={SPEC_ID}
         reasons={false}
@@ -2047,6 +2053,7 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
       <>
         <ApprovalChip artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })} />
         <ApprovalChip
+          read={["artifact", notes.id]}
           artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })}
           size="compact"
           variant="header"

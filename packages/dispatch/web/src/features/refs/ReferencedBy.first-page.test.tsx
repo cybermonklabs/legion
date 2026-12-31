@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -155,6 +156,33 @@ for (const form of FORMS) {
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(reads.offsets()).toEqual([0, 0]);
+  });
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: Retry of a first page, pressed with no network, keeps the focus, says that it is busy and takes no second press until the page is read`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    reads.page.mockRejectedValueOnce(new Error("the references are down"));
+    openList(form, reads);
+    const retry = await within(panel()).findByRole("button", { name: "Retry" });
+    try {
+      act(() => onlineManager.setOnline(false));
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(reads.offsets()).toEqual([0]);
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      expect(reads.offsets()).toEqual([0, 0]);
+      expect(within(panel()).queryByRole("button", { name: /^Retry/u })).toBeNull();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
   });
 }
 

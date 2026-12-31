@@ -3,11 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
+import { usePageRead } from "../../api/page-error";
 import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { SectionError } from "../../components/SectionError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { card, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { blockPointers } from "../doc/block-pointers";
@@ -250,11 +252,10 @@ function Tasks({
     active && (runsRequested || legacy || addressed !== undefined)
   );
   const receiveRuns = () => setRunsRequested(true);
-  const blocks = useQuery({
-    ...artifactBlocksQuery(artifact?.id ?? ""),
-    enabled: artifact !== undefined,
-  });
-  const data = blocks.isError ? undefined : blocks.data;
+  const blocksQuery = artifactBlocksQuery(artifact?.id ?? "");
+  const blocks = useQuery({ ...blocksQuery, enabled: artifact !== undefined });
+  const blocksRead = usePageRead(blocksQuery.queryKey, blocks);
+  const data = blocksRead.replaced ? undefined : blocks.data;
   const tasks = useMemo<readonly PlanTask[]>(() => {
     if (data === undefined || artifact === undefined) {
       return [];
@@ -317,7 +318,7 @@ function Tasks({
     addressed !== undefined
       ? (targetRows?.length ?? 0) === 0
       : addressedRun !== undefined && !targetRows?.some((row) => row.id === addressedRun.id);
-  const loadingCards = artifact !== undefined && blocks.isPending;
+  const loadingCards = artifact !== undefined && blocks.isPending && !blocksRead.replaced;
   const otherTarget =
     active &&
     !loadingCards &&
@@ -365,11 +366,11 @@ function Tasks({
         Loading tasks…
       </p>
     );
-  } else if (artifact !== undefined && blocks.isError) {
+  } else if (artifact !== undefined && blocksRead.replaced) {
     cards = (
-      <p className={dangerText} data-testid="plan-error">
-        Could not load the plan's tasks.
-      </p>
+      <div data-testid="plan-error">
+        <SectionError message="Could not load the plan's tasks." reads={[blocksRead]} />
+      </div>
     );
   } else if (artifact !== undefined && tasks.length === 0) {
     cards = (

@@ -15,6 +15,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
+import { readFailed, usePageReads } from "../../api/page-error";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -48,6 +49,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
@@ -397,6 +399,10 @@ function AgentMessageList({
   const agentState = useQuery(userAgentStateQuery());
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
+  const reads = usePageReads(
+    [agentMessagesQuery(agent.session_id).queryKey, userAgentStateQuery().queryKey],
+    [messages, agentState]
+  );
   // A retry's hold through this conversation's read, and why that read has not settled once the
   // hold ran out, which every caller of the read shares (`useReadBound`).
   const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
@@ -437,10 +443,14 @@ function AgentMessageList({
       if (next !== null) storeAgentState(queryClient, agent.session_id, next);
     },
   });
-  if (messages.isPending || agentState.isPending) return null;
-  if (messages.isError || agentState.isError) {
-    return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
+  if (readFailed(messages) || readFailed(agentState)) {
+    return (
+      <div className="mt-3">
+        <SectionError message={CONVERSATION_NOT_LOADED} reads={reads} />
+      </div>
+    );
   }
+  if (messages.isPending || agentState.isPending) return null;
   if (all.length === 0) return null;
   const row = (read: MessageRead) => (
     <AgentTargetedMessage

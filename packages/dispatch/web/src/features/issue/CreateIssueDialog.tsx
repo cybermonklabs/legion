@@ -14,6 +14,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
+import { readFailed } from "../../api/page-error";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
@@ -158,19 +159,21 @@ export function CreateIssueDialog({
           <div className={`text-sm font-medium ${textSecondaryOnSurface}`}>
             <span aria-hidden="true">Project</span>
             <MultiSelect
-              disabled={mutation.isPending}
+              ariaDisabled={held}
               emptyMessage={
                 projects.isPending
                   ? "Loading projects…"
-                  : projects.isError || available.length > 0
+                  : readFailed(projects) || available.length > 0
                     ? "No project matches that."
                     : "No projects yet"
               }
-              error={projects.isError ? "Could not load projects." : null}
+              error={readFailed(projects) ? "Could not load projects." : null}
               label="Project"
               mode="single"
-              onOpenChange={setProjectListOpen}
-              onPick={setProject}
+              onOpenChange={(next) => setProjectListOpen(next && !held)}
+              onPick={(picked) => {
+                if (!held) setProject(picked);
+              }}
               open={projectListOpen}
               optionLabel={(key) => projectLabels.get(key)}
               options={available.map((candidate) => candidate.key)}
@@ -190,11 +193,11 @@ export function CreateIssueDialog({
               No projects yet — create one under Settings first.
             </p>
           ) : null}
-          {projects.isError ? (
+          {readFailed(projects) ? (
             <QueryError
               message="Could not load projects."
-              onRetry={() => projects.refetch()}
-              retrying={projects.isFetching}
+              onRetry={() => void projects.refetch()}
+              reads={[projects]}
             />
           ) : null}
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>

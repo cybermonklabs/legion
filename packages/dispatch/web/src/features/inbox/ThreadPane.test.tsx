@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -8,8 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentMessagesQuery, askThreadQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Ask,
@@ -31,6 +33,7 @@ import { agentRow } from "../threads/replies-fixture";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { RowDismissContext } from "./DismissControl";
 import {
   installInboxApiMocks,
   issueAsk,
@@ -102,7 +105,7 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
 
 function renderThread(children: ReactNode) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -535,7 +538,9 @@ function drawSubject(row: MyReplyRow) {
     <PaintMark value={PAGE_PAINT}>
       <SnoozeWrites>
         <AskAssignWritesProvider>
-          <ThreadPane thread={row} />
+          <RowDismissContext value={{ dismiss: () => {}, pending: new Set(), show: "inbox" }}>
+            <ThreadPane thread={row} />
+          </RowDismissContext>
         </AskAssignWritesProvider>
       </SnoozeWrites>
     </PaintMark>
@@ -625,15 +630,19 @@ for (const kind of ["comment", "message", "agent"] as const) {
       const pane = await screen.findByTestId("inbox-pane");
       await read.answer(LONGER);
       expect(await within(pane).findByText(REPLY)).toBeVisible();
-      const before = shownWords(pane);
+      const first = within(pane).getByText(REPLY);
       const again = act(async () => {
         void client.refetchQueries({ predicate: ({ state }) => state.data !== undefined });
       });
       await again;
       await waitFor(() => expect(read.calls()).toBe(2));
       await read.refuse();
-      expect(shownWords(pane)).toBe(before);
-      expect(within(pane).queryByRole("alert")).toBeNull();
+      expect(first).toBeInTheDocument();
+      expect(timesShown(pane, SUBJECT)).toBe(1);
+      const what = kind === "agent" ? "this conversation" : "this thread";
+      expect(within(pane).getByRole("alert")).toHaveTextContent(
+        `Could not refresh ${what}. Showing what was last loaded.`
+      );
       expect(headings(pane)).toEqual([SUBJECT]);
     } finally {
       view.unmount();
@@ -846,6 +855,71 @@ test("an answered question's thread keeps its one level-two heading in every sta
     read.restore();
   }
 });
+
+for (const { asks, block, reads, what } of [
+  {
+    asks: "a decision",
+    block: {
+      block_artifact: { id: "artifact-1", name: "spec.md", primary: true, slug: "spec" },
+      block_id: "ship_it",
+    },
+    reads: "beside its document",
+    what: "the replies",
+  },
+  { asks: "an ordinary question", block: {}, reads: "in its card", what: "this thread" },
+]) {
+  test(`the thread of ${asks} ${reads}, read again with no answer, keeps its replies under a line with Retry, and refused, gives their place to the error and keeps Dismiss`, async () => {
+    const { ask, ...rest } = threadRead("ask", SUBJECT) as { ask: Ask };
+    let fails: Error | undefined;
+    const getAsk = spyOn(api, "getAsk").mockImplementation((async () => {
+      if (fails !== undefined) throw fails;
+      return { ...rest, ask: { ...ask, ...block } };
+    }) as never);
+    getArtifact.mockResolvedValue({
+      id: "artifact-1",
+      issue_key: "CORE-7",
+      kind: "doc",
+      name: "spec.md",
+      primary: true,
+      project: "CORE",
+      slug: "spec",
+      versions: [],
+    } as unknown as Artifact);
+    const text = { markdown: "", token: "", unsettled: true, version: null };
+    const documentReads = [
+      spyOn(api, "getArtifactText").mockResolvedValue(text),
+      spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(new Error("no blocks are read")),
+      spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+      spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    ];
+    const { client, fake, view } = drawSubject(subjectRow("ask"));
+    try {
+      expect(await screen.findByText(REPLY)).toBeVisible();
+      if ("block_id" in block) await waitFor(() => expect(fake.connections).toHaveLength(1));
+
+      fails = noAnswer();
+      await act(() => client.refetchQueries({ queryKey: askThreadQuery("root-1").queryKey }));
+      const line = screen.getByRole("alert");
+      expect(line).toHaveTextContent(`Could not refresh ${what}. Showing what was last loaded.`);
+      expect(screen.getByText(REPLY)).toBeVisible();
+
+      fails = refusal();
+      await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(FAILED.ask));
+      expect(screen.queryByText(REPLY)).toBeNull();
+      expect(screen.getByRole("button", { name: `Dismiss: ${SUBJECT}` })).toBeVisible();
+
+      fails = undefined;
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText(REPLY)).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+      for (const documentRead of documentReads) documentRead.mockRestore();
+    }
+  });
+}
 
 test("a decision's thread keeps its one level-two heading while its document is read and once its card draws the question", async () => {
   const answered = threadRead("ask", SUBJECT) as { ask: Ask };

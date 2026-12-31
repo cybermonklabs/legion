@@ -8,7 +8,9 @@ import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { StepButton } from "../../components/StepButton";
+import type { PageRead } from "../../api/page-error";
+import { ReadStepButton } from "../../components/ReadStepButton";
+import { readOut } from "../../components/read-button";
 import {
   TableBody,
   TableCell,
@@ -87,12 +89,20 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 
 export interface FinishedIssuePage {
   page: PageOfFinishedIssue;
+  read: PageRead;
   setOffset: (offset: number) => void;
+  step: "next" | "previous" | undefined;
 }
 
-export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): ReactNode {
+export function ProjectFinishedIssues({
+  page,
+  read,
+  setOffset,
+  step,
+}: FinishedIssuePage): ReactNode {
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
+  const busy = step !== undefined && readOut(read);
   return (
     <div className="flex flex-col gap-1">
       <TableShell holdsControls label="Finished issues" size="compact">
@@ -115,18 +125,20 @@ export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): R
       </TableShell>
       {page.total > page.limit || page.offset > 0 ? (
         <div className="flex flex-wrap justify-end gap-2">
-          <StepButton
-            onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
+          <ReadStepButton
+            busy={busy}
+            onPress={() => setOffset(Math.max(0, page.offset - page.limit))}
+            read={step === "previous" ? read : undefined}
             refused={page.offset === 0 ? "This is the first page." : undefined}
-          >
-            Previous page
-          </StepButton>
-          <StepButton
-            onClick={() => setOffset(nextOffset)}
+            words={{ busy: "Loading previous page…", idle: "Previous page" }}
+          />
+          <ReadStepButton
+            busy={busy}
+            onPress={() => setOffset(nextOffset)}
+            read={step === "next" ? read : undefined}
             refused={nextOffset >= page.total ? "This is the last page." : undefined}
-          >
-            Next page
-          </StepButton>
+            words={{ busy: "Loading next page…", idle: "Next page" }}
+          />
         </div>
       ) : null}
     </div>

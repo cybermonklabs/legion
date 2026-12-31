@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -151,10 +152,11 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const referenceKey = ["github-link", link.url];
   const githubReference = useQuery({
     ...GITHUB,
     enabled: address !== undefined,
-    queryKey: ["github-link", link.url],
+    queryKey: referenceKey,
     queryFn: async () => {
       const response = await api.githubRest(
         `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
@@ -163,11 +165,15 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
-  const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
+  const referenceRead = usePageRead(referenceKey, githubReference);
+  const unavailable = isFinalGitHubProxyError(githubReference.error);
+  const reference = referenceRead.replaced || unavailable ? undefined : githubReference.data;
+  const headSHA = isPullRequest ? reference?.head?.sha : undefined;
+  const checksKey = ["github-link-checks", link.url, headSHA];
   const checks = useQuery({
     ...GITHUB,
     enabled: headSHA !== undefined,
-    queryKey: ["github-link-checks", link.url, headSHA],
+    queryKey: checksKey,
     queryFn: async () => {
       const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
@@ -187,6 +193,9 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
+  const checksRead = usePageRead(checksKey, checks);
+  const checksWords =
+    checksRead.replaced || isFinalGitHubProxyError(checks.error) ? "unavailable" : checks.data;
 
   if (href === null) {
     return page === null ? (
@@ -226,8 +235,6 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   }
   const repository = `${address.owner}/${address.name}`;
   const number = `#${address.number}`;
-  const reference = githubReference.isError ? undefined : githubReference.data;
-  const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
   const state =
     reference === undefined
       ? undefined
@@ -282,18 +289,18 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         </span>
       )}
       {}
-      {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+      {isPullRequest && checksWords !== undefined ? (
         <span
           className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
           {...page?.pageChrome}
         >
           {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
+            <>checks: {checksWords}</>
           ) : (
             <>
               {page.CONTROL_LABELS.github_checks}:{" "}
               <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
-                {checks.isError ? "unavailable" : checks.data}
+                {checksWords}
               </span>
             </>
           )}

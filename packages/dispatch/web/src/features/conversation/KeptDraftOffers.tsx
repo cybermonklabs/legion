@@ -3,6 +3,7 @@ import type { ReactNode, RefCallback } from "react";
 
 import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { focusGoesTo } from "../../components/press-focus";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   dangerText,
@@ -44,6 +45,7 @@ function handingOn({ label, press }: OfferPress) {
 export function DraftOffer({
   body,
   drop: dropped,
+  landing,
   lead,
   left,
   note,
@@ -52,16 +54,18 @@ export function DraftOffer({
 }: {
   readonly body: string;
   readonly drop: OfferPress;
+  readonly landing?: string;
   readonly lead: ReactNode;
   readonly left?: RefCallback<HTMLElement>;
   readonly note?: string;
   readonly replacement?: string;
   readonly take?: OfferPress;
 }): ReactNode {
-  const drop = handingOn(dropped);
-  const take = taken === undefined ? undefined : handingOn(taken);
+  const free = landing !== undefined;
+  const drop = free ? dropped : handingOn(dropped);
+  const take = free || taken === undefined ? taken : handingOn(taken);
   return (
-    <div className="space-y-2" ref={left}>
+    <div className="space-y-2" ref={left} {...(free ? focusGoesTo(landing) : {})}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
         <p>{lead}</p>
         <blockquote
@@ -93,6 +97,7 @@ export function DraftOffer({
           </button>
         )}
         <button
+          data-acts-at-once=""
           className={`text-sm font-medium underline ${dangerText}`}
           onClick={drop.press}
           type="button"
@@ -105,9 +110,11 @@ export function DraftOffer({
 }
 
 export function KeptReplyOffer({
+  landing,
   lead,
   mutationKey,
 }: {
+  readonly landing?: string;
   readonly lead: ReactNode;
   readonly mutationKey: MutationKey;
 }): ReactNode {
@@ -130,6 +137,7 @@ export function KeptReplyOffer({
             else unsent.write(name, undefined);
           },
         }}
+        landing={landing}
         lead={lead}
         note={
           refused?.refusal instanceof SendInterruptedError
@@ -147,16 +155,19 @@ export function KeptReplyOffer({
 export function KeptReplyToDeleted({
   actor,
   agentNames = "live",
+  landing,
   mutationKey,
   parentKind,
 }: {
   readonly actor: Actor;
   readonly agentNames?: AgentNames;
+  readonly landing?: string;
   readonly mutationKey: MutationKey;
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
   return (
     <KeptReplyOffer
+      landing={landing}
       lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
       mutationKey={mutationKey}
     />

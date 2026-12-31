@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { focusGoesTo } from "../../../components/press-focus";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
@@ -287,6 +288,7 @@ export function OpenedRecord({
         event.target.blur();
       }}
       ref={article}
+      {...focusGoesTo(`[data-thread-row="${CSS.escape(record.id)}"]`)}
     >
       <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
         <KindWords text={threadRow(record, names)} />

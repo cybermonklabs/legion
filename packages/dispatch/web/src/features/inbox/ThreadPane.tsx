@@ -1,6 +1,8 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
+import { useReadState } from "../../api/page-error";
+import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
@@ -186,8 +188,9 @@ export function AskThreadPane({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const { replaced } = useReadState(askThreadQuery(thread.thread_id).queryKey);
   const issueHead = useReplyAskIssueHead(thread);
-  const ask = read.data?.ask;
+  const ask = replaced ? undefined : read.data?.ask;
   const acts = useReplyAskActs(ask);
   const decision = ask !== undefined && isDecisionAsk(ask);
   const head: AskCardHead = {
@@ -235,6 +238,7 @@ export function AskThreadPane({
                   key={ask.id}
                   markRead
                   threadOn={threadOwner(thread)}
+                  threadSaysItsRead
                   unread={unreadWrites(thread, read.data?.replies ?? [])}
                   variant="full"
                 />

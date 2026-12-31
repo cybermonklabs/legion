@@ -1,28 +1,82 @@
 /**
- * @stack real rows read where focus goes as an editor closes or an Inbox write removes its control,
- * including a held refusal that restores the last thread
+ * @stack real rows read where focus goes as an editor closes, an Inbox write removes its control or
+ * a press takes its own control away, including a held refusal that restores the last thread
  */
 import { inboxThreadRow } from "@legion/contracts";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
+import {
+  acceptSuggestion,
+  baseUrl,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  deleteComment,
+  listMyReplies,
+  patchIssue,
+  putArchitectureSource,
+  syncArchitectureSource,
+  userHeaders,
+} from "./api";
+import {
+  defineRule,
+  definingBlockLink,
+  openSurface,
+  seedProject,
+  seedSurface,
+  selectWords,
+  TESTER,
+} from "./ask-card";
+import { itemsOf, nextFive, TILES, waitingOf } from "./dashboard-support";
+import {
+  barAction,
+  composer,
+  openMarginCard,
+  openSpec,
+  selectEditorText,
+  threadCard,
+} from "./editor";
+import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { tabTo } from "./focus";
+import { refuseChanges, serveNextBuild, updateBanner } from "./foot-floats";
+import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
+import { drawer } from "./inbox-drawer";
 import {
   headControls,
   inboxList,
   inboxPane,
   inboxRow,
+  openCardMore,
   paneScroller,
   readingView,
   selectRow,
 } from "./inbox-pane";
-import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { INBOX, inboxAt, seedInbox as seedPaneInbox } from "./inbox-reading-pane";
+import {
+  asSession,
+  replyRowId,
+  seedBulkReplyThreads,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
+import { seedReplyNesting, seedReviewList } from "./issue-layout-seed";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { expectOpeningLanded, nodeRow, nodeRows } from "./issue-page-g";
+import { branchMoreRows, openPreset } from "./issue-page-i";
+import { planChart } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
+import { seedTimedPlan } from "./issue-page-plan-chart";
+import { backToList, loadThreads, openRow, recordEntry, threadRow } from "./issue-page-threads";
+import { pendingWrites } from "./keyed-writes";
+import { openInboxDrawer } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -39,6 +93,13 @@ async function expectHandoff(page: Page, target: Locator, label: string) {
       `${label}: focus must not fall to BODY`
     )
     .not.toBe("BODY");
+}
+
+async function followAndGoBack(page: Page, link: Locator) {
+  await link.press("Enter");
+  await expect(link).toHaveCount(0);
+  await expectHandoff(page, page.getByRole("main"), "the first time");
+  await page.goBack();
 }
 
 const ROUTE = "role:legion-controller-core";
@@ -497,3 +558,857 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
     }
   }
 }
+
+interface TakenAway {
+  readonly act: () => Promise<void>;
+  readonly control: Locator;
+  readonly target: Locator;
+}
+
+const focusedIn = (scope: Locator) => scope.locator(":focus");
+
+const drawerRow = (page: Page, id: string) => drawer(page).locator(`[data-inbox-row="${id}"]`);
+
+async function draftInTheDrawer(page: Page, open: () => Promise<void>): Promise<TakenAway> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const root = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  await open();
+  await openInboxDrawer(page);
+  const row = drawerRow(page, replyRowId(root));
+  await row.getByRole("textbox", { name: "Reply" }).fill("Call it umber.");
+  await deleteComment(root);
+  const control = drawer(page).getByRole("button", { exact: true, name: "Discard my draft" });
+  return { act: () => control.press("Enter"), control, target: focusedIn(drawer(page)) };
+}
+
+async function quoteCard(page: Page, spec = "The quick brown fox") {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Words of a card" });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "On brown",
+  });
+  await createComment(issue.key, { body: "Brown stays.", reply_to: root.id }, { login: "bob" });
+  await openSpec(page, issue.key, "The quick brown fox");
+  return { card: await openMarginCard(page, root.id), issue, root };
+}
+
+async function openDashboard(page: Page, key: string): Promise<Locator> {
+  await page.goto(`/issues/${key}/dashboard`);
+  const waiting = waitingOf(page.locator("main"));
+  await expect(waiting).toBeVisible();
+  return waiting;
+}
+
+async function askComposer(page: Page): Promise<Locator> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The quick brown fox",
+    title: "Choose a direction",
+  });
+  await openSpec(page, issue.key, "The quick brown fox");
+  await selectEditorText(page, "brown");
+  await barAction(page, "Ask");
+  const form = composer(page);
+  await form.getByLabel("Option 1 label").fill("Ship");
+  await form.getByRole("button", { name: "Add option" }).click();
+  await form.getByLabel("Option 2 label").fill("Hold");
+  return form;
+}
+
+async function narrowThreads(page: Page, width: number): Promise<{ id: string; key: string }> {
+  await page.setViewportSize({ height: 900, width });
+  await withIssuePage(page.context(), "alice");
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Threads of one issue" });
+  await createComment(issue.key, { body: "The first thread." });
+  const { id } = await createComment(issue.key, { body: "The second thread." });
+  await createComment(issue.key, { body: "The third thread." });
+  await loadThreads(page, issue.key);
+  await expect(threadRow(page, id)).toBeVisible();
+  return { id, key: issue.key };
+}
+
+const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
+  "Cancel of a change in the issue page's decisions": async (page) => {
+    await withIssuePage(page.context(), "alice");
+    const seeded = await seedReviewList();
+    await openPreset(page, seeded.key, "decisions");
+    const row = nodeRow(page, blockNodeId(seeded.specSlug, seeded.tiedNewer)).first();
+    const change = row.locator('button[data-row-action="change"]');
+    await change.press("Enter");
+    await expect(row.getByLabel(CONTROL_LABELS.your_change)).toBeFocused();
+    const control = row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel });
+    return { act: () => control.press("Enter"), control, target: change };
+  },
+  "Cancel of a change in a decision's card": async (page) => {
+    const seeded = await seedReviewList();
+    const waiting = await openDashboard(page, seeded.key);
+    const item = itemsOf(waiting).filter({ hasText: "Tie the second statement" });
+    const change = item.getByRole("button", { exact: true, name: "Change" });
+    await change.press("Enter");
+    const control = item.getByRole("button", { exact: true, name: "Cancel" });
+    return { act: () => control.press("Enter"), control, target: change };
+  },
+  "Show the next five of the dashboard": async (page) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Six questions" });
+    for (const question of ["One?", "Two?", "Three?", "Four?", "Five?", "Six?"])
+      await createAsk(issue.key, { question }, asSession());
+    const waiting = await openDashboard(page, issue.key);
+    await expect(itemsOf(waiting)).toHaveCount(5);
+    const control = nextFive(waiting);
+    return { act: () => control.press("Enter"), control, target: itemsOf(waiting).nth(5) };
+  },
+  "Show the next 20 of a dashboard tile": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Many children" });
+    for (let child = 0; child < 21; child += 1) {
+      const { key } = await createIssue({
+        parent: issue.key,
+        project: "CORE",
+        title: `Child ${child}`,
+      });
+      await patchIssue(key, { status: "done" });
+    }
+    await openDashboard(page, issue.key);
+    await page.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+    const links = page.getByRole("list", { exact: true, name: TILES.children }).getByRole("link");
+    await expect(links).toHaveCount(20);
+    const control = page.getByRole("button", { name: /^Show the next 20/ });
+    return { act: () => control.press("Enter"), control, target: links.nth(20) };
+  },
+  "Show more of an Inbox group": async (page) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Many threads" });
+    await seedBulkReplyThreads({ count: 51, issueKey: issue.key, prefix: "Bulk" });
+    await page.goto("/");
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(50);
+    const control = inboxList(page).locator("[data-inbox-show-more]");
+    return { act: () => control.press("Enter"), control, target: rows.nth(50) };
+  },
+  "Show more of an Inbox group, in the drawer over the threads of the old issue page": async (
+    page
+  ) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const many = await createIssue({ project: "CORE", title: "Many threads" });
+    await seedBulkReplyThreads({ count: 50, issueKey: many.key, prefix: "Bulk" });
+    const last = await createIssue({ project: "CORE", title: "The oldest thread" });
+    await seedBulkReplyThreads({ count: 1, issueKey: last.key, olderThan: 500, prefix: "Last" });
+    await page.goto(`/issues/${last.key}/threads?threads=1`);
+    const behind = page.getByRole("main").locator("[data-inbox-row]");
+    await expect(behind).toHaveCount(1);
+    const id = (await behind.getAttribute("data-inbox-row")) ?? "";
+    await openInboxDrawer(page);
+    const control = drawer(page).locator("[data-inbox-show-more]");
+    await expect(drawerRow(page, id)).toHaveCount(0);
+    return { act: () => control.press("Enter"), control, target: drawerRow(page, id) };
+  },
+  "Show more of the old issue page's threads, with no thread left to read": async (page) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Many threads" });
+    await seedBulkReplyThreads({ count: 15, issueKey: issue.key, prefix: "Bulk" });
+    for (let ask = 1; ask <= 8; ask += 1) {
+      await createAsk(issue.key, { question: `Question ${ask}?` }, asSession());
+    }
+    await page.goto(`/issues/${issue.key}/threads?threads=1`);
+    const rows = page.getByRole("main").locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(20);
+    const control = page.getByRole("button", { exact: true, name: "Show more (3 left)" });
+    return { act: () => control.press("Enter"), control, target: rows.nth(20) };
+  },
+  "Enter on a thread's row below 1024 px": async (page) => {
+    const { id } = await narrowThreads(page, 1000);
+    const control = threadRow(page, id).getByRole("link");
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: backToList(page),
+    };
+  },
+  "Back to the list below 1024 px": async (page) => {
+    const { id, key } = await narrowThreads(page, 1000);
+    await openRow(page, key, id);
+    const control = backToList(page);
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: threadRow(page, id).getByRole("link"),
+    };
+  },
+  "Escape on a button of an open thread": async (page) => {
+    const { id, key } = await narrowThreads(page, 1280);
+    await openRow(page, key, id);
+    const control = recordEntry(page, id).getByRole("button", { exact: true, name: "Edit" });
+    return {
+      act: () => control.press("Escape"),
+      control,
+      target: threadRow(page, id).getByRole("link"),
+    };
+  },
+  "Hide sidebar": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await page.goto("/projects/CORE/issues");
+    const control = page.getByRole("button", { name: "Hide sidebar" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("button", { name: "Show sidebar" }),
+    };
+  },
+  "Show sidebar": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await page.goto("/projects/CORE/issues");
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    const control = page.getByRole("button", { name: "Show sidebar" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("button", { name: "Hide sidebar" }),
+    };
+  },
+  "Shift+S on a link of the sidebar": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await page.goto("/projects/CORE/issues");
+    const control = page
+      .getByRole("navigation", { name: "Navigation" })
+      .getByRole("link", { name: /^Agents/ });
+    return {
+      act: () => control.press("Shift+S"),
+      control,
+      target: page.getByRole("button", { name: "Show sidebar" }),
+    };
+  },
+  "Hide margin": async (page) => {
+    await quoteCard(page);
+    const control = page.getByRole("button", { exact: true, name: "Hide margin" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("button", { exact: true, name: "Show margin" }),
+    };
+  },
+  "Show margin": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "Bare",
+    });
+    await openSpec(page, issue.key, "The quick brown fox");
+    await page.getByRole("button", { exact: true, name: "Hide margin" }).click();
+    const control = page.getByRole("button", { exact: true, name: "Show margin" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("button", { exact: true, name: "Hide margin" }),
+    };
+  },
+  "Shift+M on a button of the margin": async (page) => {
+    const { card } = await quoteCard(page);
+    const control = card.getByRole("button", { exact: true, name: "Edit" });
+    return {
+      act: () => control.press("Shift+M"),
+      control,
+      target: page.getByRole("button", { exact: true, name: "Show margin" }),
+    };
+  },
+  "Discard my draft of a reply to a deleted comment": async (page) => {
+    const { card, root } = await quoteCard(page);
+    await card.getByRole("textbox", { name: "Reply" }).fill("Call it umber.");
+    await deleteComment(root.id);
+    const control = card.getByRole("button", { exact: true, name: "Discard my draft" });
+    return { act: () => control.press("Enter"), control, target: focusedIn(card) };
+  },
+  "Discard my draft of a reply to a deleted comment, in the Inbox": async (page) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+    const root = await seedCommentThread(issue.key, "How far back?", "One hour.");
+    await page.goto("/");
+    await selectRow(page, replyRowId(root));
+    await inboxPane(page).getByRole("textbox", { name: "Reply" }).fill("Call it umber.");
+    await deleteComment(root);
+    const control = inboxPane(page).getByRole("button", { exact: true, name: "Discard my draft" });
+    return { act: () => control.press("Enter"), control, target: paneScroller(page) };
+  },
+  "Discard my draft of a reply to a deleted comment, in the Inbox drawer": (page) =>
+    draftInTheDrawer(page, async () => {
+      await page.goto("/settings");
+    }),
+  "Discard my draft of a reply to a deleted comment, in the drawer over an open thread of the old issue page":
+    (page) =>
+      draftInTheDrawer(page, async () => {
+        const issue = await createIssue({ project: "CORE", title: "Another thread" });
+        const root = await seedCommentThread(issue.key, "Which mirror?", "The first mirror.");
+        await page.goto(`/issues/${issue.key}/threads?threads=1`);
+        const behind = page.getByRole("main");
+        await behind.locator(`[data-inbox-row="${replyRowId(root)}"]`).click();
+        await expect(
+          behind.getByTestId("inbox-pane-scroller"),
+          "the page draws a scroller of the same name"
+        ).toBeVisible();
+      }),
+  "Escape in Decline to answer, opened by its key in the Inbox": async (page) => {
+    await openInboxAsk(page, "plainAskId");
+    await page.keyboard.press("n");
+    const control = page
+      .getByRole("dialog", { name: "Decline to answer" })
+      .getByRole("button", { exact: true, name: "Cancel" });
+    return { act: () => control.press("Escape"), control, target: page.getByRole("main") };
+  },
+  "Discard my edit of a deleted comment": async (page) => {
+    const { card, root } = await quoteCard(page);
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    await card.getByLabel("Edit comment").fill("On umber");
+    await deleteComment(root.id);
+    const control = card.getByRole("button", { exact: true, name: "Discard my edit" });
+    return { act: () => control.press("Enter"), control, target: focusedIn(card) };
+  },
+  "Use my draft of other words": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "A draft for other words",
+    });
+    await openSpec(page, issue.key, "The quick brown fox");
+    await selectEditorText(page, "brown");
+    await barAction(page, "Comment");
+    await composer(page).getByLabel("Comment").fill("Half a thought");
+    await selectEditorText(page, "quick");
+    await barAction(page, "Comment");
+    const control = composer(page).getByRole("button", { name: "Use my draft" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: composer(page).getByLabel("Comment"),
+    };
+  },
+  "Remove of an ask's last option": async (page) => {
+    const form = await askComposer(page);
+    const control = form.getByRole("button", { name: "Remove option 2" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: form.getByRole("button", { name: "Remove option 1" }),
+    };
+  },
+  "Remove of an ask's only option": async (page) => {
+    const form = await askComposer(page);
+    await form.getByRole("button", { name: "Remove option 2" }).click();
+    const control = form.getByRole("button", { name: "Remove option 1" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: form.getByRole("button", { name: "Add option" }),
+    };
+  },
+  "Opening an accepted suggestion": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "An accepted suggestion",
+    });
+    const { id } = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: "fox" },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: "cat" },
+    });
+    await acceptSuggestion(id, { login: "bob" });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const outer = page
+      .locator(`[data-turn="comment:${id}"]`)
+      .getByRole("button", { name: "Expand thread" });
+    if ((await outer.count()) > 0) await outer.click();
+    const card = threadCard(page, id);
+    const control = card.getByRole("button", { expanded: false });
+    return { act: () => control.press("Enter"), control, target: focusedIn(card) };
+  },
+  "Dismiss of the update notice": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await serveNextBuild(page);
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByTestId("main-content")).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const control = updateBanner(page).getByRole("button", { name: "Dismiss update notice" });
+    return { act: () => control.press("Enter"), control, target: page.getByRole("main") };
+  },
+  "Clear filter of the architecture page": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await seedFakeGithub({
+      "legion/arch": {
+        contents: "read",
+        files: { "docs.md": "---\ntitle: Docs\n---\nThe handbook.\n" },
+        installation_id: 101,
+      },
+    });
+    await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
+    expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
+    await page.goto("/projects/CORE/architecture?view=no-work");
+    const control = page.getByRole("button", { exact: true, name: "Clear filter" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("navigation", { name: "Component level" }),
+    };
+  },
+  "Edit of one's own reply in the margin": async (page) => {
+    const { card, issue, root } = await quoteCard(page);
+    await createComment(issue.key, { body: "On the brown again.", reply_to: root.id });
+    const own = card.getByRole("listitem").filter({ hasText: "On the brown again." });
+    const control = own.getByRole("button", { exact: true, name: "Edit" });
+    return { act: () => control.press("Enter"), control, target: card.getByLabel("Edit comment") };
+  },
+  "Discard of a draft in the Conversation": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "A draft to drop" });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const box = page
+      .getByRole("form", { name: /composer/ })
+      .getByRole("textbox")
+      .first();
+    await box.fill("Half a thought");
+    await box.press("Escape");
+    const control = page
+      .getByRole("alert")
+      .filter({ hasText: "Discard draft?" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    return { act: () => control.press("Enter"), control, target: box };
+  },
+  "Edit of a comment in Threads": async (page) => {
+    const { id, key } = await narrowThreads(page, 1280);
+    await openRow(page, key, id);
+    const control = recordEntry(page, id).getByRole("button", { exact: true, name: "Edit" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: focusedIn(recordEntry(page, id)),
+    };
+  },
+  "N more rows below in the tree": async (page) => {
+    await withIssuePage(page.context(), "alice");
+    const seeded = await seedReplyNesting();
+    await page.goto(`/issues/${seeded.key}/conversation`);
+    const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
+    await expect(nodeRow(page, seeded.head)).toHaveCount(1);
+    await expectOpeningLanded(page);
+    for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1)
+      await folds.first().click();
+    const control = branchMoreRows(page).getByRole("button");
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: nodeRow(page, seeded.third),
+    };
+  },
+  "Escape in the old header's title box": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "A title" });
+    await page.goto(`/issues/${issue.key}`);
+    const edit = page.getByRole("button", { exact: true, name: "Edit title" });
+    await edit.press("Enter");
+    const control = page.getByRole("textbox", { exact: true, name: "Issue title" });
+    return { act: () => control.press("Escape"), control, target: edit };
+  },
+  "Escape on a link of a definition": async (page) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    await setLiveSessions([TESTER]);
+    const { link } = await definingBlockLink(seeded);
+    await setModelRules([defineRule("flip audit", "The check of each ledger row.", [link])]);
+    const hand = await openSurface(page, "reading pane", seeded);
+    await hand.grab();
+    await selectWords(hand.question, "flip audit");
+    await page.keyboard.press("d");
+    const control = page.locator("[data-define-popover]").getByRole("link");
+    return {
+      act: () => control.press("Escape"),
+      control,
+      target: inboxList(page).locator("[data-inbox-row]").first(),
+    };
+  },
+  "A component's link of the architecture page": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await seedFakeGithub({
+      "legion/arch": {
+        contents: "read",
+        files: {
+          "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
+          "web.md": "---\ntitle: Web\nparent: platform\n---\nThe page.\n",
+        },
+        installation_id: 101,
+      },
+    });
+    await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
+    expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
+    await page.goto("/projects/CORE/architecture");
+    const control = page.getByRole("link", { name: "Open the components inside Platform" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("main"),
+    };
+  },
+  "A document's link in a project, opened a second time": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createProjectDocument("CORE", { content: "# Notes\n\nWords.\n", name: "notes.md" });
+    await page.goto("/projects/CORE/documents");
+    const control = page.locator("main").getByRole("link", { name: "notes.md" });
+    await followAndGoBack(page, control);
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("main"),
+    };
+  },
+  "Back to the project's documents, pressed a second time on a document's page": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await page.goto("/projects/CORE/documents/nothing-here");
+    const control = page.getByRole("link", { name: "Back to CORE documents" });
+    await followAndGoBack(page, control);
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("main"),
+    };
+  },
+  "View artifacts of an issue": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "No such file" });
+    await page.goto(`/issues/${issue.key}/artifacts/nothing-here`);
+    const control = page.getByRole("link", { name: "View artifacts" });
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("main"),
+    };
+  },
+};
+
+for (const [label, arrange] of Object.entries(TAKEN_AWAY)) {
+  test(`${label} leaves the focus on a control that stays`, async ({ page }) => {
+    const { act, control, target } = await arrange(page);
+    await expect(control, `${label}: the control is drawn`).toBeVisible();
+    await control.focus();
+    await act();
+    await expect(control, `${label}: the control leaves the page`).toHaveCount(0);
+    await expectHandoff(page, target, label);
+  });
+}
+
+for (const [name, first] of [
+  ["Next item", 0],
+  ["Previous item", 1],
+] as const) {
+  test(`${name} of the phone's reading view keeps the focus at the end of the list`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+    const ids = [
+      replyRowId(await seedCommentThread(issue.key, "How far back?", "One hour.")),
+      replyRowId(await seedCommentThread(issue.key, "Which mirror?", "The first mirror.")),
+    ];
+    await page.goto("/");
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(2);
+    const order = await rows.evaluateAll((all) =>
+      all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    expect([...order].sort()).toEqual([...ids].sort());
+    await selectRow(page, order[first] ?? "");
+    const control = readingView(page)
+      .locator("[data-inbox-reading-bar]")
+      .getByRole("button", { exact: true, name });
+    await control.press("Enter");
+    await expect(readingView(page)).toHaveAttribute(
+      "data-inbox-reading-row",
+      order[1 - first] ?? ""
+    );
+    await nextFrames(page);
+    await expectHandoff(page, control, name);
+    await page.keyboard.press("Tab");
+    await expect(page.locator(":focus"), `${name}: Tab reaches a control`).toHaveCount(1);
+    await expect(control, `${name}: Tab leaves it`).not.toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator(":focus"), `${name}: Shift+Tab reaches a control`).toHaveCount(1);
+    await expect(control, `${name}: Shift+Tab passes by it`).not.toBeFocused();
+  });
+}
+
+for (const { ask, label, lands, shows, to } of [
+  {
+    ask: "decisionAskId",
+    label: "Skip to the answer",
+    lands: "the answer's first option",
+    shows: "[data-ask-option]",
+    to: (page: Page) => readingView(page).locator("[data-ask-option]"),
+  },
+  {
+    ask: "approvalAskId",
+    label: "Next change",
+    lands: "the menu's button",
+    shows: ".dispatch-change-block",
+    to: (page: Page) => readingView(page).locator("[data-ask-card-head] [data-ask-more]"),
+  },
+] as const) {
+  test(`${label} in the More menu of the phone's card brings its place into view and gives the focus to ${lands}`, async ({
+    page,
+  }) => {
+    const seed = await seedPaneInbox();
+    await page.setViewportSize({ height: 800, width: 390 });
+    await page.goto(INBOX);
+    await selectRow(page, seed[ask]);
+    const menu = await openCardMore(await headControls(page));
+    const control = menu.getByRole("menuitem", { exact: true, name: label });
+    await expect(control).toBeVisible();
+    const place = readingView(page).locator(shows).first();
+    await expect(place, `${label}: its place is drawn`).toBeAttached();
+    const above = () => place.evaluate((element) => element.getBoundingClientRect().top);
+    const before = await above();
+    await control.focus();
+    await control.press("Enter");
+    await expect(menu, `${label}: the menu shuts`).toBeHidden();
+    await expect(place, `${label}: its place is in view`).toBeInViewport();
+    if (label === "Next change") {
+      await expect.poll(above, { message: `${label}: the pane moves` }).not.toBe(before);
+    }
+    await expectHandoff(page, to(page).first(), label);
+  });
+}
+
+test("Hide sidebar held down by its key hides the sidebar once and keeps the focus on Show sidebar", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await page.goto("/projects/CORE/issues");
+  const show = page.getByRole("button", { name: "Show sidebar" });
+  await page.getByRole("button", { name: "Hide sidebar" }).focus();
+  await page.keyboard.down("Enter");
+  await expectHandoff(page, show, "the first press");
+  for (let repeat = 0; repeat < 3; repeat += 1) await page.keyboard.down("Enter");
+  await expectHandoff(page, show, "the repeats of the held key");
+  await page.keyboard.up("Enter");
+  await expectHandoff(page, show, "the end of the held key");
+});
+
+test("Discard pressed with the pointer on the sign-in page leaves the focus on the list, on no other Discard", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const moves = await Promise.all(
+    ["First move", "Second move"].map((title) =>
+      createIssue({ parent: epic.key, project: "CORE", title })
+    )
+  );
+  for (const { key } of moves) await refuseChanges(page, key);
+  await page.goto("/projects/CORE/issues");
+  for (const { key } of moves)
+    await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
+  await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+  for (const { key } of moves) await expect(pendingWrites(page)).toContainText(key);
+  await page.context().clearCookies();
+  await (await page.context().newPage()).goto("/");
+  await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+  const kept = page.getByRole("region", { name: "Kept changes" });
+  const discards = kept.getByRole("button", { exact: true, name: "Discard" });
+  await expect(discards).toHaveCount(2);
+  await discards.first().click();
+  await expect(discards).toHaveCount(1);
+  await expectHandoff(page, kept, "Discard by pointer");
+});
+
+async function closeTheShortcuts(page: Page) {
+  const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  for (const round of ["first", "second"]) {
+    await page.keyboard.press("?");
+    await expect(shortcuts).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shortcuts).toBeHidden();
+    await expectHandoff(page, page.getByRole("main"), `the ${round} Escape in the shortcuts`);
+  }
+}
+
+async function leaveTheFocusOnTheBody(page: Page): Promise<void> {
+  const at = await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    return document.activeElement?.tagName;
+  });
+  expect(at, "the focus before the shortcuts open").toBe("BODY");
+}
+
+async function openDecisions(page: Page): Promise<Locator> {
+  await withIssuePage(page.context(), "alice");
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Two decisions" });
+  for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
+    await createAsk(issue.key, { question, urgency: "med" });
+  await page.goto(`/issues/${issue.key}/decisions`);
+  const first = nodeRows(page).first();
+  await expect(first, "the opened view places the focus").toBeFocused();
+  await leaveTheFocusOnTheBody(page);
+  return first;
+}
+
+async function openInboxAsk(page: Page, ask: "approvalAskId" | "plainAskId"): Promise<void> {
+  const seed = await seedPaneInbox();
+  await page.goto(inboxAt(seed[ask]));
+  await expect(inboxRow(page, seed[ask])).toBeVisible();
+  await leaveTheFocusOnTheBody(page);
+}
+
+async function drawPanesLate(page: Page): Promise<void> {
+  await page.addInitScript((delay) => {
+    const { scheduler } = window as Window & {
+      scheduler?: { postTask(task: () => void, options: object): Promise<void> };
+    };
+    if (scheduler === undefined) throw new Error("The browser has no scheduler");
+    const post = scheduler.postTask.bind(scheduler);
+    scheduler.postTask = (task, options) => post(task, { ...options, delay });
+  }, 1500);
+}
+
+async function openTwoAsks(page: Page): Promise<Locator> {
+  await drawPanesLate(page);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Two questions" });
+  for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
+    await createAsk(issue.key, { question, urgency: "med" });
+  await page.goto(INBOX);
+  const rows = inboxList(page).locator("[data-inbox-row]");
+  await expect(rows).toHaveCount(2);
+  const [first = "", next = ""] = await rows.evaluateAll((all) =>
+    all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+  );
+  await page.goto(inboxAt(first));
+  const cardOf = (ask: string) => inboxPane(page).getByTestId(`ask-${ask}`);
+  await expect(cardOf(first).locator("[data-ask-answer]")).toBeVisible();
+  await leaveTheFocusOnTheBody(page);
+  return cardOf(next);
+}
+
+const PAGE_KEYS: Record<
+  string,
+  {
+    readonly keys: readonly (string | ((page: Page) => Promise<void>))[];
+    readonly open: (page: Page) => Promise<() => Promise<void>>;
+  }
+> = {
+  "Enter in the Inbox": {
+    keys: ["Enter"],
+    open: async (page) => {
+      await openInboxAsk(page, "plainAskId");
+      const answer = inboxPane(page).locator("[data-ask-answer]");
+      await expect(answer).toBeVisible();
+      return () => expect(answer).toBeFocused();
+    },
+  },
+  "j and at once Enter in the Inbox": {
+    keys: ["j", "Enter"],
+    open: async (page) => {
+      const next = await openTwoAsks(page);
+      return () => expect(next.locator("[data-ask-answer]")).toBeFocused();
+    },
+  },
+  "j and at once a in the Inbox": {
+    keys: ["j", "a"],
+    open: async (page) => {
+      const next = await openTwoAsks(page);
+      const people = page.getByRole("dialog", { name: "Hand this question to" });
+      return async () => {
+        await expect(people).toBeVisible();
+        await expect(next).toBeVisible();
+      };
+    },
+  },
+  "Space in the Inbox": {
+    keys: ["Space"],
+    open: async (page) => {
+      await openInboxAsk(page, "approvalAskId");
+      const scroller = paneScroller(page);
+      await expect
+        .poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight))
+        .toBeGreaterThan(1000);
+      const top = () => scroller.evaluate((node) => node.scrollTop);
+      await expect.poll(top).toBe(0);
+      return () => expect.poll(top).toBeGreaterThan(200);
+    },
+  },
+  "Tab in an issue's decisions": {
+    keys: ["Tab"],
+    open: async (page) => {
+      const first = await openDecisions(page);
+      return () => expect(first).toBeFocused();
+    },
+  },
+  "j in an issue's decisions": {
+    keys: ["j"],
+    open: async (page) => {
+      const first = await openDecisions(page);
+      return () => expect(first).toBeFocused();
+    },
+  },
+  "j in an issue's decisions, once Details has closed too,": {
+    keys: ["Shift+M", (page) => expect(marginShell(page)).toBeVisible(), "Escape", "j"],
+    open: async (page) => {
+      const first = await openDecisions(page);
+      return async () => {
+        await expect(marginShell(page)).toBeHidden();
+        await expect(first).toBeFocused();
+      };
+    },
+  },
+  "j in the plan's chart": {
+    keys: ["j"],
+    open: async (page) => {
+      await withIssuePage(page.context(), "alice");
+      const { key } = await seedTimedPlan();
+      await page.goto(`/issues/${key}/plan`);
+      const focused = planChart(page).locator("[data-plan-bar-row]:focus");
+      await expect(focused, "the opened view places the focus").toHaveCount(1);
+      await leaveTheFocusOnTheBody(page);
+      return () => expect(focused).toHaveCount(1);
+    },
+  },
+};
+
+for (const [label, { keys, open }] of Object.entries(PAGE_KEYS)) {
+  test(`${label} acts after the shortcuts close as it does before they open`, async ({ page }) => {
+    const acted = await open(page);
+    await closeTheShortcuts(page);
+    for (const key of keys) {
+      if (typeof key === "string") await page.keyboard.press(key);
+      else await key(page);
+    }
+    await acted();
+  });
+}
+
+test("Tab after the skip link of an issue page goes to the first control of the main part", async ({
+  page,
+}) => {
+  const first = await openDecisions(page);
+  await closeTheShortcuts(page);
+  await page.getByRole("link", { exact: true, name: "Skip to content" }).press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(first).not.toBeFocused();
+  expect(
+    await page.getByRole("main").evaluate((main) => main.contains(document.activeElement))
+  ).toBe(true);
+  await expect(page.getByRole("main")).not.toBeFocused();
+});

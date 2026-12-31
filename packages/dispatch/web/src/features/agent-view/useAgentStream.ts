@@ -30,6 +30,7 @@ import {
   finishHistoryProbe,
   type HistoryPageRead,
   type HistoryPress,
+  historyReadOut,
   historyTopControl,
   type PageableGap,
   pageNeedsReplay,
@@ -61,6 +62,8 @@ export type EarlierTurns =
       kind: "page";
       disabled: boolean;
       error: boolean;
+      held: boolean;
+      loading: boolean;
       load: (beforePrepend: () => void) => Promise<void>;
     };
 
@@ -71,6 +74,8 @@ export type GapControl =
       readonly beforeMessageId: string;
       disabled: boolean;
       error: boolean;
+      held: boolean;
+      loading: boolean;
       load: () => Promise<void>;
     };
 
@@ -411,7 +416,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         onUnavailable: () => {
           timing?.cancelDraws();
           stopRead();
-          update((previous) => (previous.refused ? previous : { ...previous, refused: true }));
+          update((previous) =>
+            previous.refused
+              ? previous
+              : { ...previous, history: pauseHistory(previous), refused: true }
+          );
         },
       });
     let unsubscribe: () => void;
@@ -529,12 +538,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   const due = useMemo(() => (canLoad ? dueTopRead(history) : undefined), [canLoad, history]);
   const { top } = history;
-  const disabled =
-    !canLoad ||
-    top.kind === "probe" ||
-    top.kind === "loading" ||
-    history.loadingGap !== undefined ||
-    due !== undefined;
+  const held = top.kind === "loading" || history.loadingGap !== undefined || due !== undefined;
+  const disabled = !canLoad || top.kind === "probe" || held;
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
@@ -577,20 +582,24 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               beforeMessageId,
               disabled,
               error: gap.error,
+              held,
               kind: "gap",
+              loading: historyReadOut(history, { cursor: gap, kind: "gap" }),
               load: () => loadGap(gap, "line"),
             }
       );
     }
     return controls;
-  }, [disabled, history.gaps, loadGap]);
+  }, [disabled, held, history, loadGap]);
   const target = historyTopControl(history, heard.conversation.messages.length > 0);
   const control: AgentHistoryView["control"] =
     target?.kind === "page"
       ? {
           disabled,
           error: target.error,
+          held,
           kind: "page",
+          loading: due !== undefined || historyReadOut(history, target.read),
           load: (beforePrepend) => {
             pressPrepend.current = beforePrepend;
             return readPage(target.read, beforePrepend, "top");

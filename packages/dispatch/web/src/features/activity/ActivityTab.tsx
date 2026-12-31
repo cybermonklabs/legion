@@ -6,8 +6,10 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
-import { api, isReadRefusal } from "../../api/client";
+import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { usePageRead } from "../../api/page-error";
+import { failedRead } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import {
   armAcceptedPress,
@@ -19,13 +21,16 @@ import {
   ownStopOf,
   pressLive,
   pressOfWrite,
+  pressWriteOut,
   useFocusLossOwner,
   type WritePress,
 } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
-import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { nextPageRead, retryPages, usePressOfRead } from "../../components/read-button";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
@@ -136,6 +141,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();
   const query = activityQuery(issueKey);
   const log = useInfiniteQuery(query);
+  const read = usePageRead(query.queryKey, {
+    data: log.data,
+    error: log.error,
+    fetchStatus: log.fetchStatus,
+    refetch: retryPages(log, queryClient, query.queryKey),
+  });
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   const agentText = useAgentText(events);
@@ -160,9 +171,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const section = useRef<HTMLElement>(null);
   const lastRowBeforeRead = useRef<number | undefined>(undefined);
   const olderPress = useRef<WritePress>(null);
+  const pressOfOlder = usePressOfRead([nextPageRead(log)]);
   const markOlderPress = (control: HTMLButtonElement) => {
     armAcceptedPress(control);
-    olderPress.current = pressOfWrite();
+    const press = pressOfWrite();
+    olderPress.current = press;
+    pressOfOlder.begin(press, pressWriteOut(press));
   };
   const hasOlder = after.cursor !== undefined;
   useLayoutEffect(() => {
@@ -192,18 +206,11 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       : (firstOlderPin() ?? ownStopOf(section.current))
   );
 
-  if (log.isPending) {
+  if (read.kind === "loading") {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
-  if (log.isError && (log.data === undefined || (log.isRefetchError && isReadRefusal(log.error)))) {
-    return (
-      <QueryError
-        error={log.error}
-        message="Could not load the activity."
-        onRetry={() => log.refetch()}
-        retrying={log.fetchStatus !== "idle"}
-      />
-    );
+  if (read.replaced) {
+    return <PageError message="Could not load the activity." reads={[read]} />;
   }
 
   const firstRow = items.find(
@@ -212,15 +219,11 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
 
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8" ref={section}>
-      {log.isRefetchError ? (
-        <QueryError
-          error={log.error}
-          message="Could not refresh the activity."
-          onRetry={() => log.refetch()}
-          retryLabel="Retry refresh"
-          retrying={log.fetchStatus !== "idle"}
-        />
-      ) : null}
+      <RefreshFailed
+        drawn={failedRead(queryClient, query.queryKey)?.nextPage !== true}
+        reads={[read]}
+        what="the activity"
+      />
       <RowWindow
         after={after}
         as="ol"

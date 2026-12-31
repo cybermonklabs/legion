@@ -624,7 +624,7 @@ test("after a refused refresh of the replies, the Project list says its rows did
     const page = await context.newPage();
     let refuse = false;
     await page.route(inboxRead, (route) =>
-      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 503 }) : route.fallback()
     );
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
@@ -638,8 +638,11 @@ test("after a refused refresh of the replies, the Project list says its rows did
       .getByRole("button", { name: "Dismiss selected threads" })
       .click();
     await expect(
-      page.getByRole("alert").filter({ hasText: "Could not load your replies." })
+      page.getByRole("alert").filter({
+        hasText: "Could not refresh your inbox. Showing what was last loaded.",
+      })
     ).toHaveCount(1);
+    await expect(rows).toHaveCount(1);
     const options = await openField(page, "project");
     await page.getByRole("combobox", { name: "Search project" }).fill("REVD");
     await expect(options.getByRole("option")).toHaveCount(0);

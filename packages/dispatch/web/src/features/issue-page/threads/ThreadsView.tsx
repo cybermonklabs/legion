@@ -6,17 +6,18 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
+import { focusGoesTo } from "../../../components/press-focus";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
+import { DetailsErrorLine } from "../details-error";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
@@ -87,6 +88,8 @@ export function ThreadsView({
   const open = record !== undefined || newThread;
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
+  const column = useRef<HTMLDivElement>(null);
+  const missing = useRef<HTMLParagraphElement>(null);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
     ...myRepliesOwnerQuery({ issue: issue.key }),
@@ -125,10 +128,11 @@ export function ThreadsView({
   ]);
 
   const main = (
-    <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="">
+    <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="" ref={column}>
       {wide ? null : (
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+          data-thread-back=""
           onClick={close}
           type="button"
           {...pageChrome}
@@ -147,14 +151,25 @@ export function ThreadsView({
             thread={thread}
           />
         ) : lookup.kind === "missing" ? (
-          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+          <p
+            className={`text-sm outline-none ${pageMutedText}`}
+            ref={missing}
+            tabIndex={-1}
+            {...pageChrome}
+          >
             {ANSWER_LINES.threads_not_found}
           </p>
         ) : lookup.kind === "failed" ? (
-          <FailedReadLine
+          <DetailsErrorLine
+            error={lookup.error}
+            failure={lookup.failures}
+            landing={() =>
+              missing.current ??
+              (column.current === null ? null : firstFocusableIn(column.current, () => true))
+            }
             message={ANSWER_LINES.threads_unreadable}
             onRetry={lookup.retry}
-            retrying={false}
+            retrying={lookup.retrying}
           />
         ) : null
       ) : newThread ? (
@@ -178,7 +193,11 @@ export function ThreadsView({
       className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
     >
       {wide || !open ? (
-        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"} ref={list}>
+        <div
+          className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}
+          ref={list}
+          {...focusGoesTo("[data-thread-back]")}
+        >
           <ThreadList
             issue={issue}
             lists={lists}

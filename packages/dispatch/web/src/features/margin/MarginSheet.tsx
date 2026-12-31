@@ -1,9 +1,11 @@
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import type { ButtonRead } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -28,7 +30,6 @@ import {
 import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
-import type { PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
@@ -55,9 +56,7 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
-    onRetryComments: () => Promise<unknown>;
-    onRetryIssue: () => Promise<unknown>;
+    onRetryIssue: () => void;
     onToggleThread: (key: string) => void;
     onEditingChange: (id: string | undefined) => void;
     onToggleResolved: () => void;
@@ -65,18 +64,19 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailures: ReadonlyMap<string, CommentActionFailure>;
+    answeredAsksReads: readonly PageRead[];
     answeredAsksPending: boolean;
     arriving: boolean;
-    commentsError: boolean;
-    commentsFetching: boolean;
+    commentsFailure: PageRead | undefined;
+    decisionsFailure: PageRead | undefined;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
-    issueError: boolean;
-    issueFetching: boolean;
+    issueFailure: ButtonRead | undefined;
     owner: MarginOwner | undefined;
+    ownerRefused: boolean;
     issuePending: boolean;
     keptDrafts: readonly AwayDraft[];
     needsYou: Ask[];
@@ -84,8 +84,9 @@ export interface MarginSheetModel {
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
-    pinnedAsksStatus?: PinnedAsksStatus | undefined;
+    pinnedAsks: PageRead | undefined;
     pinnedConversations: PinnedConversationCard[];
+    pinnedReads: readonly PageRead[];
     pinnedIds: string[];
     resolvedThreads: Thread[];
     foldedAskCount: number;
@@ -147,25 +148,27 @@ export function MarginSheet({
     composer,
     items: {
       actionFailures,
+      answeredAsksReads,
       answeredAsksPending,
       arriving,
-      commentsError,
-      commentsFetching,
+      commentsFailure,
+      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,
       marginRef,
       isClosed,
-      issueError,
-      issueFetching,
+      issueFailure,
       owner,
+      ownerRefused,
       issuePending,
       keptDrafts,
       openAskCount,
       pendingActionIds,
       pinned,
-      pinnedAsksStatus,
+      pinnedAsks,
       pinnedConversations,
+      pinnedReads,
       pinnedIds,
       needsYou,
       onSelectCard,
@@ -384,21 +387,24 @@ export function MarginSheet({
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
                 <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
               ) : null}
-              {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
+              {owner?.kind === "issue" &&
+              visibleArtifact === undefined &&
+              issueFailure !== undefined ? (
                 <div className="pt-3">
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
-                    retryLabel={issueFetching ? "Retrying…" : "Retry"}
-                    retrying={issueFetching}
+                    reads={[issueFailure]}
                   />
                 </div>
               ) : null}
               {tab.value === "pinned" && owner?.kind === "issue" ? (
                 <PinnedTab
-                  asksStatus={pinnedAsksStatus}
+                  alsoReads={answeredAsksReads}
+                  asks={pinnedAsks}
                   conversations={pinnedConversations}
                   events={pinned}
+                  reads={pinnedReads}
                   onUnpin={actions.onUnpin}
                   onUnpinConversation={actions.onUnpinConversation}
                   pinnedIds={pinnedIds}
@@ -462,11 +468,12 @@ export function MarginSheet({
           visibleArtifact !== undefined ? (
             <CommentsTab
               actionFailures={actionFailures}
+              answeredAsksReads={answeredAsksReads}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
-              commentsError={commentsError}
-              commentsFetching={commentsFetching}
+              commentsFailure={commentsFailure}
+              decisionsFailure={decisionsFailure}
               commentsPending={commentsPending}
               decisions={decisions}
               expandedThreadKey={selection.expandedThreadKey}
@@ -478,14 +485,13 @@ export function MarginSheet({
               hoveredMarkId={selection.hoveredMarkId}
               isClosed={isClosed}
               owner={owner}
+              ownerRefused={ownerRefused}
               markPlacements={placement.markPlacements}
               blockPlacements={placement.blockPlacements}
               needsYou={needsYou}
               onAction={actions.onAction}
               onEdit={actions.onEdit}
               onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
-              onRetryComments={actions.onRetryComments}
               onSelectCard={onSelectCard}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={(key) => {

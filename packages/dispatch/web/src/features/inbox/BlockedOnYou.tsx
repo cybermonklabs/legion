@@ -59,14 +59,14 @@ export function blockedOnYouCount({
 }: {
   readonly asksWaiting: number | undefined;
   readonly credentials: CredentialRequests;
-  readonly list: readonly InboxRow[];
+  readonly list: readonly InboxRow[] | undefined;
   readonly ownAsks: readonly InboxRow[];
   readonly viewer: string | undefined;
   readonly waitingOn: string;
 }): NeedsYou | undefined {
   if (credentials.status !== "listed") return undefined;
   let waiting: NeedsYou | undefined;
-  if (!readsOnePerson(waitingOn)) {
+  if (list !== undefined && !readsOnePerson(waitingOn)) {
     waiting = needsYou(list, credentials.requests, viewer);
   } else if (asksWaiting !== undefined) {
     waiting = {

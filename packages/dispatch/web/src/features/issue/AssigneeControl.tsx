@@ -25,11 +25,13 @@ export function assigneeControlName(issueKey: string): string {
 export function AssigneeControl({
   assignee: host,
   disabled = false,
+  held = false,
   issueKey,
   variant = "badge",
 }: {
   assignee: string | null;
   disabled?: boolean;
+  held?: boolean;
   issueKey: string;
   variant?: "badge" | "header";
 }): ReactNode {
@@ -51,17 +53,19 @@ export function AssigneeControl({
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || held ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <PeoplePicker
+          ariaDisabled={held}
           chevron={false}
           disabled={disabled}
           label={assigneeControlName(issueKey)}
           mode="single"
-          onOpenChange={setOpen}
+          onOpenChange={(next) => setOpen(next && !held)}
           onPick={(picked) => {
-            if (picked !== value) write.submit(picked === UNASSIGNED ? null : picked);
+            if (held || picked === value) return;
+            write.submit(picked === UNASSIGNED ? null : picked);
           }}
           open={open}
           optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}

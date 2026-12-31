@@ -2,6 +2,7 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { closedField, refusedFor } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -99,7 +100,7 @@ export function IssueRouteForm({
       ? undefined
       : { id: "issue-route-help", words: ROUTE_RULE };
   return (
-    <form className={FORM_ROW} onSubmit={save} ref={ref}>
+    <form {...ARM_ON_PRESS} className={FORM_ROW} onSubmit={save} ref={ref}>
       <div className={FIELD_WIDTH}>
         <Field describedBy={`${routeHintId} issue-route-help`} label="Message route" labelHidden>
           <Input
@@ -150,7 +151,7 @@ export function IssueParentForm({
   };
   const refusal = isClosed ? CLOSED_ISSUE_PARENT_REFUSAL : undefined;
   return (
-    <form className={FORM_ROW} onSubmit={save} ref={ref}>
+    <form {...ARM_ON_PRESS} className={FORM_ROW} onSubmit={save} ref={ref}>
       <div className={FIELD_WIDTH}>
         <Field describedBy="issue-parent-help" label="Parent" labelHidden>
           <Input

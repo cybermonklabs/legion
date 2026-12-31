@@ -1,8 +1,10 @@
 import { Button } from "@legion/design/ui";
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { currentTextKey } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -55,6 +57,7 @@ export function ArtifactHeader({
   nameTiming,
   isClosed = false,
   onShowDiffChange,
+  read,
   showDiff = false,
   showVersionPicker,
   toolbar,
@@ -66,6 +69,7 @@ export function ArtifactHeader({
   nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
+  read: QueryKey;
   showDiff?: boolean;
   showVersionPicker: boolean;
   toolbar?: DocumentToolbar;
@@ -167,9 +171,13 @@ export function ArtifactHeader({
             <div className="mt-1">
               {}
               <ApprovalChip
+                alsoReads={
+                  showDiff && version !== undefined ? [currentTextKey(artifact.id)] : undefined
+                }
                 artifact={artifact}
                 key={artifact.id}
                 pageVersion={version}
+                read={read}
                 variant="header"
               />
             </div>

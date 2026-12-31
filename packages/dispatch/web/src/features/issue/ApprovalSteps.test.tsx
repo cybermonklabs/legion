@@ -48,7 +48,9 @@ function verificationEntry(approval?: UncarriedApproval): StepEntry {
 }
 
 function renderSteps(entries: StepEntry[]) {
-  return renderWithQueries(<ApprovalSteps entries={entries} primaryArtifactId={SPEC_ID} />);
+  return renderWithQueries(
+    <ApprovalSteps read={["issue", "CORE-1"]} entries={entries} primaryArtifactId={SPEC_ID} />
+  );
 }
 
 function stepItem(view: { container: HTMLElement }, step: string): HTMLElement {

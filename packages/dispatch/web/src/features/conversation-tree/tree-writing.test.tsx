@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -65,8 +66,10 @@ interface Store {
   askedAt?: Record<string, unknown>[];
   holdDelete?: Promise<void>;
   refuseDelete?: ApiError;
-  refuseWrite?: ApiError;
+  refuseWrite?: Error;
   refuseReword?: Error;
+  reading?: Promise<void>;
+  reads?: string[];
   rewordTries?: number;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
@@ -127,7 +130,9 @@ async function withTree(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
     ),
-    http.get("/api/v1/comments/:id", ({ params }) => {
+    http.get("/api/v1/comments/:id", async ({ params }) => {
+      store.reads = [...(store.reads ?? []), String(params.id)];
+      await store.reading;
       const comment = store.comments?.[String(params.id)];
       return comment === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
@@ -138,7 +143,8 @@ async function withTree(
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v1/asks/:id", async ({ params }) => {
+      await store.reading;
       const read = askReadOf(store.asks ?? sampleAsks(store.nodes), String(params.id));
       return read === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
@@ -195,6 +201,7 @@ async function withTree(
     if (request.method === "POST" && retracting !== null) {
       const id = decodeURIComponent(retracting[1] ?? "");
       store.retracted = [...(store.retracted ?? []), id];
+      await store.holdDelete;
       store.nodes = store.nodes.map((node) =>
         node.id === id
           ? { ...node, resolution: { kind: "retracted", reason: "", by: READER, at: "" } as never }
@@ -211,6 +218,7 @@ async function withTree(
     if (request.path.endsWith("/node-operations")) {
       const ops = (request.body as { readonly ops: readonly { readonly kind?: string }[] }).ops;
       store.sent.push({ body: request.body as Sent["body"] });
+      await store.holdDelete;
       if (store.refuseWrite !== undefined) throw store.refuseWrite;
       await store.held;
       return {
@@ -992,6 +1000,50 @@ test("Delete in the menu takes away the reader's own question and requirement, a
   });
 });
 
+test.each(
+  (["accept", "reject"] as const).flatMap((pressed) =>
+    (["is refused", "gets no answer", "meets a server that is down"] as const).map(
+      (saved) => [pressed, saved] as const
+    )
+  )
+)(
+  "%s of a proposal, clicked with its edit box open, goes when the save of the box %s, and the focus goes to the proposal's row",
+  async (pressed, saved) => {
+    const saving = Promise.withResolvers<void>();
+    const store: Store = {
+      held: undefined,
+      holdDelete: saving.promise,
+      nodes: sampleNodes(),
+      refuseWrite: {
+        "gets no answer": new SendStoppedError(),
+        "is refused": new ApiError(403, { code: "FORBIDDEN", error: "This may not be written." }),
+        "meets a server that is down": new ApiError(503, { error: "Dispatch is down." }),
+      }[saved],
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const id = `requirement/${IDS.r1}`;
+      const button = () => row(id).querySelector<HTMLElement>(`[data-tree-act="${pressed}"]`);
+      act(() => row(id).focus());
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("e");
+      const field = await waitFor(() =>
+        within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+      );
+      await user.type(field, " Always.");
+      const target = button();
+      if (target === null) throw new Error(`the proposal offers no ${pressed}`);
+      await user.click(target);
+      await waitFor(() => expect(store.sent).toHaveLength(1));
+      expect(document.activeElement).toBe(button());
+      await act(async () => saving.resolve());
+      await waitFor(() => expect(button()).toBeNull());
+      expect(document.activeElement).toBe(row(id));
+      expect(store.sent).toHaveLength(1);
+    });
+  }
+);
+
 test("a change that an act makes in the page's own copy of the tree does not count as a read of the tree", async () => {
   const answer = Promise.withResolvers<void>();
   const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };
@@ -1074,7 +1126,7 @@ test("a question with a field the tree cannot send again is deleted with no way 
 
 const MY_REPLY = "c-my-reply";
 
-test("Delete and Ctrl+Z of the reader's own post opens it again with its mentions, their delivery, the post it responds to and its place", async () => {
+function storeWithMyReply(): Store {
   const nodes = sampleNodes();
   const post = nodes.find((node) => node.id === IDS.post);
   if (post === undefined) throw new Error("the fixture holds no post");
@@ -1085,7 +1137,7 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
     made_at: "2026-12-21T10:50:00Z",
     text: "A session should read this before the morning run.",
   });
-  const store: Store = {
+  return {
     comments: {
       [MY_REPLY]: {
         body: "A session should read this before the morning run.",
@@ -1097,6 +1149,53 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
     nodes: [...nodes, { ...reply, responds_to: `dispatch://${KEY}/comment/${IDS.post}` }],
     sent: [],
   };
+}
+
+test.each([
+  {
+    gone: (store: Store) => store.deleted,
+    id: `comment/${MY_REPLY}`,
+    kind: "post",
+    made: storeWithMyReply,
+  },
+  {
+    gone: (store: Store) => store.retracted,
+    id: `ask/${MY_QUESTION}`,
+    kind: "question",
+    made: (): Store => ({ held: undefined, nodes: nodesWithMyQuestion(), sent: [] }),
+  },
+  {
+    gone: (store: Store) => store.sent,
+    id: `requirement/${MY_RULE}`,
+    kind: "requirement",
+    made: (): Store => ({ held: undefined, nodes: nodesWithMyRule(), sent: [] }),
+  },
+])(
+  "Delete of the reader's own $kind, pressed again before its write goes and while it is out, says Deleting… at once, reads it at most once, deletes it once and leaves the focus on its row",
+  async ({ gone, id, made }) => {
+    const store = made();
+    const reading = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    store.reading = reading.promise;
+    store.holdDelete = going.promise;
+    await withTree(store, async ({ row, user }) => {
+      await pressMenu(row(id), "delete", user);
+      expect(row(id).querySelector("[data-tree-note]")).toHaveTextContent(TREE_WORDS.deleting);
+      await pressMenu(row(id), "delete", user);
+      await act(async () => reading.resolve());
+      await waitFor(() => expect(gone(store)).toHaveLength(1));
+      expect(store.reads ?? []).toEqual(id === `comment/${MY_REPLY}` ? [MY_REPLY] : []);
+      await pressMenu(row(id), "delete", user);
+      await act(async () => going.resolve());
+      await afterFrameAndTasks();
+      expect(gone(store)).toHaveLength(1);
+      expect(document.activeElement).toBe(row(id));
+    });
+  }
+);
+
+test("Delete and Ctrl+Z of the reader's own post opens it again with its mentions, their delivery, the post it responds to and its place", async () => {
+  const store = storeWithMyReply();
   await withTree(store, async ({ row, user }) => {
     await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
     await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
@@ -1113,6 +1212,53 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
     );
   });
 });
+
+test.each(["an earlier edit of it failed", "an edit of it lands meanwhile", "Tab moves it"])(
+  "Delete of the reader's own question says Deleting… while its write is out, also when %s",
+  async (when) => {
+    const id = `ask/${MY_QUESTION}`;
+    const failed = when === "an earlier edit of it failed";
+    const edit = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    const store: Store = {
+      held: edit.promise,
+      holdDelete: going.promise,
+      nodes: nodesWithMyQuestion(),
+      ...(failed ? { refuseReword: new SendStoppedError() } : {}),
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const words = () => row(id).querySelector("[data-tree-note]")?.textContent ?? "";
+      if (when !== "Tab moves it") {
+        act(() => row(id).focus());
+        await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+        await user.keyboard("e");
+        const field = await waitFor(() =>
+          within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+        );
+        await user.type(field, " On a phone too?");
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(store.rewordTries).toBe(1));
+        if (failed) await waitFor(() => expect(words()).toContain("not saved"));
+      }
+      await pressMenu(row(id), "delete", user);
+      await waitFor(() => expect(store.retracted).toEqual([MY_QUESTION]));
+      if (when === "an edit of it lands meanwhile") {
+        await act(async () => edit.resolve());
+        await waitFor(() => expect(store.reworded).toHaveLength(1));
+      }
+      if (when === "Tab moves it") {
+        await waitFor(() => expect(document.activeElement).toBe(row(id)));
+        await user.keyboard("{Tab}");
+      }
+      await afterFrameAndTasks();
+      expect(words()).toBe(TREE_WORDS.deleting);
+      await act(async () => going.resolve());
+      await waitFor(() => expect(words()).not.toBe(TREE_WORDS.deleting));
+      expect(store.retracted).toEqual([MY_QUESTION]);
+    });
+  }
+);
 
 for (const outcome of ["lands", "is refused"] as const) {
   test(`Delete says that the row is deleted only once its write lands: it ${outcome}`, async () => {
@@ -1154,7 +1300,7 @@ for (const outcome of ["lands", "is refused"] as const) {
       await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
       await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(words()).toBe("");
+      expect(words()).toBe(TREE_WORDS.deleting);
       await act(async () => answer());
       await waitFor(() =>
         outcome === "lands"

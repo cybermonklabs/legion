@@ -7,6 +7,7 @@ import {
   memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,6 +15,8 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Ask } from "../../api/types";
+import { focusLost, focusNoScroll } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
@@ -40,6 +43,7 @@ import { TreeMentionFailures } from "./TreeMentionFailures";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
+import type { ActKind } from "./useNodeActs";
 
 export type RowAct = "accept" | "edit" | "reject";
 
@@ -91,7 +95,7 @@ export interface TreeRowProps {
   readonly tabStop: boolean;
   readonly mayWrite: boolean;
   readonly maySettle: boolean;
-  readonly pending: boolean;
+  readonly pending: readonly ActKind[] | undefined;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
   readonly editing: boolean;
@@ -476,27 +480,36 @@ const ACT_LOOK: Readonly<Record<"accept" | "edit" | "reject", string>> = {
 
 function ActButton({
   act,
-  pending,
+  busy = false,
+  held,
+  leaves,
   onPress,
   children,
 }: {
   readonly act: keyof typeof ACT_LOOK;
-  readonly pending: boolean;
+  readonly busy?: boolean;
+  readonly held: boolean;
+  readonly leaves: RefObject<boolean>;
   readonly onPress: () => void;
   readonly children: string;
 }): ReactNode {
+  const own = useCallback(
+    (button: HTMLButtonElement) => () => {
+      if (document.activeElement === button) leaves.current = true;
+    },
+    [leaves]
+  );
   return (
     // biome-ignore lint/plugin/native-control: the design Button takes no className, and the approved prototype draws each act with a hairline border in the act's own colour
     <button
-      aria-busy={pending || undefined}
-      aria-disabled={pending || undefined}
+      aria-busy={busy || undefined}
       // biome-ignore lint/plugin/literal-style: the approved prototype pads an act 1 px above and below and 9 px beside its words, 5 px beside when the status line is tight
       className={`shrink-0 cursor-pointer rounded-md border bg-page-paper px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 group-data-[fit-tight]/fit:px-[5px] ${ACT_LOOK[act]}`}
       data-tree-act={act}
-      onClick={() => {
-        if (!pending) onPress();
-      }}
+      onMouseDown={held ? (event) => event.preventDefault() : undefined}
+      ref={own}
       tabIndex={-1}
+      {...heldPress(held, onPress)}
       type="button"
     >
       {children}
@@ -516,14 +529,23 @@ function StatusLine({
   readonly row: Row;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
-  readonly pending: boolean;
+  readonly pending: readonly ActKind[] | undefined;
   readonly unsaved: boolean;
   readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
+  const held = pending !== undefined;
+  const accepting = pending?.includes("accept") === true;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
+  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${accepting}|${unsaved}|${note ?? ""}`);
+  const leaves = useRef(false);
+  useLayoutEffect(() => {
+    if (!leaves.current) return;
+    leaves.current = false;
+    const own = line.current?.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
+    if (own != null && focusLost()) focusNoScroll(own);
+  });
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -553,17 +575,33 @@ function StatusLine({
         {waits ? (
           <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
             {unsaved ? null : (
-              <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
-                {TREE_WORDS.acts.accept}
+              <ActButton
+                act="accept"
+                busy={accepting}
+                held={held}
+                leaves={leaves}
+                onPress={() => hands.act(row.id, "accept")}
+              >
+                {accepting ? TREE_WORDS.accepting : TREE_WORDS.acts.accept}
               </ActButton>
             )}
             {mayWrite ? (
-              <ActButton act="edit" onPress={() => hands.act(row.id, "edit")} pending={pending}>
+              <ActButton
+                act="edit"
+                held={held}
+                leaves={leaves}
+                onPress={() => hands.act(row.id, "edit")}
+              >
                 {TREE_WORDS.acts.edit}
               </ActButton>
             ) : null}
             {unsaved ? null : (
-              <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
+              <ActButton
+                act="reject"
+                held={held}
+                leaves={leaves}
+                onPress={() => hands.act(row.id, "reject")}
+              >
                 {TREE_WORDS.acts.reject}
               </ActButton>
             )}

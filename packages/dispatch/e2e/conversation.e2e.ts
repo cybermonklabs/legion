@@ -353,7 +353,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     ).toBe("bob");
 
     reads = "held";
-    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    const retry = conversation.getByRole("button", { name: /^Retry(ing…)?$/ });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -1000,6 +1000,12 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
       await page.evaluate(() => window.innerHeight)
     );
     await expect(jump).toHaveCount(0);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await jump.press("Enter");
+    await expect(jump).toHaveCount(0);
+    await expect(page.locator("[data-turn]").first()).toBeFocused();
+    await expect(tail).toBeInViewport();
 
     const screenshot = testInfo.outputPath("conversation-follow-latest.png");
     await page.screenshot({ path: screenshot });

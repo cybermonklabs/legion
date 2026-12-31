@@ -135,7 +135,7 @@ function useItemPresses(item: string) {
   return press;
 }
 
-interface ItemPress {
+export interface ItemPress {
   readonly cancel: (fn: () => void) => void;
   readonly press: (fn: () => void) => void;
 }

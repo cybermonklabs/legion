@@ -5,7 +5,10 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { test } from "../../__tests__/unmounting-test";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -22,6 +25,7 @@ import { resetPinState } from "../issue/pin-write";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConversationPin, useThreadActions } from "./ThreadActions";
 
 const ISSUE = "CORE-1";
@@ -428,36 +432,197 @@ function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): Rea
   return <ThreadPane thread={thread} turnActions={actions} />;
 }
 
-test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
-  const client = seeded(ANCHORED, { closed_at: null });
-  const thread: MyReplyThreadRow = {
-    anchor: ANCHORED.anchor ?? undefined,
-    issue: { key: ISSUE, title: "Mirror catch-up" },
-    kind: "comment",
-    priority_from: null,
-    read_through: ROOT.created_at,
-    ref: `/issues/${ISSUE}/comments/${ROOT.id}`,
-    reply: {
-      author: ROOT.author,
-      created_at: ROOT.created_at,
-      first_line: "Mirror 1",
-      id: ROOT.id,
-      kind: "root",
-    },
-    resolved_priority: null,
-    subject: "Mirror 1",
-    thread_id: ROOT.id,
-    unread: false,
-    unread_count: 0,
-    version: 1,
-  };
-  render(
+const THREAD_ROW: MyReplyThreadRow = {
+  anchor: ANCHORED.anchor ?? undefined,
+  issue: { key: ISSUE, title: "Mirror catch-up" },
+  kind: "comment",
+  priority_from: null,
+  read_through: ROOT.created_at,
+  ref: `/issues/${ISSUE}/comments/${ROOT.id}`,
+  reply: {
+    author: ROOT.author,
+    created_at: ROOT.created_at,
+    first_line: "Mirror 1",
+    id: ROOT.id,
+    kind: "root",
+  },
+  resolved_priority: null,
+  subject: "Mirror 1",
+  thread_id: ROOT.id,
+  unread: false,
+  unread_count: 0,
+  version: 1,
+};
+
+function threadOf(root: Comment): CommentRead {
+  return { ...READ, comment: root, replies: [] };
+}
+
+function paneOf(client: DispatchQueryClient, thread: MyReplyThreadRow): ReactNode {
+  return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <PaneWithActions thread={thread} />
+        <main>
+          <PaneWithActions thread={thread} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+function drawPane(client: DispatchQueryClient) {
+  return render(paneOf(client, THREAD_ROW));
+}
+
+const RESOLVED: Comment = { ...ROOT, resolved: true };
+const ACCEPTED = {
+  ...ANCHORED,
+  resolved: true,
+  suggestion: { accepted: true, replace_with: "Mirror 2" },
+} as Comment;
+const REJECTED = {
+  ...ANCHORED,
+  resolved: true,
+  suggestion: { accepted: false, replace_with: "Mirror 2" },
+} as Comment;
+
+const LANDINGS = [
+  { after: RESOLVED, before: ROOT, name: "Resolve", place: "Reopen", write: "resolveComment" },
+  { after: ROOT, before: RESOLVED, name: "Reopen", place: "Resolve", write: "reopenComment" },
+  {
+    after: ACCEPTED,
+    before: ANCHORED,
+    name: "Accept suggestion",
+    place: "Pin",
+    write: "acceptComment",
+  },
+  {
+    after: REJECTED,
+    before: ANCHORED,
+    name: "Reject suggestion",
+    place: "Pin",
+    write: "rejectComment",
+  },
+] as const;
+
+for (const { after, before, name, place, write } of LANDINGS) {
+  for (const first of ["the write's answer", "its live event"] as const) {
+    test(`${name}, pressed from the keyboard in an open thread, keeps the focus while it says "Saving…" and hands it to ${place} when ${first} comes first`, async () => {
+      const user = userEvent.setup();
+      const client = seeded(before, { closed_at: null });
+      client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(before));
+      const answer = Promise.withResolvers<never>();
+      const read = Promise.withResolvers<CommentRead>();
+      const send = spyOn(api, write).mockReturnValue(answer.promise);
+      const readAgain = spyOn(api, "getComment").mockReturnValue(read.promise);
+      drawPane(client);
+      const pressed = await screen.findByRole("button", { name });
+      await pressHeld(user, pressed, { name, sent: () => send.mock.calls.length });
+      const turn = pressed.closest<HTMLElement>("[data-inbox-thread-turn]");
+      if (turn === null) throw new Error("the action stands in no turn");
+      expect(within(turn).getByRole("status")).toHaveTextContent("Saving…");
+
+      const changed = threadOf(after);
+      const land = () =>
+        act(async () => {
+          answer.resolve(after as never);
+          await answer.promise;
+        });
+      if (first === "the write's answer") {
+        await land();
+        await waitFor(() => expect(readAgain).toHaveBeenCalled());
+        expect(pressed).toHaveFocus();
+        await act(async () => read.resolve(changed));
+      } else {
+        act(() => client.setQueryData(commentQuery(ROOT.id).queryKey, changed));
+        await waitFor(() => expect(screen.getByRole("button", { name: place })).toHaveFocus());
+        read.resolve(changed);
+        await land();
+      }
+      await waitFor(() => expect(within(turn).queryByRole("status")).toBeNull());
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(screen.getByRole("button", { name: place })).toHaveFocus();
+    });
+  }
+}
+
+for (const lands of [true, false]) {
+  test(`Retry of a failed Resolve, pressed from the keyboard, hands the focus to Resolve while it saves${lands ? ", and that to Reopen once it lands" : ", which keeps it once Dispatch refuses again"}`, async () => {
+    const user = userEvent.setup();
+    const client = seeded(ROOT, { closed_at: null });
+    client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(ROOT));
+    const answer = Promise.withResolvers<Comment>();
+    const refusal = new ApiError(409, { error: "The comment changed." });
+    const resolve = spyOn(api, "resolveComment")
+      .mockRejectedValueOnce(refusal)
+      .mockReturnValue(answer.promise);
+    spyOn(api, "getComment").mockResolvedValue(threadOf(RESOLVED));
+    drawPane(client);
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    expect(retry.isConnected).toBe(false);
+    const held = screen.getByRole("button", { name: "Resolve" });
+    expect(held).toHaveFocus();
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+    await act(async () => {
+      if (lands) answer.resolve(RESOLVED);
+      else answer.reject(refusal);
+      await answer.promise.catch(() => {});
+    });
+    if (lands) {
+      expect(await screen.findByRole("button", { name: "Reopen" })).toHaveFocus();
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+      expect(held).toHaveFocus();
+    }
+  });
+}
+
+test("a Resolve that waits behind another thread's for longer than a press lasts hands the focus to Reopen when it lands", async () => {
+  const other: Comment = { ...ROOT, id: "comment-2" };
+  const client = seeded(ROOT, { closed_at: null });
+  client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(ROOT));
+  client.setQueryData(commentQuery(other.id).queryKey, threadOf(other));
+  const first = Promise.withResolvers<Comment>();
+  const second = Promise.withResolvers<Comment>();
+  const resolve = spyOn(api, "resolveComment")
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValue(second.promise);
+  spyOn(api, "getComment").mockImplementation(async (id) =>
+    threadOf(id === other.id ? { ...other, resolved: true } : RESOLVED)
+  );
+  const view = drawPane(client);
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    await tick(100);
+    await user.click(screen.getByRole("button", { name: "Resolve" }));
+    view.rerender(paneOf(client, { ...THREAD_ROW, thread_id: other.id }));
+    await tick(100);
+    const pressed = screen.getByRole("button", { name: "Resolve" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(resolve.mock.calls.map(([id]) => id)).toEqual([ROOT.id]);
+    expect(pressed).toHaveFocus();
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+
+    first.resolve(RESOLVED);
+    await tick(100);
+    expect(resolve.mock.calls.map(([id]) => id)).toEqual([ROOT.id, other.id]);
+    expect(pressed).toHaveFocus();
+    second.resolve({ ...other, resolved: true });
+    await tick(100);
+    expect(screen.getByRole("button", { name: "Reopen" })).toHaveFocus();
+  });
+});
+
+test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
+  const client = seeded(ANCHORED, { closed_at: null });
+  drawPane(client);
   const accept = await screen.findByRole("button", { name: "Accept suggestion" });
   const root = accept.closest<HTMLElement>("[data-inbox-thread-turn]");
   if (root === null) throw new Error("Accept stands in no turn");

@@ -1,23 +1,19 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
-import {
-  type QueryKey,
-  type UseQueryResult,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import { usePageRead, usePageReads } from "../../api/page-error";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
-import type { ArchitectureSource } from "../../api/types";
 import { pressOfWrite } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -53,17 +49,6 @@ function sourcesKey(project: string): QueryKey {
   return projectArchitectureSourcesQuery(project).queryKey;
 }
 
-function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
-  const failed = reads.filter((read) => read.isError);
-  return {
-    isError: failed.length > 0,
-    isFetching: failed.some((read) => read.isFetching),
-    isPending: reads.some((read) => read.isPending),
-    refetch: () => Promise.all(failed.map((read) => read.refetch())),
-    rows: reads.flatMap((read) => read.data ?? []),
-  };
-}
-
 function sourceName(source: SourceKey): string {
   return `the architecture source ${source.repo} for ${source.project}`;
 }
@@ -79,12 +64,19 @@ export function ArchitectureSourcesSection(): ReactNode {
   const [branch, setBranch] = useState("main");
   const submitGuard = useSubmitGuard();
   const projects = useQuery(projectsQuery());
-  const sources = useQueries({
-    combine: sourcesOfEveryProject,
-    queries: (projects.data ?? []).map(({ key }) => projectArchitectureSourcesQuery(key)),
-  });
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
+  const queries = (projects.data ?? []).map(({ key }) => projectArchitectureSourcesQuery(key));
+  const sources = useQueries({ queries });
+  const sourceReads = usePageReads(
+    queries.map(({ queryKey }) => queryKey),
+    sources
+  );
+  const known = sources.flatMap(({ data }) => data ?? []);
+  const rows = sources.flatMap(({ data }, at) => (sourceReads[at]?.replaced ? [] : (data ?? [])));
+  const loading = sourceReads.some(({ kind }) => kind === "loading");
+  const unread = sourceReads.some(({ replaced }) => replaced);
   const [opened, setOpened] = useState(false);
-  if (!opened && projects.data !== undefined && !sources.isPending) setOpened(true);
+  if (!opened && projects.data !== undefined && !loading) setOpened(true);
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -142,7 +134,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     submitGuard.guard(() => saveSource.mutate({ branch, project, repo: repository }));
   };
   const listed = (source: SourceKey) =>
-    sources.rows.some((row) => row.project === source.project && row.repo === source.repo);
+    known.some((row) => row.project === source.project && row.repo === source.repo);
   const deleteRefused = useRefusalOfSubject(deleteSource, listed)
     ? deleteSource.variables
     : undefined;
@@ -167,15 +159,25 @@ export function ArchitectureSourcesSection(): ReactNode {
         again.
       </p>
 
-      {!opened && (sources.isPending || projects.isPending) ? (
+      {!projectsRead.replaced && (!opened || projects.data === undefined) ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>{SOURCES_LOADING}</p>
       ) : null}
-      {opened && projects.data !== undefined ? (
+      {projectsRead.replaced ? (
+        <div className="mt-6">
+          <PageError message="Couldn't load architecture sources." reads={[projectsRead]} />
+        </div>
+      ) : null}
+      {!projectsRead.replaced && opened && projects.data !== undefined ? (
         <>
-          {sources.rows.length > 0 || !sources.isError ? (
+          <RefreshFailed
+            className="mt-6"
+            reads={[projectsRead, ...sourceReads]}
+            what="the architecture sources"
+          />
+          {rows.length > 0 || !unread ? (
             <TableShell
               className="mt-6"
-              holdsControls={sources.rows.length > 0}
+              holdsControls={rows.length > 0}
               label="Architecture sources"
             >
               <TableHead>
@@ -188,12 +190,12 @@ export function ArchitectureSourcesSection(): ReactNode {
                 </TableHeadCell>
               </TableHead>
               <TableBody>
-                {sources.rows.length === 0 ? (
+                {rows.length === 0 ? (
                   <TableEmpty colSpan={5}>
-                    {sources.isPending ? SOURCES_LOADING : "No architecture sources yet."}
+                    {loading ? SOURCES_LOADING : "No architecture sources yet."}
                   </TableEmpty>
                 ) : (
-                  sources.rows.map((source) => {
+                  rows.map((source) => {
                     const busy = formHeld || refreshing(source);
                     return (
                       <TableRow key={`${source.project} ${source.repo}`}>
@@ -286,13 +288,9 @@ export function ArchitectureSourcesSection(): ReactNode {
               </TableBody>
             </TableShell>
           ) : null}
-          {sources.isError ? (
+          {unread ? (
             <div className="mt-6">
-              <QueryError
-                message="Couldn't load architecture sources."
-                onRetry={sources.refetch}
-                retrying={sources.isFetching}
-              />
+              <PageError message="Couldn't load architecture sources." reads={sourceReads} />
             </div>
           ) : null}
 
@@ -332,7 +330,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                 value={branch}
               />
             </Field>
-            <Button pending={formHeld} type="submit" variant="primary">
+            <Button onClick={armHeldClick} pending={formHeld} type="submit" variant="primary">
               Add source
             </Button>
           </form>

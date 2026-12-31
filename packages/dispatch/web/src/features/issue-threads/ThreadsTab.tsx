@@ -5,6 +5,7 @@ import {
   createContext,
   memo,
   type ReactNode,
+  type RefCallback,
   use,
   useCallback,
   useEffect,
@@ -19,7 +20,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
-import { useReadPress } from "../../components/held-press";
 import {
   compactInboxRowAge,
   HostedRowContext,
@@ -27,7 +27,9 @@ import {
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
+import { type ButtonRead, useReadButton } from "../../components/read-button";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -55,6 +57,7 @@ import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { isEditableTarget } from "../shell/keymap";
+import { focusIsLoose } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
@@ -125,6 +128,10 @@ function useUnreadFrom(issueKey: string): string | undefined {
 
 function listOf(box: HTMLElement): HTMLElement | null {
   return box.querySelector<HTMLElement>(`${LIST} > ul`) ?? box.querySelector<HTMLElement>(LIST);
+}
+
+function drawnRows(box: HTMLElement | null): HTMLElement[] {
+  return [...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? [])];
 }
 
 function focusFell(): boolean {
@@ -257,7 +264,7 @@ function useSingleView(
       const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
       if (scroller === null) return false;
       landing.current = undefined;
-      if (focusFell()) scroller.focus({ preventScroll: true });
+      if (focusIsLoose(box)) scroller.focus({ preventScroll: true });
       return true;
     };
     if (land()) return;
@@ -503,6 +510,42 @@ function emptyWords(view: ThreadsView, more: boolean): string {
   return SECTION_EMPTY[view.section];
 }
 
+function ShowMoreThreads({
+  buttonRef,
+  failed,
+  left,
+  reads,
+  start,
+}: {
+  buttonRef: RefCallback<HTMLElement>;
+  failed: boolean;
+  left: number | undefined;
+  reads: readonly ButtonRead[];
+  start: () => void;
+}): ReactNode {
+  const more = useReadButton({
+    reads,
+    ref: buttonRef,
+    start,
+    words: {
+      busy: "Loading more threads…",
+      idle: left === undefined ? "Show more" : `Show more (${left} left)`,
+    },
+  });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button {...more.props} data-issue-threads-more="" pending={more.out} variant="link">
+        {more.label}
+      </Button>
+      {failed ? (
+        <span className={`text-sm ${dangerText}`} role="alert">
+          Could not load more threads.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 const NEW_THREAD = "new-thread";
 
 export default function ThreadsTab({
@@ -665,6 +708,23 @@ export default function ThreadsTab({
   const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown && phone, "top");
   useFloatEdges(jumpRef, jumpShown && phone);
+  const jumpLeft = useFocusHandOff(() =>
+    box !== null && focusFell() ? (drawnRows(box)[0] ?? listOf(box)) : null
+  );
+  const lastBeforeMore = useRef<string | undefined>(undefined);
+  const moreLeft = useFocusHandOff(() => {
+    if (box === null || !focusFell()) return null;
+    const moved = box.querySelector<HTMLElement>("[data-issue-threads-more]");
+    if (list.loadingMore && moved !== null) return moved;
+    const drawn = drawnRows(box);
+    const last = drawn.findIndex((row) => row.dataset.inboxRow === lastBeforeMore.current);
+    return drawn[last + 1] ?? drawn[last] ?? listOf(box);
+  });
+  useLayoutEffect(() => {
+    if (list.loadingMore) return;
+    const last = shown.at(-1);
+    lastBeforeMore.current = last === undefined ? undefined : threadsRowId(last);
+  });
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -751,28 +811,15 @@ export default function ThreadsTab({
     selecting.current = (selectId) => open(recordOf(selectId));
   });
   const select = useCallback((selectId: string) => selecting.current(selectId), []);
-  const morePress = useReadPress(list.loadingMore, () => list.more?.());
   const showMore =
-    list.more === undefined && !list.loadingMore ? null : (
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          data-issue-threads-more=""
-          onClick={morePress.onClick}
-          pending={list.loadingMore}
-          variant="link"
-        >
-          {list.loadingMore
-            ? "Loading more threads…"
-            : list.left === undefined
-              ? "Show more"
-              : `Show more (${list.left} left)`}
-        </Button>
-        {list.moreFailed ? (
-          <span className={`text-sm ${dangerText}`} role="alert">
-            Could not load more threads.
-          </span>
-        ) : null}
-      </div>
+    list.more === undefined ? null : (
+      <ShowMoreThreads
+        buttonRef={moreLeft}
+        failed={list.moreFailed}
+        left={list.left}
+        reads={list.moreReads}
+        start={list.more}
+      />
     );
   const rows = (
     <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
@@ -824,32 +871,25 @@ export default function ThreadsTab({
       )}
     </div>
   );
+  const failure = list.error
+    ? "Couldn't load this issue's threads."
+    : list.partFailed
+      ? "Couldn't load some of this issue's threads."
+      : list.refreshFailed
+        ? "Couldn't refresh this issue's threads."
+        : list.detailFailed
+          ? "Couldn't load the state of some threads."
+          : undefined;
   const listBody = list.pending ? (
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
-  ) : list.error ? (
-    <QueryError
-      message="Couldn't load this issue's threads."
-      onRetry={list.retry}
-      retrying={list.retrying}
-    />
   ) : (
     <>
-      {list.partFailed || list.refreshFailed || list.detailFailed ? (
+      {failure === undefined ? null : (
         <div className="mb-3">
-          <QueryError
-            message={
-              list.partFailed
-                ? "Couldn't load some of this issue's threads."
-                : list.refreshFailed
-                  ? "Couldn't refresh this issue's threads."
-                  : "Couldn't load the state of some threads."
-            }
-            onRetry={list.retry}
-            retrying={list.retrying}
-          />
+          <QueryError {...list.retry} message={failure} />
         </div>
-      ) : null}
-      {listRows}
+      )}
+      {list.error ? null : listRows}
       {jumpShown || (jumpFits && !phone) ? (
         <div
           className={
@@ -863,10 +903,9 @@ export default function ThreadsTab({
           <div className="pointer-events-auto rounded-md shadow-lg">
             <Button
               data-issue-threads-jump=""
+              key={jumpShown ? "shown" : "hidden"}
               onClick={() => {
-                const drawn = [
-                  ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
-                ];
+                const drawn = drawnRows(box);
                 const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
                 if (newest === undefined || newest === drawn[0]) {
                   box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
@@ -875,6 +914,7 @@ export default function ThreadsTab({
                 }
                 newest.focus();
               }}
+              ref={jumpLeft}
               variant="primary"
             >
               {`Jump to latest${fresh === 0 ? "" : ` · ${fresh} new`}`}
@@ -906,7 +946,9 @@ export default function ThreadsTab({
       issueKey={issueKey}
       onClose={() => setComposing(false)}
       onSent={(threadId) => {
-        if (threadId !== undefined) open(threadId, true);
+        if (threadId === undefined) return;
+        single.land(threadId);
+        open(threadId, true);
       }}
     />
   ) : record === undefined ? null : openedHandoff !== undefined ? (

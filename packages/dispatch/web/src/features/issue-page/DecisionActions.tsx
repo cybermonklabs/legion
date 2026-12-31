@@ -4,6 +4,7 @@ import {
   createContext,
   type ReactNode,
   useContext,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -12,6 +13,7 @@ import {
 import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { focusGoesTo } from "../../components/press-focus";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageFailedText, pageWordsText, textMutedOnCanvas } from "../../theme/classes";
@@ -144,6 +146,7 @@ function DecisionControls({
   tabStops: boolean;
 }): ReactNode {
   const keepButton = useRef<HTMLButtonElement>(null);
+  const changeId = useId();
   const queryClient = useQueryClient();
   const noteOwnAct = useNoteOwnAct();
   const tones = TONES[useTooltips() ? "main" : "page"];
@@ -222,6 +225,7 @@ function DecisionControls({
           <button
             aria-expanded={changing}
             className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
+            id={changeId}
             onClick={() => change(!changing)}
             tabIndex={tabStops ? undefined : -1}
             type="button"
@@ -284,6 +288,7 @@ function DecisionControls({
             </button>
           )}
           <button
+            data-acts-at-once=""
             className={lineButton}
             disabled={pending}
             onClick={(event) => {
@@ -305,6 +310,7 @@ function DecisionControls({
           issueKey={issueKey}
           focusField={!restored}
           name={name}
+          opener={changeId}
           onBody={(words) => {
             field.write(words);
             drafts?.set(decision.ref, words);
@@ -334,6 +340,7 @@ function ChangeComposer({
   onBody,
   onDone,
   onSend,
+  opener,
   pending,
   quote,
   ref,
@@ -348,6 +355,7 @@ function ChangeComposer({
   onBody: (body: string) => void;
   onDone: () => void;
   onSend: () => void;
+  opener: string;
   pending: boolean;
   quote: string;
   ref: ChangeCancel<HTMLParagraphElement>["formLeft"];
@@ -374,6 +382,7 @@ function ChangeComposer({
         onSend();
       }}
       ref={ref}
+      {...focusGoesTo(`#${CSS.escape(opener)}`)}
     >
       <blockquote
         className={`border-l-2 pl-2 text-xs break-words ${tones.rule} ${tones.words}`}

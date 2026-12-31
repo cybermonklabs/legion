@@ -26,6 +26,7 @@ const LIST_PAGE = 20;
 export const LIST_MORE_WORDS = {
   authorText,
   pageChrome,
+  loading_more: CONTROL_LABELS.loading_more,
   show_more: CONTROL_LABELS.show_more,
   show_more_left: CONTROL_LABELS.show_more_left,
 };

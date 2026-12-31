@@ -2,6 +2,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { useReadState } from "../../api/page-error";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, MyReplyRow } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
@@ -64,8 +65,10 @@ function RowThreadHead({
 }
 
 function AskRowThreadHead(props: ThreadPaneHeadProps): ReactNode {
-  const read = useQuery({ ...askThreadQuery(props.thread.thread_id), enabled: false });
-  const ask = read.data?.ask;
+  const options = askThreadQuery(props.thread.thread_id);
+  const read = useQuery({ ...options, enabled: false });
+  const { replaced } = useReadState(options.queryKey);
+  const ask = replaced ? undefined : read.data?.ask;
   const askActs = useReplyAskActs(ask);
   return <RowThreadHead {...props} ask={ask} askActs={askActs} opening={read.isPending} />;
 }

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { GITHUB_ADDRESSES, githubAddressURL } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
@@ -42,6 +42,53 @@ test("a rejected create shows its error until the next keystroke clears it", asy
   } finally {
     view.unmount();
     getProjectLabels.mockRestore();
+  }
+});
+
+test("an open list closes with its unsaved pick when only removal is left, and the focus stays on the one button, which then opens the list of what can be removed", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(projectLabelsQuery("CORE").queryKey, ["night", "urgent"]);
+  const saves: string[][] = [];
+  const drawn = (removeOnly: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <IssueLabels
+        disabled={false}
+        externalLinks={[]}
+        labels={["night"]}
+        onSave={(labels) => {
+          saves.push(labels);
+          return Promise.resolve();
+        }}
+        project="CORE"
+        removeOnly={removeOnly}
+        saving={false}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(drawn(false));
+
+  try {
+    const button = screen.getByRole("button", { name: "Edit labels" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("option", { name: "urgent" });
+    await user.keyboard("urgent{Enter}");
+    expect(screen.getByRole("option", { name: "urgent" })).toHaveAttribute("aria-selected", "true");
+
+    view.rerender(drawn(true));
+    await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+    expect(button).toHaveFocus();
+    expect(saves).toEqual([]);
+
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("option", { name: "night" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "urgent" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
   }
 });
 

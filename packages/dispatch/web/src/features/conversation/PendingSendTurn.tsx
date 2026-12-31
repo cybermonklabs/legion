@@ -72,6 +72,7 @@ export function PendingSendStatus({
               : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
           </p>
           <Button
+            data-acts-at-once=""
             onClick={(event) => {
               armHeldClick(event);
               sends.retry(held);
@@ -81,6 +82,7 @@ export function PendingSendStatus({
             Retry
           </Button>
           <Button
+            data-acts-at-once=""
             onClick={(event) => {
               armHeldClick(event);
               sends.discard(held);
@@ -97,6 +99,7 @@ export function PendingSendStatus({
           </p>
           {held.status === "waiting" ? (
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 sends.discard(held);
@@ -113,6 +116,7 @@ export function PendingSendStatus({
             Waiting to send
           </p>
           <Button
+            data-acts-at-once=""
             onClick={(event) => {
               armHeldClick(event);
               sends.discard(held);

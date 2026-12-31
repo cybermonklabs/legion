@@ -205,6 +205,7 @@ export function BroadcastSends({
               ) : null}
               {row.status === "queued" ? (
                 <Button
+                  data-acts-at-once=""
                   onClick={(event) => {
                     armHeldClick(event);
                     onDiscard(row);
@@ -217,6 +218,7 @@ export function BroadcastSends({
               {row.status === "failed" ? (
                 <>
                   <Button
+                    data-acts-at-once=""
                     onClick={(event) => {
                       armHeldClick(event);
                       onRetry(row);
@@ -226,6 +228,7 @@ export function BroadcastSends({
                     Retry
                   </Button>
                   <Button
+                    data-acts-at-once=""
                     onClick={(event) => {
                       armHeldClick(event);
                       onRestore(row);
@@ -241,6 +244,7 @@ export function BroadcastSends({
                   </Button>
                   {endedWithoutVerdict(row.error) ? (
                     <Button
+                      data-acts-at-once=""
                       onClick={(event) => {
                         armHeldClick(event);
                         onDiscard(row);

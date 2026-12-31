@@ -17,11 +17,12 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
-import { firstFocusableIn } from "../../components/focus-place";
+import { firstFocusableIn, focusLost, ownStopOf } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -87,7 +88,7 @@ import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
 import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
-import { useFollowLatest } from "./use-follow-latest";
+import { NEWEST_TURN_SELECTOR, useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
 interface ConversationTabProps {
@@ -125,7 +126,9 @@ export const ConversationTab = memo(function ConversationTab({
     queryKey: ["asks", issueKey, "thread"],
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
-  const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
+  const commentsQuery = conversationCommentsQuery(issueKey);
+  const comments = useInfiniteQuery(commentsQuery);
+  const commentsRead = usePageRead(commentsQuery.queryKey, comments);
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
@@ -336,7 +339,7 @@ export const ConversationTab = memo(function ConversationTab({
     <QueryError
       message="Could not load the comments."
       onRetry={() => void comments.refetch({ cancelRefetch: false })}
-      retrying={isFetching}
+      reads={[commentsRead]}
     />
   ) : null;
   const failures = [
@@ -384,6 +387,21 @@ export const ConversationTab = memo(function ConversationTab({
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
+  const jumpLeft = useFocusHandOff(() => {
+    const newest = turnList?.querySelector<HTMLElement>(NEWEST_TURN_SELECTOR) ?? turnList;
+    return newest !== null && focusLost() ? ownStopOf(newest) : null;
+  });
+  const jumpButton = useCallback(
+    (element: HTMLButtonElement | null) => {
+      jumpRef.current = element;
+      const left = jumpLeft(element);
+      return () => {
+        jumpRef.current = null;
+        left?.();
+      };
+    },
+    [jumpLeft]
+  );
 
   useEffect(() => {
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {
@@ -588,7 +606,7 @@ export const ConversationTab = memo(function ConversationTab({
               className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToLatest}
-              ref={jumpRef}
+              ref={jumpButton}
               type="button"
             >
               Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}

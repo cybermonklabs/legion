@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
@@ -83,6 +84,8 @@ function StepState({
   entry,
   primaryArtifactId,
   primaryPageVersion,
+  primaryReads,
+  read,
   size,
   versions,
 }: {
@@ -92,6 +95,8 @@ function StepState({
   entry: StepEntry;
   primaryArtifactId: string;
   primaryPageVersion: number | undefined;
+  primaryReads: readonly QueryKey[] | undefined;
+  read: QueryKey;
   size: "compact" | "default";
   versions: ApprovalVersions | undefined;
 }): ReactNode {
@@ -116,10 +121,12 @@ function StepState({
     <>
       <ApprovalChip
         actionsDocument={actionsDocument}
+        alsoReads={document.id === primaryArtifactId ? primaryReads : undefined}
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
         pageVersion={document.id === primaryArtifactId ? primaryPageVersion : undefined}
+        read={read}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -200,6 +207,8 @@ export function ApprovalSteps({
   layout = "block",
   primaryArtifactId,
   primaryPageVersion,
+  primaryReads,
+  read,
   reasons = true,
   size = "default",
   testId = "issue-approval-steps",
@@ -211,6 +220,8 @@ export function ApprovalSteps({
   layout?: "block" | "contents";
   primaryArtifactId: string;
   primaryPageVersion?: number | undefined;
+  primaryReads?: readonly QueryKey[] | undefined;
+  read: QueryKey;
   reasons?: boolean;
   size?: "compact" | "default";
   testId?: string;
@@ -249,6 +260,8 @@ export function ApprovalSteps({
               entry={entry}
               primaryArtifactId={primaryArtifactId}
               primaryPageVersion={primaryPageVersion}
+              primaryReads={primaryReads}
+              read={read}
               size={size}
               versions={versions}
             />

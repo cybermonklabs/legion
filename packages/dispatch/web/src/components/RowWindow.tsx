@@ -419,6 +419,7 @@ function ContinuationControl({
         </p>
       ) : null}
       <Button
+        data-acts-at-once={undefined}
         onClick={(event) => {
           onPagePress?.(event.currentTarget);
           paging.press();

@@ -692,7 +692,12 @@ test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn
       createElement(
         MemoryRouter,
         null,
-        createElement(ApprovalSteps, { actionsOn, entries, primaryArtifactId: SPEC_ID })
+        createElement(ApprovalSteps, {
+          actionsOn,
+          entries,
+          primaryArtifactId: SPEC_ID,
+          read: ["issue", "CORE-1"],
+        })
       )
     );
   const buttonsOf = (view: RenderResult, step: string) =>
@@ -748,7 +753,12 @@ test("ApprovalSteps names each document's actions when actionsOn holds two docum
   ];
   const drawSteps = (entries: StepEntry[], actionsOn: readonly string[]) =>
     draw(
-      createElement(ApprovalSteps, { actionsOn, entries, primaryArtifactId: SPEC_ID }),
+      createElement(ApprovalSteps, {
+        actionsOn,
+        entries,
+        primaryArtifactId: SPEC_ID,
+        read: ["issue", "CORE-1"],
+      }),
       "inside"
     );
   const actionsOf = (view: RenderResult, named: readonly (readonly [string, string])[]) =>

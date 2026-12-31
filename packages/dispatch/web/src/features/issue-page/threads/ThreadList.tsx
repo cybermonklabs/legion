@@ -1,9 +1,11 @@
 import {
   type InfiniteData,
+  type QueryKey,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -16,15 +18,18 @@ import {
 } from "react";
 
 import { isNotOfferedYet } from "../../../api/client";
+import { readState } from "../../../api/page-error";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { type FailedRead, failedRead } from "../../../api/query-client";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../components/read-button";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
 import { controlOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";
@@ -83,18 +88,22 @@ export function useWaitingCount(issueKey: string, project: string): number | und
   }).data;
 }
 
-interface FailedRead {
+interface FailedLine {
+  readonly error: unknown;
   readonly id: string;
   readonly failure: number;
   readonly retry: () => void;
   readonly retrying: boolean;
+  readonly stateNow?: ButtonRead["stateNow"];
 }
 
 export interface ChoiceView {
   readonly rows: readonly ThreadRecord[] | undefined;
   readonly left: number;
   readonly busy: boolean;
-  readonly failed: readonly FailedRead[];
+  readonly failed: readonly FailedLine[];
+  readonly next: readonly ButtonRead[];
+  readonly nextAgain?: () => void;
   readonly olderBuild: boolean;
 }
 
@@ -102,43 +111,51 @@ interface RouteRead {
   readonly id: string;
   readonly pages: readonly ThreadPage[] | undefined;
   readonly error: unknown;
+  readonly ended: unknown;
   readonly failure: number;
   readonly fetching: boolean;
   readonly hasNext: boolean;
   readonly nextFailed: boolean;
   readonly refetchFailed: boolean;
   readonly next: () => void;
-  readonly refetch: () => void;
+  readonly retry: () => void;
 }
 
 function routeRead<P extends ThreadPage>(
   id: string,
-  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>
+  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+  failed: FailedRead | undefined,
+  retry: () => void
 ): RouteRead {
   return {
-    error: query.error,
+    ended: query.error,
+    error: failed?.error ?? query.error ?? null,
     failure: query.errorUpdateCount,
-    fetching: query.isFetching,
+    fetching: query.fetchStatus !== "idle",
     hasNext: query.hasNextPage,
     id,
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
-    refetch: () => void query.refetch(),
-    refetchFailed: query.isRefetchError,
+    refetchFailed: failed !== undefined && !failed.nextPage,
+    retry,
   };
 }
 
-function failedRoute(route: RouteRead): FailedRead[] {
-  if (route.error === null || isNotOfferedYet(route.error)) return [];
-  if (route.pages === undefined || route.refetchFailed) {
+function failedRoute(route: RouteRead): FailedLine[] {
+  if (isNotOfferedYet(route.error)) return [];
+  if ((route.pages === undefined ? route.failure > 0 : route.refetchFailed) || route.nextFailed) {
     return [
-      { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.fetching },
+      {
+        error: route.error,
+        failure: route.failure,
+        id: route.id,
+        retry: route.retry,
+        retrying: route.fetching,
+      },
     ];
   }
-  return route.nextFailed
-    ? [{ failure: route.failure, id: route.id, retry: route.next, retrying: route.fetching }]
-    : [];
+  return [];
 }
 
 function useMergedChoice({
@@ -161,10 +178,22 @@ function useMergedChoice({
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);
+  const wanted = merged.refill.flatMap((at) => routes[at] ?? []);
+  const stopped = wanted.filter((route) => route.nextFailed && !route.fetching);
   return {
-    busy: merged.refill.length > 0,
+    busy: wanted.length > stopped.length,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
+    next: wanted.map((route) =>
+      ownRead(route.fetching, route.nextFailed ? route.ended : undefined)
+    ),
+    ...(stopped.length === 0
+      ? {}
+      : {
+          nextAgain: () => {
+            for (const route of stopped) route.next();
+          },
+        }),
     olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
     rows: drawn ? merged.rows : undefined,
   };
@@ -204,6 +233,7 @@ function useWaitingChoice({
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
 }): ChoiceView & { readonly read: readonly ThreadRecord[] } {
+  const client = useQueryClient();
   const asked = (rows ?? []).slice(0, shown);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
   const reads = useQueries({
@@ -215,18 +245,20 @@ function useWaitingChoice({
       : [],
   });
   const fetched = new Map<string, readonly ThreadRecord[]>();
-  const failed: FailedRead[] = [];
+  const failed: FailedLine[] = [];
   for (const [at, row] of unheld.entries()) {
     const read = reads[at];
     if (read?.data !== undefined) {
       fetched.set(row.thread_id, threadRecords(read.data as ThreadSource));
-    } else if (read?.isError === true) {
+    } else if (read !== undefined && standsFailed(read)) {
       fetched.set(row.thread_id, []);
       failed.push({
+        error: read.error,
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
         retry: () => void read.refetch(),
-        retrying: read.isFetching,
+        retrying: read.fetchStatus !== "idle",
+        stateNow: () => readState(client, threadQuery(issueKey, row).queryKey),
       });
     }
   }
@@ -255,6 +287,7 @@ function useWaitingChoice({
     busy: ready < asked.length,
     failed: on ? failed : [],
     left: pages?.left ?? 0,
+    next: [],
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
     rows: pages?.rows,
@@ -291,29 +324,39 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
+  const queryClient = useQueryClient();
+  const route = <P extends ThreadPage>(
+    id: string,
+    query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+    { queryKey }: { readonly queryKey: QueryKey }
+  ) =>
+    routeRead(
+      id,
+      query,
+      failedRead(queryClient, queryKey),
+      retryPages(query, queryClient, queryKey)
+    );
+  const comments = commentThreadsQuery(key);
+  const messages = messageThreadsQuery(key, "in");
+  const asks = askThreadsQuery(key);
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+    route("comments", useInfiniteQuery(comments), comments),
+    route("messages", useInfiniteQuery(messages), messages),
+    route("asks", useInfiniteQuery(asks), asks),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
+  const mineComments = commentThreadsQuery(key, login);
+  const mineMessages = messageThreadsQuery(key, "in", login);
+  const mineAsks = askThreadsQuery(key, login);
   const mine = [
-    routeRead(
-      "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
-    ),
-    routeRead(
-      "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
-    ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+    route("mine-comments", useInfiniteQuery({ ...mineComments, enabled: mineOn }), mineComments),
+    route("mine-messages", useInfiniteQuery({ ...mineMessages, enabled: mineOn }), mineMessages),
+    route("mine-asks", useInfiniteQuery({ ...mineAsks, enabled: mineOn }), mineAsks),
   ];
   const agentsOn = opened.has("agents");
+  const agentMessages = messageThreadsQuery(key, "none");
   const agents = [
-    routeRead(
-      "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
-    ),
+    route("agents", useInfiniteQuery({ ...agentMessages, enabled: agentsOn }), agentMessages),
   ];
 
   const allView = useMergedChoice({ on: true, routes: all, shown: shown.all });
@@ -349,19 +392,20 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
           replies: replies.data,
           state: state.data,
         };
-  const markFailures: FailedRead[] = [
+  const markFailures: FailedLine[] = [
     { id: "viewer", query: viewer },
     { id: "replies", query: replies },
     { id: "state", query: state },
     { id: "events", query: events },
   ].flatMap(({ id, query }) =>
-    query.data === undefined && query.isError
+    standsFailed(query)
       ? [
           {
+            error: query.error,
             failure: query.errorUpdateCount,
             id,
             retry: () => void query.refetch(),
-            retrying: query.isFetching,
+            retrying: query.fetchStatus !== "idle",
           },
         ]
       : []
@@ -436,11 +480,13 @@ export function ThreadList({
       <ThreadChoices choice={choice} onChoose={choose} />
       {view.failed.map((read) => (
         <FailedReadLine
+          error={read.error}
           failure={read.failure}
           key={read.id}
           message={ANSWER_LINES.threads_unreadable}
           onRetry={read.retry}
           retrying={read.retrying}
+          stateNow={read.stateNow}
         />
       ))}
       {view.olderBuild ? (
@@ -468,7 +514,13 @@ export function ThreadList({
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} ref={moreLeft} />
+      <ShowNext
+        busy={view.busy}
+        error={errorOf(view.next)}
+        left={view.left}
+        onShow={view.nextAgain ?? showNext}
+        ref={moreLeft}
+      />
       <div className={`flex ${pressLine}`}>
         <PageButton
           data-opens-new-thread=""

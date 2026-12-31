@@ -43,6 +43,7 @@ export function StatusSelect({
         <SelectTrigger
           aria-disabled={isClosed || undefined}
           aria-label={label}
+          data-acts-at-once=""
           render={
             <button
               className={`${CONTROL_TARGET} ${HEADER_TOUCH_ROOM} inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold inset-ring inset-ring-current refused:cursor-not-allowed ${statusTone(status)}`}

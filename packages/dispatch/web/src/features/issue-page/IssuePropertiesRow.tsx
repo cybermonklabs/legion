@@ -2,6 +2,7 @@ import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
@@ -119,6 +120,7 @@ export function IssuePropertiesRow({
           artifact={documentArtifact}
           keepActionsTogether
           layout="contents"
+          read={issueQuery(issue.key, true).queryKey}
           showActions={requested.includes(documentArtifact.id)}
           size="compact"
           variant="header"
@@ -130,6 +132,7 @@ export function IssuePropertiesRow({
           entries={entries}
           layout="contents"
           primaryArtifactId={issue.primary_artifact_id}
+          read={issueQuery(issue.key, true).queryKey}
           reasons={false}
           size="compact"
         />

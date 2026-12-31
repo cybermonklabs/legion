@@ -1,6 +1,6 @@
 import { memo, type ReactNode, useState } from "react";
 
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
@@ -73,15 +73,8 @@ export default function TreeViewTab({
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
   const titles = useTreeTitles(issueKey, nodes);
-  if (read.error !== null && read.nodes.length === 0) {
-    return (
-      <QueryError
-        error={read.error}
-        message={TREE_WORDS.failed}
-        onRetry={read.retry}
-        retrying={read.retrying}
-      />
-    );
+  if (read.page.replaced) {
+    return <PageError error={read.page.error} message={TREE_WORDS.failed} reads={[read.page]} />;
   }
   if (read.first === undefined) return null;
   return (

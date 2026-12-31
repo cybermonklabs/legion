@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { ListDrawing, type ReferencedByProps, type RowAt } from "./ReferencedBy";
 import { useNewIssuePageFreshness } from "./reference-target";
@@ -37,7 +38,10 @@ export function IssueReferencedBy({
         if (answer === false) return nextRetry.current;
         return answer === true ? rowAt(drawn.rows) : undefined;
       },
-      read,
+      read: () => {
+        const ended = pressWriteOut(pressOfWrite());
+        return read().finally(ended);
+      },
     });
   return (
     <ListDrawing
@@ -59,7 +63,7 @@ export function IssueReferencedBy({
             retryRef: nextRetry,
           };
         }
-        const onMore = () => pressNext(rowAt, list.press);
+        const onMore = () => void pressNext(rowAt, list.press);
         if (paged !== undefined) {
           return {
             kind: "details",
@@ -76,7 +80,7 @@ export function IssueReferencedBy({
           onFetch: onMore,
         };
       }}
-      unavailable={drawn.unavailable}
+      unavailable={drawn.unavailable === undefined ? undefined : query}
     />
   );
 }

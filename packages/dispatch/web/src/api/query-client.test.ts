@@ -4,28 +4,25 @@ import {
   focusManager,
   InfiniteQueryObserver,
   onlineManager,
-  QueryClientProvider,
-  type QueryKey,
   QueryObserver,
   skipToken,
 } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
 import {
   askSignInAgain,
   DispatchQueryClient,
+  failedRead,
   hearLiveEvent,
   holdBackReads,
   invalidateWaitingForPaused,
+  notingReads,
   QUERY_RETRY_DELAY_MS,
   queryRetry,
   queryRetryDelay,
   readAfresh,
   replaceQueryData,
-  useFailedRead,
 } from "./query-client";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
@@ -1134,6 +1131,47 @@ test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, e
   expect(queryRetryDelay(4, readFailed)).toBe(500);
 });
 
+test("reads started inside a callback of a write are noted for that write, and those after it for the write around it", async () => {
+  const client = new DispatchQueryClient();
+  const keys = ["before", "inside", "after"].map((name) => [name]);
+  const answers = keys.map(() => Promise.withResolvers<string>());
+  const [before, inside, after] = keys;
+  const observers = keys.map((queryKey, at) => {
+    client.setQueryData(queryKey, "shown");
+    return new QueryObserver(client, {
+      queryFn: () => answers[at]?.promise ?? "none",
+      queryKey,
+      staleTime: Number.POSITIVE_INFINITY,
+    }).subscribe(() => {});
+  });
+  const outer: Promise<void>[] = [];
+  const inner: Promise<void>[] = [];
+  const ended: string[] = [];
+  try {
+    notingReads(client, outer, () => {
+      void client.invalidateQueries({ queryKey: before });
+      notingReads(client, inner, () => void client.invalidateQueries({ queryKey: inside }));
+      void client.invalidateQueries({ queryKey: after });
+    });
+    void client.invalidateQueries({ queryKey: inside });
+    void Promise.all(outer).then(() => ended.push("outer"));
+    void Promise.all(inner).then(() => ended.push("inner"));
+
+    answers[1]?.resolve("read");
+    await settle();
+    expect(ended).toEqual(["inner"]);
+    answers[0]?.resolve("read");
+    await settle();
+    expect(ended).toEqual(["inner"]);
+    answers[2]?.resolve("read");
+    await settle();
+    expect(ended).toEqual(["inner", "outer"]);
+  } finally {
+    for (const stop of observers) stop();
+    client.clear();
+  }
+});
+
 test("a history read the session did not answer is not asked again, since each ask waited out the session; another 409 is", () => {
   const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
   const other = new ApiError(409, { code: "AGENT_NO_ANSWER", error: "no answer" });
@@ -1143,16 +1181,7 @@ test("a history read the session did not answer is not asked again, since each a
 });
 
 const commentsRead = ["comments", "CORE-1"];
-const serverDown = { error: new Error("the server is down"), nextPage: false };
-
-function failedRead(client: DispatchQueryClient, queryKey: QueryKey) {
-  const { result, unmount } = renderHook(() => useFailedRead(queryKey), {
-    wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client }, children),
-  });
-  unmount();
-  return result.current;
-}
+const serverDown = { error: new Error("the server is down"), nextPage: false, refused: false };
 
 async function failedThenWritten(): Promise<DispatchQueryClient> {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1246,12 +1275,12 @@ test("the next page of a list, loaded or not, leaves the failure of the list's l
   const refresh = new Error("the refresh failed");
   await list.read("whole list");
   await list.read("whole list", refresh);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
   await list.read("next page");
   expect(list.pages()).toEqual([0, 1]);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
   await list.read("next page", new Error("the page failed"));
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
   await list.read("whole list");
   expect(list.failed()).toBeUndefined();
 });
@@ -1264,12 +1293,12 @@ test("the failure of a next page ends with that page, and gives way to the failu
   const refresh = new Error("the refresh failed");
   await list.read("whole list");
   await list.read("next page", page);
-  expect(list.failed()).toEqual({ error: page, nextPage: true });
+  expect(list.failed()).toEqual({ error: page, nextPage: true, refused: false });
   await list.read("next page");
   expect(list.failed()).toBeUndefined();
   await list.read("next page", page);
   await list.read("whole list", refresh);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
 });
 
 test("a read asked afresh is judged by the answer of a read that started after it, not by the one already out, a write, or a read with no answer", async () => {

@@ -7,7 +7,13 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressWithoutConnection } from "../../__tests__/held-press";
+import {
+  focusedName,
+  heldNotDisabled,
+  pressHeld,
+  pressWithoutConnection,
+} from "../../__tests__/held-press";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -19,6 +25,7 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
   Ask,
@@ -34,6 +41,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { appKeymap } from "../shell/keymap";
@@ -47,7 +55,13 @@ import {
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
+import { DONE_WORDS } from "./done-words";
+import {
+  installInboxApiMocks,
+  mockCommentThreadReads,
+  postedComment,
+  selectWords,
+} from "./inbox-fixture";
 import {
   address,
   inPhoneLayoutByDefault,
@@ -1519,6 +1533,210 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   }
 });
 
+test.each(["answers", "dismissed", "marks"] as const)(
+  "Done's %s Retry keeps focus through a paused read, refuses another press, survives another failure and lands after recovery",
+  async (failed) => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    let reads = 0;
+    const read = async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (reads === 2) await refused.promise;
+      if (reads === 3) await answered.promise;
+    };
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(mockIssueReads(), mockCommentThreadReads([]));
+    restores.push(
+      spyOn(api, "listMyAnswers").mockImplementation(async () => {
+        if (failed === "answers") await read();
+        return answersPage(failed === "answers" ? [] : [answerEntry({ event_id: 101 })]);
+      }),
+      spyOn(api, "listMyReplies").mockImplementation(async ({ state }) => {
+        if (failed === "dismissed" && state === "dismissed") await read();
+        return dismissedPage(
+          failed === "answers" ? [replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })] : []
+        );
+      }),
+      spyOn(api, "listMyAgreements").mockImplementation(async () => {
+        if (failed === "marks") await read();
+        return NO_MARKS;
+      })
+    );
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const client = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const { unmount } = renderInbox("/?show=done", { client, main: true });
+    try {
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(`[data-done-${failed}-failed]`);
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
+      const rows = rowIds();
+      const retry = within(line).getByRole("button", { name: "Retry" });
+      const before = reads;
+      act(() => onlineManager.setOnline(false));
+      act(() => retry.focus());
+      for (const _press of [1, 2]) {
+        await user.keyboard("{Enter}");
+        await afterFrameAndTasks();
+        expect(focusedName(retry, "Retry")).toBe("Retry");
+        expect(retry.isConnected).toBe(true);
+        expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+        expect(retry).toHaveTextContent("Retrying…");
+        expect(rowIds()).toEqual(rows);
+        expect(reads).toBe(before);
+      }
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(reads).toBe(before + 1));
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(before + 1);
+      expect(retry).toHaveFocus();
+      expect(retry.isConnected).toBe(true);
+      await act(async () =>
+        refused.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Still refused" }))
+      );
+      await waitFor(() => expect(retry).toHaveTextContent(/^Retry$/u));
+      await afterFrameAndTasks();
+      expect(retry).toHaveFocus();
+      expect(retry).not.toHaveAttribute("aria-disabled");
+      expect(reads).toBe(before + 1);
+      await pressHeld(user, retry, { name: "Retry", sent: () => reads - before - 1 });
+      expect(retry).toHaveTextContent("Retrying…");
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(line.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: "New message" })).toHaveFocus();
+      expect(rowIds()).toEqual(rows);
+      expect(reads).toBe(before + 2);
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("Done does not say nothing is there while Retry reads answers that failed without data", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<MyAnswersResponse>();
+  const reads = doneReads({ answers: async () => Promise.reject(new ApiError(403, {})) });
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { unmount } = renderInbox("/?show=done", { client, main: true });
+  try {
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-answers-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    reads.mockImplementation(() => answer.promise);
+    const retry = within(line).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.queryByText(DONE_WORDS.empty)).toBeNull();
+    expect(screen.queryByText(DONE_WORDS.emptyLoaded)).toBeNull();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveTextContent("Retrying…");
+    await act(async () => answer.resolve(answersPage([])));
+    await waitFor(() => expect(screen.getByText(DONE_WORDS.empty)).toBeVisible());
+    const landed = screen.getByRole("button", { name: "New message" });
+    expect(landed).toHaveFocus();
+    const heard: boolean[] = [];
+    landed.addEventListener("keydown", ({ repeat }) => heard.push(repeat));
+    for (const repeat of [true, false]) {
+      const init = { bubbles: true, cancelable: true, key: "Enter", repeat };
+      act(() => void landed.dispatchEvent(new KeyboardEvent("keydown", init)));
+    }
+    expect(heard).toEqual([false]);
+  } finally {
+    unmount();
+  }
+});
+
+test("Done's Agree marks Retry owns both failed pages until the last held read ends", async () => {
+  const user = userEvent.setup();
+  const widthWas = widenToReadingPane();
+  const first = Promise.withResolvers<void>();
+  const last = Promise.withResolvers<void>();
+  const counts = { first: 0, last: 0 };
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const answers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  answers.mockImplementation(async ({ offset }) =>
+    offset === 0
+      ? answersPage(firstPage, 51, 0)
+      : answersPage(
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          51,
+          50
+        )
+  );
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    ),
+    spyOn(api, "listMyAgreements").mockImplementation(async ({ ask }) => {
+      const side = ask === "ask-last" ? "last" : "first";
+      counts[side] += 1;
+      if (counts[side] === 1) throw new ApiError(403, {});
+      await (side === "first" ? first.promise : last.promise);
+      return NO_MARKS;
+    })
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { unmount } = renderInbox("/?show=done", { client, main: true });
+  try {
+    const more = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    await waitFor(() => expect(counts.first).toBe(1));
+    await user.click(more);
+    await waitFor(() => expect(counts.last).toBe(1));
+    const line = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+    expect(line).not.toBeNull();
+    const retry = within(line as HTMLElement).getByRole("button", { name: "Retry" });
+    await pressHeld(user, retry, {
+      name: "Retry",
+      sent: () => Math.min(counts.first, counts.last) - 1,
+    });
+    expect(retry).toHaveTextContent("Retrying…");
+    await act(async () => first.resolve());
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry.isConnected).toBe(true);
+    expect(retry).toHaveTextContent("Retrying…");
+    expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(counts).toEqual({ first: 2, last: 2 });
+    await act(async () => last.resolve());
+    await waitFor(() => expect(line?.isConnected).toBe(false));
+    expect(screen.getByRole("button", { name: "New message" })).toHaveFocus();
+    expect(shortRow("ask-0")).toHaveAttribute("aria-setsize", "51");
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+const DONE_NOT_REFRESHED = "Could not refresh your inbox. Showing what was last loaded.";
+
 function donePages(list: "answers" | "dismissed threads") {
   const state: { first: "down" | "loads" | Promise<void> } = { first: "loads" };
   const firstRead = async () => {
@@ -1568,7 +1786,9 @@ function donePages(list: "answers" | "dismissed threads") {
     line: () =>
       document.querySelector<HTMLElement>(
         list === "answers" ? "[data-done-answers-failed]" : "[data-done-dismissed-failed]"
-      ),
+      ) ??
+      screen.queryByText(DONE_NOT_REFRESHED)?.closest<HTMLElement>('[role="alert"]') ??
+      null,
     listed: () =>
       document.querySelector("[data-inbox-row][aria-setsize]")?.getAttribute("aria-setsize"),
     otherRow: list === "answers" ? "reply:other" : "ask-other",
@@ -1589,12 +1809,12 @@ test.each(["answers", "dismissed threads"] as const)(
       expect(pages.line()).toBeNull();
       pages.state.first = "down";
       await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
-      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      await waitFor(() => expect(pages.line()).toHaveTextContent(DONE_NOT_REFRESHED));
 
       await user.click(screen.getByRole("button", { name: "Show more" }));
       await waitFor(() => expect(pages.listed()).toBe("52"));
       await afterFrameAndTasks();
-      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(pages.line()).toHaveTextContent(DONE_NOT_REFRESHED);
 
       pages.state.first = "loads";
       await user.click(within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" }));
@@ -1691,7 +1911,8 @@ test.each(
         pages.state.first = "down";
         await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
       }
-      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      const words = failed === "refresh" ? DONE_NOT_REFRESHED : "Dispatch is down";
+      await waitFor(() => expect(pages.line()).toHaveTextContent(words));
       pages.state.first = "loads";
       await retryWithoutConnection(pages.line, queryClient, pages.queryKey);
       expect(pages.listed()).toBe("51");
@@ -1713,7 +1934,7 @@ test.each(["answers", "dismissed threads"] as const)(
       await waitFor(() => expect(pages.listed()).toBe("51"));
       pages.state.first = "down";
       await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
-      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      await waitFor(() => expect(pages.line()).toHaveTextContent(DONE_NOT_REFRESHED));
       const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
       act(() => {
         onlineManager.setOnline(false);
@@ -1724,7 +1945,7 @@ test.each(["answers", "dismissed threads"] as const)(
 
       act(() => onlineManager.setOnline(true));
       await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
-      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(pages.line()).toHaveTextContent(DONE_NOT_REFRESHED);
       expect(document.activeElement).toBe(retry);
 
       pages.state.first = "loads";
@@ -1746,7 +1967,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
   const lines = () =>
     document.querySelectorAll(
       "[data-done-answers-failed], [data-done-dismissed-failed], [data-done-marks-failed]"
-    ).length;
+    ).length + screen.queryAllByText(DONE_NOT_REFRESHED).length;
   try {
     await waitFor(() => expect(pages.listed()).toBe("51"));
     spyOn(api, "listMyReplies").mockImplementation(async (input) => {
@@ -1756,7 +1977,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
     spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
     pages.state.first = "down";
     await act(() => client.invalidateQueries());
-    await waitFor(() => expect(lines()).toBe(3));
+    await waitFor(() => expect(lines()).toBe(2));
     shown.unmount();
 
     shown = renderInbox("/?show=done&agent=session-1", { client });
@@ -2271,6 +2492,14 @@ async function pressCancel(
   return { cancel: cancel.isConnected, scrolls };
 }
 
+function drawControls(): void {
+  restores.push(
+    spyOn(Element.prototype, "getClientRects").mockReturnValue([
+      new DOMRect(10, 10, 20, 20),
+    ] as unknown as DOMRectList)
+  );
+}
+
 function changeClosed(): void {
   expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull();
 }
@@ -2390,39 +2619,46 @@ test.each([
   }
 );
 
-test("in Done, Cancel of a change pressed from the keyboard in a listed row whose thread stays dismissed hands the focus to the card's Change answer and scrolls nothing", async () => {
-  const width = widenToReadingPane();
-  const user = userEvent.setup();
-  const reads = answeredWithDismissedThread();
-  const { unmount } = renderInbox("/?show=done");
-  try {
-    const { box, pane } = await reads.open(user);
-    await typeAndLeave(user, box);
-    const { cancel, scrolls } = await pressCancel(user, pane, changeClosed);
-    expect({
-      address: address(),
-      cancel,
-      onChangeAnswer: onChangeAnswer(),
-      rows: rowIds(),
-      scrolls,
-    }).toEqual({
-      address: "/?item=reply%3Aask-1&show=done",
-      cancel: false,
-      onChangeAnswer: true,
-      rows: ["reply:ask-1"],
-      scrolls: [],
-    });
-  } finally {
-    unmount();
-    width();
+test.each([
+  ["with a changed answer", true],
+  ["with nothing typed", false],
+] as const)(
+  "in Done, Cancel of a change %s pressed from the keyboard in a listed row whose thread stays dismissed hands the focus to the card's Change answer and scrolls nothing",
+  async (_case, typed) => {
+    const width = widenToReadingPane();
+    const user = userEvent.setup();
+    const reads = answeredWithDismissedThread();
+    const { unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      const { box, pane } = await reads.open(user);
+      if (typed) await typeAndLeave(user, box);
+      drawControls();
+      const { cancel, scrolls } = await pressCancel(user, pane, changeClosed);
+      expect({
+        address: address(),
+        cancel,
+        onChangeAnswer: onChangeAnswer(),
+        rows: rowIds(),
+        scrolls,
+      }).toEqual({
+        address: "/?item=reply%3Aask-1&show=done",
+        cancel: false,
+        onChangeAnswer: true,
+        rows: ["reply:ask-1"],
+        scrolls: [],
+      });
+    } finally {
+      unmount();
+      width();
+    }
   }
-});
+);
 
 test("in Done, Cancel of a change pressed from the keyboard in a row a written reply still keeps leaves the row in the column and hands the focus to the card's Change answer", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
   const reads = answeredWithDismissedThread();
-  const { queryClient, unmount } = renderInbox("/?show=done");
+  const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
   try {
     const { box, pane } = await reads.open(user);
     const reply = within(pane).getByRole("textbox", { name: "Reply" });
@@ -2431,6 +2667,7 @@ test("in Done, Cancel of a change pressed from the keyboard in a row a written r
     await typeAndLeave(user, box);
     await reads.back(queryClient);
     keptInDone(pane, box);
+    drawControls();
     const { cancel } = await pressCancel(user, pane, changeClosed);
     const column = screen.getByTestId("inbox-pane");
     expect({
@@ -2935,3 +3172,57 @@ test.each([
     }
   }
 );
+
+test("in Done, Reply keeps the focus, and the question, when the read after it gets no answer", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(
+    askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER])
+  );
+  restores.push(getAsk);
+  answerIssueComments().mockResolvedValue(postedComment("CORE-1", "ask-1", "Raise it."));
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    const box = await within(await screen.findByTestId("inbox-pane")).findByRole("textbox", {
+      name: "Reply",
+    });
+    act(() => box.focus());
+    await user.paste("Raise it.");
+    getAsk.mockRejectedValue(noAnswer());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByText("Could not refresh this question. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this question", box, "Reply");
+    expect(screen.getAllByText(/^Could not (load|refresh) /)).toHaveLength(1);
+  } finally {
+    unmount();
+    stopFixup();
+    width();
+  }
+});
+
+test("in Done, a later read of the open questions that gets no answer draws no line, and one of Done's own answers does", async () => {
+  const listMyAnswers = doneReads({ answers: () => answersPage([answerEntry()]) });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const getInbox = spyOn(api, "getInbox").mockRejectedValue(noAnswer());
+    const readAgain = () =>
+      act(async () => {
+        await queryClient.invalidateQueries();
+      });
+    const asked = getInbox.mock.calls.length;
+    await readAgain();
+    expect(getInbox.mock.calls.length).toBeGreaterThan(asked);
+    expect(screen.queryByText(DONE_NOT_REFRESHED)).toBeNull();
+    listMyAnswers.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(await screen.findByText(DONE_NOT_REFRESHED)).toBeTruthy();
+    expect(rowIds()).toHaveLength(1);
+  } finally {
+    unmount();
+  }
+});

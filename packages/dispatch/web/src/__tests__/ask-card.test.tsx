@@ -1336,6 +1336,39 @@ test("an answer that failed for another reason offers a Retry that sends it agai
   }
 });
 
+test("the Retry of an answer that failed sends nothing once the card's document can no longer be read", async () => {
+  const user = userEvent.setup();
+  const input = ask({ options: [{ label: "Approve" }] });
+  const answerAsk = answerAskAnswers().mockRejectedValue(new Error("offline"));
+  const client = new QueryClient();
+  const words = "This document can no longer be read.";
+  const card = (documentRefusal: string | null) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskCard ask={input} documentRefusal={documentRefusal} getAskThread={emptyThread(input)} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(card(null));
+  try {
+    await user.click(await view.findByRole("radio", { name: "Approve" }));
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const retry = await view.findByRole("button", { name: "Retry" });
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    view.rerender(card(words));
+    expect(retry).toHaveAccessibleDescription(words);
+    await user.click(retry);
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(retry).toHaveFocus();
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
 const PROJECT_CLOSED =
   "This account may not change this item, because an owner of the project closed it to edits.";
 
@@ -1757,7 +1790,7 @@ for (const pressed of ["header", "card"] as const) {
     const { view } = renderCard(
       <>
         <div data-testid="header">
-          <ApprovalChip artifact={document} variant="header" />
+          <ApprovalChip read={["artifact", document.id]} artifact={document} variant="header" />
         </div>
         <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
       </>
@@ -1839,7 +1872,7 @@ test("a form refusal of a request of two documents shows in the header of its se
   const { view } = renderCard(
     <>
       <div data-testid="header">
-        <ApprovalChip artifact={document} variant="header" />
+        <ApprovalChip read={["artifact", document.id]} artifact={document} variant="header" />
       </div>
       <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
     </>
@@ -1958,7 +1991,7 @@ test("a form refusal of the header's Approve with no request open does not reach
   const { view } = renderCard(
     <>
       <div data-testid="header">
-        <ApprovalChip artifact={document} variant="header" />
+        <ApprovalChip read={["artifact", document.id]} artifact={document} variant="header" />
       </div>
       {}
       <div data-testid="card">
@@ -3587,7 +3620,7 @@ test("while one of the card's writes is out, its other sends are held and send n
     await user.paste("Which release?");
     await chooseAskBack(user, view);
     await waitFor(() => expect(questions).toEqual(["Which release?"]));
-    const answer = view.getByRole("button", { name: "Answer" });
+    const answer = view.getByRole("button", { name: "Sending…" });
     expect(answer.getAttribute("aria-disabled")).toBe("true");
     expect(answer.hasAttribute("disabled")).toBe(false);
     await user.click(answer);

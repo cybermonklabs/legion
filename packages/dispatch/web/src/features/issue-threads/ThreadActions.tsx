@@ -1,12 +1,21 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import { armHeldClick } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { pageHairBorder, pagePaperBg, textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
@@ -99,7 +108,14 @@ function RefusedAct({
         {failure.message}
       </span>
       {failure.retryable ? (
-        <Button onClick={onRetry} variant="link">
+        <Button
+          data-acts-at-once=""
+          onClick={(event) => {
+            armHeldClick(event);
+            onRetry();
+          }}
+          variant="link"
+        >
           Retry
         </Button>
       ) : null}
@@ -151,7 +167,8 @@ export function useThreadActions(
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
       const pin = <CardPin onPin={togglePin} pinned={pinned} />;
       if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction) => {
+      const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
+        armHeldClick(event);
         pressed.current.set(root.id, kind);
         latest.current.mutateItem({ id: root.id, kind });
       };
@@ -164,6 +181,11 @@ export function useThreadActions(
         root.anchor?.orphaned !== true;
       return (
         <>
+          {pending ? (
+            <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
+              Saving…
+            </span>
+          ) : null}
           {pin}
           {actionable ? (
             <span className="flex items-center gap-3">
@@ -171,7 +193,7 @@ export function useThreadActions(
                 <Button
                   aria-label="Accept suggestion"
                   data-thread-act="accept"
-                  onClick={() => act("accept")}
+                  onClick={act("accept")}
                   pending={pending}
                   variant="link"
                 >
@@ -181,7 +203,7 @@ export function useThreadActions(
               <Button
                 aria-label="Reject suggestion"
                 data-thread-act="reject"
-                onClick={() => act("reject")}
+                onClick={act("reject")}
                 pending={pending}
                 variant="link"
               >
@@ -193,7 +215,7 @@ export function useThreadActions(
               <Button
                 key="reopen"
                 data-thread-act="reopen"
-                onClick={() => act("reopen")}
+                onClick={act("reopen")}
                 pending={pending}
                 variant="link"
               >
@@ -204,7 +226,7 @@ export function useThreadActions(
             <Button
               key="resolve"
               data-thread-act="resolve"
-              onClick={() => act("resolve")}
+              onClick={act("resolve")}
               pending={pending}
               variant="link"
             >

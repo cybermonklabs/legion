@@ -1,6 +1,6 @@
 import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Message, MessageDeliveryMode } from "../../../api/types";
@@ -35,11 +35,18 @@ export function NewThread({
   const [filter, setFilter] = useState("");
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
+  const stoppedNow = useMemo(
+    () =>
+      settled && live.current
+        ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+        : undefined,
+    [collaborators.data, live.agents, live.current, settled, text]
+  );
+  const lastStopped = useRef<readonly MentionOption[]>([]);
+  if (stoppedNow !== undefined) lastStopped.current = stoppedNow;
+  const stopped = lastStopped.current;
   const parties = useMemo((): readonly Party[] => {
     if (!settled) return [];
-    const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
-      : [];
     return [
       ...mentionOptions(live.agents, text).map((option) => ({
         delivery: plainDelivery([option.capabilities]),
@@ -47,7 +54,7 @@ export function NewThread({
       })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
-  }, [collaborators.data, live.agents, live.current, settled, text]);
+  }, [live.agents, settled, stopped, text]);
   const party = parties.find((one) => one.option.target === chosen);
   const needle = filter.trim().toLocaleLowerCase();
 

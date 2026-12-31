@@ -92,6 +92,7 @@ export type VerificationReads =
     };
 
 export interface FailedRead {
+  readonly error?: unknown;
   readonly failure: number;
   readonly retry: () => void;
   readonly retrying: boolean;
@@ -154,6 +155,7 @@ export function VerificationFilterBody({
         ? []
         : [
             {
+              error: line.error,
               failure: line.failure,
               key: read,
               message: UNREADABLE_LINES[read],
@@ -267,6 +269,7 @@ export function VerificationFilterBody({
       {failedLines.map((line) => (
         <div data-verification-unreadable={line.key} key={line.key}>
           <FailedReadLine
+            error={line.error}
             failure={line.failure}
             message={line.message}
             onRetry={line.retry}

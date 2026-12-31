@@ -5,9 +5,11 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { armHeldClick, useReadPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
+import { RETRYING } from "../../components/QueryError";
+import { type ButtonRead, useReadButton } from "../../components/read-button";
+import { HandingShowMore, ListMoreControl, type ListMoreValue } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -311,7 +313,7 @@ export function ReferencedBy({
         kind: "details",
         more: paged?.more(rowCount, { entry: rowAt }) ?? null,
       })}
-      unavailable={unavailable ? { retrying: query.isFetching } : undefined}
+      unavailable={unavailable ? query : undefined}
     />
   );
 }
@@ -322,7 +324,7 @@ type ListFooter =
       readonly kind: "app";
       readonly fetching: boolean;
       readonly hasMore: boolean;
-      readonly onFetch: () => Promise<unknown>;
+      readonly onFetch: () => void;
     }
   | {
       readonly kind: "retry";
@@ -346,12 +348,17 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
   if (footer.kind === "details") return <ListMoreControl more={footer.more} />;
   if (footer.kind === "app") {
     return (
-      <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />
+      <HandingShowMore
+        fetching={footer.fetching}
+        hasMore={footer.hasMore}
+        onFetch={footer.onFetch}
+      />
     );
   }
   return (
     <Unavailable page={page}>
       <Button
+        data-acts-at-once={undefined}
         onClick={(event) => {
           armHeldClick(event);
           footer.onRetry();
@@ -363,7 +370,7 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
         type="button"
         variant="inline"
       >
-        Retry
+        {footer.held ? RETRYING : "Retry"}
       </Button>
     </Unavailable>
   );
@@ -394,7 +401,7 @@ export function ListDrawing({
   retry: () => Promise<boolean>;
   sizeOf?: (key: string) => SourceSize | undefined;
   under: (rowCount: number, rowAt: RowAt) => ListFooter;
-  unavailable: { readonly retrying: boolean } | undefined;
+  unavailable: ButtonRead | undefined;
 }): ReactNode {
   const groups = groupBySource(edges ?? [], sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
@@ -418,11 +425,16 @@ export function ListDrawing({
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
-    return retry().then((answered) => {
+    void retry().then((answered) => {
       if (retried !== undefined && !answered) retried.current = false;
     });
   };
-  const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
+  const again = useReadButton({
+    reads: unavailable === undefined ? [] : [unavailable],
+    ref: retryRef,
+    start: pressRetry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -434,13 +446,9 @@ export function ListDrawing({
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
         <Unavailable page={page}>
-          <button
-            className={`font-medium underline ${tokens.link}`}
-            {...retryPress}
-            ref={retryRef}
-            type="button"
-          >
-            {unavailable.retrying ? "Retrying…" : "Retry"}
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
+          <button className={`font-medium underline ${tokens.link}`} {...again.props} type="button">
+            {again.label}
           </button>
         </Unavailable>
       )}

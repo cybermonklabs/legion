@@ -128,6 +128,11 @@ export function IssueLabels({
   const [draft, setDraft] = useState<string[]>([]);
   const [removed, setRemoved] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [opensFor, setOpensFor] = useState(removeOnly);
+  if (opensFor !== removeOnly) {
+    setOpensFor(removeOnly);
+    setOpen(false);
+  }
   const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open && !removeOnly });
   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
   const selected = useMemo(

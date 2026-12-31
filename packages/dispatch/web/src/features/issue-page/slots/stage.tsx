@@ -14,6 +14,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
+import { pageMoveAhead } from "../../../components/press-focus";
 import {
   abortOnReaderAct,
   focusForFollowing,
@@ -234,7 +235,11 @@ function useFollowPress(
     const { preset } = press;
     const watched = abortOnReaderAct(() => follow(preset));
     pressActs.current = watched;
-    return () => watched.abort();
+    const moved = pageMoveAhead(press);
+    return () => {
+      watched.abort();
+      moved();
+    };
   }, [follow, press]);
   return follow;
 }

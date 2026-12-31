@@ -16,6 +16,7 @@ import {
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 
 export function keptConversationSwitch(search: string): string {
   return conversationIsTree(search) ? "?conversation=tree" : "";
@@ -52,8 +53,7 @@ export function useConversationPage(
     enabled: asked === "tree" && typeof issue?.parent === "string" && !works,
     select: holdsNodes,
   });
-  const unfilled = filled.isError && filled.data === undefined;
-  const answered = conversationTreeAnswered(asked, issue, works, filled.data, unfilled);
+  const answered = conversationTreeAnswered(asked, issue, works, filled.data, standsFailed(filled));
   const specHeld = holdsSpecDocument(spec);
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
@@ -62,11 +62,10 @@ export function useConversationPage(
     refetchOnWindowFocus: false,
     select: holdsRequirement,
   });
-  const failed = read.isError && read.data === undefined;
   return {
     threads: threadsShown(search, answered),
     tree: answered,
-    views: conversationViewsDrawn(asked, works, specHeld, read.data, failed),
+    views: conversationViewsDrawn(asked, works, specHeld, read.data, standsFailed(read)),
   };
 }
 

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
+import { readFailed } from "../../api/page-error";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
@@ -201,7 +202,7 @@ export function IssueComponentsLine({
       )}
       {inheritedFrom}
       {}
-      {page !== null ? null : sources.isPending ? (
+      {page !== null ? null : sources.isPending && !readFailed(sources) ? (
         <span className={`${part} text-xs ${quiet}`} role="status">
           {SOURCES_LOADING}
         </span>
@@ -209,8 +210,8 @@ export function IssueComponentsLine({
         <QueryError
           error={sources.error}
           message="Components unavailable: this project's architecture sources could not be read."
-          onRetry={() => sources.refetch()}
-          retrying={sources.isFetching}
+          onRetry={() => void sources.refetch()}
+          reads={[sources]}
         />
       ) : sources.data.length === 0 ? (
         <span className={`${part} text-xs ${quiet}`}>

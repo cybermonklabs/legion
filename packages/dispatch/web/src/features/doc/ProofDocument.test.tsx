@@ -3,9 +3,11 @@ import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
+import { expectNothingActsAtOnce, noAnswer, refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -14,10 +16,13 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactText,
   Ask,
   IssueDetails,
   IssueReferenceSummary,
@@ -25,6 +30,7 @@ import type {
   Version,
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -746,6 +752,105 @@ test("ProofDocument compares a selected version with the current settled text wh
   }
 });
 
+test.each([
+  {
+    compared: false,
+    current: "gets no answer before it was ever loaded",
+    fails: noAnswer,
+    loaded: false,
+    says: "Could not load the current text of spec.md.",
+  },
+  {
+    compared: true,
+    current: "gets no answer after it was loaded",
+    fails: noAnswer,
+    loaded: true,
+    says: "Could not refresh this comparison. Showing what was last loaded.",
+  },
+  {
+    compared: false,
+    current: "is refused after it was loaded",
+    fails: refusal,
+    loaded: true,
+    says: "Could not load the current text of spec.md.",
+  },
+  { compared: false, current: "is still out", loaded: false, says: "Loading version…" },
+  { compared: true, current: "has its answer", loaded: true },
+])(
+  "ProofDocument compares a version with the current text only while that text can be shown: its read $current",
+  async ({ compared, fails, loaded, says }) => {
+    const textKey = ["artifact", artifact.id, "text"];
+    const current = (markdown: string): ArtifactText => ({
+      markdown,
+      token: "sha256:current",
+      unsettled: false,
+      version: 2,
+    });
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    const older = {
+      authors: [],
+      created_at: "2026-09-09T00:00:00Z",
+      markdown: "Use SQLite",
+      named: false,
+      number: 1,
+      summary: null,
+    };
+    queryClient.setQueryData(["artifact", artifact.id, "version", 1], older);
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(older);
+    const answer = Promise.withResolvers<ArtifactText>();
+    const getArtifactText = spyOn(api, "getArtifactText");
+    if (loaded) getArtifactText.mockResolvedValue(current("Use Postgres"));
+    else if (fails === undefined) getArtifactText.mockReturnValue(answer.promise);
+    else getArtifactText.mockRejectedValue(fails());
+    const { view } = renderProofDocument({
+      queryClient,
+      showDiff: true,
+      version: 1,
+      wrapPage: (document) => <main>{document}</main>,
+    });
+    const page = within(view.container);
+    const comparison = () => page.queryByTestId("change-view")?.textContent ?? "none";
+    const notes = () =>
+      page.queryAllByText(/^(Could not (load|refresh)|Loading) /).map((note) => note.textContent);
+    try {
+      if (loaded) await waitFor(() => expect(comparison()).toBe("Use SQLitePostgres"));
+      if (loaded && fails !== undefined) {
+        getArtifactText.mockRejectedValue(fails());
+        await act(() => queryClient.refetchQueries({ queryKey: textKey }));
+      }
+      const ended = loaded || fails !== undefined ? "idle" : "fetching";
+      await waitFor(() => expect(queryClient.getQueryState(textKey)?.fetchStatus).toBe(ended));
+      expect(comparison()).toBe(compared ? "Use SQLitePostgres" : "none");
+      expect(notes()).toEqual(says === undefined ? [] : [says]);
+
+      if (says === undefined) return;
+      if (fails !== undefined) {
+        getArtifactText.mockClear();
+        getArtifactText.mockReturnValue(answer.promise);
+        await pressHeld(userEvent.setup(), page.getByRole("button", { name: "Retry" }), {
+          name: "Retry",
+          sent: () => getArtifactText.mock.calls.length,
+        });
+        expect(notes()).toEqual([says]);
+      }
+      await act(async () => answer.resolve(current("Use MySQL")));
+      await waitFor(() => expect(comparison()).toBe("Use SQLiteMySQL"));
+      expect(notes()).toEqual([]);
+      if (fails === undefined) return;
+      await afterFrameAndTasks();
+      expectNothingActsAtOnce();
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getArtifactText.mockRestore();
+      getArtifactVersion.mockRestore();
+    }
+  }
+);
+
 test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
   const document = {
     ...artifact,
@@ -777,10 +882,10 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
 
   try {
     await sync();
-    const version = await within(view.container).findByTestId("version-view");
     expect(
-      await within(version).findByText("Could not load this document version.")
+      await within(view.container).findByText(`Could not load version 1 of ${artifact.name}.`)
     ).toBeInTheDocument();
+    expect(within(view.container).queryByTestId("version-view")).not.toBeInTheDocument();
     expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
     expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
     expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
@@ -922,7 +1027,7 @@ test("a focus in the editor reveals its target until a run has found it, and its
 
 test("ProofDocument links to the current version when a historic version is unavailable", async () => {
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
-    new Error("version not found")
+    new ApiError(404, { error: "version not found" })
   );
   const { view } = renderProofDocument({ version: 9 });
 
@@ -931,6 +1036,82 @@ test("ProofDocument links to the current version when a historic version is unav
     expect(
       within(view.container).getByRole("link", { name: "View current version" })
     ).toHaveAttribute("href", "/issues/CORE-1/spec");
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version that Dispatch refuses after a save hands the focus of a control in it to View current version", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view } = renderProofDocument({ queryClient, version: 9 });
+  try {
+    const retry = await within(view.container).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await savePriority(queryClient);
+    getArtifactVersion.mockRejectedValue(new ApiError(404, { error: "version not found" }));
+    await act(() => queryClient.refetchQueries({ type: "active" }));
+    const current = await within(view.container).findByRole("link", {
+      name: "View current version",
+    });
+    await waitFor(() => expect(current).toHaveFocus());
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    stopFocusFixup();
+  }
+});
+
+test("an older version keeps its text, with Retry, when its read gets no answer, and goes when Dispatch refuses it", async () => {
+  const text = {
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "The barges leave at dawn.",
+    named: false,
+    number: 1,
+    summary: null,
+  };
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(text);
+  const { view } = renderProofDocument({ queryClient, version: 1 });
+  const page = within(view.container);
+  const readAgain = () =>
+    act(() => queryClient.refetchQueries({ queryKey: ["artifact", artifact.id, "version", 1] }));
+  try {
+    await page.findByTestId("version-view");
+
+    getArtifactVersion.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(page.getByTestId("version-view")).toBeInTheDocument();
+    expect(page.queryByText("No version 1 of spec.md.")).toBeNull();
+    page.getByText("Could not refresh version 1. Showing what was last loaded.");
+    getArtifactVersion.mockResolvedValue(text);
+    await userEvent.setup().click(page.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(page.queryByText(/Could not refresh version 1/)).toBeNull());
+    expect(page.getByTestId("version-view")).toBeInTheDocument();
+
+    getArtifactVersion.mockRejectedValue(new ApiError(404, { error: "version not found" }));
+    await readAgain();
+    expect(page.getByText("No version 1 of spec.md.")).toBeInTheDocument();
+    expect(page.queryByTestId("version-view")).toBeNull();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version whose first read gets no answer says so, with Retry, and not that there is no such version", async () => {
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const { view } = renderProofDocument({ version: 1 });
+  try {
+    await within(view.container).findByText("Could not load version 1 of spec.md.");
+    expect(within(view.container).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(view.container).queryByText("No version 1 of spec.md.")).toBeNull();
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();

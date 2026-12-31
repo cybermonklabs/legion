@@ -56,6 +56,7 @@ export async function pressWithoutConnection(
       await user.keyboard("{Enter}");
       await afterFrameAndTasks();
       expect(focusedName(pressed, name) ?? "nothing").toBe(name);
+      expect(pressed.getAttribute("aria-disabled")).toBe("true");
     }
   } finally {
     await act(async () => onlineManager.setOnline(online));

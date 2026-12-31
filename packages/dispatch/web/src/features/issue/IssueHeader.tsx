@@ -1,7 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -11,7 +11,8 @@ import {
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { userStateQuery } from "../../api/queries";
+import { usePageRead } from "../../api/page-error";
+import { issueQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import type {
@@ -22,7 +23,12 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armAcceptedPress,
+  ownStopOf,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
@@ -36,7 +42,9 @@ import {
 } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
@@ -92,6 +100,7 @@ import { SubscribedAgents } from "./SubscribedAgents";
 import { unsubscribeFailure } from "./unsubscribe-words";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { useKeptFailure } from "./useKeptFailure";
 import { subscribedIssue, useUnsubscribe } from "./useUnsubscribe";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
@@ -118,6 +127,7 @@ const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 export function IssueHeader({
   documentArtifact,
   documentPageVersion,
+  documentReads,
   isClosed,
   issue,
   priorityMenu,
@@ -127,6 +137,7 @@ export function IssueHeader({
 }: {
   documentArtifact: Artifact | undefined;
   documentPageVersion: number | undefined;
+  documentReads?: readonly QueryKey[] | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   priorityMenu?: MenuControl;
@@ -148,8 +159,9 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
+  const subscribersRead = usePageRead(["subscribers", issue.key], subscribers);
+  const subscriberList = subscribersRead.replaced ? [] : (subscribers.data ?? []);
+  const subscribersCounted = !subscribersRead.replaced && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
@@ -314,8 +326,9 @@ export function IssueHeader({
     },
   });
   const saveTitle = () => {
-    drafts.requestTitleSubmit();
+    const sent = drafts.requestTitleSubmit();
     setEditingTitle(false);
+    return sent;
   };
   const cancelRouteEdit = () => {
     drafts.discardRoute();
@@ -338,6 +351,25 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
+  const { keep: keepIssueFailure, ...issueFailure } = useKeptFailure({
+    failed:
+      updateIssue.isError &&
+      !statusPickOnly(updateIssue.variables) &&
+      !parentSaveFailed &&
+      titleRefusal === null,
+    pending: updateIssue.isPending,
+    retry: drafts.retry,
+  });
+  const header = useRef<HTMLElement>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  const handsOn = useRef(false);
+  useEffect(() => {
+    handsOn.current = issueFailure.saving;
+  }, [issueFailure.saving]);
+  const issueRetryRef = useFocusHandOff(
+    () => titleButton.current ?? (header.current && ownStopOf(header.current)),
+    handsOn
+  );
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
   const referencesListed = useReferencedByMargin(issueReference, "header");
@@ -356,6 +388,7 @@ export function IssueHeader({
     <header
       className={`mb-3 min-w-0 rounded-xl border p-3 ${card}`}
       data-issue-header=""
+      ref={header}
       data-testid="issue-header"
     >
       {isClosed ? (
@@ -403,16 +436,20 @@ export function IssueHeader({
                   disabled={isClosed}
                   label="Issue title"
                   maxLength={ISSUE_TITLE_MAX}
-                  onBlur={saveTitle}
+                  onBlur={() => {
+                    if (saveTitle()) keepIssueFailure();
+                  }}
                   onKeyDown={(event) => {
                     if (inputMethodKey(event)) return;
                     if (event.key === "Escape") {
+                      returningTitleFocus.current = true;
                       drafts.discardTitle();
                       setEditingTitle(false);
                       return;
                     }
                     if (event.key === "Enter") {
                       event.preventDefault();
+                      armAcceptedPress(event.currentTarget);
                       returningTitleFocus.current = true;
                       saveTitle();
                     }
@@ -437,6 +474,7 @@ export function IssueHeader({
                     className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
                     onClick={() => setEditingTitle(true)}
                     ref={(node) => {
+                      titleButton.current = node;
                       if (node === null || !returningTitleFocus.current) return;
                       node.focus();
                       returningTitleFocus.current = false;
@@ -501,16 +539,19 @@ export function IssueHeader({
             />
             <AssigneeControl
               assignee={issue.assignee}
-              disabled={isClosed || updateIssue.isPending}
+              disabled={isClosed}
+              held={updateIssue.isPending}
               issueKey={issue.key}
             />
             <ProgressChips bar progress={issue.progress} />
             {}
             {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
               <ApprovalChip
+                alsoReads={documentReads}
                 artifact={documentArtifact}
                 layout="contents"
                 pageVersion={documentPageVersion}
+                read={issueQuery(issue.key).queryKey}
                 showActions={showApprovalActions}
                 variant="header"
               />
@@ -520,6 +561,8 @@ export function IssueHeader({
                 entries={entries}
                 primaryArtifactId={issue.primary_artifact_id}
                 primaryPageVersion={documentPageVersion}
+                primaryReads={documentReads}
+                read={issueQuery(issue.key).queryKey}
               />
             )}
           </div>
@@ -584,7 +627,6 @@ export function IssueHeader({
             <IssueLabels
               disabled={isClosed && !removeLabelsOnly}
               externalLinks={issue.external_links ?? []}
-              key={removeLabelsOnly ? "remove-only" : "normal"}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}
@@ -669,7 +711,8 @@ export function IssueHeader({
             </HeaderDetailsRow>
             <HeaderDetailsRow id="repository" label="Repository">
               <RepoControl
-                disabled={isClosed || updateIssue.isPending}
+                disabled={isClosed}
+                held={updateIssue.isPending}
                 issueKey={issue.key}
                 project={issue.project}
                 repo={issue.repo}
@@ -738,12 +781,11 @@ export function IssueHeader({
               : "Saving…"}
         </span>
       ) : null}
-      {subscribers.isError ? (
-        <QueryError
+      {subscribersRead.replaced ? (
+        <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          reads={[subscribersRead]}
         />
       ) : null}
       {updateState.isError ? (
@@ -772,28 +814,29 @@ export function IssueHeader({
           retrying={releaseClaim.isPending}
         />
       ) : null}
-      {updateIssue.isError && !statusPickOnly(updateIssue.variables) ? (
-        parentSaveFailed ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
-            {parentError}
-          </p>
-        ) : titleRefusal !== null ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
-            {titleRefusal}
-          </p>
-        ) : (
-          <QueryError
-            message={
-              updateIssue.error instanceof SendStoppedError
+      {issueFailure.shown ? (
+        <QueryError
+          message={
+            issueFailure.saving
+              ? "Saving…"
+              : updateIssue.error instanceof SendStoppedError
                 ? stoppedWriteNote("this change to the issue", "saved", {
                     anew: "Retry sends what the field holds now as a new write.",
                   })
                 : "Could not update this issue."
-            }
-            onRetry={drafts.retry}
-            retrying={updateIssue.isPending}
-          />
-        )
+          }
+          onRetry={issueFailure.retry}
+          retryRef={issueRetryRef}
+          retrying={updateIssue.isPending}
+        />
+      ) : parentSaveFailed ? (
+        <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
+          {parentError}
+        </p>
+      ) : titleRefusal !== null ? (
+        <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
+          {titleRefusal}
+        </p>
       ) : null}
       {}
       <IssueStatusNotes

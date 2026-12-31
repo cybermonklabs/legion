@@ -8,6 +8,7 @@ import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
+import { focusGoesTo } from "../../components/press-focus";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -290,6 +291,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
           Copy my edit
         </Button>
         <Button
+          data-acts-at-once=""
           onClick={() => {
             if (refused !== undefined) store.discard(mutationKey);
             else unsent.forgetAway(name, { anchor: undefined, replyTo: null });
@@ -470,6 +472,7 @@ export function ThreadCard({
         data-comment-edit={comment.id}
         onClick={() => setEditingId(comment.id)}
         variant="link"
+        {...focusGoesTo(`[data-comment-editor="${CSS.escape(comment.id)}"] textarea`)}
       >
         Edit
       </Button>
@@ -685,7 +688,15 @@ export function ThreadCard({
               >
                 {actionableSuggestion || decisionUnread ? null : root.resolved &&
                   !terminalSuggestion ? (
-                  <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
+                  <Button
+                    key="reopen"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "reopen");
+                    }}
+                    pending={pendingAction}
+                    variant="link"
+                  >
                     Reopen
                   </Button>
                 ) : !root.resolved ? (

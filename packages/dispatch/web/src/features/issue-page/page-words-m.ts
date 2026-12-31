@@ -65,6 +65,7 @@ export default {
         stopped: "stopped",
       },
       step_not_started: "not started",
+      loading_more: "Loading more",
       show_more: "Show more",
       show_more_left: "left",
       open_history: "Open the issue's history in Details",

@@ -18,7 +18,6 @@ import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
-import type { WritePress } from "../../components/focus-place";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
@@ -489,9 +488,6 @@ function confirmLanding(
   });
 }
 
-/** The press that each pick was made under. */
-export const pickPresses = new WeakMap<IssueFieldPick, WritePress>();
-
 function readAgain(client: QueryClient, issueKey: string): void {
   void client.invalidateQueries({ queryKey: ["issue", issueKey] });
   void client.invalidateQueries({ queryKey: ["issues"] });
@@ -718,9 +714,7 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
     }
     if (showNewestOr(client, watch, detail, landing?.look)) {
       if (landing !== undefined) holdReads(client, watch, detail, landing);
-      pressThroughReads(client, pickPresses.get(detail) ?? null, () =>
-        readAgain(client, detail.issueKey)
-      );
+      readAgain(client, detail.issueKey);
     }
   },
   name: KIND,
@@ -749,7 +743,7 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
     const { detail } = write;
     const back = () => putBack(client, watch, detail);
     if (detail.field === "priority") {
-      pressThroughReads(client, pickPresses.get(detail) ?? null, back);
+      pressThroughReads(client, writesOf(client).pressOf(write.id), back);
     } else back();
   },
 });

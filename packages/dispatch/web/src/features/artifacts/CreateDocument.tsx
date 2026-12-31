@@ -192,6 +192,7 @@ export function CreateDocument({
   return (
     <DocumentForm {...form}>
       <Button
+        data-acts-at-once=""
         onClick={(event) => {
           armHeldClick(event);
           start();

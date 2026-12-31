@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { noAnswer } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifact,
@@ -118,7 +119,8 @@ const CLOSED_PAGE = "a page whose connection the server closed";
 const CLOSED_PANE = "an Inbox pane whose connection the server closed";
 const LOST_PANE = "an Inbox pane that lost the document it showed";
 const REFUSED_PANE = "an Inbox pane that was refused the document while it held an older text";
-const PANES = [CLOSED_PANE, LOST_PANE, REFUSED_PANE];
+const UNANSWERED_PANE = "an Inbox pane that lost the document while its text got no answer";
+const PANES = [CLOSED_PANE, LOST_PANE, REFUSED_PANE, UNANSWERED_PANE];
 const BEFORE = "before that read fails";
 const AFTER = "after that read failed";
 
@@ -133,6 +135,7 @@ test.each(
     const transport = Promise.withResolvers<void>();
     const opened = openPlace(PANES.includes(place));
     const { client, fake, seed, server } = opened;
+    const failure = place === UNANSWERED_PANE ? noAnswer : unloadable;
     if (place === PROMPTED_PAGE) server.read = () => Promise.reject(unloadable());
     if (place === REFUSED_PANE) {
       client.setQueryData(queryKey, textRead(OLD_TEXT));
@@ -156,8 +159,8 @@ test.each(
         await page.sync();
         await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
       }
-      if (place === LOST_PANE) {
-        server.read = () => Promise.reject(unloadable());
+      if (place === LOST_PANE || place === UNANSWERED_PANE) {
+        server.read = () => Promise.reject(failure());
         await act(async () => page.refuse());
         await screen.findByText(FALLBACK);
       }
@@ -180,7 +183,7 @@ test.each(
 
       if (focus === BEFORE) await focusWindow();
       await act(async () => {
-        old.reject(unloadable());
+        old.reject(failure());
       });
       await afterFrameAndTasks();
       if (focus === AFTER) await focusWindow();
@@ -196,7 +199,7 @@ test.each(
       await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
 
       if (PANES.includes(place)) {
-        server.read = () => Promise.reject(unloadable());
+        server.read = () => Promise.reject(noAnswer());
         await opened.readTextAgain();
         await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("error"));
         await afterFrameAndTasks();

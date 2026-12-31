@@ -1,4 +1,4 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
   type ComponentProps,
@@ -18,12 +18,13 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { isReadRefusal } from "../../api/client";
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { currentTextKey } from "../../api/artifact-version";
+import { usePageRead } from "../../api/page-error";
+import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
@@ -46,6 +47,7 @@ import {
   buildIssuePath,
   type IssueRoute,
   type IssueTab,
+  isTreeModeKind,
   parseIssuePath,
   treeRowOf,
   treeRowPath,
@@ -67,6 +69,7 @@ import {
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+import { IssueRefreshFailed } from "./IssueRefreshFailed";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -83,10 +86,6 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
-
-function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError">): boolean {
-  return read.isError && (read.data === undefined || isReadRefusal(read.error));
-}
 
 export function IssuePage(): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -130,6 +129,7 @@ function ItemLandingFailure({
       <NotFoundPage
         backLabel={`Back to ${route.key}`}
         backTo={`/issues/${route.key}`}
+        reads={landing.read === undefined ? [] : [landing.read]}
         detail={`That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`}
         title={`${noun} not found`}
       />
@@ -144,11 +144,7 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <QueryError
-          message={`Couldn't load this ${noun.toLowerCase()}.`}
-          onRetry={landing.retry}
-          retrying={landing.retrying}
-        />
+        <PageError message={`Couldn't load this ${noun.toLowerCase()}.`} reads={[landing.read]} />
       </div>
     </section>
   );
@@ -290,9 +286,8 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
-    artifactFailure,
-    artifactMissing,
-    artifactPending,
+    artifactRead,
+    artifactReadKey,
     activeTab,
     artifactRoute,
     askId,
@@ -326,7 +321,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
   }, [pathname]);
-  const answered = issue.data !== undefined || issue.isError;
+  const issueRead = usePageRead(issueQuery(route.key).queryKey, issue);
+  const stateRead = usePageRead(userStateQuery().queryKey, state);
+  const answered = issueRead.kind !== "loading";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
@@ -339,9 +336,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issue.isError &&
-      !state.isError &&
-      (issue.isPending || state.isPending || artifactPending) &&
+    !issueRead.replaced &&
+      !stateRead.replaced &&
+      (issue.isPending || state.isPending || artifactRead?.kind === "loading") &&
       activeTab in drawn
   );
   const navigate = useNavigate();
@@ -489,17 +486,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   );
 
   useDocumentTitle(
-    issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
+    issue.data === undefined || issueRead.replaced
+      ? "Dispatch"
+      : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (hasNothingToShow(issue) || hasNothingToShow(state)) {
+  if (issueRead.replaced || stateRead.replaced) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={issue.error}
+        error={issueRead.error}
         issueKey={route.key}
-        onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
-        retrying={issue.isFetching || state.isFetching}
+        reads={[issueRead, stateRead]}
       />
     );
   }
@@ -543,6 +541,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueState = stateForIssue(state.data, issue.data.key);
   const isClosed = issue.data.closed_at !== null;
   const issueKey = issue.data.key;
+  const specVersion = isPrimaryArtifactRoute ? artifactRoute?.version : undefined;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
@@ -575,9 +574,25 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
       ref={page}
     >
+      <IssueRefreshFailed
+        drawsTree={
+          activeTab === "conversation"
+            ? conversationTree === true
+            : treeViews === "tree" && isTreeModeKind(activeTab)
+        }
+        issueKey={issueKey}
+        reads={
+          landing?.kind === "turn" ? [issueRead, stateRead, landing.read] : [issueRead, stateRead]
+        }
+      />
       <IssueHeader
         documentArtifact={spec}
-        documentPageVersion={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+        documentPageVersion={specVersion}
+        documentReads={
+          activeTab === "spec" && specShowDiff && specVersion !== undefined
+            ? [currentTextKey(spec.id)]
+            : undefined
+        }
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
@@ -601,13 +616,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
                 setSpecShowDiff(false);
                 selectDocumentVersion(spec, version);
               }}
-              reference={documentRoute(
-                spec,
-                isPrimaryArtifactRoute ? artifactRoute?.version : undefined
-              )}
+              reference={documentRoute(spec, specVersion)}
               showDiff={specShowDiff}
               toolbar={specToolbar}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              version={specVersion}
             />
           ) : undefined
         }
@@ -646,7 +658,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
                 selectDocumentVersion(spec, version);
               }}
               showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              version={specVersion}
             />
           ) : null}
         </KeptPanel>
@@ -738,9 +750,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </KeptPanel>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={artifactMissing ? undefined : routeDocument}
-        artifactFailure={artifactFailure}
-        artifactPending={artifactPending}
+        artifact={routeDocument}
+        artifactRead={artifactRead}
+        artifactReadKey={artifactReadKey}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}

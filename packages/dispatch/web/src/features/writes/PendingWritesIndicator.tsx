@@ -16,7 +16,17 @@ import {
   NETWORK_ERROR_MESSAGE,
   type WriteRequest,
 } from "../../api/client";
-import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  causedByReader,
+  controlOfPress,
+  focusOwnStop,
+  inSightNow,
+  isIdle,
+  outOfSight,
+  pressOfWrite,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
@@ -31,8 +41,9 @@ import {
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
-import { useItemPress, useNotedPresses } from "../inbox/second-press";
-import { focusOnDocument } from "../shell/roving";
+import { useRetryRefusal } from "../doc/review-write";
+import { type ItemPress, useItemPress, useNotedPresses } from "../inbox/second-press";
+import { focusOnDocument, landOnPageMain } from "../shell/roving";
 import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
@@ -47,6 +58,7 @@ import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import {
   ofKind,
+  pressStillReaders,
   refusalNote,
   retryWords,
   useWriteSelection,
@@ -133,6 +145,46 @@ function OutLine({
   );
 }
 
+function RefusedActions({
+  press,
+  retry,
+  row,
+}: {
+  press: ItemPress;
+  retry: string | undefined;
+  row: Write;
+}): ReactNode {
+  const writes = useWrites();
+  const reasonId = useId();
+  const refusal = useRetryRefusal(row.id);
+  return (
+    <>
+      {retry === undefined ? null : (
+        <Button
+          data-acts-at-once=""
+          onClick={() => press.press(() => writes.retry(row.id))}
+          refused={refusal === null ? undefined : { id: reasonId, words: refusal }}
+          variant="secondary-compact"
+        >
+          {retry}
+        </Button>
+      )}
+      <Button
+        data-acts-at-once=""
+        onClick={() => press.cancel(() => discardWrite(writes, row))}
+        variant="secondary-compact"
+      >
+        {DISCARD_LABEL}
+      </Button>
+      {retry === undefined || refusal === null ? null : (
+        <span className={`basis-full ${textSecondaryOnSurface}`} id={reasonId}>
+          {refusal}
+        </span>
+      )}
+    </>
+  );
+}
+
 function shown(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) =>
@@ -155,7 +207,13 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   const held = useRef<Element | null>(null);
   const heldRow = useRef<string | null>(null);
   const from = useRef<HTMLElement | null>(null);
+  const clickedOn = useRef<{
+    readonly back: ReturnType<typeof returnFromPlaceOf>;
+    readonly control: HTMLElement;
+    stayed: boolean;
+  } | null>(null);
   const forget = useCallback(() => {
+    clickedOn.current = null;
     held.current = null;
     heldRow.current = null;
     from.current = null;
@@ -170,6 +228,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
         forget();
         return;
       }
+      clickedOn.current = null;
       if (held.current === null) {
         from.current = relatedTarget instanceof HTMLElement ? relatedTarget : null;
       }
@@ -180,10 +239,16 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const pressed = (event: PointerEvent) => {
       press = inPanel(event.target) ? "panel" : "elsewhere";
     };
-    const clicked = () => {
+    const clicked = (event: MouseEvent) => {
       const ended = press;
+      const control = event.detail > 0 ? controlOfPress(event) : null;
+      if (control !== null && control !== held.current && inPanel(control)) {
+        clickedOn.current = { back: returnFromPlaceOf(control), control, stayed: false };
+      }
       setTimeout(() => {
         press = null;
+        const last = clickedOn.current;
+        if (last !== null) last.stayed = last.control.isConnected;
         if (ended === "elsewhere" && !inPanel(document.activeElement)) forget();
       });
     };
@@ -204,6 +269,15 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     };
   }, [forget]);
   useLayoutEffect(() => {
+    const landOnPage = () => landOnPageMain(document.getElementById("main-content"));
+    const clicked = clickedOn.current;
+    if (clicked !== null && !clicked.control.isConnected) {
+      forget();
+      const outlastsPress = clicked.stayed || pressStillReaders(pressOfWrite());
+      const lands = outlastsPress && causedByReader(clicked.control);
+      if (lands && focusOnDocument() && !clicked.back(null, isIdle)) landOnPage();
+      return;
+    }
     const left = held.current;
     if (left === null || left.isConnected) return;
     const box = panel.current;
@@ -213,7 +287,12 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const back = from.current;
     forget();
     if (!focusOnDocument()) return;
-    if (!causedByReader(left) || outOfSight(left)) return;
+    if (!causedByReader(left)) return;
+    if (outOfSight(left)) {
+      if (box === null) landOnPage();
+      else focusOwnStop(box);
+      return;
+    }
     const clips = new Map<Element, boolean>();
     const controls = [
       ...(row?.querySelectorAll<HTMLElement>("button") ?? []),
@@ -223,10 +302,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
       from.current = back;
       return;
     }
-    focusFirst([
-      back !== null && inSightNow(back, clips) ? back : null,
-      document.getElementById("main-content"),
-    ]);
+    if (!focusFirst([back !== null && inSightNow(back, clips) ? back : null])) landOnPage();
   });
   return panel;
 }
@@ -255,20 +331,17 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               : refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {!isConflict(row.refusal) && !notHeld ? (
-            <Button
-              onClick={() => press.press(() => writes.retry(row.id))}
-              variant="secondary-compact"
-            >
-              {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-            </Button>
-          ) : null}
-          <Button
-            onClick={() => press.cancel(() => discardWrite(writes, row))}
-            variant="secondary-compact"
-          >
-            {DISCARD_LABEL}
-          </Button>
+          <RefusedActions
+            press={press}
+            retry={
+              isConflict(row.refusal) || notHeld
+                ? undefined
+                : checking === undefined
+                  ? "Retry"
+                  : KEPT_EDIT_WORDS.checkAgain
+            }
+            row={row}
+          />
         </>
       ) : checking !== undefined ? (
         <OutLine
@@ -283,6 +356,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
           </span>
           {waitingToSend(row) ? (
             <Button
+              data-acts-at-once=""
               onClick={() => press.cancel(() => discardWrite(writes, row))}
               variant="secondary-compact"
             >
@@ -296,6 +370,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
             {row.label} — Waiting to send
           </span>
           <Button
+            data-acts-at-once=""
             onClick={() => press.cancel(() => discardWrite(writes, row))}
             variant="secondary-compact"
           >

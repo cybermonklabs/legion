@@ -2,10 +2,12 @@ import { isProposalKind, type RowKind } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
+  accepting: "Accepting…",
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
+  deleting: "Deleting…",
   editLabel: "Row words",
   fieldLabel: "Row words",
   kindMenu: "Kind of this row",
@@ -86,6 +88,7 @@ export const TREE_WORDS = {
   waits: "waits for you",
   writeLabel: {
     accept: "Accept the proposal",
+    delete: "Delete the row",
     move: "Move the row",
     reject: "Reject the proposal",
     reopen: "Reopen the proposal",

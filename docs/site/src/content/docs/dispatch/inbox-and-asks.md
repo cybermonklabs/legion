@@ -666,8 +666,11 @@ The card lists each document in the request and its version. It shows **Approved
 knows the document's state. With two or more documents, a tab for each picks the one shown, and the
 card opens on the first that awaits approval. **Version N** picks another version of the document
 shown; if Dispatch cannot read a document or a version you open, the card says which it could not
-open, with **Retry**, and keeps the document it showed. A later refresh that fails changes nothing on
-the card. One press of **Approve** answers the whole request
+open, with **Retry**, and keeps the document it showed. If a later refresh gets no answer, the card
+keeps the document and says that it could not refresh it, with **Retry**, and **Request changes**
+sends nothing until a refresh succeeds. If Dispatch refuses the document, the card takes it away, and
+neither **Approve** nor **Request changes** sends anything until the document can be read again. One
+press of **Approve** answers the whole request
 at the revision shown. It approves each document at its listed version. **Request changes**, beside
 **Approve** in the card's foot, answers the whole request too: it turns the box into **Reason
 (required)**, with **Cancel** and **Send request for changes**. Otherwise the box reads **Note

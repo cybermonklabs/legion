@@ -2,7 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,7 +13,9 @@ import { type HeldNotifications, holdNotifications, recordCommits } from "../../
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { refusal } from "../../__tests__/kept-page";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -48,7 +50,7 @@ const record: DeliverySettings = {
 };
 
 function renderForm({
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
   inMain = false,
   outside = false,
 }: {
@@ -60,8 +62,11 @@ function renderForm({
     <QueryClientProvider client={queryClient}>
       {inMain ? (
         <main>
-          {outside ? <button type="button">Outside</button> : null}
-          <DeliverySettingsForm />
+          <section>{outside ? <button type="button">Outside</button> : null}</section>
+          <section>
+            <h2>Delivery timeline</h2>
+            <DeliverySettingsForm />
+          </section>
         </main>
       ) : (
         <DeliverySettingsForm />
@@ -73,7 +78,7 @@ function renderForm({
 
 function renderStored(first: DeliverySettings) {
   const unanswered = spyOn(api, "getDeliverySettings").mockReturnValue(new Promise(() => {}));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const read = (next: DeliverySettings) =>
     act(() => {
       queryClient.setQueryData(deliverySettingsQuery().queryKey, next);
@@ -89,6 +94,10 @@ function renderStored(first: DeliverySettings) {
       unanswered.mockRestore();
     },
   };
+}
+
+function formSection(): HTMLElement | null {
+  return screen.getByRole("heading", { name: "Delivery timeline" }).closest("section");
 }
 
 function field(label: string): HTMLInputElement | HTMLTextAreaElement {
@@ -169,13 +178,12 @@ function renderHeldReread() {
       await user.keyboard("{Enter}");
       await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(2));
       expect(getDeliverySettings).toHaveBeenCalledTimes(2);
-      expect(queryClient.isMutating()).toBe(2);
+      expect(queryClient.isMutating()).toBe(1);
       const save = screen.getByRole("button", { name: "Save delivery settings" });
       expect(save).toHaveAttribute("aria-disabled", "true");
       expect(field("Deploy workflow")).toHaveAttribute("readonly");
 
       await act(async () => reread.resolve(saved));
-      await waitFor(() => expect(queryClient.isMutating()).toBe(1));
       expect(save).toHaveAttribute("aria-disabled", "true");
       await user.keyboard("{Enter}");
       expect(putDeliverySettings).toHaveBeenCalledTimes(2);
@@ -655,7 +663,7 @@ test("a second Save before the read a landed save started answers sends the firs
     });
     expect(field("Population authors").value).toBe("alice\nbob");
   } finally {
-    reread.resolve(saved);
+    await act(async () => reread.resolve(saved));
     cleanup();
     getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
@@ -702,10 +710,9 @@ test("a Save with no answer frees the draft before its read ends, and that read 
     expect(putDeliverySettings.mock.calls[1]?.[0]).toMatchObject({
       population_authors: ["alice", "bob", "carol"],
     });
-    expect(queryClient.isMutating()).toBe(2);
+    expect(queryClient.isMutating()).toBe(1);
 
     await act(async () => reread.resolve(saved));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(1));
     expect(field("Population authors").value).toBe("alice, bob\ncarol");
     expect(field("Population authors")).toHaveAttribute("readonly");
     expect(save).toHaveAttribute("aria-disabled", "true");
@@ -740,7 +747,7 @@ test("every commit from a save's landing draws the saved value, while the form's
     .mockResolvedValueOnce(record)
     .mockReturnValue(new Promise<DeliverySettings>(() => {}));
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <commits.Recorded host={null}>
@@ -1175,7 +1182,7 @@ for (const [press, name, control, previous] of [
     }
   });
 
-  test(`guard: returning ${press} without another Save does not reclaim its failed refresh's focus`, async () => {
+  test(`returning ${press} without another Save hands focus to Retry when its refresh fails`, async () => {
     const user = userEvent.setup();
     const form = renderHeldReread();
     try {
@@ -1189,13 +1196,13 @@ for (const [press, name, control, previous] of [
       const retry = await form.failReread();
       expect(pressed).not.toBeInTheDocument();
       expect(retry).toBeEnabled();
-      expect(focusedName(retry, "Retry")).toBe("BODY");
+      expect(focusedName(retry, "Retry")).toBe("Retry");
     } finally {
       form.release();
     }
   });
 
-  test(`guard: leaving a second accepted Enter ${press} and returning without a third Save does not reclaim its refresh`, async () => {
+  test(`leaving a second accepted Enter ${press} and returning without a third Save hands focus to Retry when its refresh fails`, async () => {
     const user = userEvent.setup();
     const form = renderHeldReread();
     try {
@@ -1213,14 +1220,262 @@ for (const [press, name, control, previous] of [
       });
       expect(pressed).not.toBeInTheDocument();
       expect(retry).toBeEnabled();
-      expect(focusedName(retry, "Retry")).toBe("BODY");
+      expect(focusedName(retry, "Retry")).toBe("Retry");
     } finally {
       form.release();
     }
   });
 }
 
-test("guard: clicking back into a field without submitting does not reclaim the first Save's refresh", async () => {
+test("a reader who types on in the field they saved from is not moved to Retry when the Save's refresh fails", async () => {
+  const user = userEvent.setup();
+  const form = renderHeldReread();
+  try {
+    const pressed = await form.save(user, () => field("Deploy workflow"));
+    expect(pressed).toHaveFocus();
+    await user.keyboard("more");
+    const retry = await form.failReread();
+    expect(pressed).not.toBeInTheDocument();
+    expect(focusedName(retry, "Retry")).toBe("BODY");
+  } finally {
+    form.release();
+  }
+});
+
+test("a letter pressed in the field that is locked while it saves is no typing, so Retry gets the focus when the Save's refresh fails", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const saved = Promise.withResolvers<DeliverySettings>();
+  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
+  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(saved.promise);
+  try {
+    renderForm({ inMain: true });
+    await screen.findByDisplayValue("acme/widgets");
+    const box = field("Deploy workflow");
+    await user.click(box);
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(box.readOnly).toBe(true);
+    await user.keyboard("x");
+    expect(box.value).toBe(record.deploy_workflow_path);
+    getDeliverySettings.mockRejectedValue(refusal());
+    await act(async () => saved.resolve({ ...record, updated_at: "2026-10-10T00:00:00Z" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    cleanup();
+    stopFocusFixup();
+    getDeliverySettings.mockRestore();
+    putDeliverySettings.mockRestore();
+  }
+});
+
+const SCROLLED_AWAY = {
+  "the save's own read failed after it": { fails: "own", scrolls: "before" },
+  "the save's own read failed, and Retry had the focus before it": {
+    fails: "own",
+    scrolls: "after",
+  },
+  "a later read failed after it": { fails: "later", scrolls: "before" },
+  "a later read failed, and Retry had the focus before it": { fails: "later", scrolls: "after" },
+  "no scroll, but the page above it grew": { fails: "own", scrolls: "after, by the page" },
+  "the reader had pressed Retry before it": { fails: "own", scrolls: "after a press" },
+  "the reader pressed Retry where it stood out of sight": {
+    fails: "own",
+    scrolls: "before a press",
+  },
+} as const;
+
+test.each(
+  Object.entries(SCROLLED_AWAY).flatMap(([order, row]) =>
+    ([false, true] as const).map(
+      (beside) =>
+        [
+          `${order}${beside ? ", with a button of another part in the window" : ""}`,
+          beside,
+          row,
+        ] as const
+    )
+  )
+)(
+  "an error of the form out of sight gives the focus to no button that sends, and scrolls nothing: %s",
+  async (_order, beside, { fails, scrolls }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
+    const own = Promise.withResolvers<DeliverySettings>();
+    const next = Promise.withResolvers<DeliverySettings>();
+    const down = () => new ApiError(503, { error: "down" });
+    const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValueOnce(record);
+    const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
+    const boxOf = spyOn(Element.prototype, "getBoundingClientRect");
+    const ownScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let scrolled = false;
+    const stopWatching = watchScrolls(() => {
+      scrolled = true;
+    });
+    const byThePage = scrolls === "after, by the page";
+    const scrollAway = () => {
+      boxOf.mockImplementation(function (this: Element) {
+        const away = this.matches("button, input, textarea, form");
+        return away && !(beside && this.textContent === "Outside")
+          ? new DOMRect(0, byThePage ? 1_400 : -900, 100, 40)
+          : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+      });
+      if (byThePage) return;
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 900, writable: true });
+      act(() => void document.dispatchEvent(new Event("scroll")));
+    };
+    try {
+      const client = renderForm({ inMain: true, outside: true });
+      await screen.findByDisplayValue("acme/widgets");
+      const readAgain = () =>
+        act(async () => void client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      getDeliverySettings.mockReturnValueOnce(own.promise);
+      act(() => field("Deploy workflow").focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(2));
+      await afterFrameAndTasks();
+      if (scrolls.startsWith("before")) scrollAway();
+      if (fails === "own") await act(async () => own.reject(down()));
+      else {
+        getDeliverySettings.mockRejectedValueOnce(down());
+        await act(async () => own.resolve(saved));
+        await afterFrameAndTasks();
+        await readAgain();
+      }
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      getDeliverySettings.mockReturnValue(next.promise);
+      const presses = scrolls.endsWith("a press");
+      if (presses) await user.keyboard("{Enter}");
+      if (scrolls.startsWith("after")) scrollAway();
+      if (!presses) await readAgain();
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      expect(retry).toHaveFocus();
+      scrolled = false;
+      await act(async () => next.resolve(saved));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const outside = screen.getByRole("button", { name: "Outside" });
+      if (byThePage && beside) expect(outside).toHaveFocus();
+      else expect(formSection()).toHaveFocus();
+      expect(scrolled).toBe(false);
+      await user.keyboard("{Enter} ");
+      expect(putDeliverySettings).toHaveBeenCalledTimes(1);
+      if (document.activeElement !== formSection()) return;
+      await user.tab();
+      expect(field("Deploy repository")).toHaveFocus();
+    } finally {
+      stopWatching();
+      boxOf.mockRestore();
+      if (ownScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", ownScrollY);
+      cleanup();
+      stopFocusFixup();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    }
+  }
+);
+
+const BACK_IN_THE_FORM = {
+  "a 503": { failure: "503", outsideTop: 100, pressed: false },
+  "a 403": { failure: "403", outsideTop: 100, pressed: false },
+  "a 503 and a press on Retry": { failure: "503", outsideTop: 100, pressed: true },
+  "a 403 and a press on Retry": { failure: "403", outsideTop: 100, pressed: true },
+  "a 503, with no other button in the window": {
+    failure: "503",
+    outsideTop: -900,
+    pressed: false,
+  },
+  "a 503 and a press on Retry, with no other button in the window": {
+    failure: "503",
+    outsideTop: -900,
+    pressed: true,
+  },
+} as const;
+
+test.each(Object.entries(BACK_IN_THE_FORM))(
+  "an error of the form in sight gives the focus not to the form's Save, which sends, but to the nearest button that sends nothing, else to the form's own section: %s",
+  async (_order, { failure, outsideTop, pressed }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
+    const next = Promise.withResolvers<DeliverySettings>();
+    const getDeliverySettings = spyOn(api, "getDeliverySettings")
+      .mockResolvedValueOnce(record)
+      .mockRejectedValueOnce(failure === "403" ? refusal() : new ApiError(503, { error: "down" }))
+      .mockReturnValue(next.promise);
+    const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
+    const tops: Record<string, number> = {
+      Outside: outsideTop,
+      Retry: 200,
+      "Save delivery settings": 600,
+    };
+    const boxOf = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.matches("button, input, textarea")
+        ? new DOMRect(0, tops[this.textContent ?? ""] ?? 200, 100, 40)
+        : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+    });
+    try {
+      const client = renderForm({ inMain: true, outside: true });
+      await screen.findByDisplayValue("acme/widgets");
+      act(() => field("Deploy workflow").focus());
+      await user.keyboard("{Enter}");
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      if (pressed) await user.keyboard("{Enter}");
+      else
+        await act(async () => void client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      await act(async () => next.resolve(saved));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const outside = screen.getByRole("button", { name: "Outside" });
+      expect(outsideTop < 0 ? formSection() : outside).toHaveFocus();
+      await user.keyboard("{Enter} ");
+      expect(putDeliverySettings).toHaveBeenCalledTimes(1);
+      if (outsideTop > 0) return;
+      expect(formSection()).toHaveAttribute("data-focus-stop");
+      await user.tab();
+      expect(field("Deploy repository")).toHaveFocus();
+      expect(formSection()).not.toHaveAttribute("tabindex");
+      expect(formSection()).not.toHaveAttribute("data-focus-stop");
+    } finally {
+      boxOf.mockRestore();
+      cleanup();
+      stopFocusFixup();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    }
+  }
+);
+
+test("a reader whose Enter in another field saves nothing is not moved to Retry when the Save's refresh fails", async () => {
+  const user = userEvent.setup();
+  const form = renderHeldReread();
+  try {
+    await form.save(user, () => field("Deploy workflow"));
+    await user.type(field("Deploy repository"), " not valid !");
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    const flushFrames = holdFrames();
+    let retry: HTMLElement;
+    try {
+      retry = await form.failReread(flushFrames);
+    } finally {
+      await flushFrames();
+    }
+    expect(focusedName(retry, "Retry")).toBe("BODY");
+  } finally {
+    form.release();
+  }
+});
+
+test("clicking back into a field without submitting hands focus to Retry when the first Save's refresh fails", async () => {
   const user = userEvent.setup();
   const form = renderHeldReread();
   try {
@@ -1238,7 +1493,7 @@ test("guard: clicking back into a field without submitting does not reclaim the 
     }
     expect(pressed).not.toBeInTheDocument();
     expect(retry).toBeEnabled();
-    expect(focusedName(retry, "Retry")).toBe("BODY");
+    expect(focusedName(retry, "Retry")).toBe("Retry");
   } finally {
     form.release();
   }

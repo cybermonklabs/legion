@@ -3,13 +3,16 @@ import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
@@ -533,6 +536,7 @@ export interface AskThreadProps {
   quote?: { readonly key: MutationKey; readonly ref: QuoteRef };
   unread?: ReadonlySet<string>;
   framed?: boolean;
+  saysItsRead?: boolean;
   threadOn?: OpenAskOwner | null;
 }
 
@@ -548,12 +552,15 @@ export function AskThread({
   order,
   quote,
   unread,
+  saysItsRead = false,
   threadOn,
   framed = false,
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
   const held = usePaneHoldsFoot() && framed;
-  const replies = thread.data?.replies ?? [];
+  const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
+  const replaced = saysItsRead && read.replaced;
+  const replies = replaced ? [] : (thread.data?.replies ?? []);
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
     collapse: true,
@@ -634,6 +641,11 @@ export function AskThread({
     >
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
+      ) : null}
+      {replaced ? (
+        <PageError error={read.error} message="Could not load the replies." reads={[read]} />
+      ) : saysItsRead ? (
+        <RefreshFailed reads={[read]} what="the replies" />
       ) : null}
       {composerFirst ? inFlow : fold}
       {replyList}

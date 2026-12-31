@@ -3,6 +3,7 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import {
   prioritySummaryQuery,
   projectsQuery,
@@ -43,6 +44,7 @@ import {
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
 const PINNED_AGENTS_ID = "rail-pinned-agents";
+const PINNED_ISSUES_KEY = ["issues", "pinned"];
 
 function PinnedAgentRow({
   onNavigate,
@@ -182,10 +184,14 @@ export function Sidebar({
 }): ReactNode {
   const location = useLocation();
   const pinned = useQuery({
-    queryKey: ["issues", "pinned"],
+    queryKey: PINNED_ISSUES_KEY,
     queryFn: () => api.listIssues({ pinned: true }),
   });
+  const pinnedIssues = usePageRead(PINNED_ISSUES_KEY, pinned).replaced ? undefined : pinned.data;
   const projects = useQuery(projectsQuery());
+  const listedProjects = usePageRead(projectsQuery().queryKey, projects).replaced
+    ? undefined
+    : projects.data;
   const prioritySummary = useQuery(prioritySummaryQuery()).data;
   const priorityFaults =
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
@@ -230,7 +236,7 @@ export function Sidebar({
       </>
     );
   }
-  if (pinned.isError || projects.isError) {
+  if (pinnedIssues === undefined || listedProjects === undefined) {
     return (
       <>
         {hideControl}
@@ -342,12 +348,12 @@ export function Sidebar({
             />
           </ul>
         </section>
-        {pinned.data.length === 0 ? null : (
+        {pinnedIssues.length === 0 ? null : (
           <section>
             <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Pinned</h2>
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <ul className="mt-1 space-y-0.5">
-              {pinned.data.map((issue) => (
+              {pinnedIssues.map((issue) => (
                 <RailRow
                   badge={issue.open_asks === 0 ? undefined : issue.open_asks}
                   detail={issue.title}
@@ -365,7 +371,7 @@ export function Sidebar({
           <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Projects</h2>
           {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
           <ul className="mt-1 space-y-0.5">
-            {projects.data.map((project) => (
+            {listedProjects.map((project) => (
               <RailRow
                 badge={
                   project.open_asks === undefined || project.open_asks === 0

@@ -18,13 +18,13 @@ import {
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { useReadState } from "../../api/page-error";
 import {
   handoffsQuery,
   issueAsksQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -92,11 +92,12 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
       {...handOff}
-      retrying={read.isFetching}
+      retrying={read.fetchStatus !== "idle"}
     />
   );
 }
@@ -146,13 +147,13 @@ export function IssueHistory({
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const commentsQuery = issueCommentsQuery(issueKey);
   const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
-  const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
+  const commentsFailed = useReadState(commentsQuery.queryKey).error !== undefined;
   const messagesQuery = issueMessagesQuery(issueKey);
   const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
-  const messagesFailed = useFailedRead(messagesQuery.queryKey) !== undefined;
+  const messagesFailed = useReadState(messagesQuery.queryKey).error !== undefined;
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
-  const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
+  const asksFailed = useReadState(asksQuery.queryKey).error !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   const readableConversations = useMemo(
     () => new Set(runs.data?.conversation_sessions ?? []),
@@ -525,7 +526,9 @@ export function IssueHistory({
             readOlderPage();
           } else void retryRead(log)();
         }}
-        retrying={nextPageFailed ? log.isFetchingNextPage : log.isFetching}
+        retrying={
+          nextPageFailed ? log.isFetchingNextPage || log.isPaused : log.fetchStatus !== "idle"
+        }
       />
     </div>
   ) : null;
@@ -607,6 +610,7 @@ export function IssueHistory({
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
         <div className="flex self-start">
           <Button
+            data-acts-at-once={undefined}
             onClick={(event) => {
               const control = event.currentTarget;
               if (document.activeElement === control && pressed.held()?.control !== control) {

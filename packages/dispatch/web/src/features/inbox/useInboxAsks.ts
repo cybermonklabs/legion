@@ -1,6 +1,7 @@
-import { keepPreviousData, partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
+import { hasAnswer, keptUntilFailed, readState, usePageRead } from "../../api/page-error";
 import { inboxKey, inboxQuery, myInboxCountQuery } from "../../api/queries";
 import { inboxWaitingOn } from "./one-read";
 
@@ -22,13 +23,29 @@ export function useInboxReads(): number {
 }
 
 export function useInboxAsks(assignees: readonly string[] | undefined, login: string | undefined) {
+  const queryClient = useQueryClient();
   const waitingOn = inboxWaitingOn(assignees, login);
+  const query = inboxQuery(waitingOn);
   const inbox = useQuery({
-    ...inboxQuery(waitingOn),
+    ...query,
     enabled: login !== undefined,
-    placeholderData: keepPreviousData,
+    placeholderData: keptUntilFailed(queryClient, query.queryKey),
   });
   const ownAsks = useQuery({ ...inboxQuery(), enabled: false }).data;
   const askCounts = useQuery({ ...myInboxCountQuery(), enabled: false }).data;
-  return { askCounts, inbox, ownAsks, waitingOn };
+  const inboxRead = usePageRead(query.queryKey, inbox);
+  const lists = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: inboxKey })
+    .map(({ queryKey }) => readState(queryClient, queryKey));
+  return {
+    anyAnswered: lists.some(hasAnswer),
+    anyListEnded: lists.some(({ kind }) => kind !== "loading"),
+    askCounts,
+    asks: inboxRead.replaced ? undefined : inbox.data,
+    choosing: inboxRead.kind === "loading" || (inbox.isPlaceholderData && !inboxRead.replaced),
+    inboxRead,
+    ownAsks,
+    waitingOn,
+  };
 }

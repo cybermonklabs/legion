@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { type PageRead, usePageRead } from "../../api/page-error";
 import {
   artifactQueryOptions,
   issueQuery,
@@ -20,7 +21,9 @@ import {
 import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
@@ -32,7 +35,6 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -174,6 +176,7 @@ export interface DocumentAtBlock {
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onUnavailable: () => void;
+  readonly reads: readonly PageRead[];
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
@@ -222,16 +225,15 @@ function useDocumentAtBlock({
   });
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
+  const textRead = usePageRead(liveTextQueryOptions(artifactId).queryKey, textQuery);
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const refused = unavailable === artifactId;
-  const failed =
-    failedUnread(artifactQuery) || failedUnread(textQuery) || (refused && textQuery.isError);
+  const refused = artifactRead.replaced || textRead.replaced;
+  if ((refused || textQuery.isSuccess) && unavailable !== undefined) setUnavailable(undefined);
+  const failed = refused || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
-  useEffect(() => {
-    if (refused && !textQuery.isError) setUnavailable(undefined);
-  }, [refused, textQuery.isError]);
   useTextAgainOnFocus({
     artifact,
     artifactId,
@@ -339,6 +341,7 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
+    reads: [artifactRead, textRead],
     releasePlacement,
     ready:
       failed ||
@@ -456,12 +459,13 @@ export function DocumentPane({
     if (fallsBack) {
       return fallback;
     }
+    const unread = `Could not open ${artifact?.name ?? loadingName}.`;
     const drawn = saysUnread ? (
-      <QueryError
-        message={`Could not open ${artifact?.name ?? loadingName}.`}
-        onRetry={document.retry}
-        retrying={document.retrying}
-      />
+      document.reads.some(({ replaced }) => replaced) ? (
+        <PageError message={unread} reads={document.reads} />
+      ) : (
+        <QueryError message={unread} onRetry={document.retry} retrying={document.retrying} />
+      )
     ) : !document.ready || artifact === undefined || user === undefined ? (
       <DocumentLoading name={loadingName} />
     ) : (
@@ -474,7 +478,18 @@ export function DocumentPane({
         user={user}
       />
     );
-    const wrapped = around === undefined ? drawn : around(drawn, document);
+    const shown = (
+      <>
+        <RefreshFailed
+          className="mb-3"
+          drawn={!saysUnread}
+          reads={document.reads}
+          what="this document"
+        />
+        {drawn}
+      </>
+    );
+    const wrapped = around === undefined ? shown : around(shown, document);
     return paneBody === undefined ? (
       wrapped
     ) : (

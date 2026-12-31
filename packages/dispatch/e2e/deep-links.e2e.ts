@@ -1068,7 +1068,7 @@ test("a past version's comment link marks its quote where the answer carried no 
     await expect(
       page.getByText("Text changed. The selected range no longer exists in this document.")
     ).toHaveCount(0);
-    await expect(page.getByText("Could not load this document version.")).toHaveCount(0);
+    await expect(page.getByText("Could not load version 1 of")).toHaveCount(0);
   } finally {
     await alice.close();
   }

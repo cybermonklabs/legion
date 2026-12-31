@@ -33,6 +33,7 @@ function renderHeader(highlight: boolean) {
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
         <ArtifactHeader
+          read={["artifact", artifact.id]}
           artifact={artifact}
           highlight={highlight}
           isClosed={false}
@@ -104,6 +105,7 @@ test("the version list's last row reads a failed page again, then the older vers
         <ArtifactHeader
           artifact={artifact}
           highlight={false}
+          read={["artifact", artifact.id]}
           showVersionPicker
           toolbar={{
             artifactId: artifact.id,
@@ -151,6 +153,7 @@ test("a document's page of an old version reviews nothing and says how to review
             approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           }}
           highlight={false}
+          read={["artifact", artifact.id]}
           showVersionPicker
           version={shown}
         >

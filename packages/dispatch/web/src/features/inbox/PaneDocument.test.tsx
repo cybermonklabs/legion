@@ -3,31 +3,39 @@ import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { answerRequests } from "../../__tests__/network";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
-import { answerThreadReads } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
 import type {
   Artifact,
   Comment,
   CommentRead,
+  InboxRow,
   IssueDetails,
   MyReplyThreadRow,
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
 import { holdKeysOfALostText } from "../shell/typing-hold";
 import {
   installInboxApiMocks,
   installInboxIssueAskReads,
+  issueAsk,
+  mockAskReads,
   mockCommentThreadReads,
 } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
@@ -174,7 +182,8 @@ function recordScrollWrites(column: HTMLElement): number[] {
 
 function renderPane(
   thread: MyReplyThreadRow,
-  createEditor?: (inner: CreateEditor) => CreateEditor
+  createEditor?: (inner: CreateEditor) => CreateEditor,
+  asks: readonly InboxRow[] = []
 ) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const runtime =
@@ -189,7 +198,7 @@ function renderPane(
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
-    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, asks);
   }
   client.setQueryData(["asks", "CORE-1"], []);
   const tree = (row: MyReplyThreadRow) => (
@@ -405,6 +414,64 @@ test("the pane's editor draws a requirement with no slot", async () => {
     expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
   } finally {
     view.unmount();
+  }
+});
+
+test("Answer hands the focus to the pane, which keeps its document, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const ask = issueAsk({
+    block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+    block_id: "ship_it",
+    id: "ask-1",
+    question: "Ship behind a flag?",
+  });
+  const answered: InboxRow = {
+    ...ask,
+    answer: { at: "2026-10-12T02:00:00Z", selected: [], text: "Ship it.", user: "alice" },
+    state: "answered",
+  };
+  answerRequests(
+    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    http.get("/api/v1/issues/CORE-1/asks", () => Response.json([answered]))
+  );
+  answerAskAnswers().mockResolvedValue(answered);
+  const getAsk = mockAskReads([ask]);
+  const stopFixup = emulateChromiumFocusFixup();
+  const { runtime, view } = renderPane(issueThread(), drawDocument([]), [ask]);
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    const budget = await waitFor(() => {
+      const drawn = view.container.querySelector('[data-block-id="budget"]');
+      if (drawn === null) throw new Error("the document drew no block");
+      return drawn;
+    });
+    const nodeViews = runtime.editors[0]?.viewProps.nodeViews as Record<
+      string,
+      ((node: ProseMirrorNode) => NodeView) | undefined
+    >;
+    const construct = nodeViews.ask;
+    const parsed = loadedEngine()?.parse(
+      ':::ask{urgency="med"}\nShip behind a flag?\n:::\n'
+    )?.firstChild;
+    if (construct === undefined || parsed == null) throw new Error("the editor draws no question");
+    const question = parsed.type.create({ ...parsed.attrs, blockId: "ship_it" }, parsed.content);
+    act(() => budget.after(construct(question).dom));
+
+    const box = await screen.findByLabelText("Your answer");
+    act(() => box.focus());
+    await user.paste("Ship it.");
+    const answer = screen.getByRole("button", { name: "Answer" });
+    act(() => answer.focus());
+    getArtifact.mockRejectedValue(noAnswer());
+    await user.keyboard("{Enter}");
+    await screen.findByText("Could not refresh this document. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this document", screen.getByTestId("inbox-pane-scroller"), "the pane");
+  } finally {
+    view.unmount();
+    stopFixup();
+    getAsk.mockRestore();
   }
 });
 

@@ -18,9 +18,10 @@ import {
 import { askSnoozeRequest, type WriteRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, inboxQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
+import { pressThroughReads } from "../../api/read-bound";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
-import type { WritePress } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
@@ -302,6 +303,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
   return {
     pending: pending > 0,
     submit: async (ids, until) => {
+      const press = pressOfWrite();
       const writeOf = ids.map((id) => ({ id, request: askSnoozeRequest(id, until) }));
       setPending((count) => count + 1);
       const release = holdBackReads(queryClient, {
@@ -327,6 +329,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
               label: "Ask snoozed",
               made: SNOOZE_STOPPED_WORDS.made,
               presentation: "indicator",
+              press,
               request,
               target: `ask-snooze:${id}`,
             })
@@ -355,9 +358,13 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       } finally {
         release(refusals);
       }
-      void queryClient.invalidateQueries({ queryKey: inboxKey });
-      void queryClient.invalidateQueries({ queryKey: myAsksKey });
-      void queryClient.invalidateQueries({ queryKey: myInboxKey });
+      const readAgain = () => {
+        void queryClient.invalidateQueries({ queryKey: inboxKey });
+        void queryClient.invalidateQueries({ queryKey: myAsksKey });
+        void queryClient.invalidateQueries({ queryKey: myInboxKey });
+      };
+      if (refusals < ids.length) pressThroughReads(queryClient, press, readAgain);
+      else readAgain();
       setPending((count) => count - 1);
       return { failed };
     },

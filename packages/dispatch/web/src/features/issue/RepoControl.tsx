@@ -4,8 +4,10 @@ import {
 } from "@legion/contracts/github-repository-names";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
+import { readFailed } from "../../api/page-error";
 import { projectsQuery } from "../../api/queries";
+import { armAcceptedPress } from "../../components/focus-place";
+import { heldField } from "../../components/held-press";
 import { CONTROL_NAME_ATTRIBUTE, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -32,6 +34,7 @@ import {
 import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
+import { useKeptFailure } from "./useKeptFailure";
 
 const INHERIT = "";
 
@@ -85,12 +88,14 @@ export function repoTextControlName(
 export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
+  readonly saving: boolean;
   readonly stopped: boolean;
 };
 
 export function RepoControl({
   children,
   disabled = false,
+  held = false,
   inRow = false,
   issueKey,
   project,
@@ -100,6 +105,7 @@ export function RepoControl({
 }: {
   children?: (failure: RepoControlFailure) => ReactNode;
   disabled?: boolean;
+  held?: boolean;
   inRow?: boolean;
   issueKey: string;
   project: string;
@@ -110,7 +116,7 @@ export function RepoControl({
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   const page = usePageWords();
   return page === null ? (
-    <RepositoryList {...shared} />
+    <RepositoryList {...shared} held={held} />
   ) : (
     <RepositoryBox {...shared} inRow={inRow} page={page} projectsFreshness={projectsFreshness}>
       {children}
@@ -120,12 +126,14 @@ export function RepoControl({
 
 function RepositoryList({
   disabled,
+  held,
   issueKey,
   project,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   disabled: boolean;
+  held: boolean;
   issueKey: string;
   project: string;
   repo: string | null;
@@ -153,7 +161,7 @@ function RepositoryList({
   const defaultRepo = projects.data;
   const [open, setOpen] = useState(false);
   const [refused, setRefused] = useState(false);
-  const failure = projects.isError ? "Could not load projects." : null;
+  const failure = readFailed(projects) ? "Could not load projects." : null;
   const options = [
     ...(defaultRepo === undefined ? [] : [defaultRepo]),
     ...(repo === null || repo === defaultRepo ? [] : [repo]),
@@ -166,6 +174,7 @@ function RepositoryList({
   const title =
     repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
   const give = (typed: string): boolean => {
+    if (held) return false;
     if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return false;
@@ -178,10 +187,11 @@ function RepositoryList({
       className={`flex w-full min-w-0 flex-wrap items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
       <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${badgeSelectPageWrapper} ${disabled || held ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
+          ariaDisabled={held}
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
           emptyMessage="No repository matches that."
@@ -191,11 +201,12 @@ function RepositoryList({
           mode="single"
           onCreate={give}
           onOpenChange={(next) => {
-            setOpen(next);
+            setOpen(next && !held);
             setRefused(false);
           }}
           onPick={(picked) => {
-            if (picked !== value) write.submit(picked === INHERIT ? null : picked);
+            if (held || picked === value) return;
+            write.submit(picked === INHERIT ? null : picked);
           }}
           onQueryChange={() => setRefused(false)}
           open={open}
@@ -221,11 +232,7 @@ function RepositoryList({
         </span>
       </span>
       {failure === null ? null : (
-        <QueryError
-          message={failure}
-          onRetry={() => projects.refetch()}
-          retrying={projects.isFetching}
-        />
+        <QueryError message={failure} onRetry={() => void projects.refetch()} reads={[projects]} />
       )}
       {write.failed ? (
         <QueryError
@@ -263,6 +270,10 @@ function RepositoryBox({
   const [refused, setRefused] = useState(false);
   const [opened, setOpened] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
+  const { keep, retry, saving, shown } = useKeptFailure(write);
+  const message = saving
+    ? "Saving…"
+    : (write.error ?? `Could not update the repository of ${issueKey}.`);
   const refusal = refused
     ? NOT_OWNER_NAME
     : write.failed && write.stopped === undefined
@@ -296,7 +307,7 @@ function RepositoryBox({
     setDraft(null);
     setRefused(false);
   };
-  const commit = () => {
+  const commit = (leaving: boolean) => {
     if (draft === null) {
       return;
     }
@@ -307,6 +318,7 @@ function RepositoryBox({
     }
     restore();
     if (typed !== (repo ?? "")) {
+      if (leaving) keep();
       write.submit(typed === "" ? null : typed);
       setOpened(false);
     }
@@ -413,7 +425,7 @@ function RepositoryBox({
                       focusHeld.current = false;
                       setOpened(false);
                     }
-                    commit();
+                    commit(true);
                   }}
                   onChange={(event) => {
                     setDraft(event.target.value);
@@ -425,7 +437,7 @@ function RepositoryBox({
                   onKeyDown={(event) => {
                     if (event.key !== "Enter" || inputMethodKey(event)) return;
                     event.preventDefault();
-                    commit();
+                    commit(false);
                   }}
                   onMouseDown={(event) => event.stopPropagation()}
                   onPointerDown={(event) => event.stopPropagation()}
@@ -436,10 +448,12 @@ function RepositoryBox({
                   spellCheck={false}
                   value={draft ?? repo ?? ""}
                   {...{ [CONTROL_NAME_ATTRIBUTE]: repoControlName(issueKey) }}
+                  {...heldField(false)}
                 />
               </span>
               {repo === null ? null : (
                 <button
+                  data-acts-at-once=""
                   aria-describedby={clearDescriptionId}
                   aria-label={`Clear the repository of ${issueKey}`}
                   className={`${layout.clear} items-center justify-center rounded-md text-sm outline-none focus-visible:ring-2 disabled:opacity-50 ${ON_PAGE.clear} ${focusVisibleRing}`}
@@ -453,8 +467,9 @@ function RepositoryBox({
                       setOpened(false);
                     }
                   }}
-                  onClick={() => {
+                  onClick={(event) => {
                     box.current?.focus();
+                    armAcceptedPress(box.current ?? event.currentTarget);
                     restore();
                     write.submit(null);
                     setOpened(false);
@@ -495,19 +510,11 @@ function RepositoryBox({
           {NOT_OWNER_NAME}
         </p>
       ) : null}
-      {sayFailure === undefined && write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the repository of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+      {sayFailure === undefined && shown ? (
+        <QueryError message={message} onRetry={retry} retrying={write.pending} />
       ) : null}
-      {write.failed && sayFailure !== undefined
-        ? sayFailure({
-            message: write.error ?? `Could not update the repository of ${issueKey}.`,
-            retry: write.retry,
-            stopped: write.stopped !== undefined,
-          })
+      {shown && sayFailure !== undefined
+        ? sayFailure({ message, retry, saving, stopped: write.stopped !== undefined })
         : null}
     </div>
   );

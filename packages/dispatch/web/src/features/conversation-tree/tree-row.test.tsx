@@ -62,7 +62,7 @@ function drawn(
           near={NO_NEAR_CARDS}
           note={undefined}
           parentNode={null}
-          pending={false}
+          pending={undefined}
           position={1}
           row={row}
           selected={false}
@@ -111,7 +111,7 @@ function drawnRow(
           near={NO_NEAR_CARDS}
           note={undefined}
           parentNode={null}
-          pending={false}
+          pending={undefined}
           position={1}
           row={row}
           selected={selected}

@@ -134,6 +134,10 @@ function DrawerHostedInbox(): ReactNode {
   );
 }
 
+function InboxPage(): ReactNode {
+  return usePageAddress().pathname === "/" ? <Inbox /> : null;
+}
+
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
@@ -165,7 +169,7 @@ export function renderInbox(
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
   if (asksReadBefore !== undefined) seedAsksReadBefore(queryClient, asksReadBefore);
-  const drawn = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const drawn = pane ? <InboxPage /> : <DrawerHostedInbox />;
   const page = routed ? <OnlyOnInboxPath>{drawn}</OnlyOnInboxPath> : drawn;
   const list = main ? (
     <main id="main-content" tabIndex={-1}>

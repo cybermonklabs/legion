@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useState } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import type { Artifact, Version } from "../../api/types";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { borderDefault } from "../../theme/shell-classes";
 import { dataAddress } from "./data-address";
 import { FileLine } from "./FileLine";
@@ -30,7 +33,7 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
   const tooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;
   const bytes = useFileBytes(artifact, version, { enabled: !tooLarge });
   const type = PICTURE_TYPE.get(nameExtension(artifact.name)) ?? storedType(version);
-  const blob = bytes.data?.blob;
+  const blob = bytes.replaced ? undefined : bytes.data?.blob;
   const address = useQuery({
     enabled: blob !== undefined,
     queryFn: () => (blob === undefined ? "" : dataAddress(blob, type)),
@@ -40,6 +43,7 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
   const [undrawn, setUndrawn] = useState<string>();
 
   if (tooLarge) return <FileLine words={pictureTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;
+  if (bytes.replaced) return <PageError message={readFailedLine(bytes.error)} reads={[bytes]} />;
   const src = address.data;
   if (src !== undefined) {
     if (undrawn === src) return <FileLine words={unreadablePicture} />;
@@ -53,10 +57,27 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
       />
     );
   }
-  if (bytes.isError || address.isError) {
-    return <FileLine failed words={readFailedLine(bytes.error ?? address.error)} />;
+  if (address.isError) {
+    return <FileLine failed words={readFailedLine(address.error)} />;
   }
   return <FileLine words={loading(artifact.name)} />;
+}
+
+export function FilePageReads({
+  children,
+  reads,
+  what,
+}: {
+  readonly children: ReactNode;
+  readonly reads: readonly PageRead[];
+  readonly what: string;
+}): ReactNode {
+  return (
+    <>
+      <RefreshFailed reads={reads} what={what} />
+      {children}
+    </>
+  );
 }
 
 export function FileView({

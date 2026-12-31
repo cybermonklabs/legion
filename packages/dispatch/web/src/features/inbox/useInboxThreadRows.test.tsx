@@ -72,7 +72,7 @@ function drawn(): { refused: string | null; rows: string[] } {
 
 test("a refused thread read stays refused through a write by hand, a refetch and its cancel, until a read answers", async () => {
   const refuse = () =>
-    Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }));
+    Promise.reject(new ApiError(403, { code: "TEST_REFUSED", error: "test refusal" }));
   let reply: () => Promise<MyRepliesResponse> = refuse;
   const hold = () => {
     const held = Promise.withResolvers<MyRepliesResponse>();
@@ -110,34 +110,34 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     await act(async () => {
       await client.refetchQueries({ queryKey });
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     act(() => {
       client.setQueryData(queryKey, dismissedPage([replyRow("c2")]));
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     held = hold();
     await act(async () => {
       asked = client.refetchQueries({ queryKey });
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     act(() => {
       client.setQueryData(queryKey, dismissedPage([replyRow("c1"), replyRow("c2")]));
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
     await act(async () => {
       await client.cancelQueries({ queryKey });
       await asked;
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     held = hold();
     await act(async () => {
       asked = client.refetchQueries({ queryKey });
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
     await act(async () => {
       held.resolve(dismissedPage([replyRow("c2")]));
       await asked;

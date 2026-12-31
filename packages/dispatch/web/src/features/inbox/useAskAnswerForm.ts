@@ -100,6 +100,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  documentRefusal?: string | null;
   drawsRequest?: boolean;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
@@ -163,6 +164,7 @@ export interface AskAnswerForm {
   readonly closedByReader: { readonly current: boolean };
   readonly completed: AskWithTrees | null;
   readonly displayedAsk: AskWithTrees;
+  readonly documentRefusal: string | null;
   readonly edits: AskEditWithTrees[];
   readonly formRefusal: ApiError | null;
   readonly inInbox: boolean;
@@ -178,6 +180,7 @@ export interface AskAnswerForm {
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;
+  readonly resendsChanges: boolean;
   readonly refusing: boolean;
   readonly selectRealOption: (label: string) => void;
   readonly selected: readonly string[];
@@ -236,6 +239,7 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  documentRefusal = null,
   drawsRequest = false,
   findingsSend,
   getAskThread,
@@ -754,11 +758,14 @@ export function useAskAnswerForm({
   const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
   const questionBackRefusal = holdsFailedQuestionBack
     ? refused.question_back
-    : holdsDraftQuestionBack
+    : holdsDraftQuestionBack && !questionBackOut
       ? refused.question_back_no_retry
       : null;
   const answerRefusal =
-    questionBackRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    documentRefusal ??
+    questionBackRefusal ??
+    submitHint ??
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -919,6 +926,7 @@ export function useAskAnswerForm({
     keptRefusal !== null && keptRefusal.askId === ask.id
       ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsChoice)
       : null;
+  const resend = mutation.error === null ? keptAnswerBody : mutation.variables?.input;
   const keptAnswer = mutation.kept;
   const answerMutation =
     keptAnswer === undefined
@@ -974,6 +982,7 @@ export function useAskAnswerForm({
     completed,
     discardClarification,
     displayedAsk,
+    documentRefusal,
     edits,
     formRefusal: formRefusal ?? null,
     inInbox,
@@ -989,6 +998,7 @@ export function useAskAnswerForm({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
+    resendsChanges: keptAnswerPick(resend)?.selected.some(requiresReason) === true,
     refusing,
     selectRealOption,
     clearChoice,

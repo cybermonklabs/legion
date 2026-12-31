@@ -4,6 +4,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { readFailed } from "../../api/page-error";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
@@ -243,9 +244,10 @@ export function useMarginSheet(
   );
   const {
     actionFailures,
+    answeredAsksReads,
     answeredAsksPending,
-    commentsError,
-    commentsFetching,
+    commentsFailure,
+    decisionsFailure,
     commentsPending,
     decisions,
     editComment,
@@ -255,13 +257,13 @@ export function useMarginSheet(
     needsYou,
     pendingActionIds,
     openAskCount,
+    ownerRefused,
     pinned,
-    pinnedAsksStatus,
+    pinnedAsks,
     pinnedConversations,
+    pinnedReads,
     pinnedIds,
     resolvedThreads,
-    retryAnsweredAsk,
-    retryComments,
     retryItem,
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
@@ -273,6 +275,7 @@ export function useMarginSheet(
     issueClosed: issue.data?.closed,
     newPage,
     pathname,
+    version: documentRoute?.version,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
@@ -423,7 +426,6 @@ export function useMarginSheet(
         atComposer &&
         sheetThreadKey === undefined
       ) {
-        // Move the caret before the box disappears so its focus handoff has nothing to restore.
         documentBridge.focusComment(composer.anchor);
         if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
           readerClosed.current.review = false;
@@ -672,36 +674,36 @@ export function useMarginSheet(
       onUnpin: unpin,
       onUnpinConversation: removePin,
       onRetryAction: retryItem,
-      onRetryAnsweredAsk: retryAnsweredAsk,
-      onRetryComments: retryComments,
-      onRetryIssue: () => issue.refetch(),
+      onRetryIssue: () => void issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
       onToggleThread,
     },
     composer: shownComposer,
     items: {
       actionFailures,
+      answeredAsksReads,
       answeredAsksPending,
       arriving,
-      commentsError,
-      commentsFetching,
+      commentsFailure,
+      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
-      issueFetching: issue.isFetching,
+      issueFailure: readFailed(issue) ? issue : undefined,
       owner,
+      ownerRefused,
       issuePending: issue.isPending,
       needsYou,
       onSelectCard,
       openAskCount,
       pendingActionIds,
       pinned,
-      pinnedAsksStatus,
+      pinnedAsks,
       pinnedConversations,
+      pinnedReads,
       pinnedIds,
       resolvedThreads,
       foldedAskCount,

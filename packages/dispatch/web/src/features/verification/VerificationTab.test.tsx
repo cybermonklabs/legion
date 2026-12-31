@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -249,7 +249,7 @@ test("an opened list of earlier results sends no read while another tab is shown
       await tick(10 * 60_000);
       expect(getIssueResults).toHaveBeenCalledTimes(read);
 
-      show(true);
+      await act(async () => show(true));
       await onRealTurns(
         () => getIssueResults.mock.calls.slice(read).some(([, query]) => query?.check === "c1"),
         "a read of the list once the tab is shown again"

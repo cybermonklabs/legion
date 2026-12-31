@@ -13,7 +13,8 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import { usePageRead } from "../../api/page-error";
+import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -31,7 +32,9 @@ import { dsMinHeight } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -78,13 +81,14 @@ import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
-import { useProjectArtifact } from "../document/useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
-import { registeredAgent, useAgentStates } from "../refs/agent-registry";
+import { type AgentRow, registeredAgent, useAgentStates } from "../refs/agent-registry";
+import { agentsQuery } from "../refs/agent-registry-data";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildAgentLivePath } from "../refs/page-routes";
+import { buildAgentLivePath, type ProjectDocumentRoute } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -425,19 +429,23 @@ function ThreadEarlierReplies({
 }
 
 function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): ReactNode {
+  const message = `Could not load this ${noun}.`;
   const framed = useContext(FramedThread);
   return (
     <div className={framed ? "grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2" : undefined}>
       <div className={framed ? "col-start-2" : undefined}>
-        {read.failed ? (
-          <QueryError
-            message={`Could not load this ${noun}.`}
-            onRetry={read.retry}
-            retrying={read.retrying}
-          />
+        {!read.failed ? null : read.reads.some(({ replaced }) => replaced) ? (
+          <PageError message={message} reads={read.reads} />
         ) : (
-          <LoadingSkeleton label={`Opening the ${noun}`} />
+          <QueryError
+            message={message}
+            onRetry={() => {
+              for (const one of read.reads) void one.refetch();
+            }}
+            reads={read.reads}
+          />
         )}
+        {read.failed ? null : <LoadingSkeleton label={`Opening the ${noun}`} />}
       </div>
     </div>
   );
@@ -649,12 +657,14 @@ function QuotableReplyThread({
 
 function CommentThreadBody({
   document,
+  documentRoute,
   openAtFirstUnread,
   owner,
   thread,
   turnActions,
 }: {
   document: UseQueryResult<Artifact>;
+  documentRoute: ProjectDocumentRoute | undefined;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
@@ -670,7 +680,9 @@ function CommentThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getComment(thread.thread_id, press, signal)),
   });
-  const opening = owner === undefined ? firstRead(comments, document) : firstRead(comments);
+  const shown = usePageRead(commentsKey, comments);
+  const documentRead = usePageRead(projectArtifactQuery(documentRoute).queryKey, document);
+  const opening = owner === undefined ? firstRead(shown, documentRead) : firstRead(shown);
   const read = opening === undefined ? comments.data : undefined;
   useInboxOpenResult(timing.open, read, thread.thread_id);
   const markNewest = useThreadRead(
@@ -688,47 +700,56 @@ function CommentThreadBody({
   );
   const root = read?.comment;
   return (
-    <QuotableReplyThread
-      composer={
-        root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
-          <KeptReplyToDeleted
-            actor={root.author}
-            mutationKey={threadSendKey(thread.thread_id)}
-            parentKind="comment"
-          />
-        ) : (
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            kind="comment"
-            key={`composer:${thread.thread_id}`}
-            mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={owner}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind: "comment",
-              questionDocument: root.question_document,
-            }}
-            standing
-          />
-        )
-      }
-      opening={opening}
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
-      sending={sending}
-      thread={thread}
-      turnActions={turnActions}
-    />
+    <>
+      <RefreshFailed
+        className="mt-2"
+        drawn={opening === undefined}
+        reads={[shown]}
+        what="this thread"
+      />
+      <QuotableReplyThread
+        composer={
+          root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
+            <KeptReplyToDeleted
+              actor={root.author}
+              landing={PANE_SCROLLER_SELECTOR}
+              mutationKey={threadSendKey(thread.thread_id)}
+              parentKind="comment"
+            />
+          ) : (
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
+              kind="comment"
+              key={`composer:${thread.thread_id}`}
+              mutationKey={threadSendKey(thread.thread_id)}
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={owner}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "comment",
+                questionDocument: root.question_document,
+              }}
+              standing
+            />
+          )
+        }
+        opening={opening}
+        markNewest={markNewest}
+        openAtFirstUnread={openAtFirstUnread}
+        replies={replies}
+        root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
+        sending={sending}
+        thread={thread}
+        turnActions={turnActions}
+      />
+    </>
   );
 }
 
@@ -797,9 +818,12 @@ function MessageThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getMessage(issueKey, thread.thread_id, press, signal)),
   });
+  const shown = usePageRead(messageKey, messages);
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
-  const root = messages.data?.message;
-  const replies = messages.data?.replies ?? NO_REPLIES;
+  const opening = firstRead(shown);
+  const read = opening === undefined ? messages.data : undefined;
+  const root = read?.message;
+  const replies = read?.replies ?? NO_REPLIES;
   const markNewest = useThreadRead(
     thread,
     { issue: issueKey },
@@ -807,55 +831,59 @@ function MessageThreadBody({
   );
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
-    <QuotableReplyThread
-      composer={
-        root === undefined ? null : postDeletion(root) !== null ? (
-          <KeptReplyToDeleted
-            actor={root.author}
-            mutationKey={threadSendKey(thread.thread_id)}
-            parentKind="message"
-          />
-        ) : (
-          <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
-            <MentionComposer
-              box="inbox-thread-reply"
-              closed={issue.data !== undefined && issue.data.closed_at !== null}
-              frame="mt-2"
-              inline
+    <>
+      <RefreshFailed className="mt-2" reads={[shown]} what="this thread" />
+      <QuotableReplyThread
+        composer={
+          root === undefined ? null : postDeletion(root) !== null ? (
+            <KeptReplyToDeleted
+              actor={root.author}
+              landing={PANE_SCROLLER_SELECTOR}
               mutationKey={threadSendKey(thread.thread_id)}
-              onClose={noReturn}
-              onSent={noReturn}
-              owner={{ issueKey, kind: "issue" }}
-              replyParent={root}
-              replyTo={{
-                actor: root.author,
-                excerpt: "",
-                id: root.id,
-                parentKind: "message",
-                questionDocument: root.question_document,
-                ...(root.target === null
-                  ? {}
-                  : {
-                      thread: {
-                        delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
-                        target: root.target,
-                      },
-                    }),
-              }}
-              standing
+              parentKind="message"
             />
-          </StoredReplies>
-        )
-      }
-      opening={firstRead(messages)}
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies.map((message) => messageTurn(message))}
-      root={root === undefined ? undefined : messageTurn(root)}
-      sending={sending}
-      thread={thread}
-      turnActions={turnActions}
-    />
+          ) : (
+            <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
+              <MentionComposer
+                box="inbox-thread-reply"
+                closed={issue.data !== undefined && issue.data.closed_at !== null}
+                frame="mt-2"
+                inline
+                mutationKey={threadSendKey(thread.thread_id)}
+                onClose={noReturn}
+                onSent={noReturn}
+                owner={{ issueKey, kind: "issue" }}
+                replyParent={root}
+                replyTo={{
+                  actor: root.author,
+                  excerpt: "",
+                  id: root.id,
+                  parentKind: "message",
+                  questionDocument: root.question_document,
+                  ...(root.target === null
+                    ? {}
+                    : {
+                        thread: {
+                          delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
+                          target: root.target,
+                        },
+                      }),
+                }}
+                standing
+              />
+            </StoredReplies>
+          )
+        }
+        opening={opening}
+        markNewest={markNewest}
+        openAtFirstUnread={openAtFirstUnread}
+        replies={replies.map((message) => messageTurn(message))}
+        root={root === undefined ? undefined : messageTurn(root)}
+        sending={sending}
+        thread={thread}
+        turnActions={turnActions}
+      />
+    </>
   );
 }
 
@@ -901,6 +929,7 @@ function AskThreadBody({
           read.data.ask.created_at
         )
   );
+  const shown = usePageRead(askThreadQuery(thread.thread_id).queryKey, read);
   const document = threadDocument(thread);
   const issueHead = useReplyAskIssueHead(thread);
   const pane = usePaneScroll();
@@ -909,7 +938,7 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  const opening = firstRead(read);
+  const opening = firstRead(shown);
   if (opening?.failed) {
     return (
       <ThreadTurns
@@ -939,6 +968,7 @@ function AskThreadBody({
       data-inbox-thread={thread.thread_id}
       ref={markNewest}
     >
+      <RefreshFailed className="mb-3" reads={[shown]} what="this thread" />
       <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
         <AskCard
@@ -998,6 +1028,23 @@ function LiveTurnNote({
   );
 }
 
+function useKnownAgent(sessionId: string): {
+  readonly agent: AgentRow | undefined;
+  readonly isPending: boolean;
+} {
+  const live = useAgentStates({ sessions: [sessionId] });
+  const { data: list, dataUpdatedAt: listAt } = useQuery({ ...agentsQuery(), enabled: false });
+  const listed = registeredAgent(live.agents, sessionId);
+  const last = useRef({ agent: listed, listAt });
+  const gone = live.current && (live.agents !== list || listAt > last.current.listAt);
+  if (listed !== undefined || gone) last.current = { agent: listed, listAt };
+  const { agent } = last.current;
+  return {
+    agent: agent?.session_id === sessionId ? agent : undefined,
+    isPending: live.isPending,
+  };
+}
+
 function AgentThreadBody({
   openAtFirstUnread,
   thread,
@@ -1014,20 +1061,20 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
-  const live = useAgentStates({ sessions: [sessionId] });
-  const agent = registeredAgent(live.agents, sessionId);
+  const shown = usePageRead(options.queryKey, messages);
+  const { agent, isPending } = useKnownAgent(sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
-  const read: MessageRead | undefined = messages.data?.find(
-    (candidate) => candidate.message.id === thread.thread_id
-  );
+  const read: MessageRead | undefined = shown.replaced
+    ? undefined
+    : messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  const opening = firstReadOfItem(messages, read !== undefined);
+  const opening = firstReadOfItem(shown, read !== undefined);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const replies = read?.replies ?? NO_REPLIES;
   const turn = (message: MessageWithTrees): ThreadTurn => {
@@ -1060,6 +1107,12 @@ function AgentThreadBody({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
+      <RefreshFailed
+        className="mt-2"
+        drawn={opening === undefined}
+        reads={[shown]}
+        what="this conversation"
+      />
       <QuotableText
         onQuote={
           agent === undefined ||
@@ -1117,7 +1170,7 @@ function AgentThreadBody({
         />
       </QuotableText>
       {}
-      {opening === undefined && agent === undefined && !live.isPending ? (
+      {opening === undefined && agent === undefined && !isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
@@ -1152,11 +1205,11 @@ export function ThreadBody({
   const row = inboxThreadRow(thread);
   const document = row.kind === "agent" ? undefined : row.document;
   const anchor = row.kind === "agent" ? undefined : row.anchor;
-  const artifact = useProjectArtifact(
+  const documentRoute =
     document === undefined || anchor !== undefined
       ? undefined
-      : { kind: "document", project: document.project, slug: document.slug }
-  );
+      : ({ kind: "document", project: document.project, slug: document.slug } as const);
+  const artifact = useProjectArtifact(documentRoute);
   const artifactId = anchor?.artifact_id ?? artifact.data?.id;
   const framed = useContext(FramedThread);
   const frameHead = useContext(ThreadFrameHead);
@@ -1196,6 +1249,7 @@ export function ThreadBody({
     return (
       <CommentThreadBody
         document={artifact}
+        documentRoute={documentRoute}
         openAtFirstUnread={openAtFirstUnread}
         owner={
           issueKey !== undefined

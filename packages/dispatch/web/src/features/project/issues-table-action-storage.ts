@@ -1,6 +1,7 @@
 import { readStore, writeStore } from "../../components/table-storage";
 
 export const tableStorageKey = (project: string) => `dispatch.project-table.${project}`;
+const tableActionKey = (project: string, login: string) => `${tableStorageKey(project)}:${login}`;
 
 export const ACTION_KINDS = ["newEpic", "startNext", "merge"] as const;
 export interface TableAction {
@@ -16,8 +17,12 @@ export interface TableAction {
 }
 export const ACTION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
-export function readTableAction(project: string): TableAction | undefined {
-  const action = readStore(tableStorageKey(project)).action as TableAction | undefined;
+export function readTableAction(
+  project: string,
+  login: string | undefined
+): TableAction | undefined {
+  if (login === undefined) return undefined;
+  const action = readStore(tableActionKey(project, login)).action as TableAction | undefined;
   if (
     action?.project === project &&
     typeof action.id === "string" &&
@@ -40,6 +45,10 @@ export function readTableAction(project: string): TableAction | undefined {
   return undefined;
 }
 
-export function writeTableAction(project: string, action: TableAction | undefined): void {
-  writeStore(tableStorageKey(project), { action });
+export function writeTableAction(
+  project: string,
+  login: string | undefined,
+  action: TableAction | undefined
+): void {
+  if (login !== undefined) writeStore(tableActionKey(project, login), { action });
 }

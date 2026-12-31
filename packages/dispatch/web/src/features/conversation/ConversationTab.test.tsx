@@ -13,7 +13,12 @@ import {
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
-import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  onlineManager,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -32,13 +37,14 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
   installIntersectionObserver,
   type Placement,
 } from "../../__tests__/intersection-observer";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -58,7 +64,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { askThreadQuery, handoffQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -2206,6 +2212,138 @@ test.each([
   }
 );
 
+test("a handoff's opened text stays when a later read of it gets no answer, and goes when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-10T09:00:00Z")],
+  });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  const getHandoff = api.getHandoff as Mock<typeof api.getHandoff>;
+  const readAgain = (error: Error) => {
+    getHandoff.mockRejectedValue(error);
+    return act(() => client.invalidateQueries(handoffQuery("handoff-1")));
+  };
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("First pass")).toBeInTheDocument();
+    const reads = getHandoff.mock.calls.length;
+    await readAgain(noAnswer());
+    expect(getHandoff).toHaveBeenCalledTimes(reads + 1);
+    expect(screen.getByText("First pass")).toBeInTheDocument();
+    expect(screen.queryByText("Could not load the handoff.")).not.toBeInTheDocument();
+
+    await readAgain(refusal());
+    expect(screen.queryByText("First pass")).not.toBeInTheDocument();
+    expect(screen.getByText("Could not load the handoff.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("a sent message whose list gets no answer after it leaves the line that the messages could not be loaded, over the turns already drawn", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
+  const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;
+  const createMessage = spyOn(api, "createMessage").mockImplementation(async () => {
+    list.mockRejectedValue(noAnswer());
+    return message("message-b", { body: "Sent once", in_reply_to: "message-a" });
+  });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  const lines = () => screen.queryAllByRole("alert").map((line) => line.textContent);
+  try {
+    await screen.findByText("Message A");
+    expect(lines()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const composer = within(screen.getByRole("form", { name: "Comment composer" }));
+    const field = composer.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.clear(field);
+    await user.paste("Sent once");
+    await user.click(composer.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(lines()).toEqual(["Could not load the messages."]));
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe("");
+    expect(screen.queryByText("Sent once")).not.toBeInTheDocument();
+    expect(screen.getByText("Message A")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    createMessage.mockRestore();
+    stub.restore();
+  }
+});
+
+test("questions, messages and handoffs that get no answer again each say so in a line over the turns that stay", async () => {
+  const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
+  const lists = [api.listHandoffs, api.listIssueAskThreads, api.listIssueMessages] as const;
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText("Message A");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    for (const list of lists) (list as Mock<() => Promise<never>>).mockRejectedValue(noAnswer());
+    await act(() => client.invalidateQueries());
+    expect(screen.getAllByRole("alert").map((line) => line.textContent)).toEqual([
+      "Could not load the questions.",
+      "Could not load the messages.",
+      "Could not load the handoffs.",
+    ]);
+    expect(screen.getByText("Message A")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("Retry of the comments, pressed twice without a connection, is held and says so, reads once, and leaves the focus in the Conversation", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("read-again");
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    await act(() =>
+      client.invalidateQueries({ queryKey: conversationCommentsQuery("CORE-1").queryKey })
+    );
+    await screen.findByText(COMMENTS_FAILED);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    list.mockResolvedValue(commentThreadPage([root]));
+    const reads = list.mock.calls.length;
+    act(() => onlineManager.setOnline(false));
+    act(() => retry.focus());
+    for (const _press of [1, 2]) {
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveTextContent("Retrying…");
+    }
+    expect(list).toHaveBeenCalledTimes(reads);
+
+    await act(async () => onlineManager.setOnline(true));
+    await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
+    await afterFrameAndTasks();
+    expect(list).toHaveBeenCalledTimes(reads + 1);
+    expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    onlineManager.setOnline(true);
+    view.unmount();
+    client.clear();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 test("a decided suggestion whose decision could not be read says Rejected and who resolved the thread, with no failure line of its own, and names the person who rejected it once a later read succeeds", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -3545,6 +3683,57 @@ test(
       await waitFor(() => expect(screen.queryByText("A resolved comment")).not.toBeInTheDocument());
 
       expect(screen.getByTestId("jump-to-latest").textContent).toBe("Jump to latest");
+    } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
+test(
+  "Jump to latest pressed with Enter leaves the focus on the newest turn it scrolls to",
+  withScrollY(async () => {
+    const user = userEvent.setup();
+    const layout = installScrollLayoutMocks();
+    const before = comment("comment-1", {
+      body: "The comment before",
+      created_at: "2026-09-20T00:00:00Z",
+    });
+    const stub = stubLists({ comments: [before], unread: [] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState([], 3) }, true, queryClient));
+
+    try {
+      await screen.findByText("The comment before");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      const jump = await screen.findByTestId("jump-to-latest");
+      act(() => jump.focus());
+      stub.lists.comments = [
+        comment("comment-2", { body: "The newest comment", created_at: "2026-09-20T00:05:00Z" }),
+        before,
+      ];
+      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await screen.findByText("The newest comment");
+      expect(document.activeElement).toBe(jump);
+
+      await user.keyboard("{Enter}");
+      expect(window.scrollY).toBe(RESTING_SCROLL_Y);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      await waitFor(() => expect(jump.isConnected).toBe(false));
+
+      expect(document.activeElement?.getAttribute("data-turn")).toBe("comment:comment-2");
+      expect(window.scrollY).toBe(RESTING_SCROLL_Y);
     } finally {
       view.unmount();
       layout.restore();

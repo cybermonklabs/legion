@@ -44,26 +44,28 @@ export function referencedByDrawing({
   const view = referencedByView(state, pages, count, window);
   const held = heldReferencedByRows(pages)?.length ?? 0;
   const follows = pages?.pages.at(-1)?.more === true;
-  const details = state.surface === "details";
+  const retries = view.failed || pressing === "retry";
+  const more =
+    state.surface === "details"
+      ? view.left !== undefined || held > window || view.reads
+      : view.more;
+  const control = pressing ?? (retries ? "retry" : more ? "more" : undefined);
   const unavailable =
-    !view.failed &&
+    !retries &&
     (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
       ? { retrying: read.isFetching }
       : undefined;
-  const more = { disabled: pressing, kind: "more", left: view.left } as const;
-  const footer: ReferencedByFooter | undefined = view.failed
-    ? { busy: pressing, kind: "retry" }
-    : details
-      ? view.left !== undefined || held > window || view.reads
-        ? more
-        : undefined
-      : view.more
-        ? { ...more, left: undefined }
+  const busy = pressing !== undefined;
+  const footer: ReferencedByFooter | undefined =
+    control === "retry"
+      ? { busy, kind: "retry" }
+      : control === "more"
+        ? { disabled: busy, kind: "more", left: view.left }
         : undefined;
   return {
     empty: pages !== undefined && !follows && held === 0,
     footer,
-    loading: read.isPending && !view.failed && unavailable === undefined,
+    loading: read.isPending && !retries && unavailable === undefined,
     rows: view.rows,
     unavailable,
   };

@@ -28,17 +28,30 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isReadRefusal, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
-import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { askSignInAgain, removeReaderReads } from "./api/query-client";
+import { readFailed, usePageRead } from "./api/page-error";
+import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { askAfterSignInNews, removeReaderReads, signInToldAt } from "./api/query-client";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
+import {
+  armHandOff,
+  endPressOnLeaving,
+  endSavesOfPage,
+  firstFocusableIn,
+  takeFocusOfReplaced,
+  useFocusOfReplaced,
+  useFocusPlace,
+  writtenByThePage,
+} from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import { focusGoesTo, useFocusAfterPress } from "./components/press-focus";
+import { RETRYING } from "./components/QueryError";
+import { type ButtonRead, useReadButton } from "./components/read-button";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -112,7 +125,12 @@ import {
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
-import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
+import {
+  reloadForAnotherPerson,
+  SAVE_BOUND_MS,
+  UNSAVED_HOLD_WORDS,
+  usePersonReload,
+} from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -128,6 +146,7 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
+import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
@@ -199,10 +218,14 @@ const CloseFormerPush = lazy(() =>
   )
 );
 
-async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
-  if (!navigator.serviceWorker) return api.logout();
+async function signOutWithDeviceCleanup(
+  login: string,
+  takenOver: () => boolean
+): Promise<{ ok: true }> {
   let revocation: Promise<{ ok: true }> | undefined;
-  const revoke = () => (revocation ??= api.logout());
+  const revoke = () =>
+    (revocation ??= takenOver() ? Promise.reject(new SendStoppedError()) : api.logout());
+  if (!navigator.serviceWorker) return revoke();
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {
@@ -317,6 +340,7 @@ function IssueFrameFallback(): ReactNode {
 }
 
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
+  useDocumentTitle("Dispatch");
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -360,12 +384,27 @@ function SignInPage(): ReactNode {
   );
 }
 
-function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
+function ConnectionErrorPage({
+  onRetry,
+  read,
+}: {
+  onRetry: () => void;
+  read: ButtonRead;
+}): ReactNode {
+  const retry = useReadButton({
+    landing: () => {
+      const page = document.querySelector("main");
+      return page === null ? undefined : firstFocusableIn(page, () => true);
+    },
+    reads: [read],
+    start: onRetry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
       <div className="mt-4 flex" role="alert">
-        <Button onClick={onRetry} variant="link">
-          Retry
+        <Button {...retry.props} pending={retry.out} variant="link">
+          {retry.label}
         </Button>
       </div>
     </ShellMessagePage>
@@ -745,7 +784,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       for (;;) {
         const [sessionId] = legacyPinnedIds(window.localStorage.getItem(key));
         if (sessionId === undefined) break;
-        if (!(await writePin(sessionId, true))) return;
+        if (!(await writtenByThePage(() => writePin(sessionId, true)))) return;
         const left = legacyPinnedIds(window.localStorage.getItem(key));
         window.localStorage.setItem(key, JSON.stringify(left.filter((id) => id !== sessionId)));
       }
@@ -755,6 +794,14 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const connection = useLiveSocketPill();
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const focusGoes = useFocusOfReplaced();
+  const takeMain = useCallback(
+    (main: HTMLElement | null) => {
+      mainRef.current = main;
+      if (main !== null) takeFocusOfReplaced(main, focusGoes.current);
+    },
+    [focusGoes]
+  );
   useKeyboardFit(mainRef, fillsViewport);
   useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -924,16 +971,20 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     },
     method: "POST",
     write: (signingOut) =>
-      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
-        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      signOutWithDeviceCleanup(signingOut, () => writesOf(queryClient).takenOver()).catch(
+        (error) => (isNoIdentity(error) ? { ok: true as const } : Promise.reject(error))
       ),
   });
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
+  const projectRoute = parseProjectPath(location.pathname);
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
-    parseProjectPath(location.pathname)?.project ??
+    projectRoute?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  const savesPage = projectRoute?.kind === "document" ? location.pathname : pageIdentity;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page is what the saves are of; leaving it ends them.
+  useLayoutEffect(() => endSavesOfPage, [savesPage]);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
 
   const previousPage = useRef(pageIdentity);
@@ -949,6 +1000,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     if (continuesExpired) return;
     focusPageMain(mainRef.current);
   }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
+  useFocusAfterPress(mainRef);
 
   const navigation = (
     <NavigationContents
@@ -965,9 +1017,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         const askTabs = () => signIns.unsentElsewhere(login);
         void (lineSavesAnswered(login)?.then(askTabs) ?? askTabs()).then((elsewhere) => {
           setAskingTabs(false);
+          const writes = writesOf(queryClient);
+          if (writes.takenOver()) return;
           const unsent = new Map<string, string>();
           for (const { key, label } of [
-            ...unsentChanges(writesOf(queryClient).rows(), login),
+            ...unsentChanges(writes.rows(), login),
             ...elsewhere.unsent,
           ]) {
             if (!unsent.has(key)) unsent.set(key, label);
@@ -1145,6 +1199,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
+            {...focusGoesTo('[aria-label="Hide sidebar"]')}
           >
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <button
@@ -1160,6 +1215,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           <aside
             aria-label="Navigation"
             className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
+            {...focusGoesTo('[aria-label="Show sidebar"]')}
           >
             {}
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -1182,7 +1238,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
             data-testid="main-content"
             id="main-content"
-            ref={mainRef}
+            ref={takeMain}
             tabIndex={-1}
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
@@ -1247,14 +1303,14 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
-  const githubAccount = useQuery(githubAccountQuery(user.principal_key));
+  const accountQuery = githubAccountQuery(user.principal_key);
+  const githubAccount = useQuery(accountQuery);
+  const { replaced: accountUnread } = usePageRead(accountQuery.queryKey, githubAccount);
   useGitHubAccountSharing(user.principal_key, githubAccount.data);
   setGitHubSnippetReader(
     login,
     user.principal_key ?? "",
-    user.principal_key === undefined || githubAccount.isError
-      ? null
-      : (githubAccount.data ?? "pending")
+    user.principal_key === undefined || accountUnread ? null : (githubAccount.data ?? "pending")
   );
   useEventFeed();
   return (
@@ -1297,27 +1353,70 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   const writes = writesOf(queryClient);
   const held = writes.heldSignOut(login);
   const signedInNow = async () =>
-    api.whoAmI().then(
-      (user) => user.login,
+    readWhoAmI(queryClient).then(
+      (user) => user?.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );
   let who = await signedInNow();
-  if (who === login) {
-    const settled = Promise.withResolvers<void>();
-    setTimeout(settled.resolve, SIGN_OUT_SETTLE_MS);
-    await settled.promise;
-    who = await signedInNow();
+  if (who === login || who === undefined) {
+    do {
+      const settled = Promise.withResolvers<void>();
+      setTimeout(settled.resolve, SIGN_OUT_SETTLE_MS);
+      await settled.promise;
+      if (writes.heldSignOut(login) !== held) return;
+      if (queryClient.getQueryState(whoAmIQuery().queryKey) === undefined) return;
+      who = await signedInNow();
+    } while (who === undefined);
   }
   if (who === null) writes.dropLogin(login);
   else if (who === login) writes.releaseUnsettled(login, held);
-  else writes.release(login, held);
-  if (who !== login) void askSignInAgain(queryClient);
 }
+
+function ReloadForAnotherPerson(): ReactNode {
+  useDocumentTitle("Dispatch");
+  const [stillHere, setStillHere] = useState(false);
+  useEffect(() => {
+    const bound = window.setTimeout(() => setStillHere(true), SAVE_BOUND_MS);
+    return () => window.clearTimeout(bound);
+  }, []);
+  if (!stillHere) return <ShellSkeleton />;
+  return (
+    <ShellMessagePage title="Another person signed in.">
+      <div className="mt-4" role="alert">
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
+        <button
+          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
+          onClick={() => void reloadForAnotherPerson()}
+          type="button"
+        >
+          Reload
+        </button>
+      </div>
+    </ShellMessagePage>
+  );
+}
+
+const SIGN_IN_ASKED_AGAIN_MS = 10_000;
 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
-  const whoAmI = useQuery(whoAmIQuery());
-  const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const [lastEnd, setLastEnd] = useState<Error | null>(null);
+  const whoAmI = useQuery({
+    ...whoAmIQuery(),
+    refetchInterval: ({ state: { data, dataUpdatedAt, error } }) => {
+      const unanswered =
+        dataUpdatedAt < signInToldAt(queryClient) && error !== null && !isReadRefusal(error);
+      const showsPerson = lastEnd === null && data !== undefined;
+      return unanswered && showsPerson ? SIGN_IN_ASKED_AGAIN_MS : false;
+    },
+  });
+  const sessionEnd = isUnauthorized(whoAmI.error)
+    ? whoAmI.error
+    : whoAmI.isSuccess
+      ? null
+      : lastEnd;
+  if (sessionEnd !== lastEnd) setLastEnd(sessionEnd);
+  const signedOut = sessionEnd !== null;
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
@@ -1339,23 +1438,29 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
-  const readsFor = useRef<string | undefined>(undefined);
+  const [reloading, setReloading] = useState(false);
   useEffect(() => {
-    if (!known) return;
-    if (login !== undefined && readsFor.current !== undefined && login !== readsFor.current) {
-      removeReaderReads(queryClient);
-    }
-    readsFor.current = login;
-    writesOf(queryClient).signedIn(login);
+    if (!known || reloading) return;
+    const writes = writesOf(queryClient);
+    writes.signedIn(login, login !== undefined);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
+    if (writes.takenOver()) {
+      setReloading(true);
+      void reloadForAnotherPerson();
+      return;
+    }
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
-  }, [known, login, queryClient]);
+  }, [known, login, queryClient, reloading]);
+  const endConfirmed = isNoIdentity(sessionEnd);
+  useEffect(() => {
+    if (endConfirmed) writesOf(queryClient).signedIn(undefined);
+  }, [endConfirmed, queryClient]);
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askSignInAgain(queryClient),
+      changed: () => void askAfterSignInNews(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
@@ -1367,10 +1472,11 @@ export function AuthGate(): ReactNode {
     });
   }, [queryClient]);
 
-  if (whoAmI.isPending) {
+  if (reloading) return <ReloadForAnotherPerson />;
+  if (!known && !readFailed(whoAmI)) {
     return <ShellSkeleton />;
   }
-  const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
+  const identity = sessionEnd instanceof ApiError ? sessionEnd.body : whoAmI.data;
   const canonical =
     identity?.former === true && Array.isArray(identity.origins) ? identity.origins[0] : undefined;
   if (typeof canonical === "string" && /^https?:\/\//i.test(canonical)) {
@@ -1399,7 +1505,7 @@ export function AuthGate(): ReactNode {
       <ShellSkeleton />
     );
   }
-  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} />;
+  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} read={whoAmI} />;
 }
 
 export function App(): ReactNode {

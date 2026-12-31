@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -7,16 +7,23 @@ import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
-import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
+import {
+  type MarginOwner,
+  type MarkPlacement,
+  type PinnedConversationCard,
+  useMarginItems,
+} from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -51,8 +58,10 @@ test("PinnedTab renders pinned event bodies as Markdown", async () => {
   const view = render(
     <QueryClientProvider client={queryClient}>
       <PinnedTab
+        asks={undefined}
         conversations={[]}
         events={[messageEvent]}
+        reads={[]}
         onUnpin={() => {}}
         onUnpinConversation={() => {}}
         pinnedIds={["1"]}
@@ -107,8 +116,10 @@ test("a pinned lifecycle event remains removable", async () => {
   const view = render(
     <QueryClientProvider client={queryClient}>
       <PinnedTab
+        asks={undefined}
         conversations={[]}
         events={[lifecycleEvent]}
+        reads={[]}
         onUnpin={(eventId) => removed.push(eventId)}
         onUnpinConversation={() => {}}
         pinnedIds={["2"]}
@@ -135,8 +146,10 @@ test("Unpin hands the focus on at its press", async () => {
       <aside>
         <button type="button">Pinned</button>
         <PinnedTab
+          asks={undefined}
           conversations={[]}
           events={pinned ? [messageEvent] : []}
+          reads={[]}
           onUnpin={() => setPinned(false)}
           onUnpinConversation={() => {}}
           pinnedIds={pinned ? ["1"] : []}
@@ -179,6 +192,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[
             {
               at: "2026-09-10T00:00:00Z",
@@ -194,6 +208,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
             },
           ]}
           events={[{ ...messageEvent, actor: agent }]}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["ask:ask-1", "1"]}
@@ -222,6 +237,7 @@ test("a pinned conversation whose post was deleted says so in place of its body"
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[
             {
               at: "2026-09-10T00:00:00Z",
@@ -237,6 +253,7 @@ test("a pinned conversation whose post was deleted says so in place of its body"
             },
           ]}
           events={[]}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["comment:comment-1"]}
@@ -282,8 +299,10 @@ test("a pinned message event its author edited marks its byline edited, and one 
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[]}
           events={[messageEvent, edited]}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["1", "2"]}
@@ -340,8 +359,10 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[]}
           events={[editedThenDeleted, standing]}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["1"]}
@@ -388,11 +409,11 @@ const pinnedMessage: MessageWithTrees = {
 };
 
 function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]) {
-  let failing = false;
+  let failure: ApiError | undefined;
   const refusing =
     <T,>(answer: T) =>
     async (): Promise<T> => {
-      if (failing) throw new Error("the margin's read failed");
+      if (failure !== undefined) throw failure;
       return answer;
     };
   const stubs = [
@@ -410,11 +431,12 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const feed = correctionFeed(client);
+  const drawn: PinnedConversationCard[][] = [];
   function Page(): ReactNode {
     useEventFeed();
     const items = useMarginItems(
@@ -425,30 +447,41 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       NO_PLACEMENTS,
       undefined
     );
+    drawn.push(items.pinnedConversations);
     return (
       <PinnedTab
+        asks={undefined}
         conversations={items.pinnedConversations}
         events={items.pinned}
+        reads={items.pinnedReads}
         onUnpin={() => {}}
         onUnpinConversation={() => {}}
         pinnedIds={items.pinnedIds}
       />
     );
   }
-  const view = render(
+  const page = () => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <Page />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(page());
   return {
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
     deliver: feed.deliver,
+    drawn,
     fail: () => {
       feed.start();
-      failing = true;
+      failure = noAnswer();
     },
+    readAgain: async (ending: ApiError | undefined, queryKey: QueryKey = []) => {
+      failure = ending;
+      await act(() => client.refetchQueries({ queryKey }));
+      return view.container.querySelectorAll("article").length;
+    },
+    redraw: () => view.rerender(page()),
     restore: () => {
       view.unmount();
       feed.restore();
@@ -484,6 +517,51 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
       ])
     );
+  } finally {
+    tab.restore();
+  }
+});
+
+test("the pinned cards are not made again when the margin redraws with nothing new", async () => {
+  const tab = openPinnedTab([`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`], []);
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(2));
+    const before = tab.drawn.at(-1);
+    const redraws = tab.drawn.length;
+    tab.redraw();
+    expect(tab.drawn.length).toBeGreaterThan(redraws);
+    expect(tab.drawn.at(-1)).toBe(before);
+  } finally {
+    tab.restore();
+  }
+});
+
+test("a refused read takes the pinned items off the margin until a read succeeds, and a read with no answer keeps them", async () => {
+  const tab = openPinnedTab(
+    [`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`, `event:${messageEvent.id}`],
+    [messageEvent]
+  );
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(3));
+    expect(await tab.readAgain(noAnswer())).toBe(3);
+    expect(await tab.readAgain(new ApiError(404, { error: "Issue not found" }))).toBe(0);
+    expect(await tab.readAgain(noAnswer())).toBe(0);
+    expect(await tab.readAgain(undefined)).toBe(3);
+  } finally {
+    tab.restore();
+  }
+});
+
+test("a pinned comment whose own read alone is refused leaves the margin until a read succeeds, and one with no answer stays", async () => {
+  const tab = openPinnedTab([`comment:${PINNED_COMMENT}`], []);
+  const own = ["comment", PINNED_COMMENT];
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(1));
+    expect(await tab.readAgain(refusal(), own)).toBe(0);
+    expect(await tab.readAgain(noAnswer(), own)).toBe(0);
+    expect(await tab.readAgain(undefined, own)).toBe(1);
+    expect(await tab.readAgain(noAnswer(), own)).toBe(1);
+    expect(await tab.readAgain(refusal(), own)).toBe(0);
   } finally {
     tab.restore();
   }

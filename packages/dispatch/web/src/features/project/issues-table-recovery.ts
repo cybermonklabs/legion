@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
@@ -11,7 +13,7 @@ export const tableEpicWrite = defineWriteKind<string>({
   name: "issues-table-epic",
   kept: (value): value is string => typeof value === "string",
   landed: (client, write, answer, awaited) => {
-    const action = readTableAction(write.detail);
+    const action = readTableAction(write.detail, write.login);
     if (
       action?.writes.create === write.key &&
       answer &&
@@ -19,7 +21,7 @@ export const tableEpicWrite = defineWriteKind<string>({
       "key" in answer &&
       typeof answer.key === "string"
     ) {
-      writeTableAction(write.detail, { ...action, target: answer.key });
+      writeTableAction(write.detail, write.login, { ...action, target: answer.key });
     }
     if (!awaited || answer === null) {
       void client.invalidateQueries({ queryKey: ["issues", "project", write.detail] });
@@ -34,7 +36,8 @@ export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<stri
 
 export function useTableRecovery(project: string, report: (text: string) => void) {
   const writes = useWrites();
-  const [action, setAction] = useState(() => readTableAction(project));
+  const login = useQuery(whoAmIQuery()).data?.login;
+  const [action, setAction] = useState(() => readTableAction(project, login));
   const current = useRef(action);
   const alive = useRef(true);
   const reportRef = useRef(report);
@@ -43,15 +46,15 @@ export function useTableRecovery(project: string, report: (text: string) => void
   const failed = useRef(new Map<number, string>());
   const remember = useCallback(
     (next: TableAction | undefined) => {
-      writeTableAction(project, next);
+      writeTableAction(project, login, next);
       current.current = next;
       if (alive.current) setAction(next);
     },
-    [project]
+    [login, project]
   );
   useEffect(() => {
     alive.current = true;
-    current.current = readTableAction(project);
+    current.current = readTableAction(project, login);
     setAction(current.current);
     const observeRows = () => {
       let record = current.current;
@@ -75,7 +78,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
     observeRows();
     const outcome = writes.onOutcome((event) => {
       if (!owned.current.has(event.write.id)) return;
-      const record = readTableAction(project);
+      const record = readTableAction(project, login);
       if (record?.id === current.current?.id) {
         current.current = record;
         setAction(record);
@@ -120,7 +123,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
       observe();
       outcome();
     };
-  }, [project, writes, remember]);
+  }, [login, project, writes, remember]);
 
   const active = (id: string) => alive.current && current.current?.id === id;
   return {

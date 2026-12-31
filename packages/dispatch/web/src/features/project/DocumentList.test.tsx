@@ -1,18 +1,21 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
+import { QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit, and for the change a file dialog opened by a key makes, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -85,11 +88,13 @@ function renderList(artifacts: ArtifactV2[]) {
       };
     }
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DocumentList project="CORE" />
+        <main>
+          <DocumentList project="CORE" />
+        </main>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>
@@ -385,6 +390,60 @@ test("Create pressed again with the title a stopped create carried goes under a 
   }
 });
 
+test("Choose file keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([summary()]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const choose = await screen.findByRole("button", { name: /Choose file/ });
+    const input = screen.getByLabelText("Upload artifact");
+    const files = [new File(["png"], "photo.png", { type: "image/png" })];
+    input.addEventListener("click", () => fireEvent.change(input, { target: { files } }), {
+      once: true,
+    });
+    listProjectArtifacts.mockRejectedValue(noAnswer());
+    act(() => choose.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not refresh the documents. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("the documents", choose, "Choose file");
+  } finally {
+    view.unmount();
+    stopFixup();
+    listProjectArtifacts.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("Choose file hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([summary()]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const choose = await screen.findByRole("button", { name: /Choose file/ });
+    const input = screen.getByLabelText("Upload artifact");
+    const files = [new File(["png"], "photo.png", { type: "image/png" })];
+    input.addEventListener("click", () => fireEvent.change(input, { target: { files } }), {
+      once: true,
+    });
+    listProjectArtifacts.mockRejectedValue(refusal());
+    act(() => choose.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not load documents.");
+    await afterFrameAndTasks();
+    expectReplaced("Could not load documents.");
+  } finally {
+    view.unmount();
+    stopFixup();
+    listProjectArtifacts.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("a file is uploaded as it is chosen, with the summary typed before it, which goes once it is stored", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
@@ -454,7 +513,9 @@ test("an upload in doubt keeps its message and the documents while the read of t
       "alert"
     );
     expect(screen.getByRole("listitem", { name: /Design notes/ })).toBeInTheDocument();
-    expect(screen.getByText("Could not load documents.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Could not refresh the documents. Showing what was last loaded.")
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();

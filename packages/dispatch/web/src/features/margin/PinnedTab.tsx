@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
+import type { PageRead } from "../../api/page-error";
 import type { DispatchEvent } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { useErrorControl } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
@@ -10,36 +13,35 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import type { PinnedAsksStatus } from "./useAnsweredAsks";
 import type { PinnedConversationCard } from "./useMarginItems";
 
 interface PinnedTabProps {
-  asksStatus?: PinnedAsksStatus | undefined;
+  alsoReads?: readonly PageRead[];
+  asks: PageRead | undefined;
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
+  reads: readonly PageRead[];
   onUnpin(eventId: number): void;
   onUnpinConversation(id: string): void;
   pinnedIds: string[];
 }
 
 export function PinnedTab({
-  asksStatus,
+  alsoReads = [],
+  asks,
   conversations,
   events,
+  reads,
   onUnpin,
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
-  const retryAsks = asksStatus?.retry;
+  const control = useErrorControl(reads, undefined, alsoReads);
+  const refused = reads.filter(({ replaced }) => replaced);
   return (
     <div className="pt-3">
-      {retryAsks !== undefined ? (
-        <QueryError
-          message="Could not load this issue's asks."
-          onRetry={retryAsks}
-          retrying={asksStatus?.retrying === true}
-        />
-      ) : asksStatus?.pending ? (
+      {asks === undefined ? null : <RefreshFailed reads={[asks]} what="this issue's asks" />}
+      {asks?.kind === "loading" ? (
         <p className={`text-sm ${textMutedOnSurface}`} role="status">
           Loading pinned asks…
         </p>
@@ -95,10 +97,22 @@ export function PinnedTab({
           </div>
         </article>
       ))}
-      {retryAsks === undefined &&
-      !asksStatus?.pending &&
-      pinnedIds.length === 0 &&
-      conversations.length === 0 ? (
+      {refused.length > 0 ? (
+        <QueryError
+          message={
+            refused.every(({ hash }) => hash === asks?.hash)
+              ? "Could not load this issue's asks."
+              : "Could not load the pinned items."
+          }
+          onRetry={() => {
+            for (const read of refused) void read.refetch();
+          }}
+          reads={refused}
+          retryRef={control}
+        />
+      ) : (asks === undefined || asks.kind === "current") &&
+        pinnedIds.length === 0 &&
+        conversations.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>
       ) : null}
     </div>

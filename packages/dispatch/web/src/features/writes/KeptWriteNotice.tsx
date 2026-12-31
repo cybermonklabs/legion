@@ -11,6 +11,7 @@ export function KeptWriteNotice({
   message,
   onDiscard,
   onRetry,
+  refusal,
   retrying = false,
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
@@ -19,6 +20,7 @@ export function KeptWriteNotice({
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
+  readonly refusal?: string | null;
   readonly retrying?: boolean;
 }): ReactNode {
   const discard = (
@@ -41,6 +43,7 @@ export function KeptWriteNotice({
         compact={compact}
         message={message}
         onRetry={onRetry}
+        refusal={refusal}
         retrying={retrying}
       >
         {compact ? discard : null}
