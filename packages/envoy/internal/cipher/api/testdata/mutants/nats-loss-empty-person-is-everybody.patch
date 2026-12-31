@@ -1,0 +1,14 @@
+# nats-loss-empty-person-is-everybody: a loss whose person has nothing left once it is spelled as a login ends the tokens of everybody in its project.
+# package: ./internal/cipher/api/
+# must fail: TestAnOddNoteHoldsUpNoOther
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -158,7 +158,7 @@
+ 		person := fold.Login(loss.Person)
+ 		switch {
+ 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
+-		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
++		case person == "" && (loss.Project == "" || loss.Limited):
+ 		case loss.Limited && loss.Project != "":
+ 		case len(person) > maxLostName, len(loss.Project) > maxLostName:
+ 		default:

@@ -110,7 +110,7 @@ func needsAddWaits(adds []string) IssueWaitsInput {
 
 // RefuseUnseenDependencies refuses a parent or a blocker that the caller may not see, in the words
 // of one that does not exist. A write runs it before it waits for a lock.
-func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, waits IssueWaitsInput, parent string) error {
+func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller ProjectTie, waits IssueWaitsInput, parent string) error {
 	keys := waits.targets
 	if parent != "" {
 		keys = append([]string{parent}, waits.targets...)
@@ -137,7 +137,7 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 // SeesDependencies says whether each issue of keys exists and the caller may see it. A write that names
 // another one is refused, so it takes no tree for what it names: a count of those trees would tell the
 // caller which of the issues exist.
-func SeesDependencies(ctx context.Context, q Queryer, caller string, keys []string) (bool, error) {
+func SeesDependencies(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (bool, error) {
 	visible, err := IssuesVisibleTo(ctx, q, caller, keys)
 	return !slices.Contains(slices.Collect(maps.Values(visible)), false), err
 }
@@ -147,9 +147,9 @@ type dependencyKey struct {
 	private      bool
 }
 
-func (named dependencyKey) seenBy(caller string, credential access.Credential, seen func(project string) bool) bool {
+func (named dependencyKey) seenBy(caller ProjectTie, credential access.Credential, seen func(project string) bool) bool {
 	return seen(named.project) &&
-		(caller == "" || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
+		(!caller.Tied() || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
 }
 
 func readDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]dependencyKey, error) {
@@ -177,7 +177,7 @@ func readDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]depend
 	return named, nil
 }
 
-func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []string) (map[string]bool, error) {
+func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (map[string]bool, error) {
 	named, err := readDependencyKeys(ctx, q, keys)
 	if err != nil {
 		return nil, err
@@ -301,7 +301,7 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent string) error {
+func validateIssueParent(ctx context.Context, q Queryer, key string, caller ProjectTie, parent string) error {
 	if parent == key {
 		return Errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
@@ -309,7 +309,7 @@ func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent str
 	if err != nil {
 		return err
 	}
-	if parentProject == "" || (caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), parentProject, parentPrivate)) {
+	if parentProject == "" || (caller.Tied() && !access.CredentialCovers(ListedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
 	above, err := refs.IssueAncestors(ctx, q, parent)
@@ -402,7 +402,7 @@ func (e openForeignChildrenError) body(name string) ForeignChildOpenError {
 // refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
 // another project is open: a close to done waits for each such child to be done, and a sign-off to
 // retro for each to be done or in icebox. The refusal lists the children the caller may see.
-func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project, caller, status string) error {
+func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project string, caller ProjectTie, status string) error {
 	closed := []string{"done"}
 	if status != "done" {
 		closed = append(closed, "icebox")
@@ -431,7 +431,7 @@ func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project, cal
 	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children, caller)}
 }
 
-func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
+func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller ProjectTie) []foreignChildOpen {
 	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
 	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
@@ -454,7 +454,7 @@ func waitsOfParent(child, parent string) [2]waitPath {
 	}
 }
 
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, waits IssueWaitsInput) error {
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller ProjectTie, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
 		return err
@@ -480,7 +480,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, iss
 	return err
 }
 
-func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, caller string, waits IssueWaitsInput) error {
+func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project string, caller ProjectTie, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
@@ -493,7 +493,7 @@ func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, call
 		if targetProject == "" || waits.absent[target] {
 			return waits.notFound(target)
 		}
-		if targetProject != project && caller != "" &&
+		if targetProject != project && caller.Tied() &&
 			!access.CredentialCovers(ListedCredential(ctx, caller), targetProject, targetPrivate) {
 			return waits.notFound(target)
 		}
@@ -548,7 +548,7 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 	return change, nil
 }
 
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, adds IssueWaitsInput, change issueNeedsChange) error {
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller ProjectTie, adds IssueWaitsInput, change issueNeedsChange) error {
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
 		return err
 	}
