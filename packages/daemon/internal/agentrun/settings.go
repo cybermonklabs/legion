@@ -22,7 +22,7 @@ func (a asked) SetOption(_ context.Context, option acp.SetSessionConfigOptionReq
 	if err != nil {
 		return nil, refusalOf(err)
 	}
-	a.keep(settingOf(option), option)
+	a.keepChoice(settingOf(option), option)
 	return a.withoutPlan(options), nil
 }
 
@@ -36,7 +36,7 @@ func (a asked) SetMode(_ context.Context, mode acp.SessionModeId) *acp.RequestEr
 	if err := session.SetMode(a.life, mode); err != nil {
 		return refusalOf(err)
 	}
-	a.keep("", acp.SetSessionModeRequest{SessionId: session.ID(), ModeId: mode})
+	a.keepChoice("", acp.SetSessionModeRequest{SessionId: session.ID(), ModeId: mode})
 	return nil
 }
 
@@ -58,7 +58,7 @@ func (r *runner) configure(ctx context.Context, session *acpclient.Session, opti
 	return options, nil
 }
 
-func (r *runner) keep(setting string, request any) {
+func (r *runner) keepChoice(setting string, request any) {
 	encoded, err := json.Marshal(request)
 	if err == nil {
 		err = r.failure(r.journal.Choose(journal.Choice{Setting: setting, Request: encoded}))
