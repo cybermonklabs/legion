@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -30,6 +30,7 @@
+ 	}
+ 	w := newIDWriter(messageIDTag)
+ 	w.text(m.Subject)
++	w.seq(m.Seq)
+ 	w.text(eventID)
+ 	return w.sum(), digest, nil
+ }

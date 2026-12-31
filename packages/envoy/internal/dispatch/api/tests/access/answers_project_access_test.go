@@ -50,6 +50,7 @@ type answersAccessFixture struct {
 	hidden          []string
 	hiddenEvents    map[int64]bool
 	keeperOpenMark  int64
+	keeperOpen      string
 	keeperHidden    string
 	keeperMark      int64
 	keeperBoth      string
@@ -57,6 +58,8 @@ type answersAccessFixture struct {
 	leaverOpenAsk   string
 	leaverOpenEvent int64
 	leaverHiddenAsk string
+	openIssue       string
+	hiddenIssue     string
 }
 
 func answersAccessPage(t *testing.T, read answersReader, target string) ([]json.RawMessage, int) {
@@ -168,8 +171,8 @@ func newAnswersAccessFixture(t *testing.T) answersAccessFixture {
 			ID string `json:"id"`
 		}](t, replied).ID
 	}
-	f := answersAccessFixture{handler: handler, database: database, hiddenEvents: map[int64]bool{}, keeperHidden: keeperHidden,
-		leaverOpenAsk: open1, leaverHiddenAsk: hidden1}
+	f := answersAccessFixture{handler: handler, database: database, hiddenEvents: map[int64]bool{}, keeperOpen: keeperOpen, keeperHidden: keeperHidden,
+		leaverOpenAsk: open1, leaverHiddenAsk: hidden1, openIssue: openIssue, hiddenIssue: hiddenIssue}
 	leaverOpenMark := answer(answersLeaver, open1)
 	f.leaverOpenEvent = leaverOpenMark
 	hidden1Event := answer(answersLeaver, hidden1)
@@ -328,5 +331,104 @@ func TestARowThatEitherRuleOfTheAnswersReadHidesStaysHidden(t *testing.T) {
 	if events := answersEventsOf(t, items); slices.Contains(events, f.leaverOpenEvent) || len(items) != 3 || total != 3 {
 		t.Errorf("the row's rule alone: with the row of OPEN's ask %s naming HUSH, the leaver reads answer events %v in %d items with total %d, want the 3 others of OPEN: %s",
 			f.leaverOpenAsk, events, len(items), total, items)
+	}
+}
+
+// A mark passes two rules of its ask, and this test holds each rule apart from the other: the ask's
+// sight (rows.Sight, which reads the project from the row of the ask's issue) and its owner
+// (access.ItemClause, which reads the project from the issue's key). The trigger
+// issues_key_has_project_prefix keeps the two in step, so the test turns it off and swaps the projects
+// of the two issues under their keys: each rule alone then hides one of the leaver's two marks. No
+// trigger on issues writes person_answers, so the leaver's answer to OPEN's ask stays on the v2 list,
+// where its mark must not show either.
+func TestAMarkThatEitherRuleOfItsAskHidesStaysHidden(t *testing.T) {
+	t.Parallel()
+	f := newAnswersAccessFixture(t)
+	leaver, keeper := answersBrowser(f.handler, answersLeaver), answersBrowser(f.handler, answersKeeper)
+	const marksPath = "/api/v1/me/agreements?limit=200"
+	marksOf := func(read answersReader) ([]string, int) {
+		t.Helper()
+		response := read(t, marksPath)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", marksPath, response.Code, response.Body.String())
+		}
+		var page struct {
+			Rows []struct {
+				AskID string `json:"ask_id"`
+			} `json:"rows"`
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode %s: %v (%s)", marksPath, err, response.Body.String())
+		}
+		asks := make([]string, len(page.Rows))
+		for index, row := range page.Rows {
+			asks[index] = row.AskID
+		}
+		slices.Sort(asks)
+		return asks, page.Total
+	}
+	openAnswer := func() (listed, marked bool, items []json.RawMessage) {
+		t.Helper()
+		items, _ = answersAccessPage(t, leaver, answersAccessPath+"?limit=200")
+		for _, item := range items {
+			var answer struct {
+				EventID   *int64           `json:"event_id"`
+				Agreement *json.RawMessage `json:"agreement"`
+			}
+			if err := json.Unmarshal(item, &answer); err != nil {
+				t.Fatalf("decode %s: %v", item, err)
+			}
+			if answer.EventID != nil && *answer.EventID == f.leaverOpenEvent {
+				return true, answer.Agreement != nil, items
+			}
+		}
+		return false, false, items
+	}
+	keepers := []string{f.keeperOpen, f.keeperHidden}
+	slices.Sort(keepers)
+	if asks, total := marksOf(leaver); !slices.Equal(asks, []string{f.leaverOpenAsk}) || total != 1 {
+		t.Fatalf("UNKNOWN: before the issues move, the leaver reads marks on %v with total %d, want OPEN's ask %s alone", asks, total, f.leaverOpenAsk)
+	}
+	if listed, marked, items := openAnswer(); !listed || !marked {
+		t.Fatalf("UNKNOWN: before the issues move, the leaver's v2 list holds answer event %d: %v, with its mark: %v, want both: %s",
+			f.leaverOpenEvent, listed, marked, items)
+	}
+	if asks, total := marksOf(keeper); !slices.Equal(asks, keepers) || total != 2 {
+		t.Fatalf("UNKNOWN: before the issues move, the keeper reads marks on %v with total %d, want %v", asks, total, keepers)
+	}
+	ctx := context.Background()
+	if _, err := f.database.Pool.Exec(ctx, `alter table issues disable trigger issues_key_has_project_prefix`); err != nil {
+		t.Fatalf("turn off the key-prefix guard, which refuses the move of an issue's project under its old key: %v", err)
+	}
+	moved, err := f.database.Pool.Exec(ctx, `update issues set project_key = case key when $1 then $3 else $4 end where key in ($1, $2)`,
+		f.openIssue, f.hiddenIssue, answersHiddenProject, answersOpenProject)
+	if err != nil || moved.RowsAffected() != 2 {
+		t.Fatalf("move OPEN's issue %s to HUSH and HUSH's issue %s to OPEN: %v (%d rows)", f.openIssue, f.hiddenIssue, err, moved.RowsAffected())
+	}
+	asks, total := marksOf(leaver)
+	for _, ask := range asks {
+		switch ask {
+		case f.leaverOpenAsk:
+			t.Errorf("the sight rule alone: with OPEN's issue %s in HUSH, the leaver reads the mark on its ask %s (marks on %v, total %d), want none",
+				f.openIssue, ask, asks, total)
+		case f.leaverHiddenAsk:
+			t.Errorf("the ask's rule alone: with HUSH's issue %s in OPEN, the leaver reads the mark on its ask %s (marks on %v, total %d), want none",
+				f.hiddenIssue, ask, asks, total)
+		default:
+			t.Errorf("the leaver reads a mark on ask %s, which is neither of the leaver's two (marks on %v)", ask, asks)
+		}
+	}
+	if len(asks) == 0 && total != 0 {
+		t.Errorf("the leaver reads no mark with total %d, want 0", total)
+	}
+	if listed, marked, items := openAnswer(); !listed {
+		t.Errorf("the leaver's v2 list lost answer event %d, whose row and whose ask's key both name OPEN: %s", f.leaverOpenEvent, items)
+	} else if marked {
+		t.Errorf("the sight rule alone: with OPEN's issue %s in HUSH, the leaver's v2 item of answer event %d carries its mark, want agreement null: %s",
+			f.openIssue, f.leaverOpenEvent, items)
+	}
+	if asks, total := marksOf(keeper); !slices.Equal(asks, keepers) || total != 2 {
+		t.Errorf("the keeper, who reads both projects, reads marks on %v with total %d after the issues move, want %v", asks, total, keepers)
 	}
 }

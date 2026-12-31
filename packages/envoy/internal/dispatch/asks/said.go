@@ -94,7 +94,7 @@ func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential [
 				events = append(events, *one.Event)
 			}
 		}
-		marks, err = reads.agreementsOn(ctx, model.CanonicalLogin(who.ID), events)
+		marks, err = reads.agreementsOn(ctx, model.CanonicalLogin(who.ID), events, credential)
 		return err
 	})
 	return said, marks, total, err
