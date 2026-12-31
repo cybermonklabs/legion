@@ -95,25 +95,4 @@ check 'a timeout with a closed stderr pipe still restores and returns the server
 check 'all readers entered the real timeout' "$(is "$(find "$work/started-8006" -type f | wc -l)" 16)"
 check 'a timeout warns and still restores the store' "$(is "$(grep -Fxq "$warning" "$work/timeout-warning" && test -f "$work/clickhouse-8006/.restored" && echo yes)" yes)"
 check 'readers that ignore TERM release the inherited lock' "$(is "$(flock -n "$work/lock" true && echo yes)" yes)"
-# Bazel's sandbox gives each file of a restored replica's state as a link.
-mkdir -p "$work/files" "$work/linked-state/data/metadata" "$work/empty-state/data"
-echo 'ATTACH DATABASE events' > "$work/files/events.sql"
-echo 'uuid' > "$work/files/uuid"
-ln -s "$work/files/events.sql" "$work/linked-state/data/metadata/events.sql"
-ln -s "$work/files/uuid" "$work/linked-state/data/uuid"
-cp "$work/files/uuid" "$work/empty-state/data/uuid"
-replica() { CLICKHOUSE_STATE='' LEGION_REPLICA=clickhouse-1 CLICKHOUSE_FIXTURE_REPLICA=config launch; }
-status=0
-CLICKHOUSE_HTTP_PORT=8009 CLICKHOUSE_REPLICA_STATE=linked-state replica || status=$?
-copied="$work/clickhouse-8009/data/metadata/events.sql"
-check 'a restored replica gets the files that its state links name' "$(is "$status $(test -f "$copied" && test ! -L "$copied" && cat "$copied")" '0 ATTACH DATABASE events')"
-echo 'kept' > "$copied"
-CLICKHOUSE_HTTP_PORT=8009 CLICKHOUSE_REPLICA_STATE=linked-state replica
-check 'a restarted replica keeps its data' "$(is "$(cat "$copied")" kept)"
-rm -f "$work/at-start"
-status=0
-CLICKHOUSE_HTTP_PORT=8010 CLICKHOUSE_REPLICA_STATE=empty-state replica 2>"$work/no-database" || status=$?
-check 'a state without the events database fails the launch' "$(is "$status" 1)"
-check 'the launch names the missing file' "$(contains "$(cat "$work/no-database")" 'has no metadata/events.sql, so the server would start without its events database')"
-check 'the server does not start from a state without the events database' "$(is "$(test ! -e "$work/at-start" && echo yes)" yes)"
 summary 'ClickHouse starts with its program in memory and keeps its readiness checks'

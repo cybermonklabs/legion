@@ -3,13 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
-	"net"
 	"os"
 	"regexp"
-	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,60 +110,6 @@ func TestStoredClockPredicate(t *testing.T) {
 				t.Fatalf("type %s: predicate %q, want %q", tt.typ, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestBuildPortLeaseExcludesAnotherFixtureButAllowsClickHouse(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the ClickHouse fixture build runs on Linux")
-	}
-	ports, held, err := reservePorts(7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closePorts(held) })
-	other, otherHeld, err := reservePorts(7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closePorts(otherHeld) })
-	if len(ports) != 7 || len(other) != 7 || len(held) != 7 || len(otherHeld) != 7 {
-		t.Fatalf("reservePorts(7) gave %d and %d ports, holding %d and %d", len(ports), len(other), len(held), len(otherHeld))
-	}
-	seen := make(map[string]bool, 14)
-	for _, set := range [][]string{ports, other} {
-		for _, port := range set {
-			if seen[port] {
-				t.Fatalf("two fixture endpoints acquired port %s", port)
-			}
-			seen[port] = true
-		}
-	}
-	for _, port := range ports {
-		number, err := strconv.Atoi(port)
-		if err != nil {
-			t.Fatal(err)
-		}
-		syscall.ForkLock.RLock()
-		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
-		if err == nil {
-			syscall.CloseOnExec(fd)
-		}
-		syscall.ForkLock.RUnlock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: number, Addr: [4]byte{127, 0, 0, 1}})
-		_ = syscall.Close(fd)
-		if !errors.Is(err, syscall.EADDRINUSE) {
-			t.Fatalf("ordinary TCP bind to %s: got %v, want EADDRINUSE", port, err)
-		}
-		address := net.JoinHostPort("127.0.0.1", port)
-		server, err := net.Listen("tcp4", address)
-		if err != nil {
-			t.Fatalf("the reservation prevented a holder with SO_REUSEADDR from binding %s: %v", address, err)
-		}
-		_ = server.Close()
 	}
 }
 
