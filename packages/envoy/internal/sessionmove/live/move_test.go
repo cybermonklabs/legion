@@ -99,35 +99,59 @@ func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 
 func TestARestartThatStandsStillDuringAMoveMakesNoConsumer(t *testing.T) {
 	t.Parallel()
+	const moved = "ses_restarts_during_its_move"
+	const cut, asked, stands = 1, 2, 3
 	var s *stand
-	var stops atomic.Pointer[string]
+	var proxy *testnats.Proxy
+	var restart atomic.Int32
 	stopped := make(chan struct{})
 	s = newStand(t, consumernames.ModeFixed, func(url string) string {
-		return testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+native.TransfersBucket, func(data []byte) ([]byte, error) {
-			if id := stops.Load(); id != nil && strings.Contains(string(data), *id) && stops.CompareAndSwap(id, nil) {
+		reads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+(&livetest.Hub{ID: moved}).FixedName(t), func(data []byte) ([]byte, error) {
+			if restart.CompareAndSwap(asked, stands) {
 				s.listener.Signal(t, syscall.SIGSTOP)
 				close(stopped)
 			}
 			return data, nil
-		}).URL()
+		})
+		asks := testnats.StartPublishRewriteRelayOn(t, reads.URL(), "$JS.API.STREAM.MSG.GET.KV_"+native.TransfersBucket, func(data []byte) ([]byte, error) {
+			if strings.Contains(string(data), moved) {
+				restart.CompareAndSwap(cut, asked)
+			}
+			return data, nil
+		})
+		proxy = testnats.StartProxy(t, asks.URL())
+		return proxy.URL()
 	})
 	m := s.mover(t, "restarts during its move")
-	m.owesOneToItsClient(t)
+	want := m.owesOneToItsClient(t)
+	restart.Store(cut)
+	proxy.ForgetClients()
+	testwait.Receive(t, "the restart to read the consumer after its question", stopped)
+	at := time.Now()
 	stood := m.consumer(t)
-	stops.Store(&m.ID)
+	if stood == nil || stood.NumWaiting == 0 {
+		t.Fatalf("no request of the lost connection waits at %+v, so the restart makes no consumer", stood)
+	}
+
+	run := m.start(t)
+	testwait.Until(t, "the command to permit the delete", func() (int, bool) {
+		writes := m.writes()
+		return len(writes), len(writes) > 0 && writes[len(writes)-1].Delete
+	})
 	if err := m.JS.DeleteConsumer(bus.Stream, stood.Name); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Receive(t, "the restart to ask who serves the session", stopped)
-	at := time.Now()
-	m.moves(t)
+	if result, code := run.end(t); code != sessionmove.ExitDone {
+		t.Fatalf("the move ended with %d and\n%s", code, result)
+	}
+	m.requireStart(t, want)
 	testwait.Span(t, time.Until(at.Add(bus.SessionConsumerCallTimeout+time.Second)), "the restart stands still past its time limit")
 	s.listener.Signal(t, syscall.SIGCONT)
 	m.awaitRefused(t, "the listener to answer a registration again")
 	stays := s.mover(t, "stays")
 	stays.isServed(t, listenertest.Done, stays.Follows)
 	stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "after the move"))
-	m.requireHandedOver(t, nil)
+	m.requireHandedOver(t, stood)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if made := m.created[stood.Name]; len(made) != 1 {
