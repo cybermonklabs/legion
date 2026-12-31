@@ -191,6 +191,8 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	ychildren := frag.Children()
 	countUpdateWork(len(ychildren))
 	y, p, yEnd, pEnd := unequalMiddle(ychildren, pchildren, buffers.unchanged)
+	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
+	inserted := 0 // the texts that frag holds in front of ychildren[y] and ychildren does not
 
 	for y < yEnd && p < pEnd {
 		leftY := ychildren[y]
@@ -198,8 +200,15 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightY := ychildren[yEnd-1]
 		rightP := pchildren[pEnd-1]
 
-		held := firstHeld(ychildren, y, yEnd)
-		if held > y && (!leftP.isText() || held < yEnd && isText(ychildren[held])) {
+		if isEmptyText(leftY) && !(blank && leftP.isText()) {
+			held := firstHeld(ychildren, y, yEnd)
+			if leftP.isText() && (held == yEnd || !isText(ychildren[held])) {
+				if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+1], buffers); err != nil {
+					return err
+				}
+				inserted++
+				p++
+			}
 			y = held
 			continue
 		}
@@ -246,9 +255,9 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			for y+run < yEnd && p+run < pEnd && !sameKind(ychildren[y+run], pchildren[p+run]) && !isEmptyText(ychildren[y+run]) {
 				run++
 			}
-			frag.Delete(txn, y, run)
+			frag.Delete(txn, y+inserted, run)
 			countUpdateWork(run)
-			if err := insertPChildren(txn, frag, y, pchildren[p:p+run], buffers); err != nil {
+			if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+run], buffers); err != nil {
 				return err
 			}
 			y += run
@@ -265,7 +274,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		}
 	}
 	deleteChildren := func(from, to int) {
-		frag.Delete(txn, from, to-from)
+		frag.Delete(txn, from+inserted, to-from)
 		countUpdateWork(to - from)
 	}
 	joinsWords := yEnd < len(ychildren) && isText(ychildren[yEnd])
@@ -280,13 +289,15 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		}
 	}
 	deleteChildren(y, end)
-	return insertPChildren(txn, frag, y, pchildren[p:pEnd], buffers)
+	return insertPChildren(txn, frag, y+inserted, pchildren[p:pEnd], buffers)
 }
 
 // isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
 // for one, so the writer counts it nowhere, and keeps it, since a page can be typing into it: it is
 // the text of an empty place. Where a write joins it to words that follow, those are the text of the
-// place and the empty one goes, or two pages that type there at once store the words twice.
+// place and the empty one goes, or two pages that type there at once store the words twice. The
+// writer puts words into it only where the line holds nothing else, and otherwise in front of it: a
+// page can delete it from beside other parts of the line, and the words that it holds with it.
 func isEmptyText(child any) bool {
 	text, ok := child.(*crdt.YXmlText)
 	return ok && text.Len() == 0

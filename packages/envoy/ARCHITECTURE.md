@@ -562,6 +562,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The document's tree has no node for such a text, so the server's writer counts it nowhere (`isEmptyText` in `internal/dispatch/pmdoc/update.go`).
   If the writer took it for a difference, an edit above the line could write another line's words into the text, and what a page is typing there would stand in that other line.
   An empty text is kept while it is the text of an empty place; where words follow it directly, those are the text.
+  The writer puts words into an empty text only where the line holds nothing else, and otherwise into a text of their own in front of it.
+  A page can delete an empty text that stands beside other parts of a line at its next key there, and the words that it holds with it.
   So a write that deletes the line break between an empty text and words deletes the empty text too: two people who type at once in a line with an empty text in front of its words find the whole line twice.
   Where a line is stored like that already, the writer changes the words and leaves the empty text, since a page that types there can move the whole line into it at that moment.
 

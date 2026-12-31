@@ -116,6 +116,8 @@ func TestWordsTypedIntoAnEmptiedLineStayInItBesideAnEdit(t *testing.T) {
 		{"the line above changes, and it ends with a line break", []string{"\n", ""}, 1, []*Node{paragraphOf(plainText("Changed.")), paragraphOf(hardBreak), below}, [][]string{{"Changed."}, {"\n", "XYZ"}, {"Below."}}},
 		{"its line break is deleted", []string{"\n", ""}, 1, []*Node{above, paragraphOf(), below}, [][]string{{"Above."}, {"XYZ"}, {"Below."}}},
 		{"the words behind its line break are changed", []string{"", "\n", "Words."}, 0, []*Node{above, paragraphOf(hardBreak, plainText("New.")), below}, [][]string{{"Above."}, {"XYZ", "\n", "New."}, {"Below."}}},
+		{"words are written behind its line break", []string{"Words.", "\n", ""}, 2, []*Node{above, paragraphOf(plainText("Words."), hardBreak, plainText("New.")), below}, [][]string{{"Above."}, {"Words.", "\n", "New.", "XYZ"}, {"Below."}}},
+		{"words are written in front of its line break", []string{"", "\n", "Words."}, 0, []*Node{above, paragraphOf(plainText("New."), hardBreak, plainText("Words.")), below}, [][]string{{"Above."}, {"New.", "XYZ", "\n", "Words."}, {"Below."}}},
 		{"words that stand behind it are changed", []string{"", "words."}, 1, line("New words."), [][]string{{"Above."}, {"", "New words.XYZ"}, {"Below."}}},
 		{"words that stand before it are changed", []string{"Words", ""}, 0, line("New words"), [][]string{{"Above."}, {"New wordsXYZ", ""}, {"Below."}}},
 		{"words that stand before it are deleted", []string{"Words.", ""}, 0, []*Node{above, paragraphOf(), below}, [][]string{{"Above."}, {"XYZ", ""}, {"Below."}}},
@@ -189,6 +191,43 @@ func TestALineThatAPageMovesIntoItsEmptyTextIsNotLostBesideAnEdit(t *testing.T) 
 	}
 }
 
+// A page of today that types in a line deletes an empty text that stands beside other parts of it
+// (updateYFragment of y-prosemirror), and with the text the words that the writer put into it.
+func TestAnAgentsWordsBesideAnEmptyTextOutliveAPageThatDeletesIt(t *testing.T) {
+	t.Parallel()
+	hardBreak := &Node{Type: "hardbreak"}
+	picture := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("chart.png")}}}
+	for _, test := range []struct {
+		name         string
+		start        []string
+		empty, typed int
+		want         *Node
+		line         []string
+	}{
+		{"behind a line break", []string{"Words.", "\n", ""}, 2, 0, paragraphOf(plainText("Words."), hardBreak, plainText("New.")), []string{"Words.XYZ", "\n", "New."}},
+		{"in front of a line break", []string{"", "\n", "Words."}, 0, 2, paragraphOf(plainText("New."), hardBreak, plainText("Words.")), []string{"New.", "\n", "Words.XYZ"}},
+		{"between two line breaks", []string{"Words.", "\n", "", "\n"}, 2, 0, paragraphOf(plainText("Words."), hardBreak, plainText("New."), hardBreak), []string{"Words.XYZ", "\n", "New.", "\n"}},
+		{"behind a picture", []string{"Words.", "img", ""}, 2, 0, paragraphOf(plainText("Words."), picture, plainText("New.")), []string{"Words.XYZ", "img", "New."}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			doc, fragment := storedLines(t, test.start)
+			typed := pageUpdate(t, doc, 0, func(txn *crdt.Transaction, paragraph *crdt.YXmlElement) {
+				text := paragraph.Children()[test.typed].(*crdt.YXmlText)
+				text.Insert(txn, text.Len(), "XYZ", nil)
+				paragraph.Delete(txn, test.empty, 1)
+			})
+			writeUpdate(t, doc, fragment, &Node{Type: "doc", Children: []*Node{test.want}})
+			if err := crdt.ApplyUpdateV1(doc, typed, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := linesOf(t, fragment)[0]; !slices.Equal(got, test.line) {
+				t.Errorf("with the page's words the line holds %q, want %q", got, test.line)
+			}
+		})
+	}
+}
+
 // linesUpTo are all lines of at most length of parts.
 func linesUpTo(length int, parts ...string) [][]string {
 	lines := [][]string{{}}
@@ -255,6 +294,8 @@ func TestEachShortLineIsWrittenAsWantedAndKeepsTheTextsOfItsEmptyPlaces(t *testi
 					}
 				case line[now] == "" && wordsFollow(line, now) && !wordsFollow(start, at):
 					t.Fatalf("%q written as %q put the empty text at %d in front of words: %q", start, want, at, line)
+				case line[now] != "" && slices.ContainsFunc(start, func(part string) bool { return part != "" }):
+					t.Fatalf("%q written as %q put words into the empty text at %d of a line that held more: %q", start, want, at, line)
 				}
 			}
 			update := crdt.EncodeStateAsUpdateV1(doc, nil)
