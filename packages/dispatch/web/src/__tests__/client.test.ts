@@ -1412,6 +1412,42 @@ test("API client mints an agent token and sets its scopes on v2 under the write'
   ]);
 });
 
+test("API client reads every person who can sign in, page by page", async () => {
+  const people = Array.from({ length: 201 }, (_, index) => ({
+    login: `person-${index}@example.com`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: people.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: people.length,
+    });
+  });
+
+  expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/users?limit=200&offset=0",
+    "/api/v2/users?limit=200&offset=200",
+  ]);
+});
+
+test("API client reads a project's architecture and a person's nodes from their routes", async () => {
+  const stub = stubFetch();
+  const client = createApiClient(stub.fetch);
+
+  await client.getArchitecture("CORE");
+  await client.listPersonNodes("a&b@example.com", { limit: 50, offset: 100 });
+
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/projects/CORE/architecture"],
+    ["GET", "/api/v2/nodes?person=a%26b%40example.com&limit=50&offset=100"],
+  ]);
+});
+
 test("API client sends inline artifacts as JSON", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1996,7 +2032,11 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.getArtifactVersion("artifact-1", 3);
   await api.createArtifactVersion("artifact-1", { summary: "Save" }, keyed("write-9"));
   await api.listArtifactReviews("artifact-1");
-  await api.createArtifactReview("artifact-1", { state: "approved" }, keyed("write-10"));
+  await api.createArtifactReview(
+    "artifact-1",
+    { state: "approved", version: 3 },
+    keyed("write-10")
+  );
   await api.getMyState();
   await api.putIssueState("CORE-1", { pinned: true }, keyed("put-2"));
   await api.getMyAgentState();
@@ -2061,7 +2101,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
     ["POST", "/api/v1/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
-    ["POST", "/api/v1/artifacts/artifact-1/reviews"],
+    ["POST", "/api/v1/artifacts/artifact-1/versions/3/reviews"],
     ["GET", "/api/v1/me/state"],
     ["PUT", "/api/v1/me/issues/CORE-1/state"],
     ["GET", "/api/v1/me/agents/state"],
