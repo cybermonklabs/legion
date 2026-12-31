@@ -25,6 +25,7 @@ var projectionParser = eventidtest.Parser{
 }
 
 func walkProjectionSQL(sql string, visitor eventidtest.Visitor) error {
+	visitor.DynamicSQL = func(eventidtest.DynamicEvent) error { return nil }
 	return projectionParser.Walk(sql, visitor)
 }
 
