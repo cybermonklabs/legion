@@ -474,9 +474,9 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 }
 
 // TestAPageAsksOnceForAllTheAgentsThatItsEventsName writes a hundred deliveries to an agent of a hidden project, two answers in a
-// conversation with a visible agent and a comment that the hidden agent wrote. A page that reads them all at once asks one question
-// about agents, as many as for the comment alone, and one about the messages that are answered, and shows the deliveries without the
-// agent's title. Controls: while every project is public it asks nothing, and shows the title.
+// conversation with a visible agent, two states of a check with their results and a comment that the hidden agent wrote. A page that
+// reads them all at once asks one question about agents, as many as for the comment alone, one about the messages that are answered and
+// one about the results, and shows the deliveries without the agent's title. Controls: while every project is public it asks nothing, and shows the title.
 func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	t.Parallel()
 	const title = "quarry survey"
@@ -492,13 +492,13 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 		ID: "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a10", Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new("5d1c7a52-0b57-4a5e-8a43-5b8f6d1f7c20"), Deliveries: []model.MessageDelivery{},
 	}}
 	for name, row := range map[string]struct {
-		open                     func(*testing.T, pgx.QueryTracer, bool) *privacyRig
-		deliveries, answers      int
-		aboutAgents, aboutAnswer int
+		open                                   func(*testing.T, pgx.QueryTracer, bool) *privacyRig
+		deliveries, answers, states            int
+		aboutAgents, aboutAnswer, aboutResults int
 	}{
-		"a hundred deliveries, two answers and a comment": {newPrivacyRig, 100, 2, 1, 1},
-		"the comment alone":    {newPrivacyRig, 0, 0, 1, 0},
-		"everything is public": {newPublicRig, 100, 2, 0, 0},
+		"a hundred deliveries, two answers, two states and a comment": {newPrivacyRig, 100, 2, 2, 1, 1, 1},
+		"the comment alone":    {newPrivacyRig, 0, 0, 0, 1, 0, 0},
+		"everything is public": {newPublicRig, 100, 2, 2, 0, 0, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -506,10 +506,13 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 			rig := row.open(t, statements, false)
 			page := rig.open(t, carol)
 			since := apitest.EventHead(t, rig.Database)
-			rig.write(t, "the deliveries and the answers", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+			state := model.CheckStateChangedEventPayload{Issue: rig.public, PullRequests: []int{}, Checks: []string{}, Roles: []string{"tester"},
+				Results: []string{"3c7e1d64-2f0b-4d5c-8a19-6e4f0b7c9d21"}}
+			rig.write(t, "the deliveries, the answers and the states", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 				planted := slices.Concat(
 					slices.Repeat([]model.Event{{IssueKey: &rig.public, Type: "message.delivery", Actor: by, Payload: delivery}}, row.deliveries),
 					slices.Repeat([]model.Event{{Type: "message.answered", Actor: by, Payload: answer}}, row.answers),
+					slices.Repeat([]model.Event{{IssueKey: &rig.public, Type: model.CheckStateChangedEventType, Actor: by, Payload: state}}, row.states),
 				)
 				for _, event := range planted {
 					if _, err := broker.Append(t.Context(), tx, event); err != nil {
@@ -521,20 +524,23 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 			last := rig.append(t, comment(rig))
 			from := statements.Count()
 			page.subscribe(t, &since)
-			if got, want := len(page.through(t, last)), row.deliveries+row.answers+1; got != want {
+			if got, want := len(page.through(t, last)), row.deliveries+row.answers+row.states+1; got != want {
 				t.Fatalf("carol got %d events, want %d", got, want)
 			}
-			aboutAgents, aboutAnswer := 0, 0
+			aboutAgents, aboutAnswer, aboutResults := 0, 0, 0
 			for _, statement := range statements.Since(from) {
 				switch {
 				case strings.Contains(statement.Sql, "as roster(id)"):
 					aboutAgents++
 				case strings.Contains(statement.Sql, "from messages m where m.id = any"):
 					aboutAnswer++
+				case strings.Contains(statement.Sql, "r.role from check_results r"):
+					aboutResults++
 				}
 			}
-			if aboutAgents != row.aboutAgents || aboutAnswer != row.aboutAnswer {
-				t.Errorf("the page asked %d questions about agents and %d about answered messages, want %d and %d", aboutAgents, aboutAnswer, row.aboutAgents, row.aboutAnswer)
+			if aboutAgents != row.aboutAgents || aboutAnswer != row.aboutAnswer || aboutResults != row.aboutResults {
+				t.Errorf("the page asked %d questions about agents, %d about answered messages and %d about check results, want %d, %d and %d",
+					aboutAgents, aboutAnswer, aboutResults, row.aboutAgents, row.aboutAnswer, row.aboutResults)
 			}
 			if public := row.aboutAgents == 0; row.deliveries > 0 && page.names(title) != public {
 				t.Errorf("carol got the title of the agent of VAULT: %t, want %t", page.names(title), public)

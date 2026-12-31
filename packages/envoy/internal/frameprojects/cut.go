@@ -36,9 +36,9 @@ func (r Reader) knowsSession(id string) bool {
 	return id == r.Session || r.seesListed != nil && r.seesListed(id)
 }
 
-// HideSessions takes out of the payload of an event that a list shows what it says of a session that seesSession refuses, and reports
-// whether that changed it. It takes what Cut takes for a session that reads the event live, with these differences for the readers of
-// a list: a hidden session is blank where Cut leaves the member out, a list of sessions keeps those that seesSession takes, a delivery
+// HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's event
+// lists or of a page's live socket, and reports whether that changed it. It takes what Cut takes for a session that reads the event from
+// the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps those that seesSession takes, a delivery
 // keeps the ids of its session and its envelope and loses its title and its errors alone. One to a role that names no session loses its
 // title, which can be that of any session that holds the role, and keeps its errors unless the role is of a project that sees refuses.
 // The authors of the event are not its to judge.
