@@ -91,10 +91,14 @@ type Config struct {
 	Grace             time.Duration
 	StopGrace         time.Duration
 	Clock             Clock
+	// Launch is a reporting generation's bound slot, or nil. The shim's one spawn consumes its
+	// endpoint; Run closes an endpoint that no spawn consumed.
+	Launch *Launch
 }
 
 func Run(ctx context.Context, cfg Config) (int, error) {
 	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	defer cfg.Launch.close()
 	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
 	if s.clock == nil {
 		s.clock = realClock{}
@@ -468,22 +472,31 @@ func (s *shim) spawnOnce() bool {
 		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
 		return false
 	}
-	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
-	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
-	if s.cfg.WarmCodegraph != nil {
-		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
-	}
-	cmd.Stderr = os.Stderr
-	stdin, err := cmd.StdinPipe()
+	argv, session, err := s.agentSession()
 	if err != nil {
 		s.exiting = true
-		s.finish(1, fmt.Errorf("spawn %s: %w", s.cfg.Argv[0], err))
+		s.finish(1, err)
 		return false
 	}
-	stdout, childStdout, err := os.Pipe()
+	env := agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
+	env = shimwire.WithoutEnv(env, shimwire.WarmCodegraphEnv)
+	if s.cfg.WarmCodegraph != nil {
+		env = append(env, shimwire.WarmCodegraphEnv+"=1")
+	}
+	if s.cfg.Launch != nil {
+		env = s.cfg.Launch.ordinaryEnv(env)
+	}
+	cmd, slot := s.command(argv, env)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	var stdout, childStdout *os.File
+	if err == nil {
+		stdout, childStdout, err = os.Pipe()
+	}
 	if err != nil {
+		if slot != nil {
+			slot.abandon()
+		}
 		s.exiting = true
 		s.finish(1, fmt.Errorf("spawn %s: %w", s.cfg.Argv[0], err))
 		return false
@@ -492,6 +505,9 @@ func (s *shim) spawnOnce() bool {
 	if _, err := s.children.Start(cmd); err != nil {
 		_ = stdout.Close()
 		_ = childStdout.Close()
+		if slot != nil {
+			slot.abandon()
+		}
 		s.exiting = true
 		s.finish(1, fmt.Errorf("spawn %s: %w", s.cfg.Argv[0], err))
 		return false
@@ -500,13 +516,47 @@ func (s *shim) spawnOnce() bool {
 	s.child = cmd
 	s.stdin = shimwire.NewWriter(stdin)
 	s.log.Printf("[worker-shim] spawned %s (pid %d)", s.cfg.Argv[0], cmd.Process.Pid)
+	if slot != nil {
+		slot.started()
+		if err := slot.publish(cmd.Process.Pid); err != nil {
+			s.log.Printf("[worker-shim] the launch slot of pid %d was not sent, so it starts with no launch report: %v", cmd.Process.Pid, err)
+		} else {
+			s.log.Printf("[worker-shim] sent the launch slot of pid %d and released it", cmd.Process.Pid)
+		}
+	}
 	pumped := make(chan struct{})
 	go s.pump(stdout, pumped)
 	go s.reap(cmd, stdout, pumped)
 	return true
 }
 
+// command is the shim's one child: the compiled slot trampoline for a reporting generation whose
+// endpoint no earlier spawn consumed, else the wrapped command itself.
+func (s *shim) command(argv, env []string) (*exec.Cmd, *slotStart) {
+	if endpoint := s.cfg.Launch.take(); endpoint != nil {
+		cmd, slot, err := s.cfg.Launch.slotCommand(endpoint, argv, env)
+		if err == nil {
+			return cmd, slot
+		}
+		_ = endpoint.Close()
+		s.log.Printf("[worker-shim] starting %s with no launch report: %v", argv[0], err)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	return cmd, nil
+}
+
 const sessionIDVariable = "LEGION_SESSION_ID"
+
+// agentSession chooses the wrapped command and its session: the launcher's verdict on a recorded
+// session governs before agentSession can choose one.
+func (s *shim) agentSession() ([]string, string, error) {
+	if l := s.cfg.Launch; l != nil && l.Session != "" {
+		return l.recordedSession(s.cfg.Argv, s.cfg.ResumedSession)
+	}
+	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
+	return argv, session, nil
+}
 
 func agentSession(argv, env []string, resumed string) ([]string, string) {
 	if id := cmp.Or(resumed, sessionOf(argv)); id != "" {
@@ -538,16 +588,22 @@ func sessionOf(argv []string) string {
 			default:
 				continue
 			}
-			if stem, file := strings.CutSuffix(filepath.Base(value), ".jsonl"); file {
-				if _, id, timestamped := strings.Cut(stem, "_"); timestamped {
-					stem = id
-				}
-				value = stem
-			}
-			return value
+			return selectorID(value)
 		}
 	}
 	return ""
+}
+
+// selectorID is the session ID a selector's value names: the value itself, or the ID in the name of
+// the session file it names.
+func selectorID(value string) string {
+	if stem, file := strings.CutSuffix(filepath.Base(value), ".jsonl"); file {
+		if _, id, timestamped := strings.Cut(stem, "_"); timestamped {
+			stem = id
+		}
+		value = stem
+	}
+	return value
 }
 
 func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
