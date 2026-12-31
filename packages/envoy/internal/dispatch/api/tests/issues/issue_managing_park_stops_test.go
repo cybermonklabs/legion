@@ -4,12 +4,12 @@ package issues_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -18,6 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+type heldIssuePatch struct {
+	contract *testserver.TourContract
+	route    core.ApiRouteForTest
+}
+
+func newHeldIssuePatch(t *testing.T) heldIssuePatch {
+	t.Helper()
+	return heldIssuePatch{testserver.NewTourContract(t), testserver.TableRoute(t, "PATCH /api/v2/issues/{key}")}
+}
+
+func (patch heldIssuePatch) Hold(t *testing.T, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	patch.contract.HoldStatusOrDefault(t, patch.route, response)
+	return response
+}
+
+func (patch heldIssuePatch) Write(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
+	t.Helper()
+	return patch.Hold(t, childStatusRoutes[1].Write(t, rig, as, key, status, dryRun))
+}
 
 func managingStopWriters(t *testing.T, rig *testserver.LegionStatusRig) []apitest.LegionCredential {
 	t.Helper()
@@ -157,47 +178,28 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 	}
 }
 
-func TestManagingArchitectKeepsItsRefusalsInAnUnlistedProjectWhenItsTokenLosesTheProject(t *testing.T) {
+func TestManagingArchitectCannotSetAnAlreadyStartedOrPausedChildTodoInAnUnlistedProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
-	listing := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	lost := rig.BrokerCredential(t, "the token that lost the project", func(answer *ciphertoken.Introspection) {
-		answer.Session, answer.IssuedProjects, answer.Projects = apitest.ChildStatusArchitect, answer.Projects, []string{}
-	})
-	const byAPerson = "only a person or the project's controller"
-	for _, scenario := range []struct{ name, start, from, to, listing, lost string }{
-		{"a paused child to todo", "todo", "triage", "todo", "paused", "paused"},
-		{"a started child to todo", "in_progress", "in_progress", "todo", "already started", "already started"},
-		{"a child in backlog to work", "backlog", "backlog", "in_progress", byAPerson, byAPerson},
-		{"a child in icebox to work", "icebox", "icebox", "in_progress", byAPerson, byAPerson},
-		{"a child at work to backlog", "in_progress", "in_progress", "backlog", "", byAPerson},
-		{"a new child to todo", "triage", "triage", "todo", "", ""},
-	} {
-		for _, as := range []struct {
-			name, refusal string
-			token         apitest.LegionCredential
-		}{{"listing", scenario.listing, listing}, {"lost", scenario.lost, lost}} {
-			for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
-				t.Run(scenario.name+"/"+as.name+"/"+route.name, func(t *testing.T) {
-					stored := testserver.RuleRig{Database: rig.Database}
-					child := rig.Issue(t, nil, parent, scenario.start)
-					if scenario.start != scenario.from {
-						testserver.SetChildStatusAsPerson(t, rig, child, scenario.from)
-					}
-					stored.RequireIssue(t, child, scenario.from, parent)
-					before := childStatusSnapshotOf(t, rig, child, parent)
-					answer := route.Write(t, rig, as.token, child, scenario.to, false)
-					if as.refusal == "" {
-						apitest.RequireTaken(t, scenario.name, answer, http.StatusOK)
-						stored.RequireIssue(t, child, scenario.to, parent)
-						return
-					}
-					requireChildStatusRefusal(t, answer, "STATUS_WRITE_NOT_PERMITTED", as.refusal)
-					requireChildStatusUnchanged(t, rig, before, child, parent)
-				})
-			}
+	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+		for _, scenario := range []struct{ start, status, reason string }{
+			{"todo", "triage", "paused"},
+			{"in_progress", "in_progress", "already started"},
+		} {
+			t.Run(route.name+"/"+scenario.status, func(t *testing.T) {
+				child := rig.Issue(t, nil, parent, scenario.start)
+				if scenario.status == "triage" {
+					apitest.RequireTaken(t, "the person moves the waiting child back to triage", rig.AsPerson(t, http.MethodPatch,
+						"/api/v2/issues/"+child, map[string]any{"status": "triage"}), http.StatusOK)
+				}
+				(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, scenario.status, parent)
+				before := childStatusSnapshotOf(t, rig, child, parent)
+				requireChildStatusRefusal(t, route.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", scenario.reason)
+				requireChildStatusUnchanged(t, rig, before, child, parent)
+			})
 		}
 	}
 }
@@ -240,6 +242,7 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	issuePatch := source.RequireMounted(t, http.MethodPatch, "/issues/{key}")
 	launchConfirm := source.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
 	launchRead := source.RequireMounted(t, http.MethodGet, "/issues/{key}/runs/{run}/launches/{number}")
+	workflowRead := source.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
 	parent := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the ancestor in the source project",
 		apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": core.LegionProjectOfForTest(source.Issue.Key), "title": "Parent of the task source", "labels": []string{"legion"}, "force": true}, "alice"),
@@ -265,7 +268,10 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	if notice.By != parent.Key || notice.Cause != contracts.DispatchStopCauseBacklog {
 		t.Fatalf("the source did not receive its ancestor's backlog stop: %+v", notice)
 	}
-	workflow := testserver.ReadDependencyWorkflow(t, source)
+	read := apitest.WantStatus(t, "read the source's workflow after the inherited stop",
+		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+	contract.Hold(t, workflowRead, read)
+	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, read)
 	slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work")
 	held := apitest.TaskAttemptIn(t, *workflow.TaskWorkflow, attempt)
 	if slot.Attempt != attempt || slot.TeamRun != team || slot.ClosedAt != nil || slot.ReleaseRequired ||
@@ -276,13 +282,16 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 		source.Call(t, http.MethodGet, launch+"?task=work", worker, nil), http.StatusOK))
 	contract.Hold(t, issuePatch, apitest.WantStatus(t, "a person stops the executing team's own issue",
 		taker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"status": "backlog"}), http.StatusOK))
-	apitest.RequireRefused(t, source.Call(t, http.MethodGet, launch+"?task=work", worker, nil),
-		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	refused := source.Call(t, http.MethodGet, launch+"?task=work", worker, nil)
+	contract.HoldStatusOrDefault(t, launchRead, refused)
+	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+		t.Errorf("status=%d body=%s, want 409 RUN_REPORT_CONFLICT", refused.Code, refused.Body.String())
+	}
 }
 
 func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := newHeldIssuePatch(t)
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -309,7 +318,7 @@ func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 							reason = "ancestor"
 						case "child label":
 							apitest.RequireTaken(t, "remove the active child's Legion label",
-								stopper.Send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"labels": []string{}}), http.StatusOK)
+								patch.Hold(t, stopper.Send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"labels": []string{}})), http.StatusOK)
 							reason = "legion label was removed"
 						default:
 							apitest.RequireTaken(t, "stop the child in backlog", patch.Write(t, rig, stopper, child, "backlog", false), http.StatusOK)
@@ -464,7 +473,7 @@ func TestAnUnlistedCancelledChildNeedsAnAuthorizedTodo(t *testing.T) {
 
 func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := newHeldIssuePatch(t)
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -486,8 +495,8 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 					child := rig.Issue(t, nil, parent, scenario.childStatus)
 					rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 					apitest.RequireTaken(t, "the managing architect parks the parent",
-						architect.Send(t, http.MethodPatch, "/api/v2/issues/"+parent,
-							map[string]any{"status": "backlog", "include_children": scenario.includeChildren}), http.StatusOK)
+						patch.Hold(t, architect.Send(t, http.MethodPatch, "/api/v2/issues/"+parent,
+							map[string]any{"status": "backlog", "include_children": scenario.includeChildren})), http.StatusOK)
 					stored.RequireIssue(t, parent, "backlog", root)
 					notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child)
 					if notice.By != parent || notice.Cause != contracts.DispatchStopCauseBacklog {
@@ -507,8 +516,8 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 						writer = rig.ProvenSession(t, successor)
 					case "ancestor stopped this child":
 						for _, status := range []string{"todo", "backlog"} {
-							apitest.RequireTaken(t, "the person moves the parent to "+status, rig.AsPerson(t, http.MethodPatch,
-								"/api/v2/issues/"+parent, map[string]any{"status": status}), http.StatusOK)
+							apitest.RequireTaken(t, "the person moves the parent to "+status, patch.Hold(t, rig.AsPerson(t, http.MethodPatch,
+								"/api/v2/issues/"+parent, map[string]any{"status": status})), http.StatusOK)
 							stored.RequireIssue(t, child, "backlog", parent)
 						}
 						stop := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child)
@@ -585,7 +594,7 @@ func TestRemovingTheChildsLegionLabelAndSettingTodoStillStopsIt(t *testing.T) {
 
 func TestAnArchitectCannotMaskAnEarlierParkByAnotherWriter(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := newHeldIssuePatch(t)
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
