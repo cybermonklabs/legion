@@ -100,6 +100,15 @@ func TestACheckedAdmissionAndADeliveryWriteDoNotWaitOnEachOther(t *testing.T) {
 			sent = true
 			go func() { stored <- delivery.UpsertPullRequestHead(t.Context(), writer.Pool, nil, openHead(41, blocker)) }()
 			writeErr, early = storetest.WaitForQueuedBehindBackend(t, rig.Database, admitterPID, writerPID, stored)
+			if !early {
+				var state string
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select jsonb_build_object('query', (select query from pg_stat_activity where pid = $1), 'last', (select query from pg_stat_activity where pid = $2),
+					'waits', (select jsonb_agg(jsonb_build_object('type', l.locktype, 'rel', l.relation::regclass::text, 'mode', l.mode, 'class', l.classid::bigint, 'obj', l.objid::bigint, 'xid', l.transactionid::text, 'sub', l.objsubid)) from pg_locks l where l.pid = $1 and not l.granted),
+					'holds', (select jsonb_agg(jsonb_build_object('type', l.locktype, 'mode', l.mode, 'class', l.classid::bigint, 'obj', l.objid::bigint, 'sub', l.objsubid)) from pg_locks l where l.pid = $2 and l.locktype = 'advisory'))::text`, writerPID, admitterPID).Scan(&state); err != nil {
+					t.Error(err)
+				}
+				t.Errorf("DEBUG %s", state)
+			}
 		})))
 		if !sent {
 			t.Fatalf("the admission answered %d %s and ran no statement after its read of the blockers", admitted.Code, admitted.Body)
