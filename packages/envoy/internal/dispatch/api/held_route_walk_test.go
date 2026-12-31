@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -477,7 +477,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	}
 
 	documentPath := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(OpenAPIV2DocumentPath))
-	document, err := openapifiles.Read(documentPath)
+	document, err := openapifilestest.Read(documentPath)
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 OpenAPI document: %v", err)
 	}

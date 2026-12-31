@@ -115,7 +115,7 @@ func newHeadBatchRig(t *testing.T) *headBatchRig {
 	t.Cleanup(func() { requests.End(testnats.Context(t)) })
 	writer, err := cirecord.OpenWriter(conn, js, logging.New("batch writer"), requests,
 		cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), func() time.Time { return headBatchTime }))),
-		cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+		bucketWrappedBy(t, func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 			return envoybustest.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
 		}))
 	if err != nil {

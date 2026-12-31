@@ -55,6 +55,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
 			{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
 

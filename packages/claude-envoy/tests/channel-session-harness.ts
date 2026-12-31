@@ -584,10 +584,8 @@ export function optionsWithoutRecords(
   return { ...baseOptions(identity, stateDirectory), ...extra }
 }
 
-export function sessionOptions(
-  ...args: Parameters<typeof optionsWithoutRecords>
-): UnrecordedOptions {
-  return optionsWithoutRecords(...args)
+export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
+  return optionsWithRecords(...args)
 }
 
 export const PATHS = [

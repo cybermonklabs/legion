@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -45,13 +46,13 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		apitest.RequireRefusedNaming(t, state+" on the ask block by its dispatch address", apitest.WriteStateAs(t, handler, issue.Key, block, state, "alice"),
-			http.StatusConflict, api.CodeAskHoldsStateForTest, block, ask)
+			http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	}
 	apitest.RequireRefusedNaming(t, "proposed on the ask block by its store address", apitest.WriteStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
-		http.StatusConflict, api.CodeAskHoldsStateForTest, ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), ask)
 	apitest.RequireRefusedNaming(t, "the settle of the ask block",
 		apitest.DispatchRequest(t, handler, http.MethodPost, apitest.StatePath(issue.Key, block, "settle"), nil, "alice"),
-		http.StatusConflict, api.CodeAskHoldsStateForTest, block, ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	if after := testserver.StoredStateOf(t, database, block); after != blockBefore {
 		t.Fatalf("the refused writes moved the block %s from %+v to %+v", block, blockBefore, after)
 	}
@@ -155,7 +156,7 @@ func (c askBlockCopy) requireProposedRefused(t *testing.T, name string) {
 	askBefore := testserver.StoredStateOf(t, c.database, c.ask)
 
 	apitest.RequireRefusedNaming(t, name, apitest.WriteStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
-		http.StatusConflict, api.CodeAskHoldsStateForTest, block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
 	if after := testserver.StoredStateOf(t, c.database, block); after != blockBefore {
 		t.Fatalf("the refused write moved the copied block %s from %+v to %+v", block, blockBefore, after)
 	}

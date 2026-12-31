@@ -88,6 +88,9 @@ type markBoot struct {
 func newMarkBoot(t *testing.T) *markBoot {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.board.mu.Lock()
+	proof.board.numberedHistory = true
+	proof.board.mu.Unlock()
 	proof.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	r := &markBoot{liveProof: proof, rt: &timedMarks{Runtime: fake.NewRuntime()}, logs: &syncBuffer{}}
 	r.rt.InPod = true

@@ -191,7 +191,7 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 			}
 		}
 	}
-	if err := fill.Exec("the drop of comments_one_owner", `alter table comments drop constraint if exists comments_one_owner`); err != nil {
+	if err := fill.Exec("the drop of comments_one_owner_or_session", `alter table comments drop constraint if exists comments_one_owner_or_session`); err != nil {
 		return err
 	}
 	if err := fill.Exec("a later build's post", `insert into comments (id, author, body) values ($1::uuid, '{"kind":"user","id":"alice"}', 'A post of a later build.')`,

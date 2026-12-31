@@ -107,7 +107,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				defer rows.Close()
 				var got []bool
 				for rows.Next() {
-					var p delivery.PullRequestFinalizedEventPayload
+					var p model.PullRequestFinalizedEventPayload
 					if err := rows.Scan(&p); err != nil {
 						t.Fatal(err)
 					}

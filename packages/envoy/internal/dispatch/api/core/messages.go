@@ -236,9 +236,9 @@ func (s *Server) PrepareStoredMessage(
 	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
 		return nil, err
 	}
-	eventType := "message.created"
+	kind := model.MessageCreated
 	if input.InReplyTo != nil {
-		eventType = "message.answered"
+		kind = model.MessageAnswered
 	}
 	var logins *events.Logins
 	var advice *displaymodel.WriteAdvice
@@ -249,7 +249,7 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 		logins = events.ThreadLoginsOf(root)
-		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false)
+		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, kind.Type(), false)
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
 	if err != nil {
@@ -341,7 +341,7 @@ func (s *Server) PrepareStoredMessage(
 		if issueKey != nil {
 			stamped = "message"
 		}
-		if err := s.QueueLoggedEventOn(b, MessageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
+		if err := s.QueueLoggedEventOn(b, MessageEvent(message, kind, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
 			plan.Event = appended
 		}); err != nil {
 			return err
@@ -374,11 +374,8 @@ func (s *Server) PrepareStoredMessage(
 	return plan, nil
 }
 
-func MessageEvent(message model.Message, eventType string, actor model.Actor, payload any) model.Event {
-	if message.IssueKey != nil {
-		return IssueOwner(*message.IssueKey).Event(eventType, actor, payload)
-	}
-	return model.Event{Type: eventType, Actor: actor, Payload: payload}
+func MessageEvent[T any](message model.Message, kind model.EventPayload[T], actor model.Actor, payload T) model.Event {
+	return kind.New(model.Event{IssueKey: message.IssueKey}, actor, payload)
 }
 
 func MessageBody(body string, blank apicode.Code) (string, error) {

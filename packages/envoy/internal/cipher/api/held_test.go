@@ -65,6 +65,7 @@ func (c *gateClock) pastCache() { c.ahead.Add(int64(projectaccess.CacheTTL + tim
 
 type holdBroker struct {
 	*testServer
+	access   *projectaccess.Client
 	dispatch *projectaccesstest.Server
 	account  *brokerAccount
 	clock    *gateClock
@@ -92,7 +93,7 @@ func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
-	return &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
+	return &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
 }
 
 func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
@@ -705,11 +706,29 @@ func TestAHeldPersonsPodGetsNoNewTokenLogin(t *testing.T) {
 
 	dispatch.SetHeld(personPodPerson, true)
 	clock.pastCache()
-	status, body := rig.Req(t, http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
-		"token":   rig.MintAccountPodToken(t, personPodAccount, personPodUID, 20*time.Minute),
-		"request": signMachineLoginRequest(t, newSigningKey(t), rig.URL, "", "people-ada", personPodService),
-	})
+	token := rig.MintAccountPodToken(t, personPodAccount, personPodUID, 20*time.Minute)
+	key := newSigningKey(t)
+	login := func(request string) (int, []byte) {
+		t.Helper()
+		return rig.Req(t, http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+			"token": token, "request": request,
+		})
+	}
+	calls := dispatch.Calls()
+	status, body := login(signMachineLoginRequest(t, key, rig.URL+"/other-audience", "", "people-ada", personPodService))
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "REQUEST_INVALID" {
+		t.Errorf("the held pod's token login with a request signed for another audience answered %d %s, want 400 REQUEST_INVALID", status, body)
+	}
+	if got := dispatch.Calls() - calls; got != 0 {
+		t.Errorf("the invalid request asked Dispatch %d times, want none", got)
+	}
+
+	request := signMachineLoginRequest(t, key, rig.URL, "", "people-ada", personPodService)
+	status, body = login(request)
 	expectRefused(t, "the token login of a held person's pod", personPodPerson, status, body)
+	if got := dispatch.Calls() - calls; got == 0 {
+		t.Error("Dispatch received no hold read for the valid request")
+	}
 	if after := podLogins(); after != before {
 		t.Fatalf("the held person's refused token login changed the pod's logins from %q to %q; want them as they were", before, after)
 	}
@@ -717,5 +736,6 @@ func TestAHeldPersonsPodGetsNoNewTokenLogin(t *testing.T) {
 
 	dispatch.SetHeld(personPodPerson, false)
 	clock.pastCache()
-	personPodTokenLogin(t, rig, personPodUID)
+	status, body = login(request)
+	expectServed(t, "the same token login once Dispatch released the person", status, body)
 }

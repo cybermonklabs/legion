@@ -17,6 +17,7 @@ var routePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CarryCheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: carryResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		Refusals:    carryResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

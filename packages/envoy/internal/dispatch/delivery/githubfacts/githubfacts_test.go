@@ -203,6 +203,23 @@ func TestAPollOfAHeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
 	wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
 }
 
+func TestAHeadNamedInUppercaseIsAnsweredFromTheCIRecord(t *testing.T) {
+	t.Parallel()
+	for format, sha := range map[string]string{"SHA-1": headSHA, "SHA-256": strings.Repeat("0123abcd", 8)} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			cieventstest.New(t, database.Pool).Head(cieventstest.Run{Repo: "acme/web", SHA: sha, Name: "build", ID: 3, SuiteID: 6, Conclusion: "success"})
+			cieventstest.ServeForTest(t, database.Pool)
+			client, fake := newGitHub(t)
+			upper := strings.ToUpper(sha)
+			wantAnswer(t, "the check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+upper+"/check-runs"), `{"check_runs":[`+buildRun+`]}`)
+			wantAnswer(t, "the workflow runs", poll(t, client, database.Pool, "repos/acme/web/actions/runs?head_sha="+upper), `{"total_count":1,"workflow_runs":[`+ciWorkflow+`]}`)
+			wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
+		})
+	}
+}
+
 func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	writer := cieventstest.New(t, database.Pool)

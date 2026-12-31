@@ -586,8 +586,8 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 	if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
 		step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/results" ||
 		step.Path != "/api/v2/issues/"+issue+"/results" || step.Code != "CHECK_PROVED_BY_CI" ||
-		step.Reason != "" || step.Input != "" || !strings.Contains(step.Message, "lock timeout") {
-		t.Errorf("the failed CI record read answered %+v, want denied CHECK_PROVED_BY_CI naming the lock timeout", answer)
+		step.Reason != "" || step.Input != "" || strings.Contains(step.Message, "lock timeout") {
+		t.Errorf("the failed CI record read answered %+v, want denied CHECK_PROVED_BY_CI without the lock timeout", answer)
 	}
 	statements := trace.Read()
 	begun := apitest.CheckBegins(statements)
@@ -619,7 +619,7 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 	call := rig.Check.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", policy))
 	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusConflict)
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, call)
-	if refusal.Code != "CHECK_PROVED_BY_CI" || !strings.Contains(refusal.Error, "lock timeout") || step.Message != refusal.Error {
+	if refusal.Code != "CHECK_PROVED_BY_CI" || strings.Contains(refusal.Error, "lock timeout") || step.Message != refusal.Error {
 		t.Errorf("the real result call answered %s, want the capability's CHECK_PROVED_BY_CI refusal %q", call.Body, step.Message)
 	}
 	if stored := apitest.CountRows(t, rig.Check.Database, `select count(*) from check_results

@@ -46,6 +46,11 @@ func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint6
 	return err
 }
 
+func Remove(ctx context.Context, conn *nats.Conn, subject string) error {
+	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: nats.Header{operationHeader: []string{deleteOperation}}})
+	return err
+}
+
 func expectedAt(revision uint64) nats.Header {
 	return nats.Header{jetstream.ExpectedLastSubjSeqHeader: []string{strconv.FormatUint(revision, 10)}}
 }

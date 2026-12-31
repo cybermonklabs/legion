@@ -68,5 +68,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 			{Condition: apicode.RoleHoldersRevised, Code: apicode.RoleHoldersChanged},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
