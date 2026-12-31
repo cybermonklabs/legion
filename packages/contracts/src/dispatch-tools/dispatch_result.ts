@@ -35,6 +35,8 @@ export function dispatch_result() {
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
+      "A check named without a version gets the same refusal while Dispatch still indexes a large edit that added or changed the check. " +
+      "Send the same request again. " +
       `${CHECK_PROVED_BY_CI}. ` +
       "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record a result for an absent job. " +
       "Read the run with `dispatch results --issue <check-owner-key>`. " +

@@ -733,6 +733,115 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 	}
 }
 
+// A check that an edit reworded or added takes no result until the block index holds it, and a check whose ID an owed
+// document adds is not taken for the check of another issue. Each other check answers at once.
+func TestAResultWithoutAVersionWhileAnIndexIsOwed(t *testing.T) {
+	t.Parallel()
+	const blockBound = 20
+	clock := newResultRetryClock()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
+	parent := apitest.CreateInteractionIssue(t, handler, "RESP", "The parent", "A spec\n")
+	child := apitest.CreatedIssue(t, "the child", apitest.CreateIssueUnder(t, handler, "RESP", "The child", parent.Key, map[string]any{"spec": "A spec\n"}))
+	check := func(id, words string) string { return fmt.Sprintf(":::check{#%s}\n%s\n:::\n\n", id, words) }
+	verification := func(issue, text string) string {
+		return apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", text).Artifact.ID
+	}
+	ofParent := verification(parent.Key, check("both", "The parent's check.")+check("above", "Only the parent has this check."))
+	ofChild := verification(child.Key, check("reworded", "The old words.")+check("steady", "The same words.")+check("removed", "The check that goes."))
+
+	post := func(named string) (code string, recorded apitest.RecordedResult) {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+child.Key+"/results",
+			apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), "alice").
+			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+		done := apitest.StartResultRequest(handler, request)
+		var response *httptest.ResponseRecorder
+		select {
+		case <-clock.waits:
+			at := clock.Now().Add(time.Second)
+			clock.AwaitArmedAt(t, "the result's index retry", at)
+			clock.Set(at)
+			response = testwait.Receive(t, "the result after its retry", done)
+		case response = <-done:
+		case <-testwait.Context(t).Done():
+			t.Fatalf("the result of %q neither waited for its index nor answered", named)
+		}
+		if response.Code == http.StatusCreated {
+			return "", apitest.DecodeBody[apitest.RecordedResult](t, response)
+		}
+		code, _ = testserver.RefusalOf(t, response)
+		return code, recorded
+	}
+	results := func() int {
+		t.Helper()
+		var rows int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results`).Scan(&rows); err != nil {
+			t.Fatalf("count the results: %v", err)
+		}
+		return rows
+	}
+	type answer struct {
+		code, issue string
+		version     int
+	}
+	owed, unknown, ambiguous := answer{code: "BLOCK_INDEX_OWED"}, answer{code: "UNKNOWN_CHECK"}, answer{code: "CHECK_AMBIGUOUS"}
+	type row struct {
+		check         string
+		during, after answer
+	}
+	leaves := func(edited, document string, ops []map[string]any, rows []row) {
+		t.Helper()
+		ops = append(ops, map[string]any{"op": "insert", "after": "end", "markdown": strings.Repeat("A paragraph of its own.\n\n", blockBound+1)})
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{"ops": ops}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("the edit of %s: status=%d body=%s, want 200", edited, response.Code, response.Body)
+		}
+		if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
+			t.Fatalf("block index of %s stands at v%d, want it owed", edited, *indexed)
+		}
+		answers := func(when string, want func(row) answer) {
+			t.Helper()
+			for _, row := range rows {
+				before := results()
+				code, recorded := post(row.check)
+				got := answer{code, recorded.Result.CheckIssueKey, recorded.Result.CheckVersion}
+				if want := want(row); got != want {
+					t.Errorf("%s %s, a result of %q answers %+v, want %+v", when, edited, row.check, got, want)
+				}
+				stored := results() - before
+				if code == "" && stored != 1 || code != "" && stored != 0 {
+					t.Errorf("%s %s, a result of %q answers %+v and stores %d results", when, edited, row.check, got, stored)
+				}
+			}
+		}
+		answers("before the pass over", func(row row) answer { return row.during })
+		testserver.ReconcileBlockIndexPass(t, deps)
+		apitest.RequireIndexedAt(t, database, document, 2)
+		answers("after the pass over", func(row row) answer { return row.after })
+	}
+	taken := func(issue string, version int) answer { return answer{issue: issue, version: version} }
+
+	leaves("the child's checks", ofChild, []map[string]any{
+		{"op": "replace", "find": "The old words.", "with": "The new words."},
+		{"op": "delete", "block": "removed"},
+		{"op": "insert", "after": "block:reworded", "markdown": check("added", "The new check.") + check("both", "The child's check.")},
+	}, []row{
+		{"reworded", owed, taken(child.Key, 2)},
+		{"added", owed, taken(child.Key, 2)},
+		{"both", owed, ambiguous},
+		{"removed", unknown, unknown},
+		{"mistyped", unknown, unknown},
+		{"steady", taken(child.Key, 1), taken(child.Key, 1)},
+		{"above", taken(parent.Key, 1), taken(parent.Key, 1)},
+	})
+	leaves("the parent's checks", ofParent, []map[string]any{
+		{"op": "insert", "after": "block:above", "markdown": check("steady", "The parent's check with the ID of its child's.")},
+	}, []row{
+		{"steady", owed, ambiguous},
+		{"added", taken(child.Key, 2), taken(child.Key, 2)},
+		{"above", taken(parent.Key, 1), taken(parent.Key, 1)},
+	})
+}
+
 func TestAResultPinStillMatchesAfterOnlyTheChecksBranchesChange(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
