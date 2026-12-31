@@ -1,0 +1,97 @@
+{
+  "cases": [
+    {
+      "name": "the second refusal drops the token once until an admission",
+      "trades": [],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "refuses" }
+      ]
+    },
+    {
+      "name": "an admission allows another drop",
+      "trades": [],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "admits" },
+        { "after": 60, "presents": "tok-2", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "refuses" },
+        { "after": 4, "presents": "tok-3", "hub": "admits" }
+      ]
+    },
+    {
+      "name": "a silent end is no refusal",
+      "trades": [],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "silent" },
+        { "after": 4, "presents": "tok-1", "hub": "silent" },
+        { "after": 4, "presents": "tok-1", "hub": "silent" },
+        { "after": 4, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-1", "hub": "silent" },
+        { "after": 4, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "admits" }
+      ]
+    },
+    {
+      "name": "a renewed token starts its own count",
+      "trades": [],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 460, "presents": "tok-2", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "refuses" },
+        { "after": 4, "presents": "tok-3", "hub": "admits" }
+      ]
+    },
+    {
+      "name": "a token to try again is kept for its half minute",
+      "trades": [{ "problem": "try_again" }],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 7, "presents": "tok-1", "hub": "refuses" },
+        { "after": 7, "presents": "tok-1", "hub": "refuses" },
+        { "after": 7, "presents": "tok-1", "hub": "refuses" },
+        { "after": 8, "presents": "tok-1", "hub": "refuses" },
+        { "after": 2, "presents": "tok-2", "hub": "admits" }
+      ]
+    },
+    {
+      "name": "the good token after a failed trade is presented within a minute",
+      "trades": [{ "problem": "try_again" }, { "status": 503 }],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 31, "presents": "tok-1", "hub": "refuses" },
+        { "after": 14, "presents": "tok-1", "hub": "refuses" },
+        { "after": 31, "presents": "tok-3", "hub": "admits" }
+      ]
+    },
+    {
+      "name": "a token of another list is dropped once and the next one waits for its admission",
+      "trades": [
+        { "problem": "another_list", "differs": "projects" },
+        { "problem": "another_list", "differs": "projects" }
+      ],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-2", "hub": "refuses" },
+        { "after": 8, "presents": "tok-2", "hub": "refuses" },
+        { "after": 16, "presents": "tok-2", "hub": "refuses" },
+        { "after": 20, "presents": "tok-2", "hub": "admits" }
+      ]
+    },
+    {
+      "name": "a dropped token is never presented again",
+      "trades": [{}, { "status": 503 }],
+      "dials": [
+        { "after": 0, "presents": "tok-1", "hub": "refuses" },
+        { "after": 4, "presents": "tok-1", "hub": "refuses" },
+        { "after": 0, "presents": "nothing", "hub": "silent" },
+        { "after": 31, "presents": "tok-3", "hub": "admits" }
+      ]
+    }
+  ]
+}

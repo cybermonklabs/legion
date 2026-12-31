@@ -299,7 +299,7 @@
       "sublist-kept.e2e.ts": 2.18,
       "table-alignment-loaders.e2e.ts": 10.94,
       "table-controls-interactions.e2e.ts": 8.18,
-      "table-controls.e2e.ts": 8.92,
+      "table-controls.e2e.ts": 9.34,
       "table-paste-undo.e2e.ts": 5.53,
       "task-comment-drawing.e2e.ts": 12.91,
       "task-form.e2e.ts": 3.82,
@@ -487,7 +487,7 @@
       "search.e2e.ts": 2.67,
       "settings.e2e.ts": 1.09,
       "table-controls-interactions.e2e.ts": 3.95,
-      "table-controls.e2e.ts": 11.35,
+      "table-controls.e2e.ts": 10.81,
       "task-comment-drawing.e2e.ts": 6.82,
       "threads.e2e.ts": 1.83
     },
@@ -1295,7 +1295,7 @@
         "the first line of an answered ask stands above it in change mode @phone": 5.58,
         "the first line stands above the question on every surface @phone": 20.68,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 7.45,
-        "the reading pane keeps its approval view and the block draws the body without its question": 8.16,
+        "the reading pane keeps its approval view, and a decision's block in its document draws the question and no button": 8.16,
         "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 12.39,
         "today's Decisions tab and the margin draw every decision with the one card": 11.14
       },
@@ -1343,7 +1343,7 @@
         "on the reading pane the card's one split button holds every action, and its keys act": 4.21,
         "on the reply thread the card's one split button holds every action, and its keys act": 3.66,
         "on the thread record the card's one split button holds every action, and its keys act": 3.83,
-        "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one": 3.23,
+        "the held foot's Reaches opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one": 3.23,
         "the shortcut help lists the card's keys under one heading, and the command bar lists them for the card in hand": 2.6,
         "with a definition open, Escape closes the definition, then goes back to the row": 1.89,
         "with the card in hand on the conversation, Enter puts the cursor in the answer box": 1.78,
@@ -2260,7 +2260,7 @@
       },
       "inbox-pane-scroll.e2e.ts": {
         "Next change moves the column to the next changed block": 2.09,
-        "Skip to the answer pressed while the placement runs leaves the column at the answer": 5.55,
+        "Show in the document pressed while the placement runs leaves the column at the decision": 5.55,
         "a question far down its document opens with its section at the top of the column": 2.46,
         "a second question of the document the column shows opens at its own section": 2.78,
         "a second question with no heading above it opens at the start of the column": 2.93,
@@ -3906,7 +3906,7 @@
         "kept answer accepted after the reader left and returned: body keeps focus @webkit": 6.18,
         "kept answer accepted as the reader stays in its form: main takes the focus @webkit": 6.27,
         "spec-form --terms lists only what the person approved: the agent's later version of terms.md changes nothing in the list, and its new term is no second definition": 3.65,
-        "the Inbox card's reason field at 390 px shows a refusal of three findings whole, and stops a refusal of twenty-five at half the window": 5.2,
+        "the Inbox card's reason field at 390 px shows a refusal of three findings whole, and stops a refusal of twenty-five at 40% of the window": 5.2,
         "the person's Approve in the Inbox's reading column of a broken statement under the root shows Dispatch's refusal, and Request changes sends the findings to the author": 4.14,
         "the person's Approve in the Inbox's reading column of a request whose approved spec stands beside a broken Verification text shows Dispatch's refusal": 2.34,
         "the person's Approve on the Inbox card of a broken statement under the root shows Dispatch's refusal and picks Request changes with the findings": 4.1,
@@ -4012,7 +4012,8 @@
         "k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key @phone": 4.19,
         "k-keep: each page's own bindings still run": 7.72,
         "k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone": 7.83,
-        "k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone": 31.23,
+        "k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone": 35.3,
+        "k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone": 22.8,
         "k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you": 26.55,
         "k-keep: the priorities page keeps its search, column filter and chip, grouping, columns, New priority and keys, and a priority's own page its issues table's": 4.49,
         "k-keep: the project List keeps its grouping, columns, pager, layout and keys, and the Board its filters' disclosure and its keys": 13.87,
@@ -5350,7 +5351,8 @@
         "the drawer's Mark all read clears the same counts and keeps its rows @phone": 5.12
       },
       "inbox-phone.e2e.ts": {
-        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 2.09,
+        "on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only": 2.09,
+        "on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only": 2.17,
         "on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only": 2.26,
         "on a phone a marked question another session withdraws while the reader's Reply on the opened thread is held takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only @webkit": 2.59,
         "on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only": 2.14,
@@ -5359,11 +5361,10 @@
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 1.95,
         "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 5.04,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 1.66,
-        "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 2.11,
+        "on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only": 2.11,
         "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 2.77,
-        "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 2.17,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 2.6,
-        "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 2.1,
+        "on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only": 2.1,
         "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 3.42
       },
       "inbox-reading-pane.e2e.ts": {
@@ -5372,7 +5373,7 @@
         "an approval whose document changed after the Inbox drew it stores no review @phone": 2.27,
         "an approval whose spec changed since its request is approved from the Inbox @phone": 2.27,
         "on a phone Skip to the answer slides the strip away @phone @phone-only": 3.29,
-        "on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only": 2.1,
+        "on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head @phone @phone-only": 2.1,
         "on a phone the item names a two-digit version whole and the strip keeps a key's first three characters @phone @phone-only": 15.16,
         "on a phone the reading view answers a decision block, steps and approves an approval, requests changes on another and hands a question on @phone @phone-only": 5.37
       },
@@ -5613,7 +5614,8 @@
         "k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in Options, whose badge counts the narrowings @phone @phone-only": 3.41,
         "k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key @phone": 3.47,
         "k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone": 9.13,
-        "k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone": 33.04,
+        "k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone": 19.8,
+        "k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone": 20.8,
         "k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone": 12.19,
         "k-one-row: on a phone one 44px bar leads to one 44px reading strip, replaced while a row is marked @phone @phone-only": 6.86
       },
@@ -5808,7 +5810,7 @@
     "stub-phone": {
       "agent-name.stub.e2e.ts": {
         "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only": 1.16,
-        "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only": 1.61
+        "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only": 1.61
       },
       "inbox-drawer.stub.e2e.ts": {
         "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only": 1.39
@@ -6227,16 +6229,16 @@
         "a ready choice pressed the Safari way, a move, a press and a release, still sends its words @webkit @phone": 8.07
       },
       "inbox-phone.e2e.ts": {
-        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 5.59,
+        "on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only": 5.59,
+        "on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only": 5.69,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 4.55,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 5.68,
         "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 16.18,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 4.28,
-        "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 5.93,
+        "on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only": 5.93,
         "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 6.98,
-        "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 5.69,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 4.47,
-        "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 7.23,
+        "on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only": 7.23,
         "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 4.76
       },
       "inbox-reading-pane.e2e.ts": {

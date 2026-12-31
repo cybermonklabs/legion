@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,50 +26,48 @@ const bootRepairRetryMaxMultiplier = 64
 const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
-	api.Deps
-	documents            *docs.Service
+	core.Deps
 	people               *peoplestore.PgPeopleStore
 	canRevoke            bool
 	issueLeases          duty.Leases
 	retry                time.Duration
 	leaseInterval        time.Duration
 	repairParentStatuses bool
+	taskRunStarts        store.TaskRunStartsFiller
 }
 
 type bootRepairJob struct {
 	name     string
 	periodic bool
 	skip     func(*bootRepairDeps) bool
-	run      func(context.Context, *bootRepairDeps) bool
+	run      func(context.Context, *bootRepairDeps) bootRepairOutcome
 }
+
+type bootRepairOutcome struct{ finished, progressed bool }
 
 var bootRepairJobs = [...]bootRepairJob{
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
 		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
-	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
+	}, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
+		err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
 		if err != nil && ctx.Err() != context.Canceled {
 			slog.Error("dispatch: run the parent status repair once the readiness gate opened", "error", err)
 		}
-		return err == nil
+		return bootRepairOutcome{finished: err == nil}
 	}},
-	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
-		return err == nil && (failed == 0 || !deps.canRevoke)
+		return bootRepairOutcome{finished: err == nil && (failed == 0 || !deps.canRevoke)}
 	}},
-	{name: "restore-decided-wordings", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		restored, copies, err := deps.documents.RestoreDecidedWordings(ctx)
-		return logBootRepair(ctx, "dispatch: restore decided asks' wordings", "dispatch: restored decided asks' wordings",
-			err, "restored", restored, "copies", copies)
-	}},
-	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
-		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
-			err, "filled", result.Filled, "unhashable", result.Unhashable)
+		return bootRepairOutcome{finished: logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
+			err, "filled", result.Filled, "unhashable", result.Unhashable)}
 	}},
-	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
-		return true
+	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
+	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
+		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
+		return bootRepairOutcome{finished: true}
 	}},
 }
 
@@ -77,6 +79,20 @@ func oneShotBootRepairLeases() []string {
 		}
 	}
 	return leases
+}
+
+func runTaskRunStartsFill(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
+	deadline, _ := ctx.Deadline()
+	fill, err := deps.taskRunStarts.Fill(poolguard.WithTransactionTracking(ctx), deps.Store.Pool, time.Now, deadline)
+	counts := []any{"batches", fill.Batches, "filled", fill.Filled, "unreadable", fill.Unreadable}
+	outcome := bootRepairOutcome{progressed: fill.Filled > 0 || fill.Unreadable > 0}
+	if err == nil && !fill.Ended || err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		slog.Info("dispatch: the task run starts fill stopped for this pass; the next pass selects the versions still owed", counts...)
+		return outcome
+	}
+	outcome.finished = logBootRepair(ctx, "dispatch: fill task run starts for stored document versions",
+		"dispatch: no stored document version owes its task run starts", err, counts...)
+	return outcome
 }
 
 func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobRunner, leases duty.Leases, deps *bootRepairDeps) {
@@ -92,26 +108,31 @@ func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobR
 		return
 	}
 	workers.Go(func() {
-		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {
+		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bootRepairOutcome {
 			if job.skip != nil && job.skip(deps) {
-				return true
+				return bootRepairOutcome{finished: true}
 			}
 			return tryBootRepair(ctx, leases, job, deps)
 		})
 	})
 }
 
-func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, try func(bootRepairJob) bool) {
+func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, try func(bootRepairJob) bootRepairOutcome) {
 	var finished [len(bootRepairJobs)]bool
 	backoff := duty.Backoff{First: retry, Max: bootRepairRetryMaxMultiplier * retry}
 	for ctx.Err() == nil {
-		allDone := true
+		allDone, progressed := true, false
 		for i, job := range bootRepairJobs[:] {
 			if job.periodic || finished[i] || ctx.Err() != nil {
 				continue
 			}
-			finished[i] = try(job)
-			allDone = allDone && finished[i]
+			outcome := try(job)
+			finished[i] = outcome.finished
+			allDone = allDone && outcome.finished
+			progressed = progressed || outcome.progressed
+		}
+		if progressed {
+			backoff.Reset()
 		}
 		if allDone || clk.Sleep(ctx, duty.Jittered(backoff.Next())) != nil {
 			return
@@ -119,15 +140,15 @@ func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, t
 	}
 }
 
-func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, deps *bootRepairDeps) bool {
-	var done bool
+func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, deps *bootRepairDeps) bootRepairOutcome {
+	var outcome bootRepairOutcome
 	duty.Exclusive(ctx, nil, leases, job.name, time.Time{}, 0, func(ctx context.Context) {
-		done = runBootRepairPass(ctx, clock.Real(), job, deps)
+		outcome = runBootRepairPass(ctx, clock.Real(), job, deps)
 	})
-	return done
+	return outcome
 }
 
-func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, deps *bootRepairDeps) bool {
+func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, deps *bootRepairDeps) bootRepairOutcome {
 	passCtx, cancel := clk.WithTimeout(ctx, bootRepairPassTimeout)
 	defer cancel()
 	return job.run(passCtx, deps)

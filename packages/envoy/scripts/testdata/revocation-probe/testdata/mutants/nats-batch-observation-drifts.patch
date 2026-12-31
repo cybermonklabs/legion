@@ -1,0 +1,14 @@
+# nats-batch-observation-drifts: batch observation metadata loses the first request position.
+# package: ./scripts/testdata/revocation-probe/
+# must fail: TestBatchObservationsMatchTheRequestWithoutReadingItAgain
+--- a/packages/envoy/scripts/testdata/revocation-probe/holders.go
++++ b/packages/envoy/scripts/testdata/revocation-probe/holders.go
+@@ -724,7 +724,7 @@
+ 		out.err = err
+ 		return out
+ 	}
+-	timing := &callTiming{tokens: tokens}
++	timing := &callTiming{tokens: tokens[1:]}
+ 	if holdBelow > 0 && !out.deadline.IsZero() {
+ 		out.holdPoint = out.deadline.Add(-holdBelow)
+ 		timing.holdUntil = out.holdPoint

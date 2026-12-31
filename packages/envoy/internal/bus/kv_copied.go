@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 var fixtureConns sync.Map
@@ -50,7 +52,7 @@ func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.Jet
 func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
-		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
+		return KeyValue{}, fmt.Errorf("bucket %q is outside the operator-managed set", bucket)
 	}
 	owner := clientOwning(conn)
 	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
@@ -80,7 +82,9 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		if err != nil {
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
 		}
-		return servedStreamConfig(answer.Data)
+		config, err := servedStreamConfig(answer.Data)
+		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
+		return config, err
 	})
 }
 

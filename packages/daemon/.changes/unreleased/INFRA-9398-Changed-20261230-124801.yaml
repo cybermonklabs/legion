@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Daemon API contract entry `20261230124720` (`admission-event-refuses-issue`): the contract
+  refuses an admission event of the state lane that has an `issue` member, and still drops any
+  other member it does not name. The daemon writes no `issue` on an admission event, and a test
+  holds that, so a consumer can rely on the contract for events from a build with this entry.
+time: 2026-12-30T12:48:01Z
+custom:
+  Issue: INFRA-9398

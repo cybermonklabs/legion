@@ -34,7 +34,7 @@ func TestImplementerBranchOfferAfterMerge(t *testing.T) {
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			brief := lastStart(t, pool, root.Key, claim.RoleImplementer)
-			command := "legion working-copy --branch " + branch
+			command := "\"$(which legion)\" working-copy --branch " + branch
 			offered := strings.Contains(brief, command+" --from ") || strings.Contains(brief, command+" --base ")
 			if offered != tc.wantPreparation {
 				t.Fatalf("branch preparation offered = %t, want %t for pull request %s into %s: %q",

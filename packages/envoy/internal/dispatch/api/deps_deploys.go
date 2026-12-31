@@ -1,9 +1,9 @@
 package api
 
-type deploysDeps struct {
-	DeployRecorderRows DeployRecorderRows
-}
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
 type DeploysDepsInput struct {
-	DeployRecorderRows DeployRecorderRows
+	DeployRecorderRows core.DeployRecorderRows
 }

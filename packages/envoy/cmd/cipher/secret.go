@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -146,18 +145,10 @@ func requireTrustedBrokerURL(base cipheraddr.Address) error {
 	if err != nil {
 		return usageErr{errors.New("AGENT_SECRETS_URL cannot be read as a URL: it must be https, or http only when the broker's host is loopback")}
 	}
-	if u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+	if u.Scheme == "https" || (u.Scheme == "http" && cipheraddr.ThisMachine(u.Hostname())) {
 		return nil
 	}
 	return usageErr{fmt.Errorf("AGENT_SECRETS_URL %q must be https, or http only when the broker's host is loopback (127.0.0.1, [::1] or localhost): this command acts on the broker's settings (the store a secret form writes, the audience of the identity token this machine mints) or sends it a workflow run's token, so a plain-http broker on the network is refused", base)}
-}
-
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	addr, err := netip.ParseAddr(host)
-	return err == nil && addr.IsLoopback()
 }
 
 type usageErr struct{ error }
@@ -653,7 +644,7 @@ func openStoreWriter(ctx context.Context, opts secretstore.WriterOptions, base c
 
 func loopbackBroker(base cipheraddr.Address) bool {
 	u, err := url.Parse(base.Raw())
-	return err == nil && isLoopbackHost(u.Hostname())
+	return err == nil && cipheraddr.ThisMachine(u.Hostname())
 }
 
 func rereadAfter(s *secretSession, stdout, stderr io.Writer, form, name string, wantServed bool, restorable *time.Time) int {

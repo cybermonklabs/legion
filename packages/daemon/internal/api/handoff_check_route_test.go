@@ -361,6 +361,10 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+			session := newLiveClaim(t, h, "LEGION-208", tc.role)
+			req := tc.req
+			req.GrantID = session.grant(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
 			if tc.check {
 				seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
@@ -372,9 +376,6 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 				}
 				seedRetroAfterClose(t, h, "LEGION-208", agent, 0)
 			}
-			session := newLiveClaim(t, h, "LEGION-208", tc.role)
-			req := tc.req
-			req.GrantID = session.grant(t)
 
 			message := refused(t, h.complete(req), http.StatusConflict, tc.refusal)
 			for _, want := range tc.wants {
@@ -458,13 +459,15 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			grant := implementer.grant(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
 			if tc.check != nil {
 				tc.check(t, h)
 			}
-			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 
-			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: implementer.grant(t),
+			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant,
 				Summary: "production carries it", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_NOT_OPEN")
 			for _, want := range []string{"no open production check", checkOpenedAt.Format(time.RFC3339Nano), "changed nothing"} {
 				if !strings.Contains(message, want) {

@@ -3,9 +3,9 @@
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_part_of_a_second_counts_as_a_whole_one
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -492,7 +492,7 @@
- 	if issued.IsZero() {
- 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+@@ -509,7 +509,7 @@
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 		left = shortest + time.Duration(draw()*float64(left-shortest))
  	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 +	return issued.Add(left.Truncate(time.Second)), left > 0

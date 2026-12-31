@@ -95,7 +95,7 @@ const (
 	readJSON = "-q --jq -t --template --json "
 )
 
-var apiReadOptions = readOptions("-q --jq -t --template --cache -X --method -H --header", "--paginate --slurp")
+var apiReadOptions = readOptions("-q --jq -t --template --cache -X --method -H --header", "--paginate --slurp --allow-escape-sequences")
 
 func apiReadValue(option, value string) bool {
 	switch option {

@@ -19,7 +19,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-208", "LEGION-209"
 	readmission := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}
 
 	seedTree := func(t *testing.T, pool *pgxpool.Pool, stands phase.Phase, status string) {
 		t.Helper()

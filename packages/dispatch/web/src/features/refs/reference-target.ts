@@ -29,20 +29,24 @@ import {
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import {
+  heldIssueQuery,
   issueCollaboratorsQuery,
-  issueQuery,
+  issueQueryToFetch,
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
 import type {
+  Actor,
   ArchitectureComponentRead,
   Artifact,
   ArtifactText,
   ArtifactVersionContent,
+  ArtifactWithTrees,
   AskRead,
   CommentRead,
   DisplayTree,
+  DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
@@ -54,7 +58,12 @@ import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import {
+  type MarkdownHeadline,
+  plainHeadlineText,
+  type ReferenceNaming,
+  useMarkdownHeadline,
+} from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
@@ -77,7 +86,15 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
-import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
+import {
+  excerptSource,
+  isSessionMessage,
+  prefixReference,
+  routeWithWholeIds,
+  type TextSource,
+  textSourceOf,
+} from "./text-references";
+import { useTreeRowWords } from "./tree-row-words";
 
 const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
   query.state.status === "error" ? "always" : false;
@@ -100,13 +117,14 @@ export function standsFailed(state: {
 
 export interface ReferenceTarget {
   readonly title: string | undefined;
+  readonly headline: MarkdownHeadline | undefined;
   readonly status: string | undefined;
   readonly cited: Pick<CitedPost, "author"> | undefined;
   readonly description: string | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly descriptionTree: DisplayTree | undefined;
-  readonly questionDocument: string | null | undefined;
+  readonly source: TextSource | undefined;
   readonly picture: string | undefined;
   readonly answered: boolean;
   readonly missing: boolean;
@@ -122,9 +140,10 @@ type ShownTarget = Omit<
   | "edited"
   | "missing"
   | "known"
-  | "questionDocument"
+  | "headline"
   | "refused"
   | "status"
+  | "source"
 >;
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
@@ -422,17 +441,18 @@ export function useQuestionMap(source: TextSource | undefined, enabled: boolean)
   const sourceRead = useReferenceQuery(
     enabled && source !== undefined && named === undefined ? questionsQuery(source) : undefined
   );
+  const sourceAnswer = answeredMissing(sourceRead?.error) ? undefined : sourceRead?.data;
   const document =
     named !== undefined
       ? (named ?? undefined)
       : source?.kind === "artifact"
         ? undefined
-        : sourceRead?.data?.document;
+        : sourceAnswer?.document;
   const documentRead = useReferenceQuery(
     enabled && document !== undefined ? documentQuestionsQuery(document) : undefined
   );
   return {
-    answer: documentRead?.data ?? sourceRead?.data,
+    answer: documentRead?.data ?? sourceAnswer,
     awaiting: !held && (answerStillOut(sourceRead) || answerStillOut(documentRead)),
   };
 }
@@ -464,6 +484,63 @@ function agentReferenceArtifact(artifact: Artifact): ReferenceArtifact {
     latest_version: (artifact.versions ?? []).at(-1)?.number ?? null,
     name: artifact.name,
   };
+}
+
+type FourSlotQueryKey = (string | undefined)[];
+
+type FourSlotQueryTypes = {
+  issue: {
+    raw: IssueReferenceSummary;
+    data: IssueReferenceSummary;
+    key: FourSlotQueryKey;
+  };
+  messageQueryResult: {
+    raw: MessageRead;
+    data: MessageRead;
+    key: FourSlotQueryKey;
+  };
+  projectDocument: {
+    raw: DocumentReferenceSummary;
+    data: DocumentReferenceSummary;
+    key: FourSlotQueryKey;
+  };
+  sessionArtifact: {
+    raw: ArtifactWithTrees;
+    data: ReferenceArtifact;
+    key: FourSlotQueryKey;
+  };
+};
+
+type FourSlotQuerySlot = keyof FourSlotQueryTypes;
+
+type FourSlotQuerySelection<TSlot extends FourSlotQuerySlot = FourSlotQuerySlot> = {
+  [TSelected in TSlot]: {
+    slot: TSelected;
+    options: UseQueryOptions<
+      FourSlotQueryTypes[TSelected]["raw"],
+      Error,
+      FourSlotQueryTypes[TSelected]["data"],
+      FourSlotQueryTypes[TSelected]["key"]
+    >;
+  };
+}[TSlot];
+
+type FourSlotQueryAnswer<TSlot extends FourSlotQuerySlot = FourSlotQuerySlot> = {
+  [TSelected in TSlot]: {
+    slot: TSelected;
+    result: UseQueryResult<FourSlotQueryTypes[TSelected]["data"], Error> | undefined;
+  };
+}[TSlot];
+
+function useFourSlotReferenceQuery<TSlot extends FourSlotQuerySlot>(
+  selection: FourSlotQuerySelection<TSlot> | undefined
+): FourSlotQueryAnswer<TSlot> | undefined {
+  const result = useReferenceQuery<
+    FourSlotQueryTypes[TSlot]["raw"],
+    FourSlotQueryTypes[TSlot]["data"],
+    FourSlotQueryTypes[TSlot]["key"]
+  >(selection?.options);
+  return selection === undefined ? undefined : { slot: selection.slot, result };
 }
 
 export function summarySpec(
@@ -578,11 +655,16 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     case "component":
       void queryClient.prefetchQuery(architectureQuery(route.project));
       return;
+    case "requirement":
+    case "check":
+      return;
     default: {
-      const query = issueQuery(route.key);
-      void queryClient
-        .prefetchQuery(query)
-        .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));
+      const held = heldIssueQuery(queryClient, route.key);
+      warmText(primarySpec(queryClient.getQueryData(held.queryKey)), undefined);
+      void queryClient.prefetchQuery(issueQueryToFetch(queryClient, route.key)).then(() => {
+        const latest = heldIssueQuery(queryClient, route.key);
+        warmText(primarySpec(queryClient.getQueryData(latest.queryKey)), undefined);
+      });
     }
   }
 }
@@ -699,21 +781,32 @@ export function useReferenceData(
           ? goneBlockPost.id
           : undefined;
   const issueSummary = summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey);
-  const issue = useReferenceQuery(issueSummary);
-  const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
-  );
   const documentSummary =
     document === undefined ? undefined : documentSummaryQuery(document.project, document.slug);
-  const projectDocument = useReferenceQuery(documentSummary);
-  const sessionArtifact = useReferenceQuery(
-    agentArtifact === undefined
-      ? undefined
-      : {
-          ...agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
-          select: agentReferenceArtifact,
-        }
-  );
+  const selection: FourSlotQuerySelection | undefined =
+    issueSummary !== undefined
+      ? { slot: "issue", options: issueSummary }
+      : message !== undefined
+        ? {
+            slot: "messageQueryResult",
+            options: messageReferenceQuery(message.key, message.id),
+          }
+        : documentSummary !== undefined
+          ? { slot: "projectDocument", options: documentSummary }
+          : agentArtifact !== undefined
+            ? {
+                slot: "sessionArtifact",
+                options: {
+                  ...agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
+                  select: agentReferenceArtifact,
+                },
+              }
+            : undefined;
+  const selected = useFourSlotReferenceQuery(selection);
+  const issue = selected?.slot === "issue" ? selected.result : undefined;
+  const messageQueryResult = selected?.slot === "messageQueryResult" ? selected.result : undefined;
+  const projectDocument = selected?.slot === "projectDocument" ? selected.result : undefined;
+  const sessionArtifact = selected?.slot === "sessionArtifact" ? selected.result : undefined;
   const artifact: ReferenceArtifact | undefined =
     document !== undefined
       ? projectDocument?.data
@@ -906,9 +999,31 @@ export function blockTextTree(node: GraphReferences["node"]): DisplayTree | unde
 export function useReferenceHeadline(
   route: DispatchReferenceRoute | undefined,
   tree: DisplayTree | undefined,
-  markdown: string | undefined
+  markdown: string | undefined,
+  source?: TextSource
 ) {
-  return useMarkdownHeadline(tree, linkTitleMax(route), WHOLE_TEXT, markdown, TITLE_NAMING);
+  return useMarkdownHeadline(
+    tree,
+    linkTitleMax(route),
+    WHOLE_TEXT,
+    markdown,
+    TITLE_NAMING,
+    false,
+    isSessionMessage(source)
+  );
+}
+
+function targetTextSource(
+  route: DispatchReferenceRoute | undefined,
+  questionDocument: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
+): TextSource | undefined {
+  if (route?.kind === "ask" || route?.kind === "comment" || route?.kind === "message") {
+    return textSourceOf(route.kind, route.id, route.key, questionDocument, authorKind);
+  }
+  return route?.kind === "document" && route.item !== undefined
+    ? textSourceOf(route.item.kind, route.item.id, undefined, questionDocument)
+    : undefined;
 }
 
 export function useReferenceTarget(
@@ -936,6 +1051,11 @@ export function useReferenceTarget(
     sessionTitle,
   } = useReferenceData(route, options);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
+  const treeWords = useTreeRowWords(
+    route === undefined || (route.kind !== "requirement" && route.kind !== "check")
+      ? undefined
+      : buildDispatchReference(route)
+  );
   let authored: string | undefined;
   let authoredTree: DisplayTree | undefined;
   switch (kind) {
@@ -956,8 +1076,6 @@ export function useReferenceTarget(
       authoredTree = message?.message.body_tree;
       break;
   }
-  const headline = useReferenceHeadline(route, authoredTree, authored);
-  const wordsPending = headline === undefined && (authoredTree !== undefined || !!authored);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
@@ -973,11 +1091,24 @@ export function useReferenceTarget(
       : kind === "block"
         ? block?.node.parent?.question_document
         : post?.question_document;
+  const blockSource = block === undefined ? undefined : excerptSource(block.node);
+  const source = targetTextSource(
+    route,
+    questionDocument,
+    kind === "block" ? blockSource?.authorKind : author?.kind
+  );
+  const headline = useReferenceHeadline(
+    route,
+    authoredTree,
+    authored,
+    options.text ? source : undefined
+  );
+  const wordsPending = headline === undefined && (authoredTree !== undefined || !!authored);
 
   let shown: ShownTarget;
   if (kind === "message") {
     shown = {
-      title: headline?.text,
+      title: plainHeadlineText(headline),
       description: message?.message.body,
       descriptionTree: message?.message.body_tree,
       picture: undefined,
@@ -1000,9 +1131,16 @@ export function useReferenceTarget(
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
     shown = {
-      title: headline?.text,
+      title: plainHeadlineText(headline),
       description: headline?.cut === true ? authored : undefined,
       descriptionTree: headline?.cut === true ? authoredTree : undefined,
+      picture: undefined,
+    };
+  } else if (kind === "requirement" || kind === "check") {
+    shown = {
+      title: treeWords,
+      description: undefined,
+      descriptionTree: undefined,
       picture: undefined,
     };
   } else if (route?.kind === "role") {
@@ -1035,8 +1173,9 @@ export function useReferenceTarget(
     cited,
     deleted,
     edited,
+    headline,
     missing,
-    questionDocument,
+    source,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
     status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,

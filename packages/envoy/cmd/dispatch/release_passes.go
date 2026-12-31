@@ -7,7 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,11 +28,11 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 }
 
 type releasePassEnv struct {
-	Database             *store.Store
-	Build                string
-	HoldDecisionsStep    bool
+	Database *store.Store
+	Build    string
+	readiness.DecisionsStepHold
 	DecisionStep         *docs.DecisionStep
-	ParentStatusDeps     api.Deps
+	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
 	WebDistDir           string
@@ -42,6 +43,9 @@ type releasePassEnv struct {
 const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
+	personAnswersReleasePass
+	workflowStepOrderReleasePass
+	workflowTaskAttemptKeysReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -75,10 +79,35 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
 		},
 	},
+	personAnswersReleasePass: {
+		Name: readiness.PassPersonAnswersFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillPersonAnswers(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+		},
+	},
+	workflowStepOrderReleasePass: {
+		Name: readiness.PassWorkflowStepOrderFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowStepOrder(ctx)
+		},
+	},
+	workflowTaskAttemptKeysReleasePass: {
+		Name: readiness.PassWorkflowTaskAttemptKeysFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
+		},
+	},
 	decisionsReleasePass: {
 		Name: readiness.PassDecisionsPhase1,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
+			if env.DecisionsStepHeld() {
 				return nil
 			}
 			if err := env.DecisionStep.Boot(ctx); err != nil {
@@ -93,7 +122,7 @@ var releasePasses = [...]releasePass{
 			if !env.ParentStatusDeps.ParentStatusRule.On() {
 				return nil
 			}
-			if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
+			if err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)

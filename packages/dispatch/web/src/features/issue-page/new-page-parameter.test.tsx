@@ -12,9 +12,9 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
+import { THREADS_TAB } from "../refs/page-routes";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { KeepNewIssuePage } from "./new-page-parameter";
+import { KeepIssueParameter, KeepNewIssuePage } from "./new-page-parameter";
 
 const ACTIVITY = "/issues/CORE-1/activity";
 
@@ -609,3 +609,42 @@ for (const away of ["/issues/CORE-2", "/inbox"]) {
     }
   });
 }
+
+function drawBothAt(path: string): RenderResult {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <KeepNewIssuePage>
+        <KeepIssueParameter {...THREADS_TAB}>
+          <Probe />
+        </KeepIssueParameter>
+      </KeepNewIssuePage>
+    </MemoryRouter>
+  );
+}
+
+test("?threads=1 is kept the same way: within the issue, by moves, links and plain clicks, and dropped on another issue", async () => {
+  const view = drawBothAt("/issues/CORE-1/threads?threads=1");
+  try {
+    expect(activityHref()).toBe("/issues/CORE-1/activity?threads=1");
+    move("/issues/CORE-1/comments/abc");
+    expect(address()).toBe("/issues/CORE-1/comments/abc?threads=1");
+    await userEvent.click(screen.getByRole("link", { name: "Activity" }));
+    expect(address()).toBe("/issues/CORE-1/activity?threads=1");
+    move("/issues/CORE-2/threads");
+    expect(address()).toBe("/issues/CORE-2/threads");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the two parameters are kept together, each where its own value is set", () => {
+  const view = drawBothAt("/issues/CORE-1?issue_page=new&threads=1");
+  try {
+    move(ACTIVITY);
+    expect(address()).toBe("/issues/CORE-1/activity?threads=1&issue_page=new");
+    move("/issues/CORE-1/plan?threads=0");
+    expect(address()).toBe("/issues/CORE-1/plan?threads=0&issue_page=new");
+  } finally {
+    view.unmount();
+  }
+});

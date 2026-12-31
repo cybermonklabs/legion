@@ -24,7 +24,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { depthStyle, ENTRY_INDENT, EntryActs, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
@@ -311,17 +311,10 @@ export function OpenedRecord({
               quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
             />
             {askOpen ? null : (
-              <p className="flex gap-2 text-xs">
-                <button
-                  className={ENTRY_CONTROL}
-                  data-entry-reply={record.root.id}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.reply}
-                </button>
-              </p>
+              <EntryActs
+                id={record.root.id}
+                onReply={() => setOpen({ id: record.root.id, kind: "reply" })}
+              />
             )}
             {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
           </li>

@@ -2,12 +2,6 @@
 # Captures, from a Dispatch deployment's event log (GET /api/v1/events/log), what the inventory
 # tests of package textversions read, into this directory:
 #
-#   capture.sh types
-#     pages the whole log from its first event, 1,000 events a request, one request at a time,
-#     and writes production_event_types.txt: one line per event type the log holds,
-#     `<type><TAB><count>`, sorted by type, under a comment line naming the date and the last
-#     event id read.
-#
 #   capture.sh shapes INVENTORY
 #     reads INVENTORY, a TSV of payload shapes with the columns type, first_id, first_at, events
 #     and payload_keys, one row per event type and top-level key set of its payload, first_id the
@@ -76,30 +70,6 @@ read -r -d '' expected <<'JQ' || true
   else error("no version is expected of an event of type \($type)") end
 JQ
 
-capture_types() {
-  local after=0 seen=0 rows=$work/rows types=$work/types out=$work/types.txt n
-  : >"$types"
-  while :; do
-    fetch "$after" 1000 "$work/page.json"
-    jq -r '.[] | [.id, .type] | @tsv' "$work/page.json" >"$rows"
-    n=$(wc -l <"$rows")
-    ((n > 0)) || break
-    cut -f2 "$rows" >>"$types"
-    after=$(tail -n 1 "$rows" | cut -f1)
-    seen=$((seen + n))
-    if ((seen % 50000 < n)); then
-      echo "capture.sh: $seen events read, through event $after" >&2
-    fi
-  done
-  {
-    printf '# read %s through event id %s: %s events of %s types, <type><TAB><count> per line\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$after" "$seen" "$(LC_ALL=C sort -u "$types" | wc -l)"
-    LC_ALL=C sort "$types" | uniq -c | awk '{ printf "%s\t%s\n", $2, $1 }'
-  } >"$out"
-  mv -- "$out" "$here/production_event_types.txt"
-  echo "capture.sh: wrote production_event_types.txt, $seen events through event $after" >&2
-}
-
 # withdrawn is whether the one event of a page is a comment's or a message's event other than its
 # delete whose post is deleted since: the log answers it with its post's deleted_at and no body.
 read -r -d '' withdrawn <<'JQ' || true
@@ -161,10 +131,9 @@ capture_shapes() {
 
 main() {
   case ${1:-} in
-  types) capture_types ;;
   shapes) capture_shapes "${2:?usage: capture.sh shapes INVENTORY}" ;;
   *)
-    echo "usage: capture.sh types | capture.sh shapes INVENTORY" >&2
+    echo "usage: capture.sh shapes INVENTORY" >&2
     exit 2
     ;;
   esac

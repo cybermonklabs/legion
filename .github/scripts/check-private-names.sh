@@ -566,6 +566,10 @@ if [ ${#targets[@]} -eq 0 ]; then
       printf '%s\0' "$path"
     fi
   done < "$paths" > "$files"
+  if [ "$entries" -eq 0 ]; then
+    echo "check-private-names: UNKNOWN: git ls-files returned no paths for the repository" >&2
+    exit 2
+  fi
   scanned="$entries files in the repository"
 else
   follow_links=()

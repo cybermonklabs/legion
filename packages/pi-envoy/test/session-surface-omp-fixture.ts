@@ -16,6 +16,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -154,6 +155,7 @@ async function until<T>(
 interface SurfaceSessionOptions {
   readonly config?: readonly string[];
   readonly env?: Record<string, string>;
+  readonly extension?: string;
   readonly noWindowModel?: boolean;
   readonly prepare?: (paths: {
     readonly home: string;
@@ -166,7 +168,14 @@ async function startSession(
   cleanup: Cleanup,
   options: SurfaceSessionOptions = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
+  const {
+    config = [],
+    env = {},
+    extension = path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+    noWindowModel = false,
+    prepare,
+    teardown = cleanup,
+  } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
@@ -240,7 +249,7 @@ async function startSession(
       binary,
       {
         extensions: [
-          path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+          extension,
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
         home,
@@ -500,7 +509,7 @@ async function startSession(
       const response = await session.command({ type: "get_state" });
       const file = RpcStateSchema.parse(response.data).sessionFile;
       if (file === undefined) throw new Error("get_state named no session file");
-      return (await readFile(file, "utf8")).split("\n");
+      return completeLines(await readFile(file, "utf8"));
     },
     async shellRecord() {
       if (!(await Bun.file(shellRecordFile).exists())) return [];

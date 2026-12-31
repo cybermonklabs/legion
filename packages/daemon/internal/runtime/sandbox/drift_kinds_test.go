@@ -214,7 +214,7 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 			if started.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the %s started in pod %s, want the tester's pod %s kept", spec.Role, started.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
-			if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
+			if state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
 				state.Child.Generation != loc.Sandbox.Generation {
 				t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
 			}
@@ -248,7 +248,7 @@ func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(
 		!strings.Contains(err.Error(), "capture_session_evidence") {
 		t.Fatalf("the %s's start = %v, want an evidence wait naming the tester's kept pod %s", spec.Role, err, loc.Sandbox.PodUID)
 	}
-	if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
+	if state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
 		state.Child.Generation != loc.Sandbox.Generation {
 		t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
 	}

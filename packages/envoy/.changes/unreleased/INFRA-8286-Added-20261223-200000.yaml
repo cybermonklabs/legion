@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The measurement's DuckDB queries report per-family histograms of session recipients and
+  exclude sender dead letters without dropping receipts or other agent messages. The absent
+  population query counts sessions seen in the preceding 72 hours, using accepted registrations,
+  relay sockets and registry reads where the record history is unproven. A native-context
+  stream-information request and day-flags query identify candidate days with native heads or
+  incomplete evidence, including terminal reads and 72-hour gaps.
+time: 2026-12-23T20:00:00Z
+custom:
+    Issue: INFRA-8286

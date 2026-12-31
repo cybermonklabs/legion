@@ -101,6 +101,7 @@ function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
 export interface SessionSubagentsDeps {
   readonly publish: (subagents: readonly AgentStreamSubagent[]) => void;
   readonly sessionFile: () => string | undefined;
+  readonly hostMoved?: () => boolean;
   readonly transcriptCursor?: (sessionFile: string) => string | undefined;
   readonly cleared?: () => void;
 }
@@ -132,11 +133,15 @@ export class SessionSubagents {
     if (frame.status === "started") {
       const sessionFile = text(frame.sessionFile);
       const parent = this.#deps.sessionFile();
-      if (!this.#accepted.has(id) && sessionFile !== undefined && parent !== undefined) {
-        if (`${path.dirname(sessionFile)}.jsonl` !== parent) return;
+      if (!this.#accepted.has(id)) {
+        if (this.#deps.hostMoved?.()) return;
+        if (sessionFile !== undefined && parent !== undefined) {
+          if (`${path.dirname(sessionFile)}.jsonl` !== parent) return;
+        }
       }
       this.#accepted.add(id);
       const agent = text(frame.agent);
+      const toolCallId = text(frame.parentToolCallId) ?? row?.toolCallId;
       const transcriptCursor =
         sessionFile !== undefined && parent !== undefined
           ? this.#deps.transcriptCursor?.(sessionFile)
@@ -148,6 +153,7 @@ export class SessionSubagents {
         ...(agent !== undefined && { agent }),
         startedAt: Date.now(),
         ...(transcriptCursor !== undefined && { transcriptCursor }),
+        ...(toolCallId !== undefined && { toolCallId }),
       });
       this.#endedIn.delete(id);
     } else {
@@ -236,6 +242,7 @@ export interface SessionWorkDeps {
     subagents: readonly AgentStreamSubagent[]
   ) => void;
   readonly sessionFile: () => string | undefined;
+  readonly hostMoved?: SessionSubagentsDeps["hostMoved"];
   readonly failed: (action: SessionWorkAction, error: unknown) => void;
   readonly transcriptCursor?: SessionSubagentsDeps["transcriptCursor"];
   readonly cleared?: SessionSubagentsDeps["cleared"];
@@ -255,6 +262,7 @@ export class SessionWork {
     this.#subagents = new SessionSubagents({
       publish: () => this.publish(),
       sessionFile: deps.sessionFile,
+      hostMoved: () => this.#switchReason !== "fork" && deps.hostMoved?.() === true,
       transcriptCursor: deps.transcriptCursor,
       cleared: deps.cleared,
     });

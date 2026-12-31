@@ -6,6 +6,10 @@ When a patch no longer applies, or its mutant no longer compiles, the driver sto
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
+A patch that edits a migration gives the file a `-- replaces:` line that names its text on `main`.
+A baseline names the text of each migration that it covers, and the store refuses a covered file whose text the baseline does not name.
+With the line, the store accepts the edited file under every baseline, so a new baseline needs no change of the patch.
+
 Some control patches have a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
 A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
 The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like any other test.
@@ -25,13 +29,13 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) goes further: it links the patched library, or the patched sources of a `go_test` it names as its library (one that sets `control_sources = True`), into a test and that test's data binaries, runs the test, and passes only when the run fails and prints each of the control's message lines.
 Analysis refuses one whose tags, services or env differ from the test it runs; the end-to-end run tests also take their test's size and deadline (`E2E_SIZE`, `E2E_DEADLINE`).
 `//scripts:e2e_control_runs` holds every patch under `packages/daemon/internal/agentsession/e2e/controls/` to such a test: it fails for a patch with only an apply or compile test, and it fails unless it refuses a planted patch that no test runs.
-`//scripts:entry16_judge_control_runs` and `//scripts:entry16_serving_control_runs` hold the broker judge's control patches under `packages/envoy/cmd/cipherd/controls/` to such tests the same way.
-Those controls and both checks are manual, so CI runs none of them; the tests they run also run unmutated in `//packages/envoy/cmd/cipherd`'s standing test targets.
-The startup-aggregate controls' message matches a failure whatever caused it, so read the run's output to tell the mutant's aggregate end from the end of the test's parent.
 
-A control builds again only this repository's own packages.
+A control of a data file compiles nothing again.
+Any other control compiles and links again its test, and each Go command that the test's `data` holds, also a command that the patch does not touch.
+Where the patched library is a test, or a command in `cmd/<name>`, every other package of this repository is the one that a build without the control makes, since nothing imports a test or a command.
+For any other library, the control compiles again every package of this repository that the test builds.
 Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
-`_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells the two apart by import path, so a new Go module with another prefix needs a line there.
+`_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells this repository's packages from third-party ones by import path, so a new Go module with another prefix needs a line there.
 Without it, the module's packages build without this repository's build tags.
 A control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
 

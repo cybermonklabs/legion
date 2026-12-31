@@ -320,7 +320,7 @@ func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
 	})()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	kept, err := r2.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID))
@@ -393,7 +393,7 @@ func TestSessionEvidenceWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
 	})()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the old pod's launcher to report its child", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	before := len(startsSent(g, workerToken, 0))

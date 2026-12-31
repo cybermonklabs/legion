@@ -84,6 +84,17 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
+func (e *Engine) keepClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil || stopSeq(fact) == 0 {
+		return err
+	}
+	retro, err := e.keptRetroAgents(ctx, tx, issue, retroClosePlan{})
+	if err != nil {
+		return err
+	}
+	return e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
+}
+
 func movedBy(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "":

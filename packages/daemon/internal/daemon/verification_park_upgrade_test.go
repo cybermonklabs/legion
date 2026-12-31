@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -69,19 +71,20 @@ func TestAParkTheReleaseBeforeWroteResumesOnAMoveAndACurrentStopWaitsForTheTodo(
 		putOutboxIssue(t, pool, records, record.Issue{Key: parkUpgradeChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: parkUpgradeRoot, Parent: &root, Title: parkUpgradeChild, Phase: phase.Verifying, Generation: 1, Status: "testing",
 			DispatchStatus: "testing", Rank: "V", LastDispatchSeq: 1})
-		engine := parkUpgradeEngine()
-		parkUpgradeApply(t, pool, engine, "controller-backlog", intake.DispatchIssue{Key: parkUpgradeChild, Seq: 2, Type: "issue.updated", Status: "backlog",
-			Title: parkUpgradeChild, Parent: parkUpgradeRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
+		board := &nativeStopBoard{events: make(map[int64]json.RawMessage)}
+		queue := nativeStopQueue(t, pool, records, board, parkUpgradeEngine())
+		parkUpgradeNativeMove(t, queue, board, 2, dispatch.Actor{Kind: "session", ID: "ses-controller"}, "backlog", string(claim.RoleController))
 		if got := readIssue(t, pool, parkUpgradeChild); got == nil || !record.VerificationParked(*got) || got.StoppedBy != parkUpgradeChild || parkResumeRuns(t, pool) != 0 {
 			t.Fatalf("premise: the controller's park reads %+v with %d resumed runs, want its verification parked, stopped by itself and none resumed",
 				got, parkResumeRuns(t, pool))
 		}
-		parkUpgradePersonMoves(t, pool, engine, 3, "in_progress")
+		person := dispatch.Actor{Kind: "user", ID: "smoke"}
+		parkUpgradeNativeMove(t, queue, board, 3, person, "in_progress", "")
 		if got := readIssue(t, pool, parkUpgradeChild); got.StoppedBy != parkUpgradeChild || parkResumeRuns(t, pool) != 0 {
 			t.Fatalf("a person's in_progress of the stopped park left %s stopped by %q with %d resumed runs, want the stop held and none resumed",
 				parkUpgradeChild, got.StoppedBy, parkResumeRuns(t, pool))
 		}
-		parkUpgradePersonMoves(t, pool, engine, 4, "todo")
+		parkUpgradeNativeMove(t, queue, board, 4, person, "todo", "")
 		if got := readIssue(t, pool, parkUpgradeChild); got.StoppedBy != "" || parkResumeRuns(t, pool) != 1 {
 			t.Fatalf("the person's todo left %s stopped by %q with %d resumed runs, want the stop cleared and one resumed run",
 				parkUpgradeChild, got.StoppedBy, parkResumeRuns(t, pool))
@@ -128,6 +131,20 @@ func parkUpgradePersonMoves(t *testing.T, pool *store.Pool, engine *workflow.Eng
 	t.Helper()
 	parkUpgradeApply(t, pool, engine, fmt.Sprintf("person-%s-%d", status, seq), intake.DispatchIssue{Key: parkUpgradeChild, Seq: seq, Type: "issue.updated",
 		Status: status, Title: parkUpgradeChild, Parent: parkUpgradeRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true})
+}
+
+func parkUpgradeNativeMove(t *testing.T, queue *taskIssueQueue, board *nativeStopBoard, seq int64, actor dispatch.Actor, status, statusRole string) {
+	t.Helper()
+	fields := map[string]any{"parent": parkUpgradeRoot, "rank": "V", "labels": []string{}}
+	if statusRole != "" {
+		fields["status_role"] = statusRole
+	}
+	board.events[1000+seq] = nativeStatusMove(parkUpgradeChild, seq, actor, status, fields)
+	snapshot := dispatch.WorkflowSnapshot{Issue: parkUpgradeChild, Project: "LEGION", Open: true, Status: status, Revision: seq,
+		Parent: &dispatch.WorkflowTaskReference{Issue: parkUpgradeRoot, TaskKey: "default/child"}}
+	if _, err := queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(parkUpgradeChild, seq), board.IssueEvent); err != nil {
+		t.Fatalf("the issue worker's apply of %s's move to %s at %d: %v", parkUpgradeChild, status, seq, err)
+	}
 }
 
 func parkResumeRuns(t *testing.T, pool *store.Pool) int {
