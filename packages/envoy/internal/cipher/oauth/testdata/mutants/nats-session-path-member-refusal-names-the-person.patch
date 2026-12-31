@@ -1,0 +1,22 @@
+# nats-session-path-member-refusal-names-the-person: the log line of a refused trade prints why the person's kind cannot be read in the words of the read, which name the person.
+# package: ./internal/cipher/oauth/
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/the-word/no-answer
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/the-word/no-answer-and-no-kept-kind
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/the-word/new-kind
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/machine-login/no-answer
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/machine-login/no-answer-and-no-kept-kind
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/machine-login/new-kind
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/persons-pod/no-answer
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/persons-pod/no-answer-and-no-kept-kind
+# must fail: TestNoRefusalForAnUnreadKindLogsThePerson/persons-pod/new-kind
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -921,7 +921,7 @@
+ 
+ func unreadKind(refusal *oauth2.RFC6749Error, err error) error {
+ 	unread := &projectaccess.UnreadKindError{Err: err}
+-	return refusal.WithWrap(unread).WithDebugError(unread)
++	return refusal.WithWrap(unread).WithDebugError(err)
+ }
+ 
+ func unknownMemberKind(err error) error {

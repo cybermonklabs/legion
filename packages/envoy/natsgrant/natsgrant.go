@@ -777,30 +777,36 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	})
 }
 
-func session(sessionID, replies string) Permissions {
-	return built(Permissions{
-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
-		Subscribe: []string{
-			bus.DeliverSubject(sessionID),
-			contracts.AgentStreamControlSubject(sessionID),
-		},
-	})
+func liveView(sessionID, replies string) Permissions {
+	return Permissions{
+		Publish:   []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{contracts.AgentStreamControlSubject(sessionID)},
+	}
+}
+
+func viewers(sessionID string) Permissions {
+	grant := liveView(sessionID, bus.SessionReplies(sessionID))
+	// Not in liveView: Host has the rights of SessionPattern, and a machine's login must not read or
+	// answer the viewers of every session.
+	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
+	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
+	return grant
+}
+
+func session(sessionID string, grant Permissions) Permissions {
+	grant.Subscribe = append([]string{bus.DeliverSubject(sessionID)}, grant.Subscribe...)
+	return built(grant)
 }
 
 func SessionPattern() Permissions {
-	return session("*", inboxes)
+	return session("*", liveView("*", inboxes))
 }
 
 func Session(sessionID string) (Permissions, error) {
 	if !SessionToken(sessionID) {
 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
 	}
-	grant := session(sessionID, bus.SessionReplies(sessionID))
-	// Not in session: Host has the rights of SessionPattern, and a machine's login must not read or
-	// answer the viewers of every session.
-	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
-	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
-	return grant, nil
+	return session(sessionID, viewers(sessionID)), nil
 }
 
 func SessionToken(id string) bool {
