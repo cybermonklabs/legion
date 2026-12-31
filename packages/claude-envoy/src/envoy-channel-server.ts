@@ -4884,7 +4884,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         await reassertRole(vars.registrationFailed)
         if (vars.shuttingDown) return
         await transferRole()
-        await giveBackLeft()
         await syncRegisteredInterests()
       })
       vars.registrationFailed = false
