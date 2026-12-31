@@ -757,6 +757,12 @@ func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t
 		imported     bool
 	}{
 		{name: "the claim the release before failed, in its session", imported: true},
+		{name: "the claim failed because it never registered",
+			change: `update claims set failure_cause = 'never_registered' where token = $1`, imported: true},
+		{name: "the claim failed during a provider turn",
+			change: `update claims set failure_cause = 'provider_error' where token = $1`},
+		{name: "the claim has no failure cause",
+			change: `update claims set failure_cause = '' where token = $1`},
 		{name: "a claim failed before the claims kept the time of a failure",
 			change: `update claims set failed_at = null where token = $1`, imported: true},
 		{name: "a claim that failed after the import", change: `update claims set failed_at = now() + interval '1 hour' where token = $1`},

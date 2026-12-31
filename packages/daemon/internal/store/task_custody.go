@@ -792,10 +792,12 @@ func (s *Store) ImportedLaunchOfAFailedClaim(ctx context.Context, saved SavedTas
 			  and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
 			  and l.ended_at is null and l.process_locator is null and l.session <> '' and l.session = c.session
 			  and c.state = 'failed' and c.locator is null and l.process_generation = c.generation
+			  and c.failure_cause = any($8::text[])
 			  and m.imported_at is not null and (c.failed_at is null or c.failed_at < m.imported_at)
 			  and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text,
 			    'launches', jsonb_build_array(jsonb_build_object('number', l.launch)))))`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim).Scan(&imported)
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim,
+			supervise.ImportedFailedLaunchCauses()).Scan(&imported)
 		return imported, err
 	})
 }

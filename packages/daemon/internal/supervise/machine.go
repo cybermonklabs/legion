@@ -94,8 +94,9 @@ type Claim struct {
 	EndedWork                    EndedWork
 	EndKeptTask                  bool
 	ProjectReleaseStopped        bool
-	BootRelaunchOwed             bool `json:"-"`
-	BootRelaunchCancelled        bool `json:"-"`
+	BootRelaunchOwed             bool   `json:"-"`
+	BootRelaunchCancelled        bool   `json:"-"`
+	KeptSessionResume            uint64 `json:"-"`
 	ServingGeneration            uint64
 	GivenEntry                   int64
 	ServedEntry                  int64
@@ -1111,7 +1112,7 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 		m.claim.WorkingRepository = &repo
 	}
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
-	m.claim.BootRelaunchOwed = false
+	m.claim.BootRelaunchOwed, m.claim.KeptSessionResume = false, 0
 	m.armBoot()
 	return m.persist(ctx)
 }
@@ -1131,16 +1132,14 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-// ResumeImportedFailedTaskClaim queues again a task claim that the release before failed at its
-// launch, and to whose kept session the upgrade's import gave the claim's run (the caller proves
-// that through the store). The release before sent such a claim its run's entry once its hold was
-// released, and the claim went on in that session; the upgrade released the hold
-// (20261223231252_obsolete_holds). It is one transition under the machine's lock: it refuses a claim
-// that is not failed at generation, that holds a process, or that a stop holds (spec R36), and
-// otherwise clears the failure, gives the claim fresh budgets as a retry does (the window of failed
-// launches stays, as it does for any retry nobody asked), and writes the claim queued. It starts
-// nothing: a crash after the write leaves a queued claim, which the next pass starts.
-func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation uint64) (bool, error) {
+// ImportedFailedLaunchCauses lists the failure causes that allow a predecessor's launch to resume.
+func ImportedFailedLaunchCauses() []string {
+	return []string{string(CauseLaunchRefused), string(CauseNeverRegistered)}
+}
+
+// ResumeImportedFailedTaskClaim records a relaunch of a failed claim in its kept session.
+// It checks that the import still owns the launch while holding the machine's lock.
+func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation uint64, imported func(context.Context) (bool, error)) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
@@ -1149,16 +1148,29 @@ func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation 
 	if err := m.withheld(); err != nil {
 		return false, err
 	}
-	if m.claim.State != StateFailed || m.claim.Locator != nil || m.claim.Generation != generation || m.claim.StopHolds() {
+	before := m.claim
+	if generation == 0 || before.Generation != generation || before.State != StateFailed ||
+		before.Over || before.Locator != nil || before.Session == "" || before.StopHolds() ||
+		!slices.Contains(ImportedFailedLaunchCauses(), string(before.FailureCause)) {
 		return false, nil
+	}
+	if ok, err := imported(ctx); !ok || err != nil {
+		return false, err
 	}
 	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
 	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 	m.claim.LeakCheckCause = ""
 	m.markTaskProcessQueued()
+	m.claim.BootRelaunchOwed, m.claim.BootRelaunchCancelled = true, false
+	m.claim.KeptSessionResume = generation
+	if err := m.persist(ctx); err != nil {
+		m.claim = before
+		return false, err
+	}
+	m.report(copyClaim(m.claim), StateQueued)
 	m.log.Info("supervise: a task claim the release before failed at its launch is queued again in its kept session",
 		"generation", generation, "session", m.claim.Session)
-	return true, m.durableWrite(ctx, StateQueued, m.persist)
+	return true, nil
 }
 
 func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
@@ -1554,7 +1566,7 @@ func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(contex
 		}
 	}
 	state, owed := m.claim.State, m.claim.BootRelaunchOwed
-	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, check == nil || owed
+	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, check == nil || owed || m.claim.ResumesKeptSession()
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State, m.claim.BootRelaunchOwed = state, owed
 		m.bootReleaseRefused = true
@@ -1667,6 +1679,12 @@ func (c Claim) Unstarted() bool {
 
 func (c Claim) UnfinishedLaunch() bool {
 	return c.Locator == nil && slices.Contains(live, c.State)
+}
+
+// ResumesKeptSession reports whether this generation owes a resume of the session kept by an import.
+func (c Claim) ResumesKeptSession() bool {
+	return c.KeptSessionResume != 0 && c.KeptSessionResume == c.Generation &&
+		c.Session != "" && c.Locator == nil && !c.Over && !c.StopHolds()
 }
 
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -2385,7 +2403,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		if err != nil {
 			return err
 		}
-		if exact {
+		if exact && !m.claim.ResumesKeptSession() {
 			c := m.claim
 			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
 				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
@@ -2651,6 +2669,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.stopUnconfirmed = false
 			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
+			m.claim.KeptSessionResume = 0
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
@@ -2767,9 +2786,14 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
+	resumes := l.nativeTaskStartBinding == "" && m.claim.ResumesKeptSession()
 	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.KeptSessionResume = 0
+	if resumes {
+		m.claim.KeptSessionResume = m.claim.Generation
+	}
 	m.nameStart()
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
@@ -3686,6 +3710,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 		}
 	}
 	c.Session, c.SessionFile = "", ""
+	c.KeptSessionResume = 0
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
@@ -3708,7 +3733,7 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 
 func (m *Machine) persistFailedClaim(ctx context.Context, cause FailureCause, why string) error {
 	m.claim.State, m.claim.Failure = StateFailed, why
-	m.claim.BootRelaunchOwed = false
+	m.claim.BootRelaunchOwed, m.claim.KeptSessionResume = false, 0
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()

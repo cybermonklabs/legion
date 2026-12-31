@@ -11,9 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -103,6 +106,87 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			}
 			r.wentOnFromItsStep()
 		})
+	}
+}
+
+func TestBootResumesAnImportedFailedTaskAfterTheRequeueWasCommitted(t *testing.T) {
+	t.Parallel()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	left := defaultStepsAtTesting
+	left.held = true
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
+	w := &workflowRuntime{pool: r.st.Pool(), dispatch: typedPlanDispatchClient(t, r.cfg), outbox: &outbox{},
+		engine: new(workflow.Engine), dispatchProject: r.cfg.Project, log: quietLogger()}
+	if err := w.prepareTaskWorkflow(ctx, r.key); err != nil {
+		t.Fatalf("import the held task: %v", err)
+	}
+	token := r.token(claim.RoleTester)
+	launches, err := r.st.TaskClaimLaunches(ctx, token)
+	if err != nil || len(launches) != 1 {
+		t.Fatalf("read the imported tester launch: got %d, error %v, want one", len(launches), err)
+	}
+	readClaim := func() supervise.Claim {
+		t.Helper()
+		c, found, err := r.st.ReadClaim(ctx, token)
+		if err != nil || !found {
+			t.Fatalf("read the stored tester %s: found %t, error %v", token, found, err)
+		}
+		return c
+	}
+	restore := func() (*supervision, *fake.Runtime, []claim.Token) {
+		t.Helper()
+		sup, rt := newOutboxSupervisor(t, r.project, t.TempDir())
+		onTheClaimsStore(sup, r.st, false)
+		sup.deps.TaskClaim = r.st.HasTaskClaim
+		unfinished, err := sup.restore(ctx, []supervise.Claim{readClaim()})
+		if err != nil {
+			t.Fatalf("restore the tester: %v", err)
+		}
+		boot := &supervision{log: sup.log, supervisor: sup, runtime: rt, refreshGate: sup.deps.RefreshGate}
+		return boot, rt, unfinished
+	}
+
+	first, firstRuntime, unfinished := restore()
+	if len(unfinished) != 0 {
+		t.Fatalf("the failed tester was already among unfinished launches %v", unfinished)
+	}
+	m, ok := first.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("the first boot restored no tester machine for %s", token)
+	}
+	if requeued, err := m.ResumeImportedFailedTaskClaim(ctx, 1, func(ctx context.Context) (bool, error) {
+		return r.st.ImportedLaunchOfAFailedClaim(ctx, launches[0])
+	}); err != nil || !requeued {
+		t.Fatalf("requeue the imported tester: requeued %t, error %v", requeued, err)
+	}
+	first.supervisor.stop()
+	if launched := launchesOf(firstRuntime, token); len(launched) != 0 {
+		t.Fatalf("the first daemon made %d launches before the restart, want none", len(launched))
+	}
+
+	second, secondRuntime, unfinished := restore()
+	if !slices.Equal(unfinished, []claim.Token{token}) {
+		t.Fatalf("the second boot restored unfinished launches %v, want tester %s alone", unfinished, token)
+	}
+	if refused := second.launchUnfinished(ctx, waitingLaunches(unfinished)); len(refused) != 0 {
+		t.Fatalf("the second boot refused %v", refused)
+	}
+	made := launchesOf(secondRuntime, token)
+	wantFile := sessionFile(r.sessions[claim.RoleTester])
+	if len(made) != 1 || made[0].Method != "Resume" || made[0].Spec.Generation != 2 || made[0].Spec.ResumeSessionFile != wantFile {
+		t.Fatalf("the second boot made %+v, want one resume of %s at generation 2", made, wantFile)
+	}
+	second.supervisor.stop()
+	if c := readClaim(); c.Locator == nil || c.BootRelaunchOwed || c.KeptSessionResume != 0 {
+		t.Fatalf("the second boot left process %v, relaunch owed %t and resume generation %d", c.Locator, c.BootRelaunchOwed, c.KeptSessionResume)
+	}
+	third, thirdRuntime, unfinished := restore()
+	if len(unfinished) != 0 {
+		t.Fatalf("the third boot restored unfinished launches %v after the resume", unfinished)
+	}
+	third.launchUnfinished(ctx, waitingLaunches(unfinished))
+	if launched := launchesOf(thirdRuntime, token); len(launched) != 0 {
+		t.Fatalf("the third boot made %d duplicate launches", len(launched))
 	}
 }
 

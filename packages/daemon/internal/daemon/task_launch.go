@@ -448,20 +448,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		if c.State == supervise.StateFailed && found && !outsideTask {
-			imported, err := w.bootStore.ImportedLaunchOfAFailedClaim(ctx, launch)
+			resumed, err := m.ResumeImportedFailedTaskClaim(ctx, c.Generation, func(ctx context.Context) (bool, error) {
+				return w.bootStore.ImportedLaunchOfAFailedClaim(ctx, launch)
+			})
 			if err != nil {
 				return err
 			}
-			if imported {
-				// The release before failed this claim at its held step and sent it its run's entry again
-				// once the hold was released, so it went on in its kept session. The upgrade released that
-				// hold (20261223231252_obsolete_holds), and the import gave the claim's run its session as
-				// this launch. The claim is queued again for that session under its original attempt (spec
-				// R20: "Running agents finish under their original attempts"), with fresh budgets, unless a
-				// stop holds it (spec R36). A retry would not do it: the machine does not launch a task claim
-				// (launchGated), and the task engine does not start a failed one. The next pass starts it.
-				_, err := m.ResumeImportedFailedTaskClaim(ctx, c.Generation)
-				return err
+			if resumed {
+				sup.post(c.Token, supervise.RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)})
+				return nil
 			}
 		}
 		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {

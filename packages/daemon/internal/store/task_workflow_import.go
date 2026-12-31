@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -137,7 +138,7 @@ func (c LegacyTaskClaim) live() bool {
 // launch. LiveTaskLaunches gives it only the run the import opened for the step its phase row
 // names, one no start of the release before counted.
 func (c LegacyTaskClaim) failedAtItsLaunch() bool {
-	return c.State == "failed" && (c.FailureCause == "launch_refused" || c.FailureCause == "never_registered") &&
+	return c.State == "failed" && slices.Contains(supervise.ImportedFailedLaunchCauses(), c.FailureCause) &&
 		c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation
 }
 

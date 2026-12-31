@@ -32,10 +32,12 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 	t.Parallel()
 	failedAt := time.Date(2026, 12, 30, 23, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name       string
-		claim      func(Claim) Claim
-		generation uint64
-		resumed    bool
+		name        string
+		claim       func(Claim) Claim
+		generation  uint64
+		notImported bool
+		writeError  error
+		resumed     bool
 	}{
 		{name: "the claim the release before failed at its launch", generation: 2, resumed: true},
 		{name: "a claim that never registered", generation: 2, resumed: true, claim: func(c Claim) Claim {
@@ -67,6 +69,8 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 			return c
 		}},
 		{name: "a claim at another generation than the one read", generation: 1},
+		{name: "a launch the import did not write", generation: 2, notImported: true},
+		{name: "a requeue the store refused to write", generation: 2, writeError: errBoom},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,12 +84,16 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 				t.Fatal(err)
 			}
 			h.start(seeded)
-			resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, tc.generation)
-			if err != nil || resumed != tc.resumed {
-				t.Fatalf("resume at generation %d = %t, %v; want %t and no error", tc.generation, resumed, err, tc.resumed)
+			if tc.writeError != nil {
+				h.store.fail("PutClaim", tc.writeError)
+			}
+			imported := func(context.Context) (bool, error) { return !tc.notImported, nil }
+			resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, tc.generation, imported)
+			if !errors.Is(err, tc.writeError) || resumed != tc.resumed {
+				t.Fatalf("resume at generation %d = %t, %v, want %t, %v", tc.generation, resumed, err, tc.resumed, tc.writeError)
 			}
 			if tc.resumed {
-				again, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, tc.generation)
+				again, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, tc.generation, imported)
 				if err != nil || again {
 					t.Fatalf("second resume at generation %d = %t, %v, want a refusal", tc.generation, again, err)
 				}
@@ -97,7 +105,8 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 				c := got.claim
 				if !tc.resumed {
 					if c.State != seeded.State || c.Failure != seeded.Failure || c.FailureCause != seeded.FailureCause ||
-						!c.FailedAt.Equal(seeded.FailedAt) || c.Budgets != seeded.Budgets || c.Generation != seeded.Generation {
+						!c.FailedAt.Equal(seeded.FailedAt) || c.Budgets != seeded.Budgets || c.Generation != seeded.Generation ||
+						c.BootRelaunchOwed || c.KeptSessionResume != 0 {
 						t.Fatalf("%s holds %s, %q, %s, %v, %+v at generation %d after a refused resume, want the claim as it was: %s, %q, %s, %v, %+v at %d",
 							got.where, c.State, c.Failure, c.FailureCause, c.FailedAt, c.Budgets, c.Generation,
 							seeded.State, seeded.Failure, seeded.FailureCause, seeded.FailedAt, seeded.Budgets, seeded.Generation)
@@ -113,6 +122,9 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 				if c.Session != "ses_tester_legion-209" || c.Generation != 2 || c.Locator != nil {
 					t.Fatalf("%s holds session %q at generation %d with locator %v, want session ses_tester_legion-209 at 2 with no process",
 						got.where, c.Session, c.Generation, c.Locator)
+				}
+				if !c.BootRelaunchOwed || c.KeptSessionResume != 2 {
+					t.Fatalf("%s owes launch %t and resume generation %d, want a relaunch of generation 2", got.where, c.BootRelaunchOwed, c.KeptSessionResume)
 				}
 				if len(c.LaunchFailureTimes) != 1 || !c.LaunchFailureTimes[0].Equal(failedAt) {
 					t.Fatalf("%s holds the failed launches %v, want %v kept, as a retry nobody asked keeps them", got.where, c.LaunchFailureTimes, failedAt)
@@ -139,7 +151,7 @@ func TestTheImportedFailedTaskClaimResumesItsKeptSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.start(c)
-			resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation)
+			resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation, func(context.Context) (bool, error) { return true, nil })
 			if err != nil || !resumed {
 				t.Fatalf("requeue the imported claim %s: resumed %t, error %v", c.Token, resumed, err)
 			}
@@ -162,8 +174,44 @@ func TestTheImportedFailedTaskClaimResumesItsKeptSession(t *testing.T) {
 			if call.Spec.ResumeSessionFile != sessionFile || call.Spec.Generation <= c.Generation {
 				t.Fatalf("the replacement launch used %+v, want a later generation resuming %s", call.Spec, sessionFile)
 			}
-			h.must(spawn)
+			if err := h.handle(spawn); err == nil {
+				t.Fatal("a request for the original generation was accepted after the session resumed")
+			}
 			h.wantCalls("Resume", 1)
+			h.wantCalls("Spawn", 0)
+			if machine, stored := h.m.Claim(), h.store.load(c.Token); machine.KeptSessionResume != 0 || stored.KeptSessionResume != 0 {
+				t.Fatalf("the successful resume left marks in the machine (%d) or store (%d)", machine.KeptSessionResume, stored.KeptSessionResume)
+			}
+		})
+	}
+}
+
+func TestAnUnfinishedTaskLaunchRequiresItsOwnCurrentKeptSessionMark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		mark uint64
+	}{
+		{name: "a mark from the previous generation", mark: 1},
+		{name: "a current mark for a different claim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			c := testerClaim()
+			c.Generation, c.Session, c.SessionFile = 2, "ses_tester_legion-209", sessionFile
+			c.BootRelaunchOwed, c.KeptSessionResume = true, tc.mark
+			h.token = c.Token
+			h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+			other := queuedClaim()
+			other.Generation, other.Session, other.KeptSessionResume = 2, "ses_implementer", 2
+			for _, row := range []Claim{c, other} {
+				if _, err := h.store.PutClaim(h.ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.start(c)
+			h.must(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)})
+			h.wantCalls("Resume", 0)
 			h.wantCalls("Spawn", 0)
 		})
 	}
