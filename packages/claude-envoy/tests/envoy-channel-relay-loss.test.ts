@@ -19,6 +19,7 @@ import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
   connectionClosedError,
+  type FakeClient,
   FakeNats,
   FakeNotifier,
   noInterest,
@@ -45,6 +46,34 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
   return notifier.notifications
     .filter((written) => written.eventId === undefined && written.content.includes(heading))
     .map((written) => written.content)
+}
+
+class AnsweredNats extends FakeNats {
+  answered = 0
+  repliedSubscribes = 0
+
+  override async flush(): Promise<void> {
+    const subscribes = this.subscribes
+    await super.flush()
+    this.answered += 1
+    this.repliedSubscribes = Math.max(this.repliedSubscribes, subscribes)
+  }
+}
+
+function handoffTrigger() {
+  let asked: (() => Promise<void>) | undefined
+  return {
+    watchHandoff: (_handoffFile: string, changed: () => Promise<void>): (() => void) => {
+      asked = changed
+      return () => {
+        asked = undefined
+      }
+    },
+    changed: (): Promise<void> => {
+      if (asked === undefined) throw new Error("the session watches no handoff file")
+      return asked()
+    },
+  }
 }
 
 // If this test fails because it is brittle, delete it.
@@ -127,7 +156,7 @@ for (const lost of [
     useRowGuard(30_000)
     const SESSION = "ses_relay_unconfirmed"
     const RELAY = deliverSubject(SESSION)
-    const nats = new FakeNats()
+    const nats = new AnsweredNats()
     const notifier = new FakeNotifier()
     const relaySubscribes = (): number =>
       nats.calls.filter((call) => call === `nats.subscribe ${RELAY}`).length
@@ -177,8 +206,8 @@ for (const lost of [
       nats.deliverRefusals()
       const backAt = relaySubscribes()
       await waitFor(
-        async () => relaySubscribes() >= backAt + 3,
-        "three attempts the server refused",
+        async () => relaySubscribes() >= backAt + 3 && nats.repliedSubscribes === nats.subscribes,
+        "three attempts, and the server's refusal of each",
         () => JSON.stringify(counts()),
       )
       expect(counts()).toEqual({ restored: 0, sentWhileRefused: 0, unavailable: 1 })
@@ -285,9 +314,12 @@ test("a connection closed for good between a /clear's deregistration and its reg
 
 const WINDOW_ROW_MS = 30_000
 
-function windowRow(session: string, next: string, second: FakeNats, registered: readonly string[]) {
+function windowRow(session: string, next: string, replacement: FakeNats) {
   const report = `envoy: session id changed ${session} -> ${next}; re-registered`
   const written: string[] = []
+  const registered: string[] = []
+  const deregistered: { readonly sessionID: string; readonly afterSetUp: boolean }[] = []
+  let isSetUp = false
   const atReport: { readonly registered: boolean; readonly relay: boolean }[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     const text = String(chunk)
@@ -295,25 +327,39 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
     if (text.includes(report)) {
       atReport.push({
         registered: registered.includes(next),
-        relay: second.subscriptions.has(deliverSubject(next)),
+        relay: replacement.subscriptions.has(deliverSubject(next)),
       })
     }
     return true
   })
   const reported = (): boolean =>
     registered.includes(next) &&
-    second.subscriptions.has(deliverSubject(next)) &&
+    replacement.subscriptions.has(deliverSubject(next)) &&
     atReport.length > 0
   const what = "the /clear's report, with the new id registered and its relay subscribed"
-  const state = (): string => JSON.stringify({ registered, atReport, stderr: written.join("") })
+  const state = (): string =>
+    JSON.stringify({ registered, deregistered, atReport, stderr: written.join("") })
   return {
+    registered,
+    deregistered,
     atReport,
     stderr,
+    state,
+    isSetUp: (): boolean => isSetUp,
+    client: (overrides: Partial<FakeClient> = {}): FakeClient =>
+      recordingClient([], {
+        subscribe: async (input) => {
+          registered.push(input.sessionID)
+          if (replacement.subscriptions.has(deliverSubject(input.sessionID))) isSetUp = true
+          return noInterest(input.sessionID)
+        },
+        unregisterSession: async ({ sessionID }) => {
+          deregistered.push({ sessionID, afterSetUp: isSetUp })
+        },
+        ...overrides,
+      }),
     completed: async (): Promise<void> => {
       await waitFor(async () => reported(), what, state)
-    },
-    completedOnTestClock: async (): Promise<void> => {
-      await turnsUntil(what, reported, { each: () => jest.advanceTimersByTime(1), state })
     },
   }
 }
@@ -330,16 +376,16 @@ test(
     const handoff = sessionHandoffFile(directory, 781)
     await writeSessionHandoff(handoff, SESSION)
     const first = new FakeNats()
-    const second = new FakeNats()
+    const second = new AnsweredNats()
     const reopened = Promise.withResolvers<void>()
     const reopenAsked = Promise.withResolvers<void>()
     let held: PromiseWithResolvers<void> | undefined
     const heldAsked = Promise.withResolvers<void>()
     const retries: (() => void)[] = []
-    const registered: string[] = []
-    let registeredAtReopen: number | undefined
+    const watched = handoffTrigger()
     let windowReads = 0
     let nextReads = 0
+    const row = windowRow(SESSION, NEXT, second)
     const readHandoff = sessionIdentity.readSessionHandoff
     const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
       const read = await readHandoff(file)
@@ -347,13 +393,12 @@ test(
       if (
         read === NEXT &&
         second.subscriptions.has(deliverSubject(SESSION)) &&
-        registered.length === registeredAtReopen
+        second.flushes === 0
       ) {
         windowReads += 1
       }
       return read
     })
-    const row = windowRow(SESSION, NEXT, second, registered)
     const session = await startChannelSession(
       sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: first,
@@ -364,16 +409,13 @@ test(
           retries.push(run)
           return () => undefined
         },
+        watchHandoff: watched.watchHandoff,
         reopen: async () => {
           reopenAsked.resolve()
           await reopened.promise
           return { connection: second }
         },
-        client: recordingClient([], {
-          subscribe: async (input) => {
-            registered.push(input.sessionID)
-            return noInterest(input.sessionID)
-          },
+        client: row.client({
           unsubscribe: async () => {
             if (held === undefined) return
             heldAsked.resolve()
@@ -387,11 +429,13 @@ test(
       await first.closeForGood(serverRefusal("Authorization Violation"))
       await settledInRealTime("the replacement connection's reopen callback", reopenAsked.promise)
       await writeSessionHandoff(handoff, NEXT)
-      await turnsUntil(
-        "a retry armed by a failed heartbeat that read the /clear",
-        () => nextReads > 0 && retries.length > 0,
-        { state: () => JSON.stringify({ registered, nextReads }) },
+      await settledInRealTime(
+        "the end of the heartbeat that the /clear's write asked for",
+        watched.changed(),
+        row.state,
       )
+      expect(nextReads).toBeGreaterThan(0)
+      expect(retries.length).toBeGreaterThan(0)
       held = Promise.withResolvers<void>()
       const unfollowed = session.unfollow([TOPIC])
       await settledInRealTime(
@@ -399,22 +443,29 @@ test(
         heldAsked.promise,
       )
       retries.at(-1)?.()
-      registeredAtReopen = registered.length
       reopened.resolve()
       await turnsUntil(
         "the replacement connection taken",
         () => second.subscriptions.has(deliverSubject(SESSION)),
-        { state: () => JSON.stringify({ registered }) },
+        { state: row.state },
       )
-      expect(registered).not.toContain(NEXT)
+      expect(row.registered).not.toContain(NEXT)
       held.resolve()
       expect((await unfollowed).removed).toEqual([TOPIC])
-      await row.completedOnTestClock()
+      await settledInRealTime(
+        "the end of the heartbeat that takes the /clear",
+        watched.changed(),
+        row.state,
+      )
       if (windowReads === 0) {
         throw new Error("no heartbeat read the /clear in the window: the row opened no window")
       }
       expect(row.atReport).toEqual([{ registered: true, relay: true }])
+      expect(row.deregistered).toEqual([{ sessionID: SESSION, afterSetUp: true }])
+      expect(second.answered).toBe(second.flushes)
     } finally {
+      held?.resolve()
+      jest.useRealTimers()
       reads.mockRestore()
       row.stderr.mockRestore()
       await session.shutdown()
@@ -436,8 +487,7 @@ test(
     const second = new FakeNats()
     const reopened = Promise.withResolvers<void>()
     const reopenAsked = Promise.withResolvers<void>()
-    const registered: string[] = []
-    const row = windowRow(SESSION, NEXT, second, registered)
+    const row = windowRow(SESSION, NEXT, second)
     let armed = false
     let spanned = 0
     const readHandoff = sessionIdentity.readSessionHandoff
@@ -451,7 +501,7 @@ test(
         await waitFor(
           async () => second.subscriptions.has(deliverSubject(SESSION)),
           "the replacement connection taken during the handoff read",
-          () => JSON.stringify({ registered }),
+          () => JSON.stringify({ registered: row.registered }),
         )
         spanned += 1
       }
@@ -468,12 +518,7 @@ test(
           await reopened.promise
           return { connection: second }
         },
-        client: recordingClient([], {
-          subscribe: async (input) => {
-            registered.push(input.sessionID)
-            return noInterest(input.sessionID)
-          },
-        }),
+        client: row.client(),
       }),
     )
     try {
@@ -486,6 +531,7 @@ test(
         )
       }
       expect(row.atReport).toEqual([{ registered: true, relay: true }])
+      expect(row.deregistered).toEqual([{ sessionID: SESSION, afterSetUp: true }])
     } finally {
       reads.mockRestore()
       row.stderr.mockRestore()
@@ -518,22 +564,21 @@ test(
     await writeSessionHandoff(handoff, SESSION)
     const first = new FakeNats()
     const second = new ClosedAfterItsNextFlush()
-    const third = new FakeNats()
+    const third = new AnsweredNats()
     const reopened = Promise.withResolvers<void>()
     const reopenAsked = Promise.withResolvers<void>()
     const thirdGiven = Promise.withResolvers<void>()
     let isThirdAsked = false
-    const registered: string[] = []
     const triedWhileSecondClosed: string[] = []
-    const state = (): string => JSON.stringify({ registered, triedWhileSecondClosed, isThirdAsked })
-    const row = windowRow(SESSION, NEXT, third, registered)
+    const watched = handoffTrigger()
+    const row = windowRow(SESSION, NEXT, third)
+    const state = (): string =>
+      `${JSON.stringify({ triedWhileSecondClosed, isThirdAsked })} ${row.state()}`
     let armed = false
     let spanned = 0
-    let readsAfterNext = 0
     const readHandoff = sessionIdentity.readSessionHandoff
     const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
       const read = await readHandoff(file)
-      if (registered.includes(NEXT)) readsAfterNext += 1
       if (armed && read === NEXT) {
         armed = false
         await first.closeForGood(serverRefusal("Authorization Violation"))
@@ -559,6 +604,7 @@ test(
           if (second.isClosed()) triedWhileSecondClosed.push(sessionId)
           return ""
         },
+        watchHandoff: watched.watchHandoff,
         reopen: async () => {
           if (!second.isClosed()) {
             reopenAsked.resolve()
@@ -569,34 +615,50 @@ test(
           await thirdGiven.promise
           return { connection: third }
         },
-        client: recordingClient([], {
-          subscribe: async (input) => {
-            registered.push(input.sessionID)
-            return noInterest(input.sessionID)
-          },
-        }),
+        client: row.client(),
       }),
     )
     try {
       armed = true
       await writeSessionHandoff(handoff, NEXT)
+      await settledInRealTime(
+        "the end of the heartbeat that the /clear's write asked for",
+        watched.changed(),
+        state,
+      )
       await turnsUntil(
         "a registration tried after the replacement closed for good before its set-up, and a third connection asked for",
         () => isThirdAsked && triedWhileSecondClosed.length > 0,
         { state },
       )
+      expect([...new Set(triedWhileSecondClosed)]).toEqual([SESSION])
       thirdGiven.resolve()
-      await turnsUntil("a heartbeat after the new id's registration", () => readsAfterNext > 0, {
-        each: () => jest.advanceTimersByTime(1),
+      await turnsUntil(
+        "the third connection's set-up, which its first registration shows",
+        row.isSetUp,
+        { state },
+      )
+      await settledInRealTime(
+        "the end of the heartbeat that takes the /clear",
+        watched.changed(),
         state,
-      })
+      )
+      await settledInRealTime(
+        "the end of a heartbeat after the new id's registration",
+        watched.changed(),
+        state,
+      )
       if (spanned !== 1) {
         throw new Error(
           `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,
         )
       }
       expect(row.atReport).toEqual([{ registered: true, relay: true }])
+      expect(row.deregistered).toEqual([{ sessionID: SESSION, afterSetUp: true }])
+      expect(third.answered).toBe(third.flushes)
     } finally {
+      thirdGiven.resolve()
+      jest.useRealTimers()
       reads.mockRestore()
       row.stderr.mockRestore()
       await session.shutdown()

@@ -1096,6 +1096,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly userAgent?: string
   readonly registrationSettleMs?: number
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
+  readonly watchHandoff?: HandoffWatch
   readonly writePersistedRole?: typeof writePersistedRole
   readonly stateDirectory: string
   readonly clientInstanceID: string
@@ -4183,23 +4184,28 @@ function staleRolePrune(context: RolePruneContext): () => Promise<void> {
   return () => pruneStaleSessionRoles(options.stateDirectory, identity.id)
 }
 
+type HandoffWatch = (handoffFile: string, changed: () => Promise<void>) => () => void
+
 interface HandoffWatchContext {
   readonly handoffFile: string | undefined
-  readonly requestHeartbeat: () => void
+  readonly requestHeartbeat: () => Promise<void>
+  readonly watch: HandoffWatch | undefined
 }
 
 function watchHandoffFile(context: HandoffWatchContext): () => void {
-  const { handoffFile, requestHeartbeat } = context
+  const { handoffFile, requestHeartbeat, watch = pollHandoffFile } = context
+  if (handoffFile === undefined) return () => undefined
+  const unwatch = watch(handoffFile, requestHeartbeat)
+  void requestHeartbeat()
+  return unwatch
+}
+
+function pollHandoffFile(handoffFile: string, changed: () => Promise<void>): () => void {
   const handoffFileChanged = (current: Stats): void => {
-    if (current.ino !== 0) requestHeartbeat()
+    if (current.ino !== 0) void changed()
   }
-  if (handoffFile !== undefined) {
-    watchFile(handoffFile, { interval: HANDOFF_POLL_MS }, handoffFileChanged)
-    requestHeartbeat()
-  }
-  return () => {
-    if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
-  }
+  watchFile(handoffFile, { interval: HANDOFF_POLL_MS }, handoffFileChanged)
+  return () => unwatchFile(handoffFile, handoffFileChanged)
 }
 
 interface RoleRegainContext {
@@ -4376,7 +4382,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   }
 
   let heartbeatInFlight = false
-  let heartbeatRequested = false
+  let heartbeatRequested: PromiseWithResolvers<void> | undefined
   let outageReported = false
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (vars.shuttingDown) return
@@ -4427,16 +4433,18 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       )
     } finally {
       heartbeatInFlight = false
-      if (heartbeatRequested) {
-        heartbeatRequested = false
-        void heartbeat()
+      const requested = heartbeatRequested
+      if (requested !== undefined) {
+        heartbeatRequested = undefined
+        void heartbeat().finally(requested.resolve)
       }
     }
   }
   later.heartbeat = heartbeat
-  const requestHeartbeat = (): void => {
-    if (heartbeatInFlight) heartbeatRequested = true
-    else void heartbeat()
+  const requestHeartbeat = (): Promise<void> => {
+    if (!heartbeatInFlight) return heartbeat()
+    heartbeatRequested ??= Promise.withResolvers<void>()
+    return heartbeatRequested.promise
   }
 
   followedTopics.follow(vars.directSubject)
@@ -4478,7 +4486,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const heartbeatTimer = setInterval(() => {
       void heartbeat()
     }, options.heartbeatMs)
-    const unwatchHandoffFile = watchHandoffFile({ handoffFile, requestHeartbeat })
+    const unwatchHandoffFile = watchHandoffFile({
+      handoffFile,
+      requestHeartbeat,
+      watch: options.watchHandoff,
+    })
     endHeartbeats = () => {
       clearInterval(heartbeatTimer)
       unwatchHandoffFile()
