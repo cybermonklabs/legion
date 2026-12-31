@@ -42,7 +42,7 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 	const kept = ":::requirement{#cut}\nIt holds.\n:::\n\n:::decision{#unread}\nWe keep one.\n:::\n"
 	document := upload(":::requirement{#gone}\nIt goes.\n:::\n\n" + kept)
 
-	stored := key + "/quillwort-plan#"
+	stored := key + "/quillwort-plan-md#"
 	for _, tuple := range [][]any{
 		{stored + "gone", "constrained_by", "constraint", "5d1c1f1e-7c55-4c31-9d1c-0c1a2b3c4d5e"},
 		{stored + "unread", "uncertainty", "value", "none of the three"},
@@ -59,7 +59,7 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 
 	server.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/block-cut",
 		`{"block_id":"cut","excerpt":"- [x] <!-- -->","text_gone":true}`, http.StatusOK)
-	comment := write("/api/v1/issues/"+key+"/comments", map[string]any{"body": "See dispatch://" + key + "/artifact/quillwort-plan#b-cut"})
+	comment := write("/api/v1/issues/"+key+"/comments", map[string]any{"body": "See dispatch://" + key + "/artifact/quillwort-plan-md#b-cut"})
 	read := asUser(dispatchTestLogin)
 	read.Set("Dispatch-Trees", "1")
 	from := url.Values{"from": {"dispatch://" + key + "/comment/" + comment}}
@@ -76,7 +76,7 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 		logLine("dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it", "node", shown+"cut"),
 	} {
 		if len(server.linesMatching(want)) == 0 {
-			t.Errorf("the server logged no line of %s", want)
+			t.Errorf("the server logged no line of %s. Its lines on the issue:\n%s", want, strings.Join(server.logLines(shown), "\n"))
 		}
 	}
 	for _, line := range server.serverLines() {
