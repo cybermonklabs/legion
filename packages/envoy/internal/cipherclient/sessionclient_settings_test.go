@@ -31,6 +31,8 @@ func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "AGENT_SECRETS_URL names no secrets broker to trade it at", true, false},
 		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves", true, false},
 		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
+		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
+		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is an http URL of a host off this machine's loopback", false, true},
 		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " is required by " + IdentityVar + "=" + IdentityTokenFile, false, true},
 		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR is required by AGENT_SECRETS_MACHINE_IDENTITY=pane", false, false},
 	} {
