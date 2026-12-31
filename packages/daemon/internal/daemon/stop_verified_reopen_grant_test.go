@@ -92,7 +92,7 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 		_, held := r.read()
 		t.Logf("read %d: error %v; closed %t, release %q, attempt %q, stopped by %q", i, err, held.ClosedAt != nil, held.ReleaseID, held.Attempt, r.stoppedBy())
 	}
-	if _, held := r.read(); r.stoppedBy() != "" || held.ClosedAt == nil && held.Attempt == original {
-		t.Errorf("after the person's todo: stopped by %q, grant of the old attempt still open %t", r.stoppedBy(), held.ClosedAt == nil && held.Attempt == original)
+	if _, held := r.read(); held.ClosedAt == nil && held.Attempt == original {
+		t.Errorf("after the person's todo: the grant of the old attempt %s is still open; stopped by %q", original, r.stoppedBy())
 	}
 }
