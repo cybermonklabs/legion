@@ -134,20 +134,6 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
       }, blockId)
     ).toBe(true);
 
-    const reply = anchored.locator("[data-inbox-thread-turn]").last();
-    for (const [part, space] of [
-      [reply.locator("p").first(), "12px"],
-      [reply.getByText("It tries:", { exact: true }), "14px"],
-      [reply.getByRole("list"), "14px"],
-      [reply.getByRole("listitem").first(), "3.5px"],
-    ] as const) {
-      await expect(part).toBeVisible();
-      await expect(part).toHaveCSS("margin-bottom", space);
-    }
-    const code = reply.getByText("replay", { exact: true });
-    await expect(code).toHaveCSS("font-size", "12.6px");
-    await expect(code).toHaveCSS("line-height", "20.16px");
-
     const placement = () =>
       pane.evaluate(
         (node, { heading, id }: { heading: string; id: string }) => {
@@ -191,6 +177,21 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const settled = await placement();
     expect(settled.anchored ?? 0).toBeGreaterThanOrEqual(settled.top);
     expect(settled.anchored ?? 0).toBeLessThan(settled.bottom);
+
+    await openFootConversation(pane);
+    const reply = pane.locator("[data-foot-replies] [data-inbox-thread-turn]").last();
+    for (const [part, space] of [
+      [reply.locator("p").first(), "12px"],
+      [reply.getByText("It tries:", { exact: true }), "14px"],
+      [reply.getByRole("list"), "14px"],
+      [reply.getByRole("listitem").first(), "3.5px"],
+    ] as const) {
+      await expect(part).toBeVisible();
+      await expect(part).toHaveCSS("margin-bottom", space);
+    }
+    const code = reply.getByText("replay", { exact: true });
+    await expect(code).toHaveCSS("font-size", "12.6px");
+    await expect(code).toHaveCSS("line-height", "20.16px");
   } finally {
     await alice.close();
   }
