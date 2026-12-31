@@ -1290,3 +1290,51 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 		t.Fatalf("startStaging = %v, %v; want no staging and the missing tester's reason", moved, err)
 	}
 }
+
+// TestReplayBindsTheCauseOfTheFirstResultsWriter: two steps can each write a result for one push,
+// and each records the cause it read from its own result. The first result row decides the push,
+// and the cause bound to it is the first one its own writer recorded, whichever cause row came
+// first.
+func TestReplayBindsTheCauseOfTheFirstResultsWriter(t *testing.T) {
+	t.Parallel()
+	causeA, causeB := Cause{Unknown: "the cause writer a read"}, Cause{Unknown: "the cause writer b read"}
+	read, ok := replayResult([]BuildEvent{
+		{Kind: BuildResult, Result: "failed", Bound: true, Writer: "a"},
+		{Kind: BuildResult, Result: "failed", Bound: true, Writer: "b"},
+		{Kind: BuildEvidence, Cause: &causeB, Writer: "b"},
+		{Kind: BuildEvidence, Cause: &causeA, Writer: "a"},
+	})
+	if !ok || read.State != BuildFailed || read.Cause == nil || read.Cause.Unknown != causeA.Unknown {
+		t.Fatalf("replay = %+v (cause %+v), %v; want writer a's failure with its own cause, %q", read, read.Cause, ok, causeA.Unknown)
+	}
+}
+
+// TestABuildCauseCarriesItsResultsWriter: a step writes a push's result under a writer token of its
+// own, and the cause read from that result, by the same step or by a later one that replays it,
+// carries the result's token.
+func TestABuildCauseCarriesItsResultsWriter(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.s.Members = r.s.Members[:1]
+	objects := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
+	objects[BuildFailedObject] = []byte(`{"version":2,"complete":false,"targets_only":true,"oom_kills":{"machine":0,"cgroup":0},` +
+		`"global_names":[],"global_suffixes":[],"global_dirs":[],"packages":[],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":[]}]}`)
+	if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
+		t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+	}
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if len(stagings.ended) != 1 {
+		t.Fatalf("ends %v; want the failure's verdict", stagings.ended)
+	}
+	results := r.jr.kinds(BuildResult)
+	var causes []BuildEvent
+	for _, e := range r.jr.kinds(BuildEvidence) {
+		if e.Job == "" && e.Cause != nil {
+			causes = append(causes, e)
+		}
+	}
+	if len(results) != 1 || results[0].Writer == "" || len(causes) != 1 || causes[0].Writer != results[0].Writer {
+		t.Fatalf("results %+v and causes %+v; want one result with a writer token and one cause with the same token", results, causes)
+	}
+}

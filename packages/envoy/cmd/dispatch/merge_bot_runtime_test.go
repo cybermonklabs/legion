@@ -578,6 +578,8 @@ func runtimeStaging(t *testing.T) {
 		h.assert("other-ready-unit-proceeds", "c-staging-runtime", []string{"hold-ignored"}, otherProceeded, rows)
 		mainAfter := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})
+		stagingLease := logLine("dispatch duty: leased pass ran", "lease", "merge-bot-staging:"+runtimeRepo)
+		h.assert("staging-step-holds-its-lease", "c-staging-runtime", nil, h.process.loggedLine(stagingLease), stagingLease)
 	})
 }
 

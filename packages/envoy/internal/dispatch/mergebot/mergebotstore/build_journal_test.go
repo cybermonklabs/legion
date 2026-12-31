@@ -523,6 +523,57 @@ func TestRecordBuildCauseUsesTheReboundResult(t *testing.T) {
 	}
 }
 
+// TestRecordBuildCauseBindsOnlyTheFirstResultsWriter: two steps can each write a failed result for
+// one push. The first result row decides the push, so only its writer records the push's cause:
+// another writer's cause is refused while the first writer's is not recorded, and once it is, each
+// writer gets the first writer's cause.
+func TestRecordBuildCauseBindsOnlyTheFirstResultsWriter(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	result := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}
+	for _, writer := range []string{"a", "b"} {
+		result.Writer = writer
+		if err := s.AppendBuildEvent(ctx, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	causeOf := func(writer string) mergebot.BuildEvent {
+		return mergebot.BuildEvent{Repo: result.Repo, Staging: result.Staging, Push: result.Push, Writer: writer,
+			Cause: &mergebot.Cause{Unknown: "the cause writer " + writer + " read"}}
+	}
+	causes := func() []mergebot.BuildEvent {
+		t.Helper()
+		events, err := s.BuildEvents(ctx, result.Repo, result.Staging, result.Push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded []mergebot.BuildEvent
+		for _, e := range events {
+			if e.Kind == mergebot.BuildEvidence && e.Cause != nil {
+				recorded = append(recorded, e)
+			}
+		}
+		return recorded
+	}
+	if got, err := s.RecordBuildCause(ctx, causeOf("b")); err == nil {
+		t.Fatalf("writer b's cause of writer a's first result was recorded and returned as %+v; want a refusal until a records its own", got)
+	}
+	if recorded := causes(); len(recorded) != 0 {
+		t.Fatalf("the journal holds causes %+v after writer b's refused one; want none", recorded)
+	}
+	want := causeOf("a").Cause.Unknown
+	if got, err := s.RecordBuildCause(ctx, causeOf("a")); err != nil || got.Unknown != want {
+		t.Fatalf("writer a's cause = %+v, %v; want its own, %q", got, err, want)
+	}
+	if got, err := s.RecordBuildCause(ctx, causeOf("b")); err != nil || got.Unknown != want {
+		t.Fatalf("writer b's cause after writer a's = %+v, %v; want writer a's, %q", got, err, want)
+	}
+	if recorded := causes(); len(recorded) != 1 || recorded[0].Writer != "a" {
+		t.Fatalf("the journal holds causes %+v; want only writer a's", recorded)
+	}
+}
+
 func TestConfirmMergeRequiresExactExistingMainIntent(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)

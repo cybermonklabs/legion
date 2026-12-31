@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -134,6 +135,11 @@ type Bot struct {
 	Teller        Teller
 	Writes        LandWrites
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
+	// StagingLeases holds each repository's staging lease, merge-bot-staging:<repo>
+	// (StagingLeasePrefix), for the whole of each staging step, so the steps of two processes never
+	// run beside each other for one repository, however long one lasts. A Bot without it steps
+	// stagings unleased.
+	StagingLeases duty.Leases
 	TimeoutClock  clock.Timeouts
 	Intervals     Intervals
 	// BuildTester tests the stagings that the build-service tester started. NewStagingTester names

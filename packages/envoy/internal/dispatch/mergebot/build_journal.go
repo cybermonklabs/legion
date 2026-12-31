@@ -119,6 +119,10 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
+	// Writer is the token of the step that wrote a result row (recordBuildResult). A cause row
+	// carries the Writer of the result it was read from, and a push's cause binds to its first
+	// result only from that result's writer. It is no Job's run token (Token).
+	Writer string `json:",omitempty"`
 }
 
 // ReplayableResult reports whether the event can supply a result for a new decision.
