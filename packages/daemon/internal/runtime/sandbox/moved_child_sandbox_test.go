@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -498,4 +499,93 @@ func TestATreesEndKeepsTheSandboxesOfARootThatWaitsForItsSlot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A write that commits right after a tree's end read the child's home, a move of the child into a live tree or the
+// return of its tree's root to todo, meets no delete of the child's Sandbox decided on that read: the delete reaches
+// the API server only while the store still says that the Sandbox belongs to no live tree and to no root that waits
+// for its slot. The delete's fence is the Sandbox's uid and version, which neither write changes, so a delete decided
+// before such a write would take the child's unpushed work with it.
+func TestAWriteThatCommitsAfterTheHomeReadMeetsNoDeleteDecidedOnThatRead(t *testing.T) {
+	t.Parallel()
+	writes := map[string]struct {
+		home  func(end string) string
+		write func(g *rig)
+	}{
+		"the child moves into a tree of its own": {
+			home:  func(string) string { return "" },
+			write: func(g *rig) { g.homeOf(labelledChild, labelledChild) },
+		},
+		"the tree's root is moved back to todo": {
+			// While the cleanup runs, the tree's lifecycle still stands and the child's home is the tree; once the
+			// cleanup is confirmed, the child has none.
+			home: func(end string) string {
+				if end == "cleanup" {
+					return testTree
+				}
+				return ""
+			},
+			write: func(g *rig) {
+				g.store.rootWaits(testTree, true)
+				g.homeOf(labelledChild, testTree)
+			},
+		},
+	}
+	for _, end := range treeEnds {
+		for name, w := range writes {
+			t.Run(end+", "+name, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil)
+				g.childUnder(testTree)
+				g.homeOf(labelledChild, w.home(end))
+				var mu sync.Mutex
+				var deletedWhileKept []string
+				g.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+					if a.(k8stesting.DeleteAction).GetName() == SandboxName(childToken) {
+						if kept := g.keepsTheChildsSandbox(); kept != "" {
+							mu.Lock()
+							deletedWhileKept = append(deletedWhileKept, kept)
+							mu.Unlock()
+						}
+					}
+					return false, nil, nil
+				})
+				written := false
+				g.store.afterHomeRead(func() {
+					w.write(g)
+					mu.Lock()
+					written = true
+					mu.Unlock()
+				})
+				if err := g.endTree(end, testTree); err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !written {
+					t.Fatalf("the %s of tree %s read no home of the child, so the write never committed", end, testTree)
+				}
+				if len(deletedWhileKept) != 0 {
+					t.Fatalf("the %s's delete of the child's Sandbox reached the API server after the write committed, while %s: the delete was decided on a read that no longer held, and takes the child's unpushed work",
+						end, strings.Join(deletedWhileKept, "; "))
+				}
+			})
+		}
+	}
+}
+
+// keepsTheChildsSandbox names, from the store as it stands now, why the child's Sandbox must stay ("" for nothing): a
+// home in a live tree, or a home whose root waits for its slot.
+func (g *rig) keepsTheChildsSandbox() string {
+	g.store.mu.Lock()
+	defer g.store.mu.Unlock()
+	switch home := g.store.homes[labelledChild]; {
+	case home == "":
+		return ""
+	case !g.store.closed[home]:
+		return "the child's home is live tree " + home
+	case g.store.waiting[home]:
+		return "the root of the child's home " + home + " waits for its slot"
+	}
+	return ""
 }
