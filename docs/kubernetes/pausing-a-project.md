@@ -129,7 +129,7 @@ Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a
 By default, no wake waits for a pacing turn.
 To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
 A role's held rows find it launching or live and are delivered to it.
-A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`), unless the stop cut the claim's start short: that end ends the start and records the launch the pause owes it.
+A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`), unless the stop cut the claim's start short: that end ends the start and records the launch the pause owes it, except for the controller, whose end records no launch (`oweLaunchAfterTheResume`, `internal/supervise/end.go`), and except for a start that a project release cut, which the end leaves to the release's end.
 A role message that a pause held for a role that a pause stopped waits until the role is back and its session holds the role's topic, and then reaches it once (`heldMessageOwed`, `internal/daemon/outbox.go`).
 A second pause that begins before the role is back holds the row again, and the row still reaches the role once it is back.
 The row ends undelivered on these events alone: a root's own exit, a failure, a retirement, and the issue leaving the workflow before the role is back, a lingering tree and a backlog included.
