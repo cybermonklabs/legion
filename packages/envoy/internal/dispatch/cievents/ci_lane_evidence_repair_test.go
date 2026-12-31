@@ -1243,14 +1243,6 @@ func TestARangeThePassCannotServeDoesNotStarveALaterRange(t *testing.T) {
 	}
 }
 
-// TestDeclinedDebtsEarlyInAPageDoNotKeepALaterDebtFromBeingServed pins POLL ruling D's page cursor:
-// a range's cursor persists across passes, so debts a pass declines early in a page do not keep a
-// later debt from its read. The range 11..14, ready from its first pass, names three debts; the
-// copies of the first two are still retained after the purge, so the live retained-copy check
-// declines them, and a pass of two reads spends both on them. The first pass reads nothing and
-// stores the cursor after the second debt; the second pass starts there and reads the third debt.
-// Mutant: each pass pages the range from its start (the second pass declines the same two debts
-// and reads nothing; fails).
 func TestDeclinedDebtsEarlyInAPageDoNotKeepALaterDebtFromBeingServed(t *testing.T) {
 	t.Parallel()
 	rig := newLaneRepairRig(t)
@@ -1268,8 +1260,8 @@ func TestDeclinedDebtsEarlyInAPageDoNotKeepALaterDebtFromBeingServed(t *testing.
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the first pass: %v", err)
 	}
-	if got := rig.reads.Load(); got != 0 {
-		t.Errorf("the first pass sent %d GitHub object reads, want none: both of its reads went to debts whose copies are retained", got)
+	if got := rig.requests.Load(); got != 0 {
+		t.Errorf("the first pass sent %d GitHub requests while the tail was retained, want none", got)
 	}
 	if r := rig.row(11, 14); r.phase != "ready" || r.after.raw != 12 || r.after.guid != "held-12" {
 		t.Errorf("after the first pass the range is %+v, want it ready with its cursor after the debt held-12 at copy 12", r)
@@ -1281,15 +1273,40 @@ func TestDeclinedDebtsEarlyInAPageDoNotKeepALaterDebtFromBeingServed(t *testing.
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the second pass: %v", err)
 	}
-	if got := rig.reads.Load(); got != 1 {
-		t.Errorf("after two passes the repair sent %d GitHub object reads, want the one of lost-13", got)
+	if got := rig.requests.Load(); got != 0 {
+		t.Errorf("the second pass sent %d GitHub requests while the tail was retained, want none", got)
+	}
+	if count := rig.count(`select count(*) from ci_receipt_debts
+		where stream_epoch=$1 and delivery_guid='lost-13' and copy_wait_through=16`, rig.epoch); count != 1 {
+		t.Errorf("the second pass did not save the copy wait through 16 for lost-13")
+	}
+
+	if err := rig.pass(t.Context()); err != nil {
+		t.Fatalf("the third pass: %v", err)
+	}
+	if got := rig.requests.Load(); got != 0 {
+		t.Errorf("the third pass sent %d GitHub requests while the tail was retained, want none", got)
+	}
+	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 17}); err != nil {
+		t.Fatalf("clear the saved tail: %v", err)
+	}
+	rig.retainCopy("unrelated-17", 17)
+	state, err := rig.client.CIStreamInfo(t.Context(), cievidence.CopiesStream)
+	if err != nil || state.Epoch != rig.epoch || state.FirstSeq != 17 || state.LastSeq != 17 {
+		t.Fatalf("the copy stream after clearing the saved tail is %+v, %v, want only copy 17 of the same epoch", state, err)
+	}
+	if err := rig.pass(t.Context()); err != nil {
+		t.Fatalf("the pass after clearing the saved tail: %v", err)
+	}
+	if reads, total := rig.reads.Load(), rig.requests.Load(); reads != 1 || total != 3 {
+		t.Errorf("after clearing the saved tail the repair sent %d GitHub object reads and %d total requests, want the one of lost-13 and two credential requests", reads, total)
 	}
 	if got := laneRepairClaimed(t, rig.pool, "lost-13"); got == 0 {
-		t.Errorf("the second pass left the debt of lost-13 unclaimed")
+		t.Error("the pass after clearing the saved tail left lost-13 unclaimed")
 	}
 	for _, delivery := range []string{"held-11", "held-12"} {
 		if got := laneRepairClaimed(t, rig.pool, delivery); got != 0 {
-			t.Errorf("the debt of %s, whose copy the stream retains, is claimed through %d", delivery, got)
+			t.Errorf("the repair claimed %s through %d, want no claim before the cursor returns to it", delivery, got)
 		}
 	}
 }
