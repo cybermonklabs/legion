@@ -11,9 +11,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const groupSyncAccount = "system:serviceaccount:cipher:workspace-groups"
@@ -219,4 +229,73 @@ func TestABrokerThatKeepsNoGroupMembersRefusesASet(t *testing.T) {
 	if status != http.StatusServiceUnavailable || code != "GROUPS_OFF" {
 		t.Fatalf("PUT /v1/groups to a broker with no Groups = %d %s, want 503 GROUPS_OFF", status, raw)
 	}
+}
+
+// storedSetReader is the set PUT /v1/groups keeps, wired as a policy's group reader: the wiring
+// the control below uses to show what a decision that read the stored set would answer. Want asks
+// nothing, since the stored set reads no group on demand.
+type storedSetReader struct{ *groups.Directory }
+
+func (storedSetReader) Want([]string) {}
+
+// TestNoDecisionReadsTheSetGroupSyncWrote: PUT /v1/groups keeps a set that lists A in the group
+// that owns an agent-tier secret and leaves B out, and the policy's group reader, the stand-in for
+// Workspace, says the opposite. Each decision follows the group reader: B's session gets the
+// secret at once, and A's asks the group's approval. The control wires the stored set as the
+// policy's group reader, and the same two asks turn round, so the first case can fail.
+func TestNoDecisionReadsTheSetGroupSyncWrote(t *testing.T) {
+	t.Parallel()
+	const (
+		team            = "team@example.com"
+		storedMember    = "stored-member@example.com"
+		workspaceMember = "workspace-member@example.com"
+	)
+	for _, c := range []struct {
+		name             string
+		storedSetDecides bool
+		granted, pending string
+	}{
+		{"the group reader decides", false, workspaceMember, storedMember},
+		{"control: the stored set wired as the group reader", true, storedMember, workspaceMember},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			workspace := groupstest.New()
+			workspace.Set(team, workspaceMember)
+			stored := &groups.Directory{}
+			var reader record.Directory = workspace
+			if c.storedSetDecides {
+				reader = storedSetReader{stored}
+			}
+			ts := newBrokerTestServer(t, "", clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t), func(l *policy.Loader) {
+				l.Store.(*memory.Store).Put(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+team, policy.TierAgent, "team-v1"))
+				l.Groups = reader
+			}, func(d *api.Deps) {
+				stored.Pool = d.Machine.Store.Pool
+				d.Groups = stored
+				d.APIAccounts[inCluster(groupSyncAccount)] = ciphertest.Caller(t, "group-sync")
+			})
+			if err := stored.Load(t.Context()); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			set := map[string]any{"as_of": time.Now().Add(-time.Second), "groups": map[string][]string{team: {storedMember}}}
+			if status, _, raw := ts.putGroups(t, groupSyncAccount, set); status != http.StatusOK {
+				t.Fatalf("PUT /v1/groups = %d %s, want 200", status, raw)
+			}
+			if got := [2]bool{listedIn(stored, team, storedMember), listedIn(stored, team, workspaceMember)}; got != [2]bool{true, false} {
+				t.Fatalf("the stored set lists %s, %s in %s: %v, want true, false: the test cannot tell the two sets apart", storedMember, workspaceMember, team, got)
+			}
+			for _, ask := range []struct{ login, state string }{{c.granted, "granted"}, {c.pending, "pending"}} {
+				id, key := ts.newSessionEnrollment(t, "group-set-"+uuid.NewString(), ask.login)
+				if got := ts.requestAs(t, key, id, "TEAM_TOKEN"); got.State != ask.state {
+					t.Errorf("%s asks for TEAM_TOKEN, which %s owns: %+v, want %s", ask.login, team, got, ask.state)
+				}
+			}
+		})
+	}
+}
+
+func listedIn(r record.Groups, group, login string) bool {
+	listed, _ := r.Membership(group, login)
+	return listed
 }
