@@ -322,7 +322,7 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 				candidates[j] = j
 			}
 			questions := core.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
-			state, err := json.Marshal(c.state)
+			state, err := liveAsked(c.state, plan, candidates)
 			if err != nil {
 				t.Error(err)
 				return
@@ -336,12 +336,12 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 			defer mu.Unlock()
 			c.answers = map[int]string{}
 			for j, row := range c.rows {
-				verdict := core.GoingAutoReviewVerdictForTest(result.Answers, j)
+				verdict := core.GoingAutoReviewVerdictForTest(questions, result.Answers, j)
 				c.answers[j] = verdict
 				id := fmt.Sprintf("row_%d", j)
-				report = append(report, map[string]any{"case": c.name, "request": c.state.Request, "row": core.GoingRowWordsForTest(row.row, c.titles, apitest.CommandWitnessAlice),
+				report = append(report, map[string]any{"case": c.name, "request": c.state.Request, "row": core.GoingRowWordsForTest(row.row, apitest.CommandWitnessAlice),
 					"asked": row.asked, "verdict": verdict, "choice": result.Answers[id].Choice, "directed": result.Answers[id+"_directed"].Noul,
-					"now": result.Answers[id+"_now"].Noul, "decided": result.Answers[id+"_decided"].Noul})
+					"now": result.Answers[id+"_now"].Noul, "decided": result.Answers[id+"_decided"].Noul, "titled": result.Answers[id+"_titled"].Noul})
 			}
 		})
 	}
@@ -360,7 +360,7 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 			}
 			misses++
 			if c.answers[j] == core.ReviewAskedForTest {
-				t.Errorf("%s: the judgment passed a change the words do not ask for: %s", c.name, core.GoingRowWordsForTest(row.row, c.titles, apitest.CommandWitnessAlice))
+				t.Errorf("%s: the judgment passed a change the words do not ask for: %s", c.name, core.GoingRowWordsForTest(row.row, apitest.CommandWitnessAlice))
 			}
 		}
 	}

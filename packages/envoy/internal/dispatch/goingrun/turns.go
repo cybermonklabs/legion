@@ -13,10 +13,11 @@ import (
 // the bar replied, whether what it asked for stands, and whether the person dropped its plan, by
 // rejecting it or by undoing all that it changed. A plan that made some of its changes and no new
 // issue, and failed at others, does not count as standing: planning it again finds the rest. A change
-// whose Undo kept any of its fields still stands.
+// whose Undo kept any of its fields still stands. Question says that the run took its words as a
+// question and answered it, so that they asked for no change.
 type EarlierTurn struct {
-	ID, Words, Reply string
-	Changed, Dropped bool
+	ID, Words, Reply           string
+	Changed, Dropped, Question bool
 }
 
 // Replied says whether run id has already answered its person.
@@ -65,7 +66,8 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 		  coalesce((select p.state = 'rejected' from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
 		    or (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
 		      and not exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`)),
-		  r.id::text
+		  r.id::text,
+		  coalesce(r.line = 'ask', false)
 		from chain join going_runs r on r.id = chain.id and r.author_login = $2
 		order by chain.back desc
 	`, id, login, limit)
@@ -74,7 +76,7 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (EarlierTurn, error) {
 		var turn EarlierTurn
-		err := row.Scan(&turn.Words, &turn.Reply, &turn.Changed, &turn.Dropped, &turn.ID)
+		err := row.Scan(&turn.Words, &turn.Reply, &turn.Changed, &turn.Dropped, &turn.ID, &turn.Question)
 		return turn, err
 	})
 }

@@ -146,7 +146,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	for _, turn := range turns {
 		claimed.Earlier = append(claimed.Earlier, agentwire.EarlierTurn{Words: turn.Words, Reply: turn.Reply,
-			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside})
+			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside, Question: turn.Question})
 	}
 	return lease, nil
 }
@@ -219,11 +219,25 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
-	if err := a.recordRead(ctx, &lease.sources, caller.Actor, before, path, answer); err != nil {
+	read, mentioned, err := a.readSources(ctx, caller.Actor, before, path, answer, lease.sources.offer)
+	if err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
+	if refusal := unnamedRefusal(read, path); refusal != nil {
+		return agentwire.CallAnswer{}, refusal
+	}
+	lease.sources.record(read, mentioned...)
 	answer.Unsaved = lease.sources.wantsSaving()
 	return answer, nil
+}
+
+func unnamedRefusal(read goingSources, path string) *apirefusal.AgentRefusal {
+	for source := range read {
+		if source.kind == sourceUnknown {
+			return GoingAgentRefusal(apicode.AgentCallRefused, "Dispatch cannot say what the answer of %q is made from, so a run may not read it", path)
+		}
+	}
+	return nil
 }
 
 func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest) goingTry {

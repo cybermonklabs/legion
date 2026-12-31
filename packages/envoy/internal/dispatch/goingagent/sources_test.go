@@ -2,6 +2,7 @@ package goingagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -134,28 +135,79 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 	}
 }
 
+func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+	}
+	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	var intent []string
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			if _, held := request.Decision.Questions["op:label_add"]; held {
+				var state struct {
+					Request string `json:"request"`
+				}
+				if err := json.Unmarshal(request.Decision.State, &state); err != nil {
+					t.Error(err)
+				}
+				intent = append(intent, state.Request)
+			}
+			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+		case request.Kind == agentwire.KindPlan:
+			return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
+		case readOf(request) != "":
+			if answer, known := reads[readOf(request)]; known {
+				return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+			}
+			return agentwire.CallAnswer{Status: 404}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-asked-before", LeaseToken: "lease-asked-before", Words: "label it wontfix", Line: agentwire.LineDo, Person: "person@example.com",
+		Earlier: []agentwire.EarlierTurn{{Words: "What is DEMO-1?", Reply: "DEMO-1 is the export page.", Question: true}}}
+	(&Agent{Wire: wire}).Work(t.Context(), run)
+	if len(intent) != 1 {
+		t.Fatalf("the planner asked which changes the words ask for %d times; want once:\n%s", len(intent), strings.Join(wire.said(), "\n"))
+	}
+	if !strings.HasSuffix(intent[0], "\n\nThe request: label it wontfix") || !strings.Contains(intent[0], "What is DEMO-1?") {
+		t.Errorf("the planner read the request as %q; want the earlier question before it, as no part of it", intent[0])
+	}
+}
+
 func TestAReadThePersonMayNotHaveIsNothingThere(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		status int
-		found  bool
-		failed bool
+		status  int
+		refused string
+		found   bool
+		failed  string
 	}{
-		{http.StatusOK, true, false},
-		{http.StatusForbidden, false, false},
-		{http.StatusNotFound, false, false},
-		{http.StatusBadRequest, false, false},
-		{http.StatusInternalServerError, false, true},
+		{status: http.StatusOK, found: true},
+		{status: http.StatusForbidden},
+		{status: http.StatusNotFound},
+		{status: http.StatusBadRequest},
+		{status: http.StatusInternalServerError, failed: apicode.AgentCallFailed.FrameName()},
+		{refused: apicode.AgentCallRefused.FrameName()},
+		{refused: apicode.AgentGrantEnded.FrameName(), failed: apicode.AgentGrantEnded.FrameName()},
 	} {
 		wire := &fakeWire{answer: func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
+			if tc.refused != "" {
+				return agentwire.CallAnswer{}, &agentwire.Error{Code: tc.refused, Message: "refused for the test"}
+			}
 			return agentwire.CallAnswer{Status: tc.status, Body: []byte(`{"key":"DEMO-1"}`)}, nil
 		}}
 		w := &Work{a: &Agent{Wire: wire}, run: agentwire.ClaimedRun{ID: "run-read", LeaseToken: "lease-read"}}
 		body, found, err := w.Read(t.Context(), "/api/v2/issues/DEMO-1", nil)
 		var refusal *agentwire.Error
-		if found != tc.found || (err != nil) != tc.failed || tc.failed && (!errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName()) ||
+		if found != tc.found || (err != nil) != (tc.failed != "") || tc.failed != "" && (!errors.As(err, &refusal) || refusal.Code != tc.failed) ||
 			found && string(body) != `{"key":"DEMO-1"}` {
-			t.Errorf("a read answered %d gave %s, found %t, error %v", tc.status, body, found, err)
+			t.Errorf("a read answered %d, refused %q gave %s, found %t, error %v", tc.status, tc.refused, body, found, err)
 		}
 		if tc.status == http.StatusForbidden {
 			if _, found, err := w.Issue(t.Context(), "DEMO-1"); found || err != nil {

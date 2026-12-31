@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { FieldEdits, RowEdits } from "./plan-edits";
-import { planRow } from "./plan-fixture";
+import { newIssueCall, planRow } from "./plan-fixture";
 import { placeChoices, setTick, type Ticks } from "./plan-review";
 import type { PlanRow } from "./run-api";
 
@@ -94,18 +94,7 @@ function rowsOf(atoms: readonly Atom[]): PlanRow[] {
         item: atom.issue,
       });
     }
-    if (atom.kind === "create") {
-      return planRow(at, {
-        after: { title: atom.title },
-        arguments: { project: "DEMO", title: atom.title },
-        before: null,
-        class: "create_plain",
-        fields: ["issue"],
-        issue: undefined,
-        item: "DEMO",
-        tool: "dispatch_create_issue",
-      });
-    }
+    if (atom.kind === "create") return newIssueCall(at, { title: atom.title });
     const under = numbers.get(atom.under);
     if (under === undefined) throw new Error("a link to a new issue the plan does not file");
     return planRow(at, {

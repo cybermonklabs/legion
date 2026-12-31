@@ -2,11 +2,17 @@ package goingagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -324,6 +330,133 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			if tc.plans && !tc.replies && slices.ContainsFunc(wire.seen(), func(e event) bool { return e.frames != nil }) {
 				t.Errorf("a run whose words ask only for a change showed frames:\n%s", strings.Join(said, "\n"))
 			}
+			first := slices.IndexFunc(wire.seen(), func(e event) bool { return e.call != nil && e.call.Kind == agentwire.KindDecision })
+			if first < 0 {
+				t.Fatalf("the run made no typed decision:\n%s", strings.Join(said, "\n"))
+			}
+			asked := wire.seen()[first].call.Decision.Questions
+			for _, id := range []string{"wants", "acts", "op:create", "beyond", "records", "general"} {
+				if _, held := asked[id]; !held {
+					t.Errorf("the run's first typed decision asked %v, want %q among the questions of the line, the writes and the answer", slices.Sorted(maps.Keys(asked)), id)
+				}
+			}
 		})
+	}
+}
+
+func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
+	t.Parallel()
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			answer := decided(nil, nil, request.Decision)
+			answer.CallsUsed = 4
+			return agentwire.CallAnswer{Status: 200, Decision: answer}, nil
+		case request.Kind == agentwire.KindGrant && request.Prose:
+			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	agent := &Agent{Wire: wire, Writer: &boundWriter{written: changeplan.Written{Words: "The ferry leaves at noon."}}}
+	run := agentwire.ClaimedRun{ID: "run-calls", LeaseToken: "lease-calls", Words: "when does the ferry leave", Person: "person@example.com",
+		CallLimit: 6, BudgetUsed: agentwire.Budget{Calls: 1}}
+	asked := NewWork(agent, run).Question()
+	left := func(step string, want int) {
+		t.Helper()
+		if got, bounded := asked.CallsLeft(); !bounded || got != want {
+			t.Errorf("%s, the run has %d calls left (bounded %t), want %d", step, got, bounded, want)
+		}
+	}
+	left("as it is claimed after one call", 5)
+	state, questions := json.RawMessage(`{"request":"when does the ferry leave"}`), map[string]agentloop.Question{"asks": {Type: "noul", Instructions: "Does it ask?"}}
+	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+		t.Fatal(err)
+	}
+	left("after a decision the server counts as the fourth call", 2)
+	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+		t.Fatal(err)
+	}
+	left("after one more decision", 1)
+	if _, err := asked.Write(t.Context(), "Answer.", "when does the ferry leave", func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	left("after the answer's prose call", 0)
+	run.CallLimit = 0
+	if _, bounded := NewWork(agent, run).Question().CallsLeft(); bounded {
+		t.Error("a run that names no bound of calls says it has one")
+	}
+}
+
+func TestReadsOfEachRecordGoSideBySideAndAreSavedInTheirOrder(t *testing.T) {
+	t.Parallel()
+	var paths, labels []string
+	for n := 1; n <= 6; n++ {
+		paths = append(paths, fmt.Sprintf("/api/v2/projects/P%d/access", n))
+		labels = append(labels, fmt.Sprintf("Read who may see P%d", n))
+	}
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	reached, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		select {
+		case <-reached:
+			time.Sleep(200 * time.Millisecond)
+		case <-time.After(2 * time.Second):
+			t.Errorf("the reads were never %d at once", readsAtOnce)
+		}
+		close(release)
+	}()
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		if inFlight == readsAtOnce {
+			select {
+			case <-reached:
+			default:
+				close(reached)
+			}
+		}
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return agentwire.CallAnswer{Status: 200, Body: []byte(`{"read":"` + readOf(request) + `"}`)}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-each", LeaseToken: "lease-each", History: []agentwire.SavedStep{{Step: 4, Kind: agentwire.StepModel}}}
+	reads, err := NewWork(&Agent{Wire: wire}, run).Question().GetEach(t.Context(), labels, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if most != readsAtOnce {
+		t.Errorf("at most %d reads were made at once, want %d", most, readsAtOnce)
+	}
+	const first = 6
+	for at, read := range reads {
+		if read.Step != first+at || read.Status != 200 || string(read.Body) != `{"read":"`+paths[at]+`"}` {
+			t.Errorf("read %d = step %d, %d %s, want step %d with the answer of %s", at, read.Step, read.Status, read.Body, first+at, paths[at])
+		}
+	}
+	var running, saved []string
+	for _, e := range wire.seen() {
+		switch {
+		case e.frames != nil:
+			running = append(running, string(e.frames.Frames[0].Data))
+		case e.step != nil && e.step.Kind == agentwire.StepTool && len(e.step.Frames) == 1:
+			saved = append(saved, fmt.Sprintf("%d %s %s", e.step.Step, e.step.Note, e.step.Frames[0].Data))
+		case e.step != nil && e.step.Kind == agentwire.StepTool:
+			saved = append(saved, fmt.Sprintf("%d %s with %d frames", e.step.Step, e.step.Note, len(e.step.Frames)))
+		}
+	}
+	var wantRunning, wantSaved []string
+	for at, label := range labels {
+		wantRunning = append(wantRunning, fmt.Sprintf(`{"label":%q,"step":%d,"call":1,"state":"running"}`, label, first+at))
+		wantSaved = append(wantSaved, fmt.Sprintf(`%d %s {"label":%q,"step":%d,"call":1,"state":"done"}`, first+at, label, label, first+at))
+	}
+	if !slices.Equal(running, wantRunning) || !slices.Equal(saved, wantSaved) {
+		t.Errorf("the reads showed\n%s\nand saved\n%s\nwant\n%s\nand\n%s", strings.Join(running, "\n"), strings.Join(saved, "\n"), strings.Join(wantRunning, "\n"), strings.Join(wantSaved, "\n"))
 	}
 }
