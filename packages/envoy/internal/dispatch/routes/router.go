@@ -1211,7 +1211,7 @@ const apiV1EndedMessage = "Dispatch does not serve %s. " +
 	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
 	"If a dispatch command chose it, or its dispatch api refuses /api/v2, that command is old. " +
 	"This request stored nothing. " +
-	"To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
+	"To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
 	"If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at /api/v2). " +
 	"Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. " +
 	"Only if a person installed it by hand, update it too; new sessions use it. " +
