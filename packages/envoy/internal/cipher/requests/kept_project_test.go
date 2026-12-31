@@ -332,3 +332,48 @@ func TestALossHidesTheProjectThatAKeptAnswerShows(t *testing.T) {
 		})
 	}
 }
+
+// TestAYesThatALossOvertakesIsNotKept is the person rule (maySee) while Dispatch is down, after a loss
+// that the broker was told of while a new yes of Dispatch was on its way.
+func TestAYesThatALossOvertakesIsNotKept(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		loss    wire.AccessLoss
+		project string
+		stays   bool
+	}{
+		"the person loses the project":     {wire.AccessLoss{Person: insider, Project: privProject}, privProject, false},
+		"the person becomes limited":       {wire.AccessLoss{Person: insider, Limited: true}, teamProject, false},
+		"the project becomes private":      {wire.AccessLoss{Project: teamProject}, teamProject, false},
+		"the person loses another project": {wire.AccessLoss{Person: insider, Project: "OTHER"}, privProject, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, dispatchRows(publicTeam), map[string]string{insider: projectaccess.MemberFull})
+			expect := func(when string, want bool) {
+				t.Helper()
+				m := &Machine{Projects: newKeptProcess(dispatch, st).client}
+				shown, _, err := m.maySee(t.Context(), insider, []string{c.project}, "")
+				if shown != want || errors.Is(err, ErrProjectAccessUnavailable) == want {
+					t.Errorf("maySee(%s) %s = %v, %v; want %v", c.project, when, shown, err, want)
+				}
+			}
+			expect("before the loss", true)
+			told := false
+			dispatch.WhileOnItsWay(c.project, func() {
+				told = true
+				c.loss.ID, c.loss.RecordedAt = uuid.NewString(), time.Now()
+				if err := oauthstore.New(st.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{c.loss}); err != nil {
+					t.Errorf("EndLost: %v", err)
+				}
+			})
+			expect("by the answer that the loss overtook", true)
+			if !told {
+				t.Fatal("the new question did not reach Dispatch, so no loss overtook its answer")
+			}
+			dispatch.SetDown(true)
+			expect("while Dispatch is down, after the loss", c.stays)
+		})
+	}
+}

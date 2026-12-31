@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -826,7 +827,7 @@ type mailLateStandingWriter struct {
 	projectaccess.Keeper
 }
 
-func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding) error {
+func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding, _ accesscount.Counts) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -898,7 +899,7 @@ func TestMailALiveAnswerWinsOverAStoredVerdictWithALaterTime(t *testing.T) {
 				}
 				if err := d.store.KeepProjectStanding(t.Context(), person, project, store.ProjectStanding{
 					Visibility: "private", Visible: !visible, AskedAt: time.Now().Add(time.Minute),
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				current := projectaccess.New(d.standIn.URL, d.account, nil)

@@ -314,7 +314,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	case err != nil:
 		return Answer{}, err
 	case status == http.StatusNotFound:
-		c.keepProject(ctx, key, Answer{}, true, asked)
+		c.keepProject(ctx, key, Answer{}, true, asked, counts)
 		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
@@ -326,7 +326,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
 	}
 	answer.AskedAt = asked
-	c.keepProject(ctx, key, answer, false, asked)
+	c.keepProject(ctx, key, answer, false, asked, counts)
 	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
 	return answer, nil
 }
