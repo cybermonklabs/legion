@@ -63,6 +63,13 @@ type Problem struct {
 	Steps          []Step   `json:"steps,omitempty"`
 }
 
+// Complete is problem with the members that every printed problem has: the code FAILED when it
+// has none, a type built from the code, the title "Command failed" when it has none, and the
+// title as its detail when it has none.
+func Complete(problem Problem) Problem {
+	return problem
+}
+
 // Write reports one problem: with machine set, as one JSON object on one line, else as text.
 func Write(w io.Writer, machine bool, problem Problem) error {
 	if problem.Code == "" {

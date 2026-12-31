@@ -1,6 +1,7 @@
 // Package seam reads the test seams of an envoy command built with the testhooks tag: a fake
-// process ancestry and a bound on each socket call. Each is named by a variable that the command
-// reads through its own lookup, so a production build reads neither.
+// process ancestry, a fake outcome of the session predicate and a bound on each socket call. Each
+// is named by a variable that the command reads through its own lookup, so a production build
+// reads none.
 package seam
 
 import (
@@ -19,6 +20,10 @@ const AncestryVar = "ENVOY_TEST_ANCESTRY"
 // SocketTimeoutVar holds a Go duration that bounds each socket call; empty or unreadable means
 // the production bound.
 const SocketTimeoutVar = "ENVOY_TEST_SOCKET_TIMEOUT"
+
+// DetectionVar names a fake outcome of the session predicate: unknown-identity is UnknownIdentity.
+// Empty means agentsession.Detect.
+const DetectionVar = "ENVOY_TEST_DETECTION"
 
 var ancestries = map[string][]agentsession.Process{
 	"omp":      agentsessiontest.UnderOhMyPi,
@@ -55,4 +60,26 @@ func SocketTimeout(lookup func(string) (string, bool)) time.Duration {
 		return 0
 	}
 	return bound
+}
+
+// Detect is the session predicate that DetectionVar names through lookup, or nil for
+// agentsession.Detect.
+func Detect(lookup func(string) (string, bool)) func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection {
+	if name, _ := lookup(DetectionVar); name != "unknown-identity" {
+		return nil
+	}
+	return UnknownIdentity
+}
+
+// UnknownIdentity is agentsession.Detect's outcome made an agent session whose identity cannot be
+// read: Agent and UnknownIdentity true, no session and no reply address. With a socket it is
+// Detect's outcome, since the socket names the session.
+func UnknownIdentity(lookup agentsession.Lookup, ancestry agentsession.Ancestry) agentsession.Detection {
+	d := agentsession.Detect(lookup, ancestry)
+	if d.Socket != "" {
+		return d
+	}
+	d.Agent, d.UnknownIdentity, d.Session, d.ReplyAddress = true, true, "", ""
+	d.Reason += "; the identity of this agent session cannot be read"
+	return d
 }

@@ -65,6 +65,9 @@ type Config struct {
 	SocketTimeout time.Duration
 	// Transport carries the listener requests; nil is http.DefaultTransport.
 	Transport http.RoundTripper
+	// Detect replaces agentsession.Detect as the session predicate that New runs; nil is
+	// agentsession.Detect. With a socket the socket's GET /session still names the session.
+	Detect func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
 }
 
 // Ops runs the operations for one caller. It is safe for concurrent use.
@@ -85,7 +88,11 @@ func New(config Config) (*Ops, error) {
 	if config.Lookup == nil {
 		config.Lookup = func(string) (string, bool) { return "", false }
 	}
-	detection := agentsession.Detect(config.Lookup, config.Ancestry)
+	detect := config.Detect
+	if detect == nil {
+		detect = agentsession.Detect
+	}
+	detection := detect(config.Lookup, config.Ancestry)
 	if detection.Socket == "" && detection.GoHarness {
 		return nil, &Error{Code: CodeGoHarnessWithoutSocket, Detail: agentsession.ErrGoHarnessWithoutSocket.Error(), Applied: listenerclient.AppliedNo}
 	}
@@ -887,6 +894,7 @@ const (
 	CodeInvalidSocketSession   = "INVALID_SOCKET_SESSION"
 	CodeGoHarnessWithoutSocket = "GO_HARNESS_WITHOUT_SOCKET"
 	CodeInvalidRequest         = "INVALID_REQUEST"
+	CodeUnknownIdentity        = "UNKNOWN_IDENTITY"
 )
 
 // Problem is the one problem for an error of an operation: *Error, *listenerclient.Error,

@@ -11,3 +11,5 @@ import (
 func processAncestry() agentsession.Ancestry { return agentsession.ProcessAncestry }
 
 func socketTimeout() time.Duration { return 0 }
+
+func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection { return nil }
