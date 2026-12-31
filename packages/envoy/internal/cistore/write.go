@@ -21,6 +21,10 @@ const (
 	maxSettlementBytes = 1<<20 - 64<<10
 )
 
+// recordBytes is the byte bound of each head's record that the store writes: maxRecordBytes, which
+// a test build can replace with WithRecordBound.
+func (s *Store) recordBytes() int { return s.recordLimit(maxRecordBytes) }
+
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	ctx = bus.ShareLeaderAsks(ctx)
 	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
@@ -108,7 +112,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		checks = len(st.Checks)
-		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation, s.recordLimit())
+		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation, s.recordBytes())
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.fitHeadEvidence {
@@ -260,7 +264,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			return nil, nil
 		}
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
-		return sealRecord(key, &st, existing, hash, generation, s.recordLimit())
+		return sealRecord(key, &st, existing, hash, generation, s.recordBytes())
 	}
 	buf, err := fit(true, false)
 	if err == nil {
@@ -304,7 +308,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
 	bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
 	if markOverflow {
-		bounded.buf, err = encodeOverflowedRecord(st, s.recordLimit())
+		bounded.buf, err = encodeOverflowedRecord(st, s.recordBytes())
 	}
 	return bounded, err
 }

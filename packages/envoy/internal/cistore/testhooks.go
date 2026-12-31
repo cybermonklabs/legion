@@ -33,8 +33,8 @@ func WithRecordBound(n int) Option {
 	return func(o *openOpts) { o.recordBound = max(n, 0) }
 }
 
-func (h *storeTestHooks) recordLimit() int {
-	return cmp.Or(h.recordBound, maxRecordBytes)
+func (h *storeTestHooks) recordLimit(limit int) int {
+	return cmp.Or(h.recordBound, limit)
 }
 
 // WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
