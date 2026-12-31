@@ -108,7 +108,7 @@ func TestACommandPlanRefusesAConfirmationThatAgesWhileItsAppendWaits(t *testing.
 					t.Fatalf("the refused approval's plan state = %q, %v; want waiting", state, err)
 				}
 			} else {
-				e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeSignInUnavailable, "")
+				e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentSignInUnavailable.FrameName(), "")
 				e4RequirePlanCounts(t, database, run, e4PlanCounts{})
 			}
 		})
