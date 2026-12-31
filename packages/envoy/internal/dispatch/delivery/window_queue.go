@@ -279,7 +279,9 @@ func carryAgainstHeld(ctx context.Context, tx pgx.Tx, repo string, entries []win
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
 			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
+			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])
+				and not starts_with(title, 'Not judged:')
+				and not starts_with(title, 'Could not judge')`, repo, heads)
 		if err != nil {
 			return err
 		}
