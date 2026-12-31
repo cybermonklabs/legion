@@ -4671,6 +4671,55 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
   }
 });
 
+test("while the handoffs are read again, and after that read failed, an older conversation on screen writes no read mark for the issue", async () => {
+  const viewport = installIntersectionObserver();
+  const handoff = handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-21T09:00:00Z");
+  const stub = stubLists({
+    comments: [comment("comment-1")],
+    handoffs: [handoff],
+    head: [headEvent(7)],
+  });
+  const listHandoffs = api.listHandoffs as Mock<typeof api.listHandoffs>;
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState([], input.last_read_seq ?? 0)
+  );
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(tab({ "CORE-1": issueState([], 1) }, true, client));
+  const card = (id: string) => {
+    const drawn = view.container.querySelector(`[data-turn="${id}"]`);
+    if (drawn === null) throw new Error(`expected the card ${id}`);
+    return drawn;
+  };
+  try {
+    await screen.findByText("implement handoff, version 1");
+    const again = Promise.withResolvers<Handoff[]>();
+    listHandoffs.mockImplementation(() => again.promise);
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
+    await dwellOnFakeClock(viewport, card("comment:comment-1"));
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    await act(async () => again.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })));
+    await screen.findByText(failedLoad("handoffs"));
+    await dwellOn(viewport, card("comment:comment-1"));
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    listHandoffs.mockResolvedValue([handoff]);
+    act(() => screen.getByRole("button", { name: "Retry loading the handoffs" }).click());
+    await screen.findByText("implement handoff, version 1");
+    await dwellOn(viewport, card("handoff:handoff-1"));
+    expect(putIssueState.mock.calls.map(([key, input]) => [key, input])).toEqual([
+      ["CORE-1", { last_read_seq: 7 }],
+    ]);
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    stub.restore();
+    viewport.restore();
+  }
+});
+
 const NO_ARTIFACTS: ReadonlyMap<string, Artifact> = new Map();
 
 function ConversationUnderReadStates(): ReactNode {

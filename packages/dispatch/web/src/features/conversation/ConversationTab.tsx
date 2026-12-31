@@ -425,6 +425,7 @@ export const ConversationTab = memo(function ConversationTab({
   const registerNewest = useDwell({
     enabled:
       visible &&
+      handoffs.data !== undefined &&
       (phoneThread === undefined || phoneThreadIsNewest) &&
       newestId !== undefined &&
       headSeq > 0,
