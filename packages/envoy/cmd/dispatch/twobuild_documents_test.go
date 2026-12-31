@@ -171,8 +171,12 @@ func (m blockManifest) declared() map[string]elementVersions {
 }
 
 func (m blockManifest) creatable() int {
+	counted := m.declared()
+	for _, name := range contracts.UncountedImageAttributes {
+		delete(counted, "node image."+name)
+	}
 	creatable := 0
-	for _, element := range m.declared() {
+	for _, element := range counted {
 		if since, _ := element.numbers(); m.creates(element) {
 			creatable = max(creatable, since)
 		}
@@ -570,21 +574,17 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 
 func (m blockManifest) readsLinkedImages() bool {
 	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
-		_, declared := node.AttributeVersions["link"]
-		return node.Name == "image" && declared
+		link, declared := node.AttributeVersions["link"]
+		since, _ := link.numbers()
+		return node.Name == "image" && declared && since <= m.Version
 	})
 }
 
-func (m blockManifest) stagesLinkedImages() bool {
+func (m blockManifest) createsLinkedImages() bool {
 	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
 		link, declared := node.AttributeVersions["link"]
-		return node.Name == "image" && declared && link.CreatableSince != nil && *link.CreatableSince > m.Version
+		return node.Name == "image" && declared && m.creates(link)
 	})
-}
-
-func (p *dispatchProcess) createImageLinks(t *testing.T, on bool) {
-	t.Helper()
-	p.call(t, http.MethodPut, "/api/v1/artifacts/_test/create-staged", fmt.Sprintf(`{"on":%t,"image_links_only":true}`, on), http.StatusNoContent)
 }
 
 const linkedImagesCorpus = "linked-images.md"
@@ -597,12 +597,6 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
 	previous, current := sides[0], sides[1]
-	for _, side := range sides {
-		if side.manifest.stagesLinkedImages() {
-			side.process.createImageLinks(t, true)
-		}
-	}
-	keepsTheLink := previous.manifest.readsLinkedImages()
 	project := uniqueProjectKey(t, "LIM")
 	current.process.createProject(t, project, "Pictures across two builds")
 	const (
@@ -614,12 +608,8 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		t.Helper()
 		waitForSettlementOwed(t, builds.database, artifactID, false)
 		for _, side := range sides {
-			wantHere := want
-			if side.name == previous.name && !keepsTheLink {
-				wantHere = strings.ReplaceAll(want, linked, plain)
-			}
-			if got := side.process.documentText(t, artifactID); got != wantHere {
-				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, wantHere)
+			if got := side.process.documentText(t, artifactID); got != want {
+				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, want)
 			}
 		}
 	}
@@ -637,7 +627,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 			t.Run(fmt.Sprintf("the %s writes %s first", order[0].name, picture), func(t *testing.T) {
 				t.Parallel()
 				want := document(picture)
-				if order[0].name == previous.name && !keepsTheLink {
+				if order[0].name == previous.name && !previous.manifest.createsLinkedImages() {
 					want = document(plain)
 				}
 				requireReadings(t, artifactID, "the document's creation", want)

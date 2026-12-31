@@ -124,8 +124,6 @@ type HubClockOfFieldsForTest struct {
 	Clock clock.Clock
 }
 
-const IssueContinuationWriteNoteForTest = core.IssueContinuationWriteNote
-
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type LayerJudgementForTest = layerJudgement
