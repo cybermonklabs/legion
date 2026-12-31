@@ -685,6 +685,12 @@ processRowWithSetup(
 // and the queued read waited at least 988 ms. The margin sits between the two.
 const killMarginMs = 400;
 
+// The queued read leaves the queue when the first read's worker is killed, and must start on the
+// spare before its own deadline. Pinned to two CPUs beside other copies of this file and busy
+// loops, it started up to 1.58 s after it arrived when its deadline was 6 s; under a 1.6 s
+// deadline it was still queued 1.99 s after it arrived in one run. The deadline is twice that.
+const queuedDeadlineMs = 4_000;
+
 processRow(
   "a read waits in the queue while every worker is busy, and its deadline and its worker's kill count from its arrival",
   async () => {
@@ -718,7 +724,7 @@ processRow(
       await until("the first stuck read to start", () => started("stuck").length === 1);
       const [firstMarker] = started("stuck");
       const arrivedFrom = epoch();
-      const second = stuck(1_600);
+      const second = stuck(queuedDeadlineMs);
       const arrivedBy = epoch();
       expect([(await first).status, (await second).status]).toEqual([503, 503]);
       await until("the queued stuck read to start", () => started("stuck").length === 2);
@@ -731,8 +737,8 @@ processRow(
       const deadline = await until("the queued read to record its deadline", () =>
         Number(readFileSync(join(directory, `stuck-${queuedReader.pid}`), "utf8"))
       );
-      expect(deadline - arrivedFrom).toBeGreaterThanOrEqual(1_600);
-      expect(deadline - arrivedBy).toBeLessThanOrEqual(1_600);
+      expect(deadline - arrivedFrom).toBeGreaterThanOrEqual(queuedDeadlineMs);
+      expect(deadline - arrivedBy).toBeLessThanOrEqual(queuedDeadlineMs);
       await settled("the queued read's worker to exit", queuedReader.exited);
       expect(queuedReader.signalCode).toBe("SIGKILL");
 
