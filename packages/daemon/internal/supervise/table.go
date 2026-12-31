@@ -243,7 +243,7 @@ type ReleaseStart struct {
 func (r ReleaseStart) Holds(c Claim) bool {
 	return c.State == StateQueued && c.treeRoot() &&
 		(r.Generation == 0 || c.ReleaseGeneration() == r.Generation) &&
-		r.Row > c.StoppedStartRow && r.Row >= c.LastStartRow
+		r.Row >= c.LastStartRow
 }
 
 const releaseStartDroppedLine = "supervise: the release restart no longer holds its stopped claim; finished without acting"
