@@ -459,7 +459,21 @@ func TestCarriedScopedCodexIssueWaitsForTheDestinationCacheBeforeRelabel(t *test
 			if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
 				t.Fatalf("clean up the old tree after the child acquired a live home: %v", err)
 			}
-			assertRetained(old.Sandbox.PodUID, testTree, from)
+			diag := func(when string) {
+				s, pod := g.sandbox(name), g.pod(name)
+				if s != nil {
+					t.Logf("DIAG %s: sandbox uid=%s mode=%s labels=%v template-labels=%v", when, s.UID, s.mode(), s.Labels, s.Spec.PodTemplate.Metadata.Labels)
+				} else {
+					t.Logf("DIAG %s: no sandbox", when)
+				}
+				if pod != nil {
+					repo, named := fetchRepository(pod)
+					t.Logf("DIAG %s: pod uid=%s deleting=%t labels=%v repo=%s named=%t", when, pod.UID, pod.DeletionTimestamp != nil, pod.Labels, repo, named)
+				} else {
+					t.Logf("DIAG %s: no pod", when)
+				}
+			}
+			diag("after cleanup (old pod " + old.Sandbox.PodUID + ")")
 
 			prepareScopedReplacementCache(t, g, to, tc.ready)
 			cacheErr := g.r.CheckIssueRepositoryCache(g.ctx, spec.Issue, to)
@@ -473,6 +487,16 @@ func TestCarriedScopedCodexIssueWaitsForTheDestinationCacheBeforeRelabel(t *test
 			g.clearActions()
 			next, err := g.r.Resume(g.ctx, &old, spec)
 			writes := g.writes()
+			var awaitingDiag *runtime.AwaitingPodRound
+			t.Logf("DIAG resume ready=%t: err=%v typed-round-wait=%t next=%+v", tc.ready, err, errors.As(err, &awaitingDiag), next)
+			if next.Sandbox != nil {
+				t.Logf("DIAG resume: next pod %s", next.Sandbox.PodUID)
+			}
+			for _, w := range writes {
+				t.Logf("DIAG write: %s %s %s %s", w.verb, w.resource, w.name, w.patch)
+			}
+			diag("after resume")
+			t.Fatal("DIAG end")
 			if !tc.ready {
 				var awaiting *runtime.AwaitingPodRound
 				if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != old.Sandbox.PodUID {

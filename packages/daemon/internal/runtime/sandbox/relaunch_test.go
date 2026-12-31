@@ -339,6 +339,10 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 		if relabels == 0 {
 			t.Fatalf("writes %v; want a patch that relabels the Sandbox for LEGION-209", g.writes())
 		}
+		for _, w := range g.writes() {
+			t.Logf("DIAG write: %s %s %s %s", w.verb, w.resource, w.name, w.patch)
+		}
+		t.Logf("DIAG old pod %s, locator pod %s", old, loc.Sandbox.PodUID)
 		pod := g.pod(name)
 		if pod == nil || pod.UID != old || string(pod.UID) != loc.Sandbox.PodUID {
 			t.Fatalf("pod %+v, locator %+v; want the old tree's pod %s kept for the launch in LEGION-209, the tree the issue is in", pod, loc, old)
