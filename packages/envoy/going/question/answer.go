@@ -140,7 +140,6 @@ type answer struct {
 	page         *issueRead
 	pageDocument *artifactRead
 	projects     []projectRead
-	projectsAll  int
 	projectsRead paged[projectRead]
 	hits         []hit
 	look         firstLook
@@ -393,7 +392,7 @@ func (a *answer) readProjects(ctx context.Context, pages int) error {
 	if err != nil {
 		return err
 	}
-	a.projectsRead, a.projects, a.projectsAll = read, read.rows, max(read.total, len(read.rows))
+	a.projectsRead, a.projects = read, read.rows
 	return nil
 }
 
@@ -1125,8 +1124,8 @@ func (a *answer) readWork(ctx context.Context) error {
 		return a.sayNoWork(ctx, scope)
 	}
 	if len(work) == 0 {
-		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues %s that Dispatch read, which are not all %d of them, none that is open has a claim or a route to an agent session.",
-			len(read.rows), scopeWords(scope), read.total))
+		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues %s that Dispatch read, which are not all%s of them, none that is open has a claim or a route to an agent session.",
+			len(read.rows), scopeWords(scope), ofAll(read.counted, read.total)))
 		return nil
 	}
 	asks, err := a.listAll(ctx, "asks", scope)
@@ -1229,7 +1228,7 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 	if a.look.scope == pickOther {
 		a.look.scope = a.projectOfWords()
 	}
-	if a.look.scope == pickOther && !grouped && a.projectsAll > len(a.projects) {
+	if a.look.scope == pickOther && !grouped && a.projectsPart() {
 		if err := a.readProjects(ctx, projectPagesAll); err != nil {
 			return false, err
 		}
@@ -1242,9 +1241,9 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
-	looked, part := "", a.projectsAll > len(a.projects)
+	looked, part := "", a.projectsPart()
 	if part {
-		looked = fmt.Sprintf(" (it looked at %d of their %d projects)", len(a.projects), a.projectsAll)
+		looked = fmt.Sprintf(" (it looked at %d of their%s projects)", len(a.projects), ofAll(a.projectsRead.counted, max(a.projectsRead.total, len(a.projects))))
 	}
 	if projectNamed.MatchString(a.request.Words) || part && !grouped {
 		a.facts = append(a.facts, "Dispatch found no project by a name in the question among those the person can see"+looked+". Say so in a few words, and never answer for other projects instead.")
@@ -1254,6 +1253,10 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 		a.facts = append(a.facts, "The question may name a project that Dispatch did not find among those the person can see, so the items and the numbers are those of every project: say so.")
 	}
 	return true, nil
+}
+
+func (a *answer) projectsPart() bool {
+	return len(a.projectsRead.steps) > 0 && !a.projectsRead.whole
 }
 
 func (a *answer) projectOfWords() string {
@@ -1296,15 +1299,16 @@ func namesProject(words string, project projectRead) bool {
 }
 
 type listed struct {
-	of    string
-	rows  []map[string]any
-	steps []int
-	total int
-	whole bool
+	of      string
+	rows    []map[string]any
+	steps   []int
+	total   int
+	counted bool
+	whole   bool
 }
 
 func (a *answer) sayPart(read listed) {
-	said := fmt.Sprintf("Dispatch read the first %d of the %d %s: the rows below are these, and no count of them all.", len(read.rows), read.total, read.of)
+	said := fmt.Sprintf("Dispatch read the first %d of the%s %s: the rows below are these, and no count of them all.", len(read.rows), ofAll(read.counted, read.total), read.of)
 	if !read.whole && len(read.steps) > 0 && !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
 	}
@@ -1340,7 +1344,7 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 	if err != nil || len(read.steps) == 0 {
 		return out, err
 	}
-	out.rows, out.steps, out.total, out.whole = read.rows, read.steps, max(read.total, len(read.rows)), read.whole
+	out.rows, out.steps, out.total, out.counted, out.whole = read.rows, read.steps, max(read.total, len(read.rows)), read.counted, read.whole
 	return out, nil
 }
 
@@ -1364,11 +1368,11 @@ func (a *answer) count(ctx context.Context, base, label string, values url.Value
 	values.Set("limit", "1")
 	values.Set("offset", "0")
 	var body struct {
-		Total int `json:"total"`
+		Total *int `json:"total"`
 	}
 	_, found, err := a.get(ctx, label, base+"?"+values.Encode(), &body)
-	if err != nil || !found {
+	if err != nil || !found || body.Total == nil {
 		return 0, false, err
 	}
-	return body.Total, true, nil
+	return *body.Total, true, nil
 }
