@@ -684,7 +684,7 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				t.Fatal(err)
 			}
 			type answer struct {
-				shown        bool
+				shown        []agentrun.Place
 				place        agentrun.Place
 				shows, found error
 			}
@@ -702,13 +702,13 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				t.Fatalf("with %s the conversation is still being read after 10s", at)
 			}
 			if want == "" {
-				if !got.shown || got.shows != nil || got.place.Row != "r1" || got.found != nil {
-					t.Errorf("with %s: shown %t (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
+				if len(got.shown) != 1 || got.shows != nil || got.place.Row != "r1" || got.found != nil {
+					t.Errorf("with %s: shown %+v (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
 				}
 				return
 			}
-			if got.shown || got.place != (agentrun.Place{}) {
-				t.Errorf("with %s: shown %t, place %+v, want nothing of the file there", at, got.shown, got.place)
+			if len(got.shown) != 0 || got.place != (agentrun.Place{}) {
+				t.Errorf("with %s: shown %+v, place %+v, want nothing of the file there", at, got.shown, got.place)
 			}
 			for _, failed := range []error{got.shows, got.found} {
 				if failed == nil || failed.Error() != want {
@@ -729,14 +729,14 @@ func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
 	}
 	for _, id := range []string{"", "notes", "../../notes"} {
 		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
-		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); shown || err == nil || err.Error() != want {
-			t.Errorf("Shows of the ID %q = %t, %v, want no prompt and the error %q", id, shown, err, want)
+		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); len(shown) != 0 || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, shown, err, want)
 		}
 		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
 			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
 		}
 	}
-	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); !shown || err != nil {
-		t.Errorf("Shows of the conversation's own ID = %t, %v, want the prompt", shown, err)
+	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); len(shown) != 1 || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", shown, err)
 	}
 }
