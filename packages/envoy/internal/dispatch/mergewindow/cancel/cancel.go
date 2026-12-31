@@ -27,8 +27,6 @@ const (
 	Destroyed       Action = "destroyed"
 )
 
-var Actions = []Action{ChecksRequested, Destroyed}
-
 type Outcome string
 
 const (
