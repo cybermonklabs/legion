@@ -412,3 +412,17 @@ func TestEachBlockEditOfOneDocumentInARunNamesOnlyTheAnchorsItsOwnEditDetached(t
 		t.Errorf("the Undo of edit %d answered %+v, want the edit taken back and the 1 comment its own edit detached named: the other edit's comment is in a block this edit did not touch", line.Row+1, line.Fields)
 	}
 }
+
+func TestEveryBlockEditOfOneDocumentInARunIsTakenBack(t *testing.T) {
+	t.Parallel()
+	f, undone := twoBlockEditsUndone(t)
+	line := undoLineOf(t, undone, 0)
+	detached := slices.IndexFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "comments" })
+	if !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) || detached < 0 ||
+		line.Fields[detached].Message != "1 anchored in the edited blocks stays detached from its words; Undo does not attach it again" {
+		t.Errorf("the Undo of edit 1 answered %+v, want it taken back with the 1 comment it detached named: every version of the document after it is the run's own, edit 2 and edit 2's Undo", line.Fields)
+	}
+	if text := f.Document(t).Markdown; text != testserver.CommandDocumentBefore {
+		t.Errorf("after the Undo the document reads %q, want %q", text, testserver.CommandDocumentBefore)
+	}
+}
