@@ -226,12 +226,8 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 // prepareVolume has the role itself make the directories that its environment names for temporary files and
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
 // only where a role can write.
-func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
-	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
-	if argv == nil {
-		return nil
-	}
-	if err := h.Run(ctx, agentrun.Command{Argv: argv, Environment: env}); err != nil {
+func (h *agentHost) prepareVolume(_ context.Context, env []string) error {
+	if err := errors.Join(podsafety.EnsureScratch(env), podsafety.EnsureGhExtensions(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))); err != nil {
 		return fmt.Errorf("make the directories and the gh extensions of the role on the pod's volume: %w", err)
 	}
 	return nil
