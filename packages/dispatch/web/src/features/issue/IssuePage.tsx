@@ -28,11 +28,9 @@ import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../l
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
-import { ConversationTab } from "../conversation/ConversationTab";
 import type { TreeViewName } from "../conversation-tree/views/TreeView";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
@@ -41,7 +39,6 @@ import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { useThreadsLanding } from "../issue-threads/threads-landing";
-import { PlanTab } from "../plan/PlanTab";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -56,7 +53,6 @@ import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
-import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import {
@@ -79,6 +75,18 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
+const ConversationTab = React.lazy(() =>
+  import("../conversation/ConversationTab").then((module) => ({ default: module.ConversationTab }))
+);
+const ActivityTab = React.lazy(() =>
+  import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
+);
+const PlanTab = React.lazy(() =>
+  import("../plan/PlanTab").then((module) => ({ default: module.PlanTab }))
+);
+const VerificationTab = React.lazy(() =>
+  import("../verification/VerificationTab").then((module) => ({ default: module.VerificationTab }))
+);
 
 export function IssuePage(): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -212,25 +220,27 @@ function RoleDocumentPanel({
       role="tabpanel"
     >
       {activated ? (
-        <Tab
-          active={active}
-          artifact={artifact}
-          documentHasWords={documentHasWords}
-          issueKey={issueKey}
-        >
-          {artifact === undefined ? null : (
-            <ArtifactDocument
-              artifact={artifact}
-              firstTextTiming={PANEL_CONTENT}
-              onFirstText={setDocumentHasWords}
-              isClosed={isClosed}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => onVersionChange(artifact, version)}
-              showDiff={false}
-              version={undefined}
-            />
-          )}
-        </Tab>
+        <React.Suspense fallback={null}>
+          <Tab
+            active={active}
+            artifact={artifact}
+            documentHasWords={documentHasWords}
+            issueKey={issueKey}
+          >
+            {artifact === undefined ? null : (
+              <ArtifactDocument
+                artifact={artifact}
+                firstTextTiming={PANEL_CONTENT}
+                onFirstText={setDocumentHasWords}
+                isClosed={isClosed}
+                owner={{ key: issueKey, kind: "issue" }}
+                onVersionChange={(version) => onVersionChange(artifact, version)}
+                showDiff={false}
+                version={undefined}
+              />
+            )}
+          </Tab>
+        </React.Suspense>
       ) : null}
     </div>
   );
@@ -701,18 +711,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               />
             </React.Suspense>
           ) : (
-            <ConversationTab
-              issueArtifacts={issueArtifacts}
-              focusItemId={conversationFocusItemId}
-              {...(conversationHandoffId === undefined
-                ? {}
-                : { focusItemId: conversationHandoffId })}
-              isClosed={isClosed}
-              issueKey={issueKey}
-              onFirstPlacement={forgetConversationScroll}
-              state={state.data}
-              visible={activeTab === "conversation"}
-            />
+            <React.Suspense fallback={null}>
+              <ConversationTab
+                issueArtifacts={issueArtifacts}
+                focusItemId={conversationFocusItemId}
+                {...(conversationHandoffId === undefined
+                  ? {}
+                  : { focusItemId: conversationHandoffId })}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                onFirstPlacement={forgetConversationScroll}
+                state={state.data}
+                visible={activeTab === "conversation"}
+              />
+            </React.Suspense>
           )
         ) : null}
       </div>
@@ -790,7 +802,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-activity-panel"
         role="tabpanel"
       >
-        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
+        {activatedTabs.activity ? (
+          <React.Suspense fallback={null}>
+            <ActivityTab issueKey={issueKey} state={state.data} />
+          </React.Suspense>
+        ) : null}
       </div>
       {treeViews !== "today" ? (
         treeViewPanel("decisions")

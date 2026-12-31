@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode, Suspense } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
@@ -10,8 +10,11 @@ import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
-import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
+
+const ArtifactsTab = lazy(() =>
+  import("./ArtifactsTab").then((module) => ({ default: module.ArtifactsTab }))
+);
 
 export function ArtifactRoutePanel({
   active,
@@ -54,7 +57,9 @@ export function ArtifactRoutePanel({
     >
       {mounted ? (
         route.kind === "artifacts" ? (
-          <ArtifactsTab isClosed={isClosed} />
+          <Suspense fallback={null}>
+            <ArtifactsTab isClosed={isClosed} />
+          </Suspense>
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
           artifactPending ? (
             <p className={textMutedOnCanvas} role="status">

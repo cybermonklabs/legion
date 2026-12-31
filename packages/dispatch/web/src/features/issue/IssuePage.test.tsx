@@ -18,7 +18,7 @@ import {
   fakeDocumentRuntime,
   markedText,
 } from "../../__tests__/document-runtime";
-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
@@ -3030,6 +3030,10 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
 
   try {
     await tick(0);
+    await onRealTurns(
+      () => screen.queryByLabelText("Upload artifact") !== null,
+      "the Artifacts tab's upload control"
+    );
     await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
     await tick(0);
     await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
