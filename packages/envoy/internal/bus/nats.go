@@ -375,7 +375,7 @@ type Client struct {
 
 	Conn                        *nats.Conn
 	severable                   atomic.Pointer[severableConnection]
-	js                          nats.JetStreamContext
+	js                          servedJetStream
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
@@ -796,7 +796,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	return c, stepInstall, nil
 }
 
-func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
+func (c *Client) jetStreamOn(nc *nats.Conn) (servedJetStream, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0
@@ -859,7 +859,7 @@ const streamSubjectsRead = 10 * time.Second
 
 const streamSubjectsRereadGap = 250 * time.Millisecond
 
-func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
+func (c *Client) ensureStream(ctx context.Context, js servedJetStream, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
 	ensureCtx := c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
 	var subjects []string
@@ -891,7 +891,7 @@ func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(
 }
 
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
+	js, err := jetStreamOn(conn, 0, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, unwatchedJetStream(js)), atReconnect)
 	}
@@ -901,7 +901,7 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
-func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
+func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js servedJetStream, at streamEnsure) error {
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
 		return err
@@ -944,7 +944,7 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
+	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
 		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
@@ -1038,6 +1038,10 @@ func (c *Client) awaitingFirstConnection() bool {
 }
 
 func (c *Client) JS() nats.JetStreamContext {
+	return c.servedJS()
+}
+
+func (c *Client) servedJS() servedJetStream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.js
@@ -1326,7 +1330,7 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	return sub, err
 }
 
-func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js servedJetStream) (*nats.Subscription, error) {
 	c.subscriptionsMu.Lock()
 	subscription := c.slotLocked(next.transport, next.subject)
 	c.awaitBindLocked(subscription)
@@ -1497,7 +1501,7 @@ func describeSubscription(subject, queue string) string {
 	return fmt.Sprintf("%q in queue group %q", subject, queue)
 }
 
-func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+func bind(registration recoverableSubscription, conn *nats.Conn, js servedJetStream) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
 		address, err := deliveryAddress(registration.consumer, js)
 		if err != nil {
@@ -1711,7 +1715,7 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
+func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js servedJetStream, reconnects uint64) (*nats.Subscription, bool, error) {
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		return nil, false, errSendSuperseded
 	}
@@ -2470,8 +2474,9 @@ func sendUnanswered(err error) bool {
 
 // PublishUnanswered reports whether err leaves a publish without the stream's verdict: the stream
 // did not answer, an earlier publish under the same message id is still in process, or nothing was
-// sent because the connection was down. A repeat under that id can still succeed. Every other error
-// refuses the message, and a repeat is refused too.
+// sent because the connection was down, the client was stopped or the caller had ended. A repeat
+// under that id can still succeed. Every other error counts as a refusal, though a repeat is not
+// always refused too: a full stream can take one later.
 func PublishUnanswered(err error) bool {
 	return errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrDuplicateInProcess) || isNoStreamResponse(err) ||
 		errors.Is(err, ErrReconnecting) || errors.Is(err, errStopped) || RequestUnsent(err) || writeFailed(err) || sendUnanswered(err)
