@@ -159,7 +159,7 @@ func TestAnInstallDoesNotRepeatAnAttemptThatAnswersTheFencesRefusal(t *testing.T
 					return err
 				}
 				tx = begin(ctx, tx)
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				if _, err := tx.Exec(ctx, `insert into transaction_schema_probe values ($1)`, attempts); err != nil {
 					return err
 				}
@@ -373,7 +373,7 @@ func TestADocumentWriteThatAnInstallRefusesAtItsCommitKeepsItsRoom(t *testing.T)
 			return struct{}{}, err
 		}
 		tx = FenceTransactionSchema(ctx, tx)
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		joined, ledger := service.Join(ctx, tx)
 		defer ledger.Discard()
 		_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: "Agent's words.", After: "First."}},
@@ -423,7 +423,7 @@ func TestARebuildThatAnInstallRefusesAtItsCommitLeavesNoOwnership(t *testing.T) 
 			return struct{}{}, err
 		}
 		tx = FenceTransactionSchema(ctx, tx)
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		joined, ledger := service.Join(ctx, tx)
 		defer ledger.Discard()
 		if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
