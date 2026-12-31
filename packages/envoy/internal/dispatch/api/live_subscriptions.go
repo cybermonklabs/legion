@@ -118,7 +118,7 @@ func (s *server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 			viewer, err = s.ViewerOf(ctx, caller)
 			caller.Viewer = &viewer
 		} else {
-			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
 		}
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)

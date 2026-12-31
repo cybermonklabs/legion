@@ -68,7 +68,7 @@ note "worker image $image, for $(git -C "$root" rev-parse HEAD)"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-clone.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/shared-clone.test" ./internal/daemon
 pass
 
 begin cluster
