@@ -29,6 +29,18 @@ func servedV2Routes() []core.ApiRouteForTest {
 	return api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
 }
 
+func TestServersOfOneRouteTableShareItsCatalogue(t *testing.T) {
+	t.Parallel()
+	first := api.ServerGoingAPIForTest(newHeaderCommandWitness(t).Server).Operations()
+	second := api.ServerGoingAPIForTest(newHeaderCommandWitness(t).Server).Operations()
+	if len(first) == 0 || len(second) == 0 {
+		t.Fatalf("the servers' catalogues hold %d and %d operations", len(first), len(second))
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("the second server built the catalogue of the same route table again")
+	}
+}
+
 func TestTheGoingCatalogueIsTheServedRouteTable(t *testing.T) {
 	t.Parallel()
 	served := servedV2Routes()

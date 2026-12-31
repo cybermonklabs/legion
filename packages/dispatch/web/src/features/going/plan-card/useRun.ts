@@ -36,6 +36,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
+import { RUN_READS } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 
 export interface RunningStep {
@@ -64,6 +65,11 @@ export interface RunLocal {
   readonly reply: string | undefined;
   readonly running: readonly RunningStep[];
   readonly steps: readonly string[];
+  // The run's stream reached its end.
+  readonly streamed: boolean;
+  // The reply of the first read of the ended run after its stream reached its end. A later read
+  // with another reply means the person lost or got back a source of the answer since.
+  readonly streamedRead: string | undefined;
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
   readonly writing: string | undefined;
@@ -80,6 +86,8 @@ function freshLocal(id: string | undefined): RunLocal {
     reply: undefined,
     running: [],
     steps: [],
+    streamed: false,
+    streamedRead: undefined,
     stuck: undefined,
     undo: undefined,
     writing: undefined,
@@ -285,7 +293,7 @@ export interface Run extends Phase {
   readonly approve: () => void;
   readonly changed: ReadonlySet<number>;
   readonly choices: Choices | undefined;
-  readonly edit: (row: number, words: string) => void;
+  readonly edit: (row: number, field: string, words: string) => void;
   readonly editValue: (row: number, name: string, value: unknown) => void;
   readonly edits: RowEdits;
   readonly endBeforeNext: () => Promise<Ended | undefined>;
@@ -340,7 +348,7 @@ export function useRunRead(id: string | undefined): RunRead {
     enabled: id !== undefined,
     gcTime: 0,
     queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: ["going-run", id ?? ""],
+    queryKey: [RUN_READS, id ?? ""],
     refetchInterval: (query) => {
       const seen = query.state.data;
       return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
@@ -384,11 +392,15 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
 
   const { fresh, gone, lost, reading, run } = useRunRead(id);
+  // Each time the ended run's read changes its reply, the run's stream is followed again from its
+  // start: it gives the steps, words and blocks the person may see now.
+  const [following, setFollowing] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger to follow the stream again from its start
   useEffect(() => {
     if (id === undefined) return;
     const controller = new AbortController();
-    const key = ["going-run", id];
+    const key = [RUN_READS, id];
     const invalidate = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
     const reread = () => {
       const joins =
@@ -443,6 +455,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             );
             return;
           case "end":
+            update(() => ({ streamed: true }));
             reread();
             return;
           default:
@@ -466,7 +479,35 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       }
     ).catch(() => undefined);
     return () => controller.abort();
-  }, [id, queryClient]);
+  }, [id, queryClient, following]);
+
+  const endedReply = run !== undefined && runEnded(run.state) ? (run.reply ?? "") : undefined;
+  useEffect(() => {
+    if (id === undefined || !local.streamed || endedReply === undefined) return;
+    if (local.streamedRead === endedReply) return;
+    if (local.streamedRead === undefined) {
+      setLocal((current) =>
+        current.id === id ? { ...current, streamedRead: endedReply } : current
+      );
+      return;
+    }
+    setLocal((current) =>
+      current.id === id
+        ? {
+            ...current,
+            answer: undefined,
+            blocks: [],
+            reply: undefined,
+            running: [],
+            steps: [],
+            streamed: false,
+            streamedRead: undefined,
+            writing: undefined,
+          }
+        : current
+    );
+    setFollowing((count) => count + 1);
+  }, [endedReply, id, local.streamed, local.streamedRead]);
 
   const phase = phaseOf(run);
   const plan = run?.plan;
@@ -495,7 +536,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   };
   const reread = () => {
     if (id !== undefined)
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
+      void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] });
   };
   const planKey =
     id === undefined || plan?.state !== "waiting"
@@ -533,7 +574,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     queryClient
       .fetchQuery({
         queryFn: () => readChangeRun(forId),
-        queryKey: ["going-run", forId],
+        queryKey: [RUN_READS, forId],
         retry: (_count, failure) => !runGone(failure),
         retryDelay: reopenDelay,
         staleTime: 0,
@@ -563,7 +604,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     reviewChangePlan(writes, id, reviewOf(plan, ticks, edits, values)).then(
       (next) => {
         if (next !== null) {
-          queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
+          queryClient.setQueryData<ChangeRun>([RUN_READS, id], (old) =>
             old?.plan?.state === "waiting" &&
             old.plan.plan === shownPlan.plan &&
             old.plan.version === shownPlan.version
@@ -654,7 +695,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     approve,
     changed: changedOf(plan, local.approved),
     choices,
-    edit: (at, words) => choose((now) => ({ edits: { ...now.edits, [at]: words } })),
+    edit: (at, field, words) =>
+      choose((now) => ({ edits: { ...now.edits, [at]: { ...now.edits[at], [field]: words } } })),
     editValue: (at, name, value) =>
       choose((now) => ({ values: { ...now.values, [at]: { ...now.values[at], [name]: value } } })),
     edits,

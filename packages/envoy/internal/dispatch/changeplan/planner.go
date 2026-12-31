@@ -81,17 +81,30 @@ type Source interface {
 
 // Request is what the person asked, on which page, and what they asked before it in the same
 // conversation, the oldest first. Path is the page's path, Block the block selected on it, and
-// Session the agent session shown on it.
+// Session the agent session shown on it. Selected are the issues ticked in a list on the page.
+// Selection is the text the person selected in a document, given only where the person may read
+// every block that it touches and those blocks show the same words; nothing else of those blocks
+// is given. Blocks are the references of those blocks, given with Selection alone and never shown
+// to a model.
 type Request struct {
-	Words   string
-	Earlier []Turn
-	Issue   string
-	Project string
-	Path    string
-	Block   string
-	Session string
-	Person  string
-	Now     time.Time
+	Words     string
+	Earlier   []Turn
+	Issue     string
+	Project   string
+	Path      string
+	Block     string
+	Selected  []string
+	Selection string
+	Blocks    []string
+	Session   string
+	Person    string
+	Now       time.Time
+}
+
+func (r Request) selectionInto(input map[string]any) {
+	if r.Selection != "" {
+		input["selected_text"] = r.Selection
+	}
 }
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that
@@ -213,6 +226,9 @@ type planner struct {
 	created   []draftIssue
 	texts     map[string]string
 	changes   []agentwire.PlanChange
+	ticked    map[string]*Issue
+	selected  []string
+	unseen    []string
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -315,6 +331,23 @@ func (p *planner) read() error {
 			p.request.Issue = ""
 		}
 	}
+	p.ticked = make(map[string]*Issue, len(p.request.Selected))
+	for _, key := range p.request.Selected {
+		if issue := p.issues[key]; issue != nil {
+			p.ticked[key] = issue
+		} else if issue, found, err := p.source.Issue(p.ctx, key); err != nil {
+			return err
+		} else if found {
+			p.ticked[key] = &issue
+		} else {
+			p.unseen = append(p.unseen, key)
+			continue
+		}
+		p.selected = append(p.selected, key)
+	}
+	if len(p.selected) != 0 {
+		return p.source.Note(p.ctx, "Read "+counted(len(p.selected), "selected issue"))
+	}
 	return nil
 }
 
@@ -340,6 +373,7 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	} else if p.request.Project != "" {
 		state["this_project"] = p.request.Project
 	}
+	p.request.selectionInto(state)
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, err

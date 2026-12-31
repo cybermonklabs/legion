@@ -6,3 +6,7 @@ package core
 type TestHooks struct{}
 
 type ServerHooks struct{}
+
+func (s *Server) newIssueOverride() (NewIssueSettings, bool) {
+	return NewIssueSettings{}, false
+}

@@ -198,7 +198,7 @@ func (r *catalogueReader) Read(ctx context.Context, path string, values url.Valu
 	if _, read := r.answers[target]; !held || !read && r.used+1 >= r.bound {
 		return nil, false, nil
 	}
-	body, status, err := r.get(ctx, r.label(operation, path), target, operation)
+	body, status, err := r.get(ctx, r.label(operation, path), target, operation, false)
 	if err != nil || status/100 != 2 {
 		return nil, false, err
 	}
@@ -222,8 +222,8 @@ func (r *catalogueReader) Known(collection, member string) map[string]string {
 	return offered
 }
 
-func (r *catalogueReader) get(ctx context.Context, label, target string, operation goingapi.Operation) ([]byte, int, error) {
-	if held, read := r.answers[target]; read {
+func (r *catalogueReader) get(ctx context.Context, label, target string, operation goingapi.Operation, fresh bool) ([]byte, int, error) {
+	if held, read := r.answers[target]; read && !fresh {
 		return held.body, held.status, nil
 	}
 	r.used++
@@ -248,48 +248,146 @@ type heldAnswer struct {
 	status int
 }
 
+type catalogueRows struct {
+	pages   []any
+	targets []string
+	total   int
+	status  int
+	moved   bool
+	cut     bool
+}
+
 func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Operation, call goingapi.Call) error {
 	label := r.label(operation, call.Path)
-	offset := 0
-	if held, err := strconv.Atoi(call.Query["offset"]); err == nil {
-		offset = held
+	if r.rendered[call.Target(operation)] {
+		return nil
 	}
+	var read catalogueRows
+	for reading := 1; reading <= listReads; reading++ {
+		var err error
+		if read, err = r.readRows(ctx, operation, call, label, reading); err != nil {
+			return err
+		}
+		if !read.moved {
+			break
+		}
+	}
+	if read.status == http.StatusNotFound || read.status == http.StatusGone {
+		r.a.facts = append(r.a.facts, fmt.Sprintf("The read %q found nothing that the person may read.", label))
+		return nil
+	}
+	if read.status/100 != 2 {
+		return nil
+	}
+	r.a.catalogued = true
+	for at, page := range read.pages {
+		r.rendered[read.targets[at]] = true
+		r.render(operation, label, page)
+	}
+	switch {
+	case read.moved:
+		r.a.facts = append(r.a.facts, fmt.Sprintf("The list %q changed each time Dispatch read it, so only part of it is given here: say so, and give no number for all of them.", label))
+	case read.cut:
+		r.a.facts = append(r.a.facts, fmt.Sprintf("The list %q holds %d in all, and only part of it is given here: say so, and give no other number for all of them.", label, read.total))
+	}
+	return nil
+}
+
+func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Operation, call goingapi.Call, label string, reading int) (catalogueRows, error) {
+	var read catalogueRows
+	first := 0
+	if held, err := strconv.Atoi(call.Query["offset"]); err == nil {
+		first = held
+	}
+	seen := map[string]bool{}
+	last, rows, spent := "", 0, 0
 	for {
-		paged := call
-		shown := label
+		offset := first + max(rows-1, 0)
+		paged, shown := call, label
+		if reading > 1 {
+			shown += " again"
+		}
 		if offset > 0 {
 			paged.Query = maps.Clone(call.Query)
 			paged.Query["offset"] = strconv.Itoa(offset)
-			shown = fmt.Sprintf("%s, from row %d", label, offset+1)
+			shown = fmt.Sprintf("%s, from row %d", shown, offset+1)
 		}
 		target := paged.Target(operation)
-		if r.rendered[target] {
-			return nil
-		}
-		body, status, err := r.get(ctx, shown, target, operation)
+		body, status, err := r.get(ctx, shown, target, operation, reading > 1)
 		if err != nil {
-			return err
+			return read, err
 		}
-		r.rendered[target] = true
-		if status == http.StatusNotFound || status == http.StatusGone {
-			r.a.facts = append(r.a.facts, fmt.Sprintf("The read %q found nothing that the person may read.", label))
-			return nil
+		var value any
+		if status/100 == 2 && decode(body, &value) != nil {
+			r.a.unread(shown, "its answer did not read as JSON")
+			status = 0
 		}
 		if status/100 != 2 {
-			return nil
+			if len(read.pages) == 0 {
+				read.status = status
+			} else {
+				read.cut = true
+			}
+			return read, nil
 		}
-		r.a.catalogued = true
-		rows, total, counted := r.render(operation, label, body)
-		next := offset + rows
-		if !counted || rows == 0 || total <= next {
-			return nil
+		items, total, counted := listOf(value)
+		if len(read.pages) > 0 {
+			if len(items) < 2 || itemKey(items[0]) != last || total != read.total {
+				read.moved = true
+				return read, nil
+			}
+			items = items[1:]
+			value.(map[string]any)["items"] = items
 		}
-		if !takes(operation, "offset") || r.used >= r.bound || r.chars >= readsChars {
-			r.a.facts = append(r.a.facts, fmt.Sprintf("The list %q holds %d in all, and only part of it is given here: say so, and give no other number for all of them.", label, total))
-			return nil
+		read.status, read.total = status, total
+		if counted {
+			for _, item := range items {
+				if seen[itemKey(item)] {
+					read.moved = true
+					return read, nil
+				}
+				seen[itemKey(item)] = true
+			}
+			if first+rows+len(items) > total {
+				read.moved = true
+				return read, nil
+			}
 		}
-		offset = next
+		read.pages, read.targets = append(read.pages, value), append(read.targets, target)
+		rows += len(items)
+		if !counted || len(items) == 0 || first+rows == total {
+			return read, nil
+		}
+		last = itemKey(items[len(items)-1])
+		spent += min(len(body), readChars)
+		if !takes(operation, "offset") || r.used >= r.bound || r.chars+spent >= readsChars {
+			read.cut = true
+			return read, nil
+		}
 	}
+}
+
+func listOf(value any) (items []any, total int, counted bool) {
+	object, isObject := value.(map[string]any)
+	if !isObject {
+		items, _ = value.([]any)
+		return items, 0, false
+	}
+	items, _ = object["items"].([]any)
+	if number, isNumber := object["total"].(json.Number); isNumber && items != nil {
+		if whole, err := number.Int64(); err == nil {
+			return items, int(whole), true
+		}
+	}
+	return items, 0, false
+}
+
+func itemKey(item any) string {
+	if record, isRecord := item.(map[string]any); isRecord {
+		return rowKey(record)
+	}
+	encoded, _ := json.Marshal(item)
+	return string(encoded)
 }
 
 func takes(operation goingapi.Operation, key string) bool {
@@ -334,22 +432,12 @@ func collectionOf(pattern string) string {
 	return ""
 }
 
-func (r *catalogueReader) render(operation goingapi.Operation, label string, body []byte) (rows, total int, counted bool) {
-	var value any
-	if decode(body, &value) != nil {
-		r.a.unread(label, "its answer did not read as JSON")
-		return 0, 0, false
-	}
+func (r *catalogueReader) render(operation goingapi.Operation, label string, value any) {
 	collection := collectionOf(operation.Pattern)
 	items, listed := value.([]any)
 	object, isObject := value.(map[string]any)
 	if isObject {
 		items, listed = object["items"].([]any)
-		if number, isNumber := object["total"].(json.Number); isNumber {
-			if whole, err := number.Int64(); err == nil {
-				total, counted = int(whole), true
-			}
-		}
 	}
 	spent := 0
 	if !listed {
@@ -358,11 +446,11 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, bod
 		} else {
 			r.fact(fmt.Sprintf("The read %q answered: %s", label, cut(words(value, r.a.request.Now, 0), recordChars)), &spent)
 		}
-		return 0, 0, false
+		return
 	}
 	if len(items) == 0 {
 		r.a.facts = append(r.a.facts, fmt.Sprintf("The read %q holds no record.", label))
-		return 0, total, counted
+		return
 	}
 	if isObject {
 		rest := maps.Clone(object)
@@ -376,7 +464,7 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, bod
 	for _, item := range items {
 		if spent >= readChars || r.chars >= readsChars {
 			r.a.facts = append(r.a.facts, fmt.Sprintf("Not every record the read %q answered is given here, as they are too long: say so.", label))
-			return len(items), total, counted
+			return
 		}
 		record, isRecord := item.(map[string]any)
 		if !isRecord {
@@ -385,7 +473,6 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, bod
 		}
 		r.record(collection, label, record, &spent)
 	}
-	return len(items), total, counted
 }
 
 func (r *catalogueReader) fact(line string, spent *int) {

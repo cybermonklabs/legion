@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -270,12 +271,69 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 	planner.LastClaimTime = 2 * time.Second
 	planner.Work(t.Context(), run)
 	rows := w.Reaches(t, path, "done").Plan.Rows
+	tried := true
 	for i, row := range rows {
-		if row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
-			t.Errorf("change %d of %d, whose write needs more than its share, is %s %q; want failed %q", i+1, len(rows), row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+		if i > 0 && row.Reason == core.GoingRowUntriedWordsForTest {
+			tried = false
+		}
+		want := core.GoingRowUnwrittenWordsForTest
+		if !tried {
+			want = core.GoingRowUntriedWordsForTest
+		}
+		if row.State != "failed" || row.Reason != want {
+			t.Errorf("change %d of %d is %s %q; want failed %q: each change the last try reached in time fails unwritten, as its write needs more than its share, and each change after its time ran out fails untried",
+				i+1, len(rows), row.State, row.Reason, want)
 		}
 	}
 	w.Unchanged(t, before)
+}
+
+func TestAChangeTheLastTryReachesAfterItsTimeRanOutIsStoredUntriedAndNotWritten(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work")}
+	path := w.ApproveAll(t, "close the two", keys...)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	var writes sync.Mutex
+	written := 0
+	counted := http.NewServeMux()
+	counted.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		written++
+		writes.Unlock()
+		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+	})
+	*api.ServerGoingWritesForTest(w.Server) = counted
+	planner, run := w.PlannerClaims(t, time.Minute)
+	planner.LastClaimTime = time.Nanosecond
+	planner.Work(t.Context(), run)
+	for i, row := range w.Reaches(t, path, "done").Plan.Rows {
+		if row.State != "failed" || row.Reason != core.GoingRowUntriedWordsForTest {
+			t.Errorf("change %d, which the last try reached after its time ran out, is %s %q; want failed %q", i+1, row.State, row.Reason, core.GoingRowUntriedWordsForTest)
+		}
+	}
+	writes.Lock()
+	defer writes.Unlock()
+	if written != 0 {
+		t.Errorf("the server tried %d writes of changes that the last try reached after its time ran out, want none", written)
+	}
+	w.Unchanged(t, before)
+}
+
+func TestOnlyALastTryLeavesAnApprovedChangeUntried(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	_, listener, run := w.PlannerClaimsOn(t, time.Minute)
+	request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute,
+		Row: &run.Rows[0].PlanRow, Tool: run.Rows[0].Tool, Arguments: run.Rows[0].Arguments, Last: true, Untried: true}
+	if _, refusal := core.AgentListenerCallForTest(listener, t.Context(), request); refusal == nil || refusal.Code != apicode.AgentCallRefused.FrameName() {
+		t.Fatalf("an untried call on a claim before the last = %v, want CALL_REFUSED", refusal)
+	}
+	w.RequireStillApproved(t, path, before, "an untried call on a claim before the last")
 }
 
 func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {

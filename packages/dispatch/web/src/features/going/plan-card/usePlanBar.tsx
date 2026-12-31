@@ -14,7 +14,7 @@ import { isKeyInFlight, isRefusal } from "../../../api/client";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
-import { type FirstLine, followUpLine } from "../../search/useFirstLine";
+import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import {
   type ApprovalMode,
@@ -25,6 +25,7 @@ import {
 import type { EndAction } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
+import { rowEditors } from "./plan-edits";
 import {
   approveHeld,
   type Choices,
@@ -59,6 +60,7 @@ import {
   keepChoices,
   keepDraft,
   keepRun,
+  keptChoices,
   keptRun,
   keptRuns,
   markGone,
@@ -85,8 +87,8 @@ export const ASK_OPTION_ID = "search-option-ask";
 
 export type RunLine = "ask" | "do";
 
-// A run's line, or the server's reading of it that the run waits for before it starts.
-type LineOf = RunLine | Promise<RunLine>;
+// A run's line. A run with none settles Ask or Do itself, as its first judgment.
+type LineOf = RunLine | undefined;
 
 export interface StepRow extends OfferRow {
   readonly line: RunLine;
@@ -347,18 +349,29 @@ function choiceName({ on, row }: NotKept): string {
         .replaceAll("”", "’")}”`;
 }
 
+function editedWords(one: NotKept, name: string): string {
+  const fields = Object.keys(one.edit ?? {});
+  const title = one.edit?.title;
+  if (one.row.class === "create_plain" && fields.length === 1 && title !== undefined) {
+    return `you had changed the title of ${name} to “${title}”`;
+  }
+  const labels = rowEditors(one.row, undefined)
+    .filter((editor) => fields.includes(editor.field))
+    .map((editor) => (editor.field === "body" ? "words" : editor.label.toLowerCase()));
+  return labels.length === 0
+    ? `you had changed ${name}`
+    : `you had changed the ${labels.join(" and the ")} of ${name}`;
+}
+
 function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   if (notKept.length === 0) return undefined;
   const said = notKept.map((one) => {
     const name = choiceName(one);
     if (one.untick) return `you had unticked ${name}`;
-    if (one.row.class === "create_plain") {
-      return `you had changed the title of ${name} to “${one.edit ?? ""}”`;
-    }
     if (one.values !== undefined) {
       return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
     }
-    return `you had changed the words of ${name}`;
+    return editedWords(one, name);
   });
   return `Not kept: ${said.join("; ")}.`;
 }
@@ -1009,7 +1022,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
     });
     const send = (id: string | undefined) => {
-      const goAs = (chosen: RunLine) => {
+      const go = () => {
         if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
         const continued = id === undefined || runIsGone(id) ? undefined : id;
         if (continued !== id) {
@@ -1022,14 +1035,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             continues: continued,
             key,
             level,
-            line: chosen,
+            line,
             mode: chosenMode,
             words,
           },
           input.login
         );
       };
-      const go = () => (typeof line === "string" ? goAs(line) : line.then(goAs));
       const owed = [...card.facts.runs.keys()].filter((run) => stopOwed(run));
       if (owed.length === 0) return go();
       const paid =
@@ -1154,9 +1166,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         return;
       }
       const keep = ended.undoable || was === "result" || was === "question";
+      const choices =
+        request.choices === undefined || ending === undefined
+          ? request.choices
+          : (keptChoices(ending) ?? request.choices);
       if (ending !== undefined && !ended.undoable) forgetRun(ending);
       start({
         ...request,
+        choices,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
         lostPlan: was === "review",
         typed: ticket.typed,
@@ -1183,8 +1200,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         from: shown.ticket,
-        // Words in place of words that went as Do go on as Do; others take the server's line.
-        line: shown.ticket.line === "do" ? "do" : followUpLine(words, shown.place.context),
+        // Words in place of words that went as Do go on as Do; the run settles the line of others.
+        line: shown.ticket.line === "do" ? "do" : undefined,
         typed: shown.ticket.typed,
         words,
       });
@@ -1193,9 +1210,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setDraft("");
     const place = input.followsPage === true ? input.place : shown.place;
     // Words on a waiting plan, words that correct a change still at work, and the answer to the
-    // planner's own question go on with the change. Other words take the server's line.
-    const sent = typeof shown.ticket.line === "string" ? shown.ticket.line : undefined;
-    const wentAsDo = (run?.line ?? sent) === "do";
+    // planner's own question go on with the change. The run settles the line of other words.
+    const wentAsDo = (run?.line ?? shown.ticket.line) === "do";
     const plans = phase === "review" || (wentAsDo && (phase === "working" || phase === "question"));
     next(
       {
@@ -1203,7 +1219,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         choices: carryable(),
         place,
         continues: gone ? undefined : shown.id,
-        line: plans ? "do" : followUpLine(words, place.context),
+        line: plans ? "do" : undefined,
         words,
       },
       () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`))

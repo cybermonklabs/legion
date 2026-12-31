@@ -30,7 +30,7 @@ type intent struct {
 	create                         bool
 	fields                         map[string]bool
 	this, children, described, all bool
-	relies, beyond                 bool
+	relies, beyond, selected       bool
 	perhapsDescribed, mixed        bool
 	titled                         bool
 	strongly                       map[string]bool
@@ -61,7 +61,16 @@ func (p *planner) intent() (intent, error) {
 	for _, key := range p.unknown {
 		questions["key:"+key] = noul("Does `request` use `%s` as the key of an issue that it asks about, and not as the name of a standard, a product, a version or another thing?", key)
 	}
-	found, err := p.decide(map[string]any{}, questions)
+	state := map[string]any{}
+	if len(p.request.Selected) != 0 {
+		state["selected_issues"] = p.tickedShown()
+		this := "these, them, those, this, the selected ones, the ticked ones or all of them"
+		if p.request.Issue != "" {
+			this = "these, them, those, the selected ones, the ticked ones or all of them, and not with this, it or this issue, which mean the open page's issue"
+		}
+		questions["selected"] = noul("The person ticked the issues in `selected_issues` in a list on the page. Does `request` point at them without their keys, with words such as %s? A label, a status, a priority or a person in `request` can say what to set on them, which is not a description of other issues. Answer no when it names the issues it asks about by key, title or description and does not also point at the ticked ones.", this)
+	}
+	found, err := p.decide(state, questions)
 	if err != nil {
 		return intent{}, err
 	}
@@ -76,6 +85,7 @@ func (p *planner) intent() (intent, error) {
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure && !found.yes(question.Drafts),
 		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
 	}
+	asked.selected = found.yes("selected") && (len(p.named) == 0 || found["selected"].Noul > clearly)
 	if p.request.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
 		asked.described = false
 	}
