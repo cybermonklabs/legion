@@ -2008,7 +2008,8 @@ var taskwayRecord = acceptedMigration{
 // taskwaySQL is 20261230032324_taskway_runs_and_turn_ends.up.sql as legion-v42.0.24 through
 // legion-v45.2.0 ship it. It is a copy, so taskwayRecord stays a record of the file its audit read
 // when the embedded migration's comments change.
-const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
+const taskwaySQL = `-- (a changed comment)
+-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
 -- because the launcher sends an end again until it has the daemon's answer.
