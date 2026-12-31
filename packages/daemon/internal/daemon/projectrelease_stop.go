@@ -748,7 +748,7 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 	if slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
 		return (slices.Contains(attested, a.TaskKey) || slices.Contains(task.Attests, a.Definition.ID)) && a.Report != nil &&
 			slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == architect && a.Report.Launch == l.Number
+				return taskLaunchAgent(snapshot.Issue, l) == architect && a.Report.Launch == l.Number
 			})
 	}) {
 		return false, fmt.Sprintf("ready task %s attests a result the architect reported, and the results Dispatch picks when it opens the task decide its worker",
