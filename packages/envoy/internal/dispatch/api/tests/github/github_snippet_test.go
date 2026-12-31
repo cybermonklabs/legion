@@ -388,7 +388,7 @@ func TestTwoReadsOfOneSnippetFileShareOneFetch(t *testing.T) {
 	release := sync.OnceFunc(func() { close(hold) })
 	testcleanup.Add(t, release)
 	want := core.GitHubSnippetFile{Commit: apitest.SnippetCommit, Path: "main.go", Content: apitest.SnippetLines(1)}
-	files := new(core.GitHubSnippetFiles)
+	files := &core.GitHubSnippetFiles{Exit: t.Context()}
 	var fetches atomic.Int32
 	type answered struct {
 		file core.GitHubSnippetFile
