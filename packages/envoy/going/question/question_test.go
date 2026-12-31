@@ -990,6 +990,18 @@ func TestAGeneralQuestionIsAnsweredFromWhatTheModelKnows(t *testing.T) {
 	if outcome := ask(t, run, "explain the CAP theorem"); outcome.Answer != written || len(run.inputs) != 1 {
 		t.Fatalf("the answer is %q after %d drafts, want the first draft kept:\n%s", outcome.Answer, len(run.inputs), written)
 	}
+	if run.step != 0 {
+		t.Errorf("a question that general knowledge alone answers made %d reads, want none: %v", run.step, run.steps)
+	}
+}
+
+func TestAGeneralAnswerAloneSaysNothingOfDispatch(t *testing.T) {
+	const general = "CRDT stands for conflict-free replicated data type: data that replicas change apart and merge without conflicts."
+	run := ferryRun(general+" "+NoAnswer+".", general)
+	run.yes = map[string]bool{aspectGeneral: true}
+	if outcome := ask(t, run, "what does CRDT stand for"); outcome.Answer != general || len(run.inputs) != 2 {
+		t.Fatalf("the answer is %q after %d drafts, want the draft that says Dispatch holds no answer refused and the next kept", outcome.Answer, len(run.inputs))
+	}
 }
 
 func TestAGeneralAnswerGivesNoFactOfDispatchThatNoItemHolds(t *testing.T) {
@@ -999,10 +1011,13 @@ func TestAGeneralAnswerGivesNoFactOfDispatchThatNoItemHolds(t *testing.T) {
 		{"a count that no item gives", general + " FERRY has 12 open issues about it.", "the number 12"},
 	} {
 		run := ferryRun(c.made, general)
-		run.yes, run.records = map[string]bool{aspectGeneral: true}, []string{"FERRY"}
+		run.yes, run.records = map[string]bool{aspectGeneral: true, aspectRecords: true}, []string{"FERRY"}
 		outcome := ask(t, run, "what is eventual consistency, and which FERRY issue is about it")
 		if outcome.Answer != general || len(run.inputs) != 2 || !strings.Contains(run.inputs[1], c.refusal) {
 			t.Errorf("%s: the answer is %q after %d drafts, want the first draft refused for %q and the second kept", c.name, outcome.Answer, len(run.inputs), c.refusal)
+		}
+		if run.step == 0 {
+			t.Errorf("%s: a question that also asks of Dispatch read nothing", c.name)
 		}
 	}
 }

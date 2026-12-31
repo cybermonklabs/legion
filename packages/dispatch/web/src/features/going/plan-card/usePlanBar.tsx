@@ -13,7 +13,7 @@ import { isKeyInFlight, isRefusal } from "../../../api/client";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
-import type { FirstLine } from "../../search/useFirstLine";
+import { type FirstLine, followUpLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import type { EndAction } from "../run-states";
@@ -75,6 +75,9 @@ export const DO_OPTION_ID = "search-option-do";
 export const ASK_OPTION_ID = "search-option-ask";
 
 export type RunLine = "ask" | "do";
+
+// A run's line, or the server's reading of it that the run waits for before it starts.
+type LineOf = RunLine | Promise<RunLine>;
 
 export interface StepRow extends OfferRow {
   readonly line: RunLine;
@@ -152,7 +155,7 @@ interface Ticket {
   readonly card: Card;
   readonly continues: string | undefined;
   readonly key: string;
-  readonly line: RunLine;
+  readonly line: LineOf;
   readonly said: readonly string[];
   stopLost?: boolean;
   readonly typed: string;
@@ -193,7 +196,7 @@ interface Start {
   readonly from?: Ticket;
   readonly key?: string;
   readonly lostPlan?: boolean;
-  readonly line: RunLine;
+  readonly line: LineOf;
   readonly place?: RunPlace;
   readonly said?: readonly string[];
   readonly typed: string;
@@ -600,6 +603,7 @@ export function restingModel(
         ? ""
         : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
     status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+    running: local.running,
     steps: local.steps,
     ticks: live.ticks,
     toBox,
@@ -610,6 +614,7 @@ export function restingModel(
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
+    writing: local.writing,
   };
 }
 
@@ -905,7 +910,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
     });
     const send = (id: string | undefined) => {
-      const go = () => {
+      const goAs = (chosen: RunLine) => {
         if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
         const continued = id === undefined || runIsGone(id) ? undefined : id;
         if (continued !== id) {
@@ -918,13 +923,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             continues: continued,
             key,
             level,
-            line,
+            line: chosen,
             mode: chosenMode,
             words,
           },
           input.login
         );
       };
+      const go = () => (typeof line === "string" ? goAs(line) : line.then(goAs));
       const owed = [...card.facts.runs.keys()].filter((run) => stopOwed(run));
       if (owed.length === 0) return go();
       const paid =
@@ -1078,20 +1084,27 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         from: shown.ticket,
-        line: "do",
+        // Words in place of words that went as Do go on as Do; others take the server's line.
+        line: shown.ticket.line === "do" ? "do" : followUpLine(words, shown.place.context),
         typed: shown.ticket.typed,
         words,
       });
       return;
     }
     setDraft("");
+    const place = input.followsPage === true ? input.place : shown.place;
+    // Words on a waiting plan, words that correct a change still at work, and the answer to the
+    // planner's own question go on with the change. Other words take the server's line.
+    const sent = typeof shown.ticket.line === "string" ? shown.ticket.line : undefined;
+    const wentAsDo = (run?.line ?? sent) === "do";
+    const plans = phase === "review" || (wentAsDo && (phase === "working" || phase === "question"));
     next(
       {
         back: words,
         choices: carryable(),
-        place: input.followsPage === true ? input.place : shown.place,
+        place,
         continues: gone ? undefined : shown.id,
-        line: "do",
+        line: plans ? "do" : followUpLine(words, place.context),
         words,
       },
       () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`))
@@ -1456,6 +1469,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       undo: live.undo,
       waits: kept,
     }),
+    running: local.running,
     steps: local.steps,
     ticks: live.ticks,
     toBox,
@@ -1466,6 +1480,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     waitsForChanges: kept,
     words: said[0] ?? asked,
     worked: run?.used.working_ms,
+    writing: local.writing,
   };
   const earlier = above.map((one, at) => (
     <EarlierTurn
