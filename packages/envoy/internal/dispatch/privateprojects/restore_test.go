@@ -699,6 +699,7 @@ func TestAProjectTheRestoredDatabaseDoesNotHaveIsMadeAgainPrivate(t *testing.T) 
 }
 
 func TestAKeyDeletedByHandOfAProjectThatTheRestoredDatabaseLacksIsWrittenAgain(t *testing.T) {
+	t.Parallel()
 	r := newPublicRig(t)
 	r.restoredBeforeCreated(t)
 	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)

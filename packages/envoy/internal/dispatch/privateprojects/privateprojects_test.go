@@ -172,6 +172,7 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 }
 
 func TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
 	r.writer(time.Hour, nil).pass(t.Context())
