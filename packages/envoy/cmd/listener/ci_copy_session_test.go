@@ -727,9 +727,9 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	delivery := raw
 	delivery.Topic = alias
 	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
-	store := func(item contracts.Envelope, add string) *natsgo.RawStreamMsg {
+	storeBytes := func(subject string, data []byte) *natsgo.RawStreamMsg {
 		t.Helper()
-		ack, err := js.Publish(item.Topic, sourceRuleSenderBody(t, item, "", add), natsgo.Context(ctx))
+		ack, err := js.Publish(subject, data, natsgo.Context(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -739,7 +739,12 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		}
 		return held
 	}
+	store := func(item contracts.Envelope, add string) *natsgo.RawStreamMsg {
+		t.Helper()
+		return storeBytes(item.Topic, sourceRuleSenderBody(t, item, "", add))
+	}
 	copy := store(raw, `,"Source_Session":"slack"`)
+	doubledCopy := storeBytes(raw.Topic, withKeyAfter(t, raw, "Topic", "notifications.team.a"))
 	raw.Topic = "envoy.ci.copies.acme.third.workflow_job.completed"
 	third := store(raw, "")
 	gone := store(raw, "")
@@ -754,6 +759,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	}{
 		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true, true, ""},
 		{"configured alias with a topic in another case", "acme/old-widgets=acme/widgets", copy.Sequence, true, true, "notifications.team.a"},
+		{"a raw copy with a topic in another case", "acme/old-widgets=acme/widgets", doubledCopy.Sequence, true, true, ""},
 		{"unconfigured alias", "", copy.Sequence, false, false, ""},
 		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false, false, ""},
 		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, true, false, ""},
