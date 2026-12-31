@@ -4663,7 +4663,9 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 		t.Fatalf("%s holds %d lease connections, want none", tag, connections)
 	}
 	for _, fill := range workerFills {
-		if running := p.goroutinesIn(t, functionName(fill)); len(running) != 0 {
+		all := p.goroutines(t)
+		t.Logf("PROBE %s goroutines in the store's fill: %d", tag, len(holding(all, functionName((*store.Store).FillBM25CountsWhen))))
+		if running := holding(all, functionName(fill)); len(running) != 0 {
 			t.Fatalf("%s runs %s:\n%s", tag, functionName(fill), strings.Join(running, "\n\n"))
 		}
 	}
@@ -4738,10 +4740,23 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 			database := storetest.Open(t)
 			seedWorkerFills(t, database)
 			tag := "fill-before-" + word
+			migrateSQL(t, database, `select pg_stat_force_next_flush()`)
+			scans := func() map[string]int64 {
+				return postgresTableStats(t, database, `seq_scan + coalesce(idx_scan, 0)`, []string{"search_items_bm25_terms_fill"})
+			}
+			writes := func() map[string]int64 {
+				return postgresTableStats(t, database, `n_tup_ins + n_tup_upd + n_tup_del`, []string{"search_items_bm25_terms_fill", "search_items_bm25_terms", "search_text_versions_fill"})
+			}
+			scansBefore, writesBefore := scans(), writes()
 			p := startTaggedRole(t, database, tag, word, options)
 			p.waitHealthy(t)
 			requireNoRoleFill(t, database, p, tag)
 			stopRepairBoot(t, p)
+			testwait.Until(t, "each connection of the stopped server to go", func() (int, bool) {
+				left := migrateRead[int](t, database, `select count(*) from pg_stat_activity where datname = current_database() and application_name like 'fill-before-%'`)
+				return left, left == 0
+			})
+			t.Logf("PROBE %s after its exit: began line %t; scans %v then %v; writes %v then %v", tag, p.loggedLine(logLine("dispatch: BM25 count fill began")), scansBefore, scans(), writesBefore, writes())
 			if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
 				t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
 			}
