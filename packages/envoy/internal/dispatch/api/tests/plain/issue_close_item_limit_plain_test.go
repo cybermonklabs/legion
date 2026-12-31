@@ -5,6 +5,9 @@ package plain_test
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +38,8 @@ func TestAnIssueClosesBesideADocumentAtTheItemLimit(t *testing.T) {
 
 func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	t.Helper()
+	profilePlainClose(t)
+	phaseDone := startPlainClosePhases(t)
 	routes := []struct {
 		method string
 		path   func(key string) string
@@ -47,6 +52,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	handler, database, documents := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour, func(input *api.DepsInput) { input.Clock = pauses })
 	issue := apitest.CreateInteractionIssue(t, handler, "FULL", "Close beside a full document", "Context\n")
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes\n").ID
+	phaseDone("server_and_document")
 	settle := func() {
 		t.Helper()
 		if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
@@ -61,7 +67,9 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	if settled {
 		settle()
 	}
+	phaseDone("type_and_settle")
 	full := fillToItemLimit(t, database, notes)
+	phaseDone("fill_window")
 	question := func() string {
 		t.Helper()
 		return apitest.FindBlockAsk(t, handler, issue.Key, notes, "full-question")
@@ -92,6 +100,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	if settled {
 		closed, reopened = "resolved", "open"
 	}
+	phaseDone("question_before")
 
 	for _, route := range routes {
 		move := func(status string) {
@@ -99,6 +108,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 			apitest.RequireTaken(t, route.method+" moves the issue to "+status, apitest.DispatchRequest(t, pauses.during(handler), route.method, route.path(issue.Key), route.body(status), "alice"), http.StatusOK)
 		}
 		move("done")
+		phaseDone(route.method + "_close")
 		if paused := pauses.count.Swap(0); paused != 0 {
 			t.Errorf("the close with %s paused %d times to try the full document again, want no pause: no room comes from waiting", route.method, paused)
 		}
@@ -108,6 +118,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 		if count := storedItems(t, database, notes); count != full {
 			t.Errorf("the close with %s left the document %d items, want the %d it held", route.method, count, full)
 		}
+		phaseDone(route.method + "_evict_and_count")
 		if owes := apitest.DocumentOwesSettlement(t, database, notes); owes == settled {
 			t.Errorf("after the close with %s the document owes a settlement: %t, want %t", route.method, owes, !settled)
 		}
@@ -115,13 +126,17 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 			testserver.RequireWithdrawn(t, handler, issue.Key, asked, model.Actor{Kind: "user", ID: "alice", Proven: true})
 		}
 		reads("after the close with "+route.method, "Notes\n\n"+typed, closed)
+		phaseDone(route.method + "_closed_checks")
 		move("todo")
+		phaseDone(route.method + "_reopen")
 		reads("after the reopen with "+route.method, "Notes\n\n"+typed, reopened)
+		phaseDone(route.method + "_reopened_checks")
 	}
 
 	apitest.RequireTaken(t, "edit the full document", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", map[string]any{
 		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "replace", "find": "Notes", "with": "Edited"}},
 	}), http.StatusOK)
+	phaseDone("edit_full")
 	settle()
 	if apitest.DocumentOwesSettlement(t, database, notes) {
 		t.Error("the document still owes a settlement after an edit rebuilt its history")
@@ -130,6 +145,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 		t.Errorf("once the document has room its question has the ask %q, want one, and the one before the close, %q, where there was one", now, asked)
 	}
 	reads("once it has room again", "Edited\n\n"+typed, "open")
+	phaseDone("settle_and_read_after_edit")
 }
 
 //nolint:paralleltest // the document holds about a million CRDT items.
@@ -149,6 +165,8 @@ func fullVerificationChecks(attributes string) string {
 
 func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes bool) {
 	t.Helper()
+	profilePlainClose(t)
+	phaseDone := startPlainClosePhases(t)
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.Settle = time.Hour
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
@@ -158,6 +176,7 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 	apitest.WriteKnownMergeOnBase(t, database, apitest.CloseRepo, 31, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
 	apitest.VerifyFixturePullRepository(t, database, apitest.CloseRepo, 31)
 	apitest.SettleIssue(t, documents, issue)
+	phaseDone("server_and_verification")
 	if respelled != "" {
 		apitest.RespellText(t, database, apitest.ReadResults(t, handler, issue).VerificationArtifactID, 1, "at the head.", respelled)
 	}
@@ -172,12 +191,15 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 	if err := documents.Evict(t.Context(), read.VerificationArtifactID); err != nil {
 		t.Fatal(err)
 	}
+	phaseDone("before_edit_checks")
 	writeStoredBlocks(t, database, read.VerificationArtifactID, func(*pmdoc.Node) []*pmdoc.Node {
 		typed := parseTyped(t, edited+"\nTyped last.\n")
 		typed[2].Attrs.BlockID = pmdoc.Attr[string]{}
 		return typed
 	})
+	phaseDone("type_checks")
 	full := fillToItemLimit(t, database, read.VerificationArtifactID)
+	phaseDone("fill_window")
 
 	for _, route := range []struct {
 		method, path string
@@ -190,6 +212,7 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 		}},
 	} {
 		response := apitest.DispatchRequest(t, handler, route.method, route.path, route.body(), "alice")
+		phaseDone(route.method + "_close")
 		if !closes {
 			if text := response.Body.String(); response.Code != http.StatusConflict || !strings.Contains(text, "edited (") || strings.Contains(text, "kept (") {
 				t.Errorf("%s %s = %d %s, want a refusal for the edited check alone", route.method, route.path, response.Code, text)
@@ -201,10 +224,12 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 			continue
 		}
 		apitest.SetIssueStatus(t, handler, issue, "todo")
+		phaseDone(route.method + "_reopen")
 	}
 	if count := storedItems(t, database, read.VerificationArtifactID); count != full {
 		t.Errorf("the closes left the Verification %d items, want the %d it held", count, full)
 	}
+	phaseDone("last_count")
 }
 
 const itemLimitQuestion = ":::ask{#full-question urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nTyped last.\n"
@@ -274,19 +299,65 @@ func storedItems(t *testing.T, database *store.Store, document string) int {
 
 func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
+	phaseDone := startPlainClosePhases(t)
 	full := docs.MaxUpdateItems()
 	fill := full - storedItems(t, database, document)
+	phaseDone("limit_count_before")
 	if err := docs.AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
 		docs.FillItemsForTest(transaction, "stored", fill)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	phaseDone("limit_fill")
 	if folded, err := docs.NewPgVersioned(database).Compact(t.Context(), document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
 	}
+	phaseDone("limit_compact")
 	if count := storedItems(t, database, document); count != full {
 		t.Fatalf("the stored document holds %d items, want %d", count, full)
 	}
+	phaseDone("limit_count_after")
 	return full
+}
+
+func startPlainClosePhases(t *testing.T) func(string) {
+	start := time.Now()
+	return func(name string) {
+		now := time.Now()
+		t.Logf("plain-close-phase %s %d", name, now.Sub(start).Nanoseconds())
+		start = now
+	}
+}
+
+func profilePlainClose(t *testing.T) {
+	t.Helper()
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		t.Fatal("Bazel did not supply a directory for the close profiles")
+	}
+	cpu, err := os.Create(filepath.Join(directory, t.Name()+"-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(cpu); err != nil {
+		_ = cpu.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := cpu.Close(); err != nil {
+			t.Error(err)
+		}
+		allocations, err := os.Create(filepath.Join(directory, t.Name()+"-allocs.pprof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pprof.Lookup("allocs").WriteTo(allocations, 0); err != nil {
+			t.Error(err)
+		}
+		if err := allocations.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 }
