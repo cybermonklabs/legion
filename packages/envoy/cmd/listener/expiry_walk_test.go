@@ -443,6 +443,7 @@ func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
 	t.Helper()
 	r.sessionID = sessionID
 	answer := r.comeBack(t, first)
+	requireNoLossIn(t, "at the first registration of "+sessionID, answer)
 	if answer.start == 0 {
 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
 	}
@@ -479,7 +480,12 @@ func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, wa
 func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) {
 	t.Helper()
 	back.confirms = true
-	if answer := r.comeBack(t, back); answer.gap || answer.key != nil {
+	requireNoLossIn(t, when, r.comeBack(t, back))
+}
+
+func requireNoLossIn(t *testing.T, when string, answer expiryAnswer) {
+	t.Helper()
+	if answer.gap || answer.key != nil {
 		t.Fatalf("%s: the answer tells a gap, want none: %s", when, answer.raw)
 	}
 }
@@ -487,7 +493,11 @@ func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) 
 func (r *expiryRig) requireLoss(t *testing.T, when string, back expiryReturn, lost uint64) *lossKey {
 	t.Helper()
 	back.confirms = true
-	answer := r.comeBack(t, back)
+	return r.requireLossIn(t, when, r.comeBack(t, back), lost)
+}
+
+func (r *expiryRig) requireLossIn(t *testing.T, when string, answer expiryAnswer, lost uint64) *lossKey {
+	t.Helper()
 	if !answer.gap || answer.key == nil {
 		t.Fatalf("%s: the answer tells no gap with a key: %s", when, answer.raw)
 	}
@@ -822,6 +832,40 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		standIn.close()
 		rig.takes(t)
 		rig.requireLoss(t, "after a second loss with the same resume point", back, lose(t, rig))
+	})
+	t.Run("by the next registration after its relay's judgement was refused", func(t *testing.T) {
+		t.Parallel()
+		probe := &bucketWriteProbe{}
+		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+		rig.join(t, expirySession)
+		back := expiryReturn{resume: &rig.resume}
+		rig.requireNoLoss(t, "before the loss", back)
+		lost := lose(t, rig)
+		conflicts := probe.conflicts.Load()
+		probe.set(func() {
+			probe.beforeUpdate = func(key string) {
+				if key == rig.sessionID {
+					if err := putStoredAgain(probe.KeyValue, key); err != nil {
+						t.Errorf("move the record under the start's judgement: %v", err)
+					}
+				}
+			}
+		})
+		standIn := rig.attach(t, answerDone)
+		testwait.Eventually(t, "the start's judgement to lose its record revision", func() bool {
+			return strings.Contains(rig.harness.logs.String(), "session relay could not judge the session's expired mail")
+		})
+		probe.set(func() { probe.beforeUpdate = nil })
+		if probe.conflicts.Load() <= conflicts {
+			t.Fatal("UNKNOWN: the start's judgement met no conflicting write")
+		}
+		rig.requireOwed(t, "after the start's judgement was refused", lost)
+		if reports := rig.readExpiry(t, rig.sessionID).Reports; len(reports) != 0 {
+			t.Fatalf("the refused judgement left the reports %+v, want none", reports)
+		}
+		rig.store(t, rig.inbox())
+		requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
+		rig.requireLoss(t, "at the registration after the refused judgement", back, lost)
 	})
 	t.Run("by a frame before any answer", func(t *testing.T) {
 		t.Parallel()
