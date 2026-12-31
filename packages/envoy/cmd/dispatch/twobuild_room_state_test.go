@@ -199,7 +199,7 @@ func waitForRoomLockWaiterBehind(t *testing.T, database *store.Store, blocker ui
 			rows, err := database.Pool.Query(ctx, `
 				select activity.pid, activity.query
 				from pg_stat_activity activity join pg_locks lock on lock.pid = activity.pid
-				where activity.datname = current_database() and activity.application_name = $1
+				where activity.datname = current_database() and split_part(activity.application_name, ' ', 1) = $1
 				  and lock.locktype = 'advisory' and not lock.granted
 				  and lock.classid::bigint = $2 and lock.objid::bigint = $3 and lock.objsubid = 1
 				  and $4::integer = any(pg_blocking_pids(activity.pid))`,
