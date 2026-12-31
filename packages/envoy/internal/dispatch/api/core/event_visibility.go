@@ -73,7 +73,9 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	return err
 }
 
-func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool,
+	names EventNames,
+) (bool, error) {
 	actorHidden := hideWorkflowEventActor(event, viewer)
 	if event.Type == model.PlanRecordedEventType {
 		payloadChanged, err := s.projectRecordedPlan(ctx, event, viewer)
@@ -82,31 +84,16 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
-	projection := contracts.ProjectableDispatchRelationships(event.Type)
-	if !projection.NeedsPayload() {
-		return actorHidden, nil
-	}
-	payload, ok := event.Payload.(json.RawMessage)
-	if !ok {
-		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
-	}
-	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
-		return actorHidden, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &fields); err != nil {
-		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
+	cut, cuttable, err := eventCutOf(event)
+	if err != nil || !cuttable {
+		return actorHidden, err
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
-	if err != nil {
+	if err := cut.apply(sees, seesUnknownReplySource, names); err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
-	if projected == nil {
-		return actorHidden, nil
-	}
-	event.Payload = projected
-	return true, nil
+	shown, _ := event.Payload.(json.RawMessage)
+	return actorHidden || !bytes.Equal(shown, cut.stored), nil
 }
 
 func dropIssueEligibility(events []model.Event) error {

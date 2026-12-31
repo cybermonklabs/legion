@@ -18,7 +18,6 @@ go_library(
         "bridge_conversations_testhooks.go",
         "bridge_delivery_testhooks.go",
         "bridge_documents_testhooks.go",
-        "bridge_github_testhooks.go",
         "bridge_graph_testhooks.go",
         "bridge_issues_testhooks.go",
         "bridge_legion_testhooks.go",
