@@ -144,14 +144,25 @@ export class RoleChecks {
     this.isRefused = false;
   }
 
-  #learns(flight: Flight, answer: RoleAnswer, now: number): void {
+  #learns(
+    flight: Flight,
+    answer: RoleAnswer,
+    now: number,
+    before: Knowledge,
+    saysWho: boolean
+  ): void {
     const { request, turn = 0 } = flight;
     if (answer.result === "superseded") this.doubtedAt ??= now;
     const isRefused = answer.result === "refused" && answer.reason === "held_by_other";
     const isLook = answer.result === "lease" || answer.result === "no_lease";
     if (!isRefused && !isLook && answer.result !== "held") return;
     if (isOwnRefusal(answer)) return;
-    this.doubtedAt = undefined;
+    const isLast = !this.#calls.of("claim").some(({ id }) => id > flight.id);
+    const then = this.#judge.thenOf(flight);
+    const isOfOurHold = isRefused && !isLast && then.who === "ours";
+    if (isOfOurHold && before.epoch > then.epoch) return;
+    const endsHold = isOfOurHold && before.who === "ours" && before.epoch === then.epoch;
+    this.doubtedAt = endsHold ? now : undefined;
     const isKept = this.#judge.keepsFromUs(flight, answer);
     if (turn > this.shown.turn) this.shown = { turn, isKept };
     if (this.shown.isKept) this.claimOwedAt = undefined;
@@ -160,10 +171,10 @@ export class RoleChecks {
     if (own !== undefined) this.isWon = true;
     if (request.verb !== "claim") return;
     this.isLeftOpen = isRefused && !isKept;
-    const isLast = !this.#calls.of("claim").some(({ id }) => id > flight.id);
     if (isLast) this.isRefused = isRefused && isKept && request.request.mode === "soft";
     const isOver = own !== undefined && this.#judge.over.has(own);
     if (isLast && isOver && this.isLostToNobodyKnown) this.claimOwedAt = undefined;
+    if (isLast && this.isRefused && saysWho) this.claimOwedAt = undefined;
     if (this.heard?.kind === "lost") this.#weighsLoss(now);
   }
 
@@ -189,8 +200,8 @@ export class RoleChecks {
   ): () => void {
     const { heard: last } = this;
     const { verb } = flight.request;
-    this.#learns(flight, answer, now);
     const { isRefusal, isOfWord, saysWho, wasOpen } = after;
+    this.#learns(flight, answer, now, before, saysWho);
     const judge = this.#judge;
     if (after.isOurs) this.#ours = Math.max(this.#ours, flight.servedAt ?? 0);
     if (isRefusal) this.denied = { call: this.#calls.all.length };
