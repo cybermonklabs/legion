@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -302,6 +304,18 @@ func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) 
 				if answer.RequestID != request || !answer.AnsweredAt.Equal(stored.AnsweredAt) || rig.CloseRecords(t) != 1 {
 					t.Fatalf("the token's repeat answered %+v beside %d records, want the one record %+v", answer, rig.CloseRecords(t), stored)
 				}
+
+				deps := api.ServerDepsForTest(rig.Served)
+				testserver.SeedMember(t, rig.Database, *deps, "bob", "full", "")
+				apitest.AccessWrite(t, rig.Database, "give the private project to bob", func(tx pgx.Tx) error {
+					_, _, err := access.SetOwner(t.Context(), tx, deps.Events, tc.private, "bob", model.Actor{Kind: "user", ID: "alice"})
+					return err
+				})
+				lost := rig.Close(t, person, request, revision)
+				testserver.WantCloseRefused(t, lost, tc.code, tc.counted)
+				if body := lost.Body.String(); strings.Contains(body, hidden) || strings.Contains(body, tc.private) {
+					t.Fatalf("the repeat of a person who lost the private project %s answered %s, which names %s", tc.private, body, hidden)
+				}
 			})
 		}
 	}
@@ -534,7 +548,7 @@ func TestTheCloseStateNamesARefusalsChildrenOnlyAsItsReaderMayRead(t *testing.T)
 	}
 }
 
-func TestAVerifiedCloseReplaysTheActorsFirstAnswerAfterSightChanges(t *testing.T) {
+func TestAVerifiedCloseReplaysTheActorsFirstAnswerWithoutTheNamesItLost(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLRS")
 	rig.ProtectedMerge(t, 70)
@@ -551,8 +565,9 @@ func TestAVerifiedCloseReplaysTheActorsFirstAnswerAfterSightChanges(t *testing.T
 	if state.Request == nil || strings.Contains(state.Request.Reason, child.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
 		t.Fatalf("after sight changed, GET got request %+v, want a count of 1 and no private child key", state.Request)
 	}
-	if again := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(again, first) {
-		t.Fatalf("after sight changed, POST replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+	if again := rig.Close(t, rig.Daemon, requestID, revision); again.Code != first.Code || strings.Contains(again.Body.String(), child.Key) ||
+		!strings.Contains(again.Body.String(), "1 it cannot name") {
+		t.Fatalf("after sight changed, POST replay got %d %s, want %d with a count of 1 and no private child key", again.Code, again.Body, first.Code)
 	}
 }
 
@@ -600,14 +615,14 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			t.Fatalf("the delivered joiner's inputs still block the close: %+v", state.Blockers)
 		}
 	})
+	if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+	}
 	t.Run("before Dispatch stored the joiner's project", func(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "use the earlier refusal storage", `update issue_close_requests set children = '[]' where issue_key = $1 and request_id = $2`,
 			rig.Issue, requestID)
 		wantRestrictedReason(t, rig.CloseState(t, rig.Daemon))
 	})
-	if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
-		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
-	}
 }
 
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {

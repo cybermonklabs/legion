@@ -330,7 +330,7 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, sess
 		return "", err
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
-	if !stillParent || !proved || issue != *parent || agent != "architect" ||
+	if !stillParent || !proved || issue != *parent || agent != "architect" || !core.ProjectSeen(ctx)(project) ||
 		callerProject != "" && !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
 		return "", forbidden
 	}

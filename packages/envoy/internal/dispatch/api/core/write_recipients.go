@@ -34,6 +34,7 @@ const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"The snapshot leaves out the events of a project that the caller does not see. " +
 	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
@@ -284,6 +285,10 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	selected, err := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
 	if err != nil {
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
+	}
+	if ViewerHidesRows(ctx) {
+		sees := ProjectSeen(ctx)
+		selected = slices.DeleteFunc(selected, func(event model.WriteEventDestinations) bool { return !sees(event.Event.Project) })
 	}
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)

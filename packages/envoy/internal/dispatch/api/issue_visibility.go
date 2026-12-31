@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
@@ -23,4 +26,12 @@ func issueSummaryKeys(issues []displaymodel.IssueSummary) core.IssueKeyProjectio
 		projection.Lists = append(projection.Lists, &issue.BlockedBy, &issue.Needs)
 	}
 	return projection
+}
+
+func otherIssueText(ctx context.Context, q store.Queryer, refused error) string {
+	var other *workflowstore.OtherIssueError
+	if errors.As(refused, &other) && core.WithheldIssueKeys(ctx, q, []string{other.Issue})(other.Issue) {
+		return other.Naming("another issue")
+	}
+	return refused.Error()
 }

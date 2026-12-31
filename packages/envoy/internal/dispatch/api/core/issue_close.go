@@ -134,7 +134,7 @@ func (c *issueCloseRequest) readHeld(ctx context.Context, q Queryer, issue strin
 	if err != nil {
 		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", c.requestID, issue, err)
 	}
-	if c.byToken {
+	if ViewerHidesRows(ctx) {
 		record = ReaderCloseRecord(record, c.sees)
 	}
 	return record, true, nil
@@ -158,7 +158,6 @@ type issueCloseRequest struct {
 	cancelled  bool
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	sees       func(project string) bool
-	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
 }
 

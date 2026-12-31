@@ -832,7 +832,7 @@ func externalIssueForImport(ctx context.Context, q Queryer, ref, project, repo, 
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
-	key, err := oneIssueRefKey(ref, keys)
+	key, err := importedIssueKey(ctx, ref, keys)
 	if err != nil {
 		return "", err
 	}

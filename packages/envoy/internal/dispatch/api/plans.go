@@ -356,7 +356,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		core.WriteError(w, r, apicode.PlanOtherIssue, err.Error())
+		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, tx, err))
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -795,6 +795,15 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 }
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
+	shown := slices.Clone(selected.Tasks)
+	tasks := make([]*workflowstore.PlanTask, len(shown))
+	for index := range shown {
+		tasks[index] = &shown[index]
+	}
+	if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks); err != nil {
+		return model.PlanRecord{}, err
+	}
+	selected.Tasks = shown
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
 	if err != nil {
 		return model.PlanRecord{}, err

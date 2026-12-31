@@ -724,6 +724,55 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 	f.comparePublication(t, answer)
 }
 
+func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	f.write(t, "/api/v1/projects", map[string]any{"key": "HIDE", "name": "Hidden recipients"}, false)
+	parent := f.write(t, "/api/v1/issues", map[string]any{"project": "HIDE", "title": "Above the delivery audience"}, false)["key"].(string)
+	const role, hiddenSession, seenSession = "legion-hide-hide-1-architect", "watches-the-parent", "watches-the-child"
+	for _, statement := range []string{
+		`update issues set route = 'role:' || $2 where key = $1`,
+		`update issues set parent_key = $1 where key = $2`,
+		`update projects set visibility = 'private' where key = 'HIDE' and $1 <> $2`,
+	} {
+		second := role
+		if strings.Contains(statement, "parent_key") {
+			second = f.issue
+		}
+		if _, err := f.db.Pool.Exec(t.Context(), statement, parent, second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		hiddenSession: {"notifications.dispatch.issue." + parent + ".>"},
+		seenSession:   {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	path := "/api/v1/issues/" + f.issue
+	named := func(login string, body map[string]any) {
+		t.Helper()
+		key := uuid.NewString()
+		for _, attempt := range []string{"first answer", "repeat"} {
+			response := f.request(t, http.MethodPost, path+"/status-change", body, false, key, false, login)
+			answer := audienceOf(t, response)
+			ids := map[string]bool{}
+			for _, item := range answer.Items {
+				ids[item.ID] = true
+			}
+			if !ids[seenSession] {
+				t.Errorf("%s of %v to %s names %v, want the visible issue's subscriber %s", attempt, body, login, ids, seenSession)
+			}
+			if sees := login == "alice"; ids[role] != sees || ids[hiddenSession] != sees || strings.Contains(response.Body.String(), parent) != sees {
+				t.Errorf("%s of %v to %s names %v, want the parent's role and subscriber named: %v; the whole answer: %s",
+					attempt, body, login, ids, sees, response.Body)
+			}
+		}
+	}
+	named("alice", map[string]any{"status": "in_progress", "reason": "The work starts."})
+	named("bob", map[string]any{"status": "todo", "reason": "The work waits."})
+}
+
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)

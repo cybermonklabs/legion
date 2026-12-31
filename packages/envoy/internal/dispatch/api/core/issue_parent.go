@@ -331,7 +331,13 @@ func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent str
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			path := key + " → " + strings.Join(chain[:index+1], " → ")
+			pathKeys := slices.Clone(chain[:index+1])
+			hidden, err := HiddenIssueKeys(ctx, q, slices.Clone(pathKeys))
+			if err != nil {
+				return err
+			}
+			pathKeys = slices.DeleteFunc(pathKeys, func(ancestor string) bool { return hidden[ancestor] })
+			path := key + " → " + strings.Join(pathKeys, " → ")
 			return Errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
