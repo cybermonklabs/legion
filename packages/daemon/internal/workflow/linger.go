@@ -871,6 +871,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}
+		if status == record.DoneStatus && shown[member.Key] != record.DoneStatus {
+			handed, err := e.handOverAtDone(ctx, tx, root, member)
+			if err != nil {
+				return err
+			}
+			if handed {
+				continue
+			}
+		}
 		workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member, holding)
 		if err != nil {
 			return err

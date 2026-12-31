@@ -60,7 +60,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.ApplyRepositoryChange(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.tellReparented(ctx, tx, issue, fact); err != nil {
+		if err := e.tellReparented(ctx, tx, issue, fact, ""); err != nil {
 			return intake.Result{}, err
 		}
 	}

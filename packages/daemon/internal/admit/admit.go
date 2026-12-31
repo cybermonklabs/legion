@@ -1514,7 +1514,41 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
 		return a.readmitOrphan(ctx, tx, stored, o)
 	}
+	leaves, err := a.leavesItsTree(ctx, tx, stored, observation)
+	if err != nil {
+		return err
+	}
+	if leaves {
+		return a.readmitLeaver(ctx, tx, stored, observation, o)
+	}
 	return a.recordObservation(ctx, tx, stored, o)
+}
+
+func (a *Admission) leavesItsTree(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) (bool, error) {
+	if !observation.HandedOver || observation.Status == "" || record.OutOfWorkflow(observation.Status) || stored.Phase == "" || stored.Phase == phase.Done {
+		return false, nil
+	}
+	return a.engine.ParentOutsideTree(ctx, tx, stored, observation.Parent)
+}
+
+func (a *Admission) readmitLeaver(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue, o observed) error {
+	left := stored.Tree
+	pg.OnCommit(ctx, func() {
+		a.log.Info("admission: a member whose Dispatch parent is outside its tree leaves that tree and runs as a tree of its own",
+			"issue", stored.Key, "tree", left, "parent", observation.Parent, "status", observation.Status)
+	})
+	o.ReadmittedSeq = observation.Seq
+	if err := a.readmitHanded(ctx, tx, stored, o); err != nil {
+		return err
+	}
+	moved, err := a.store.Issue(ctx, tx, stored.Key)
+	if err != nil {
+		return err
+	}
+	if moved == nil {
+		return fmt.Errorf("tell the tree of %s that %s left it: its new generation is not recorded", left, stored.Key)
+	}
+	return a.engine.TellLeftTree(ctx, tx, moved, observation, left)
 }
 
 const unprovenObservationLine = "admission: an event re-admits no issue whose move back to todo nothing proves; the issue reconcile reads its Dispatch event log for that move"
@@ -1715,7 +1749,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.TreeGeneration = stored.Generation
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.ReadmittedSeq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
-	stored.Status, stored.DispatchStatus = "todo", "todo"
+	stored.Status, stored.DispatchStatus = "todo", cmp.Or(o.Shown, "todo")
 	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.Rank = o.Rank
 	stored.ShowPriority(o.Priority, o.Resolved, o.PrioritySeq)
