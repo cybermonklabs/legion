@@ -637,6 +637,31 @@ func TestACheckInPostClearsSilenceWhenTheCheckInClockRunsAhead(t *testing.T) {
 	}
 }
 
+// TestASessionThatStartsLateGetsOneReminder: a session that first records after three due times
+// passed gets one reminder, due at checkins.NextDue of the check-in's anchor, and its next due time
+// is one interval after the record, so a second record at once is early.
+func TestASessionThatStartsLateGetsOneReminder(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	late := checkInStart.Add(7 * time.Hour)
+	f.clock.Set(late)
+	recorded := f.recorded(t, "the late record", view.ID, apitest.AnswersSession)
+	if due := checkins.NextDue(checkInStart, view.IntervalHours); !recorded.Reminder.DueAt.Equal(due) || !recorded.Reminder.RecordedAt.Equal(late) ||
+		!recorded.NextDueAt.Equal(late.Add(2*time.Hour)) || !recorded.Now.Equal(late) {
+		t.Fatalf("the late record answers due_at %s, recorded_at %s, next_due_at %s and now %s, want %s, %s, %s and %s",
+			recorded.Reminder.DueAt, recorded.Reminder.RecordedAt, recorded.NextDueAt, recorded.Now, due, late, late.Add(2*time.Hour), late)
+	}
+	again := f.record(t, view.ID, apitest.AnswersSession)
+	requireStatus(t, "a second record at once", again, http.StatusConflict, "CHECK_IN_NOT_DUE")
+	if got := apitest.DecodeBody[notDueRefusal](t, again); !got.DueAt.Equal(late.Add(2*time.Hour)) || !got.Now.Equal(late) {
+		t.Fatalf("the second record names due_at %s and now %s, want %s and %s", got.DueAt, got.Now, late.Add(2*time.Hour), late)
+	}
+	if rows := f.reminderRows(t, view.ID); rows != 1 {
+		t.Fatalf("the check-in holds %d reminders after three missed due times, want one", rows)
+	}
+}
+
 func TestRecordRefusals(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
