@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -132,6 +135,36 @@ func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows
 	return rows
 }
 
+// sightReader is one reader of the sight fixture: a person at their own sign-in, or an agent of theirs.
+type sightReader struct {
+	name, login string
+	hidden      bool
+	send        func(method, path string, body any) *httptest.ResponseRecorder
+}
+
+// sightReaders are the person who does not read HIDDEN, the person who does, and an agent of the second
+// whose token names SEEN alone.
+func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
+	t.Helper()
+	var readers []sightReader
+	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+		readers = append(readers, sightReader{login, login, login == apitest.SightControl, func(method, path string, body any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, method, path, body, login)
+		}})
+	}
+	const token = "a-token-for-SEEN-alone"
+	caller := testserver.NewBrokerCaller(t)
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session, answer.Person, answer.Scope = "an-agent-on-SEEN", apitest.SightControl, oauthwire.ScopePerson
+	answer.Projects, answer.ProjectScope = []string{apitest.SightSeen}, ciphertoken.ProjectScopePerson
+	f.Rig.Broker.Says(token, answer)
+	return append(readers, sightReader{"an agent of " + apitest.SightControl, apitest.SightControl, false, func(method, path string, body any) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		f.Rig.Handler.ServeHTTP(response, caller.Presenting(t, method, path, token, body))
+		return response
+	}})
+}
+
 type ownList struct {
 	Rows, Items []map[string]any
 	Total       int
@@ -151,23 +184,23 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			written[login] = seedOwnRows(t, f, login)
 		}
 	})
-	read := func(login, path string) string {
+	readers := sightReaders(t, f)
+	read := func(reader sightReader, path string, into any) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+		response := reader.send(http.MethodGet, path, nil)
 		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
+			t.Fatalf("GET %s as %s: %d %s", path, reader.name, response.Code, response.Body.String())
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), into); err != nil {
+			t.Fatalf("GET %s as %s: %v", path, reader.name, err)
 		}
 		return response.Body.String()
 	}
-	listed := func(login, path string) ownList {
+	listed := func(reader sightReader, path string) (list ownList) {
 		t.Helper()
-		var list ownList
-		if err := json.Unmarshal([]byte(read(login, path)), &list); err != nil {
-			t.Fatalf("GET %s as %s: %v", path, login, err)
-		}
+		read(reader, path, &list)
 		return list
 	}
-	both, seen := []string{apitest.SightHidden, apitest.SightSeen}, []string{apitest.SightSeen}
 	for _, list := range []struct {
 		path, field string
 		each        int
@@ -178,94 +211,99 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		{"/api/v1/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v1/me/agreements", "ask_id", 1, func(rows ownRows) map[string]string { return rows.agreed }},
 	} {
-		for login, projects := range map[string][]string{apitest.SightOutsider: seen, apitest.SightControl: both} {
+		for _, reader := range readers {
+			projects := []string{apitest.SightSeen}
+			if reader.hidden {
+				projects = append(projects, apitest.SightHidden)
+			}
 			var want []string
 			for _, project := range projects {
-				want = append(want, slices.Repeat([]string{list.of(written[login])[project]}, list.each)...)
+				want = append(want, slices.Repeat([]string{list.of(written[reader.login])[project]}, list.each)...)
 			}
 			var got []string
 			for offset := range len(want) + 1 {
-				page := listed(login, fmt.Sprintf("%s?limit=1&offset=%d", list.path, offset))
+				page := listed(reader, fmt.Sprintf("%s?limit=1&offset=%d", list.path, offset))
 				for _, row := range page.all() {
 					id, _ := row[list.field].(string)
 					got = append(got, id)
 				}
-				if past := offset == len(want); len(page.all()) > 1 || !past && page.Total != len(want) {
-					t.Errorf("GET %s, row %d, as %s: %d rows of %d, want one of %d", list.path, offset, login, len(page.all()), page.Total, len(want))
+				rows := 1
+				if offset == len(want) {
+					rows = 0
+				}
+				if len(page.all()) != rows || rows == 1 && page.Total != len(want) {
+					t.Errorf("GET %s, row %d, as %s: %d rows of %d, want %d of %d", list.path, offset, reader.name, len(page.all()), page.Total, rows, len(want))
 				}
 			}
 			slices.Sort(want)
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
-				t.Errorf("GET %s as %s, page by page: %v, want %v", list.path, login, got, want)
+				t.Errorf("GET %s as %s, page by page: %v, want %v", list.path, reader.name, got, want)
 			}
 		}
 	}
 	for _, path := range []string{"/api/v1/me/answers", "/api/v1/me/reviews"} {
-		for login, root := range map[string]string{apitest.SightOutsider: "", apitest.SightControl: f.Hidden.Issue} {
-			row := listed(login, path+"?project="+apitest.SightSeen).all()[0]
-			if named, _ := row["root"].(string); named != root {
-				t.Errorf("GET %s as %s: SEEN's row names the root %q, want %q", path, login, named, root)
+		for _, reader := range readers {
+			var above any
+			if reader.hidden {
+				above = f.Hidden.Issue
 			}
-			if parent, _ := row["parent_issue_key"].(string); path == "/api/v1/me/reviews" && parent != root {
-				t.Errorf("GET %s as %s: SEEN's row names the parent %q, want %q", path, login, parent, root)
+			row := listed(reader, path+"?project="+apitest.SightSeen).all()[0]
+			if row["root"] != above {
+				t.Errorf("GET %s as %s: SEEN's row names the root %v, want %v", path, reader.name, row["root"], above)
 			}
-		}
-		hidden, missing := read(apitest.SightOutsider, path+"?root="+f.Hidden.Issue), read(apitest.SightOutsider, path+"?root="+apitest.SightHidden+"-1999999999")
-		if hidden != missing {
-			t.Errorf("GET %s under HIDDEN's issue as %s: %s, and under one nobody holds: %s", path, apitest.SightOutsider, hidden, missing)
-		}
-		if control := listed(apitest.SightControl, path+"?root="+f.Hidden.Issue); control.Total == 0 {
-			t.Errorf("GET %s under HIDDEN's issue as %s, who reads HIDDEN, lists nothing", path, apitest.SightControl)
+			if path == "/api/v1/me/reviews" && row["parent_issue_key"] != above {
+				t.Errorf("GET %s as %s: SEEN's row names the parent %v, want %v", path, reader.name, row["parent_issue_key"], above)
+			}
+			var ignored ownList
+			under, missing := read(reader, path+"?root="+f.Hidden.Issue, &ignored), read(reader, path+"?root="+apitest.SightHidden+"-1999999999", &ignored)
+			if same := under == missing; same == reader.hidden {
+				t.Errorf("GET %s under HIDDEN's issue as %s: %s, and under one nobody holds: %s", path, reader.name, under, missing)
+			}
 		}
 	}
 	apitest.SeedExec(t, f.Rig.Database, "pin HIDDEN's session for a person who does not read it",
 		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`, apitest.SightOutsider, f.HiddenSession)
-	for login, unread := range map[string]int{apitest.SightOutsider: 0, apitest.SightControl: 1} {
-		var issues map[string]any
-		if err := json.Unmarshal([]byte(read(login, "/api/v1/me/state")), &issues); err != nil {
-			t.Fatal(err)
+	for _, reader := range readers {
+		child, unread := written[reader.login].child, 0
+		var above any
+		if reader.hidden {
+			unread, above = 1, f.Hidden.Issue
 		}
+		var issues map[string]any
+		read(reader, "/api/v1/me/state", &issues)
 		_, hidden := issues[f.Hidden.Issue]
-		if _, child := issues[written[login].child]; !child || hidden != (unread == 1) || len(issues) != 1+unread {
-			t.Errorf("GET /api/v1/me/state as %s: %v, want SEEN's issue and %d of HIDDEN", login, issues, unread)
+		if _, seen := issues[child]; !seen || hidden != reader.hidden || len(issues) != 1+unread {
+			t.Errorf("GET /api/v1/me/state as %s: %v, want SEEN's issue and %d of HIDDEN", reader.name, issues, unread)
 		}
 		var agents core.UserAgentStatesForTest
-		if err := json.Unmarshal([]byte(read(login, "/api/v1/me/agents/state")), &agents); err != nil {
-			t.Fatal(err)
-		}
-		if state := agents[f.HiddenSession]; len(agents) != 1 || state.PinnedAt == nil || state.UnreadReplies != unread {
-			t.Errorf("GET /api/v1/me/agents/state as %s: %+v, want their own pin and %d unread replies", login, agents, unread)
+		read(reader, "/api/v1/me/agents/state", &agents)
+		if reader.login != reader.name {
+			if len(agents) != 0 {
+				t.Errorf("GET /api/v1/me/agents/state as %s: %+v, want none", reader.name, agents)
+			}
+		} else if state := agents[f.HiddenSession]; len(agents) != 1 || state.PinnedAt == nil || state.UnreadReplies != unread {
+			t.Errorf("GET /api/v1/me/agents/state as %s: %+v, want their own pin and %d unread replies", reader.name, agents, unread)
 		}
 		var open struct {
-			Asks []struct {
-				Priority *int    `json:"resolved_priority"`
-				From     *string `json:"priority_from"`
-				Owner    struct {
-					Issue struct {
-						Key string `json:"key"`
-					} `json:"issue"`
-				} `json:"owner"`
-			} `json:"asks"`
+			Asks []map[string]any `json:"asks"`
 		}
-		if err := json.Unmarshal([]byte(read(login, "/api/v1/asks/open?project="+apitest.SightSeen)), &open); err != nil {
-			t.Fatal(err)
-		}
+		read(reader, "/api/v1/asks/open?project="+apitest.SightSeen, &open)
 		inherited := 0
 		for _, ask := range open.Asks {
-			if ask.Owner.Issue.Key != written[login].child {
+			owner, _ := ask["owner"].(map[string]any)
+			if issue, _ := owner["issue"].(map[string]any); issue["key"] != child {
 				continue
 			}
 			inherited++
-			if ask.Priority == nil || *ask.Priority != 1 || (ask.From != nil && *ask.From == f.Hidden.Issue) != (unread == 1) {
-				t.Errorf("GET /api/v1/asks/open as %s: an ask of SEEN's child has the priority %v from %v", login, ask.Priority, ask.From)
+			if ask["resolved_priority"] != 1.0 || ask["priority_from"] != above {
+				t.Errorf("GET /api/v1/asks/open as %s: an ask of SEEN's child has the priority %v from %v, want 1 from %v",
+					reader.name, ask["resolved_priority"], ask["priority_from"], above)
 			}
 		}
 		if inherited == 0 {
-			t.Errorf("GET /api/v1/asks/open as %s lists no ask of SEEN's child", login)
+			t.Errorf("GET /api/v1/asks/open as %s lists no ask of SEEN's child", reader.name)
 		}
-	}
-	for login, conversations := range map[string]int{apitest.SightOutsider: 0, apitest.SightControl: 1} {
 		for _, state := range []string{"inbox", "unread"} {
 			var inbox struct {
 				Items []struct {
@@ -275,46 +313,45 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 				} `json:"items"`
 				Counts api.MeInboxCountsForTest `json:"counts"`
 			}
-			body := read(login, "/api/v2/me/inbox?state="+state)
-			if err := json.Unmarshal([]byte(body), &inbox); err != nil {
-				t.Fatal(err)
-			}
-			unread, agents, inherited := 0, 0, 0
+			body := read(reader, "/api/v2/me/inbox?state="+state, &inbox)
+			threads, conversations, inherited := 0, 0, 0
 			for _, item := range inbox.Items {
 				row := item.Ask
 				if item.Kind == "thread" {
-					row, unread = item.Thread, unread+1
+					row, threads = item.Thread, threads+1
 				}
 				if session, _ := row["session"].(map[string]any); session["id"] == f.HiddenSession {
-					agents++
+					conversations++
 				}
-				issue, _ := row["issue"].(map[string]any)
-				if issue["key"] != written[login].child {
+				if issue, _ := row["issue"].(map[string]any); issue["key"] != child {
 					continue
 				}
 				inherited++
-				from, _ := row["priority_from"].(string)
-				if resolved, _ := row["resolved_priority"].(float64); resolved != 1 || (from == f.Hidden.Issue) != (conversations == 1) {
-					t.Errorf("%s's %s Inbox: an entry of SEEN's child has the priority %v from %q", login, state, row["resolved_priority"], from)
+				if row["resolved_priority"] != 1.0 || row["priority_from"] != above {
+					t.Errorf("%s's %s Inbox: an entry of SEEN's child has the priority %v from %v, want 1 from %v",
+						reader.name, state, row["resolved_priority"], row["priority_from"], above)
 				}
 			}
-			if agents != conversations || strings.Contains(body, ownReply) != (conversations == 1) {
-				t.Errorf("%s's %s Inbox holds %d conversations with HIDDEN's session, want %d: %s", login, state, agents, conversations, body)
+			if conversations != unread || strings.Contains(body, ownReply) != reader.hidden {
+				t.Errorf("%s's %s Inbox holds %d conversations with HIDDEN's session, want %d: %s", reader.name, state, conversations, unread, body)
 			}
 			if inherited < 2 {
-				t.Errorf("%s's %s Inbox holds %d entries of SEEN's child, want its ask and its thread", login, state, inherited)
+				t.Errorf("%s's %s Inbox holds %d entries of SEEN's child, want its ask and its thread", reader.name, state, inherited)
 			}
-			if state == "unread" && inbox.Counts.ThreadsUnread != unread {
-				t.Errorf("%s's Inbox counts %d unread threads and lists %d", login, inbox.Counts.ThreadsUnread, unread)
+			if state == "unread" && inbox.Counts.ThreadsUnread != threads {
+				t.Errorf("%s's Inbox counts %d unread threads and lists %d", reader.name, inbox.Counts.ThreadsUnread, threads)
 			}
-			counted := struct {
+			var counted struct {
 				Counts api.MeInboxCountsForTest `json:"counts"`
-			}{}
-			if err := json.Unmarshal([]byte(read(login, "/api/v2/me/inbox?shape=counts")), &counted); err != nil {
-				t.Fatal(err)
 			}
+			read(reader, "/api/v2/me/inbox?shape=counts", &counted)
 			if fmt.Sprint(counted.Counts) != fmt.Sprint(inbox.Counts) {
-				t.Errorf("%s's Inbox counts %+v alone and %+v beside its entries", login, counted.Counts, inbox.Counts)
+				t.Errorf("%s's Inbox counts %+v alone and %+v beside its entries", reader.name, counted.Counts, inbox.Counts)
+			}
+			var waiting struct{ Count int }
+			read(reader, "/api/v2/me/asks/waiting-count", &waiting)
+			if waiting.Count != inbox.Counts.AsksWaiting || waiting.Count == 0 {
+				t.Errorf("GET /api/v2/me/asks/waiting-count as %s: %d, and their Inbox counts %d", reader.name, waiting.Count, inbox.Counts.AsksWaiting)
 			}
 		}
 	}

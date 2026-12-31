@@ -82,6 +82,11 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	if err != nil {
 		return nil, err
 	}
+	if shown.Viewer != nil {
+		if ctx, _, err = core.WithSnapshotViewer(ctx, *shown.Viewer); err != nil {
+			return nil, err
+		}
+	}
 	for _, gate := range gates {
 		core.RegisterApprovalGateTrees(reader, gate)
 	}

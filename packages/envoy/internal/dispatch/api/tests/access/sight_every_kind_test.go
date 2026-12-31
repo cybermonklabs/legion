@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,7 @@ func TestAPersonsListsShowNoKindOfRowOfAProjectTheyDoNotRead(t *testing.T) {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
 	})
+	readers := sightReaders(t, f)
 	held := []string{"issue", "document"}
 	waiting := everyKindWords(held, kindOpenQuestion, kindDecision, kindApproval, kindSessionQuestion)
 	threads := append(everyKindWords(held, kindQuestionThread, kindCommentThread), everyKindWords([]string{"issue"}, kindMessageThread)...)
@@ -136,34 +138,34 @@ func TestAPersonsListsShowNoKindOfRowOfAProjectTheyDoNotRead(t *testing.T) {
 		{"/api/v1/me/answers?limit=100", answered},
 		{"/api/v2/me/answers?limit=100", answered},
 	} {
-		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, list.path, nil, login)
+		for _, reader := range readers {
+			response := reader.send(http.MethodGet, list.path, nil)
 			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s as %s: %d %s", list.path, login, response.Code, response.Body.String())
+				t.Fatalf("GET %s as %s: %d %s", list.path, reader.name, response.Code, response.Body.String())
 			}
 			body := strings.ReplaceAll(response.Body.String(), `\u0027`, "'")
 			if strings.Contains(list.path, "author_session=") {
 				body = strings.Replace(body, `"session_id":"`+f.HiddenSession+`","as_of"`, `"session_id":"<asked for>","as_of"`, 1)
 			}
 			var wrong []string
-			if login == apitest.SightControl {
+			if reader.hidden {
 				for _, word := range list.words {
 					if !strings.Contains(body, word) {
 						wrong = append(wrong, word)
 					}
 				}
 				if len(wrong) > 0 {
-					t.Errorf("GET %s as %s, who reads HIDDEN, leaves out %q", list.path, login, wrong)
+					t.Errorf("GET %s as %s, who reads HIDDEN, leaves out %q", list.path, reader.name, wrong)
 				}
 				continue
 			}
-			for _, marker := range append([]string{apitest.SightHidden, f.HiddenSession, f.HiddenFile, seeded[login].document}, every...) {
+			for _, marker := range append([]string{apitest.SightHidden, f.HiddenSession, f.HiddenFile, seeded[reader.login].document}, every...) {
 				if strings.Contains(body, marker) {
 					wrong = append(wrong, marker)
 				}
 			}
 			if len(wrong) > 0 {
-				t.Errorf("GET %s as %s shows %q: %s", list.path, login, wrong, body)
+				t.Errorf("GET %s as %s shows %q: %s", list.path, reader.name, wrong, body)
 			}
 		}
 	}
@@ -175,16 +177,22 @@ func TestAPersonsListsShowNoKindOfRowOfAProjectTheyDoNotRead(t *testing.T) {
 		case strings.Contains(word, kindMessageThread):
 			kind = "message"
 		}
-		source := func(id, login string) string {
-			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/asks?source="+kind+":"+id, nil, login)
-			return fmt.Sprintf("%d %s", response.Code, strings.ReplaceAll(response.Body.String(), id, "<id>"))
-		}
-		hidden, missing := source(id, apitest.SightOutsider), source("00000000-0000-4000-8000-000000000000", apitest.SightOutsider)
-		if hidden != missing {
-			t.Errorf("GET /api/v2/asks?source=%s: of %q as %s: %s, and of one that nobody holds: %s", kind, word, apitest.SightOutsider, hidden, missing)
+		for _, reader := range readers {
+			if reader.hidden {
+				continue
+			}
+			source := func(id string) string {
+				response := reader.send(http.MethodGet, "/api/v2/asks?source="+kind+":"+id, nil)
+				return fmt.Sprintf("%d %s", response.Code, strings.ReplaceAll(response.Body.String(), id, "<id>"))
+			}
+			if hidden, missing := source(id), source("00000000-0000-4000-8000-000000000000"); hidden != missing {
+				t.Errorf("GET /api/v2/asks?source=%s: of %q as %s: %s, and of one that nobody holds: %s", kind, word, reader.name, hidden, missing)
+			}
 		}
 	}
 }
+
+var ownWrite = regexp.MustCompile(`"pinned_at":"[^"]*",|,"event_ids":\[\d+\]`)
 
 const everyMark = `select jsonb_build_object(
 	'threads', (select jsonb_agg(jsonb_build_array(thread_id, read_through, dismissed_at) order by thread_id) from user_threads where login = $1),
@@ -209,7 +217,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
 	})
-	database := f.Rig.Database
+	readers, database := sightReaders(t, f), f.Rig.Database
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	types := []string{"question", "decision", "approval", "comment", "message", "agent"}
 	question, missingID := everyKindWords([]string{"issue"}, kindOpenQuestion)[0], "00000000-0000-4000-8000-0000000000ff"
@@ -234,32 +242,34 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		missing            string
 		body               func(login string) any
 		dismissed          bool
+		own                bool
 	}{
-		{"mark the Inbox read", http.MethodPost, "/api/v1/me/inbox/read", nil, "", fixed(map[string]any{"read_through": now}), false},
-		{"mark every type read", http.MethodPost, "/api/v1/me/inbox/read-by-type", nil, "", fixed(map[string]any{"read_through": now, "type": types}), false},
-		{"mark the conversations read", http.MethodPost, "/api/v1/me/inbox/read-by-type", nil, "", fixed(map[string]any{"read_through": now, "type": []string{"agent"}}), false},
-		{"dismiss the Inbox", http.MethodPost, dismiss, nil, "", fixed(map[string]any{"dismiss_through": now}), false},
-		{"dismiss every type", http.MethodPost, dismiss + "-by-type", nil, "", fixed(map[string]any{"dismiss_through": now, "type": types}), false},
-		{"dismiss the conversations", http.MethodPost, dismiss + "-by-type", nil, "", fixed(map[string]any{"dismiss_through": now, "type": []string{"agent"}}), false},
-		{"restore the Inbox", http.MethodPost, dismiss, nil, "", fixed(map[string]any{"dismiss_through": now, "restore": true}), true},
-		{"restore the conversations", http.MethodPost, dismiss + "-by-type", nil, "", fixed(map[string]any{"dismiss_through": now, "restore": true, "type": []string{"agent"}}), true},
-		{"dismiss a question's thread", http.MethodPost, dismiss, thread(kindQuestionThread), missingID, named("reply:", thread(kindQuestionThread), false), false},
-		{"dismiss a comment's thread", http.MethodPost, dismiss, thread(kindCommentThread), missingID, named("reply:", thread(kindCommentThread), false), false},
-		{"dismiss a message's thread", http.MethodPost, dismiss, thread(kindMessageThread), missingID, named("reply:", thread(kindMessageThread), false), false},
-		{"dismiss a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, false), false},
-		{"restore a comment's thread", http.MethodPost, dismiss, thread(kindCommentThread), missingID, named("reply:", thread(kindCommentThread), true), true},
-		{"restore a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, true), true},
+		{"mark the Inbox read", http.MethodPost, "/api/v1/me/inbox/read", nil, "", fixed(map[string]any{"read_through": now}), false, false},
+		{"mark every type read", http.MethodPost, "/api/v1/me/inbox/read-by-type", nil, "", fixed(map[string]any{"read_through": now, "type": types}), false, false},
+		{"mark the conversations read", http.MethodPost, "/api/v1/me/inbox/read-by-type", nil, "", fixed(map[string]any{"read_through": now, "type": []string{"agent"}}), false, false},
+		{"dismiss the Inbox", http.MethodPost, dismiss, nil, "", fixed(map[string]any{"dismiss_through": now}), false, false},
+		{"dismiss every type", http.MethodPost, dismiss + "-by-type", nil, "", fixed(map[string]any{"dismiss_through": now, "type": types}), false, false},
+		{"dismiss the conversations", http.MethodPost, dismiss + "-by-type", nil, "", fixed(map[string]any{"dismiss_through": now, "type": []string{"agent"}}), false, false},
+		{"restore the Inbox", http.MethodPost, dismiss, nil, "", fixed(map[string]any{"dismiss_through": now, "restore": true}), true, false},
+		{"restore the conversations", http.MethodPost, dismiss + "-by-type", nil, "", fixed(map[string]any{"dismiss_through": now, "restore": true, "type": []string{"agent"}}), true, false},
+		{"dismiss a question's thread", http.MethodPost, dismiss, thread(kindQuestionThread), missingID, named("reply:", thread(kindQuestionThread), false), false, false},
+		{"dismiss a comment's thread", http.MethodPost, dismiss, thread(kindCommentThread), missingID, named("reply:", thread(kindCommentThread), false), false, false},
+		{"dismiss a message's thread", http.MethodPost, dismiss, thread(kindMessageThread), missingID, named("reply:", thread(kindMessageThread), false), false, false},
+		{"dismiss a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, false), false, false},
+		{"restore a comment's thread", http.MethodPost, dismiss, thread(kindCommentThread), missingID, named("reply:", thread(kindCommentThread), true), true, false},
+		{"restore a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, true), true, false},
 		{"snooze a question", http.MethodPut, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID,
-			fixed(map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}), false},
-		{"end a question's snooze", http.MethodDelete, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID, fixed(nil), true},
+			fixed(map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}), false, false},
+		{"end a question's snooze", http.MethodDelete, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID, fixed(nil), true, false},
 		{"read a document", http.MethodPut, "/api/v1/me/documents/{id}/read", func(rows everyKind) string { return rows.document }, missingID,
-			fixed(map[string]any{"version": 1}), false},
+			fixed(map[string]any{"version": 1}), false, false},
 		{"pin an issue", http.MethodPut, "/api/v1/me/issues/{id}/state", func(rows everyKind) string { return rows.issue }, apitest.SightHidden + "-1999999999",
-			fixed(map[string]any{"pinned": true}), false},
-		{"clear an agent's conversation", http.MethodPut, "/api/v1/me/agents/{id}/state", func(everyKind) string { return f.HiddenSession }, missingID,
-			fixed(map[string]any{"cleared_before": now, "pinned": true}), false},
+			fixed(map[string]any{"pinned": true}), false, false},
+		{"pin an agent", http.MethodPut, "/api/v1/me/agents/{id}/state", func(everyKind) string { return f.HiddenSession }, missingID,
+			fixed(map[string]any{"pinned": true}), false, true},
 	} {
-		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+		for _, reader := range readers {
+			login := reader.login
 			apitest.SeedExec(t, database, "set the person's marks back", `
 				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_agent_thread_dismissed where login = $1),
 					agents as (delete from user_agent_read where login = $1), cleared as (delete from user_agent_state where login = $1),
@@ -282,29 +292,29 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				id = write.names(seeded[login])
 			}
 			send := func(id string, body string) string {
-				response := apitest.DispatchRequest(t, f.Rig.Handler, write.method, strings.ReplaceAll(write.path, "{id}", id), json.RawMessage(body), login)
-				return fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String()))
+				response := reader.send(write.method, strings.ReplaceAll(write.path, "{id}", id), json.RawMessage(body))
+				return ownWrite.ReplaceAllString(fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String())), "")
 			}
 			before := f.Lookup(everyMark, login)
 			answer := send(id, string(encoded))
 			changed := f.Lookup(everyMark, login) != before
-			if login == apitest.SightControl {
+			if reader.hidden {
 				if !changed || !strings.HasPrefix(answer, "20") {
-					t.Errorf("%s as %s, who reads HIDDEN: changed a mark %t and answered %s, want a change", write.name, login, changed, answer)
+					t.Errorf("%s as %s, who reads HIDDEN: changed a mark %t and answered %s, want a change", write.name, reader.name, changed, answer)
 				}
 				continue
 			}
-			if changed {
-				t.Errorf("%s as %s changed a mark in HIDDEN: %s, from %s", write.name, login, f.Lookup(everyMark, login), before)
+			if changed != write.own {
+				t.Errorf("%s as %s changed a mark %t: %s, from %s", write.name, reader.name, changed, f.Lookup(everyMark, login), before)
 			}
 			if write.names == nil {
 				if !strings.HasPrefix(answer, `200 {"marked":0,`) && !strings.HasPrefix(answer, `200 {"dismissed":0,`) {
-					t.Errorf("%s as %s answered %s, want none", write.name, login, answer)
+					t.Errorf("%s as %s answered %s, want none", write.name, reader.name, answer)
 				}
 				continue
 			}
 			if missing := send(write.missing, strings.ReplaceAll(string(encoded), id, write.missing)); strings.ReplaceAll(answer, id, write.missing) != missing {
-				t.Errorf("%s as %s answered %s, and for a row that nobody holds %s", write.name, login, answer, missing)
+				t.Errorf("%s as %s answered %s, and for a row that nobody holds %s", write.name, reader.name, answer, missing)
 			}
 		}
 	}

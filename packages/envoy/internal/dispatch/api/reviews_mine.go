@@ -50,17 +50,20 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return core.MyReviewsRead{}, err
 	}
+	if filters.Root() != "" && !access.ShowsIssueKey(viewer, filters.Root()) {
+		return core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}, nil
+	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	seen, under := "", refs.IssuesUnder
+	seen := ""
 	if !access.SeesEveryRow(viewer) {
 		args = append(args, access.VisibilityArgument(viewer))
-		seen, under = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4")
+		seen = " and " + access.DocumentClause("ar", "$4")
 	}
 	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "review.created_at",
-	}, under)
+	}, refs.IssuesUnder)
 	ownDocument := ""
 	if seen != "" || filters.ByPlace() {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"

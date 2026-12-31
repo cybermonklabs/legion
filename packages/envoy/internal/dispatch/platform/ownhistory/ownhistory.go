@@ -43,8 +43,8 @@ type Filters struct {
 	since, until *time.Time
 }
 
-// NamesRoot reports whether the filters keep only what stands under one issue.
-func (filters Filters) NamesRoot() bool { return filters.root != "" }
+// Root is the key of the issue that the filters keep only what stands under, or "".
+func (filters Filters) Root() string { return filters.root }
 
 func Parse(r *http.Request) (Filters, error) {
 	query := r.URL.Query()

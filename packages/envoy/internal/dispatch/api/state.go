@@ -309,6 +309,9 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		s.Publish(ctx, event)
 	}
 	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID)
+	if err == nil {
+		states, err = s.LeaveOutUnseenReplies(ctx, states)
+	}
 	if err != nil {
 		return core.UserAgentState{}, err
 	}

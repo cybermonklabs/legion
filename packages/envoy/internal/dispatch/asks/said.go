@@ -67,21 +67,23 @@ const saidInSession = `(select d.session_id from asks a join artifacts d on d.id
 // are, also where the page is past the last. A token has the scopes that its act recorded, and
 // ScopeTokens reads the others.
 func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+	if filters.Root() != "" && !access.ShowsIssueKey(viewer, filters.Root()) {
+		return nil, 0, nil
+	}
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	seen, under := "", refs.IssuesUnder
+	seen := ""
 	if !access.SeesEveryRow(viewer) {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen = " and " + access.OwnedRowClause("mine.project_key", saidInSession, "$5")
-		under = refs.IssuesUnderSeen("$5")
 	}
 	mine := `
 			from person_answers mine
 			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
-	}, under)
+	}, refs.IssuesUnder)
 	matched := ""
-	if filters.NamesRoot() {
+	if filters.Root() != "" {
 		matched = `matched as materialized (
 			select mine.at, mine.event_id, mine.reply_id` + mine + `
 		), `
