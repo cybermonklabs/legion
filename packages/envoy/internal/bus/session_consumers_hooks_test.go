@@ -4,7 +4,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -665,33 +662,18 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 		})
 	}
 
-	release := make(chan struct{})
-	unhold := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(unhold)
 	pull := pullSession(t, consumers, session)
 	awaitRequests("a pull request to wait on the consumer", func(waiting int) bool { return waiting > 0 })
-	deletes.HoldNext(release)
+	deletes.Arm(1)
 	giveUpUpdate(t, fake, func() { awaitSent(t, deletes, 1, "the delete of a consumer that a pull request waits on") }, restart)
 	pull.Stop()
 	awaitRequests("the stopped pull to leave no request", func(waiting int) bool { return waiting == 0 })
 	updates.PassThenDrop(0, 1)
 	giveUpUpdate(t, fake, func() { awaitSent(t, updates, 1, "the first update") }, restart)
 
-	deleted := make(chan *nats.Msg, 1)
-	if _, err := owner.Conn.ChanSubscribe(deletes.HeldReply(), deleted); err != nil {
-		t.Fatalf("listen for the answer to the held delete: %v", err)
-	}
-	if err := owner.Conn.Flush(); err != nil {
-		t.Fatalf("listen for the answer to the held delete: %v", err)
-	}
 	land := sync.OnceFunc(func() {
-		unhold()
-		answer := testwait.Receive(t, "the server's answer to the held delete", deleted)
-		var outcome struct {
-			Success bool `json:"success"`
-		}
-		if err := json.Unmarshal(answer.Data, &outcome); err != nil || !outcome.Success {
-			t.Fatalf("the server's answer to the held delete = %s, %v; want a success", answer.Data, err)
+		if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
+			t.Errorf("land the unanswered delete under the restart: %v", err)
 		}
 	})
 	consumers.SetRequeueFault(func() bool {

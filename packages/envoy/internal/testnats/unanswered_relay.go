@@ -51,7 +51,6 @@ type UnansweredRelay struct {
 	cut                       bool
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
-	heldReply                 string
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
 	answersAhead              time.Duration
@@ -196,15 +195,6 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.sends = 0
 	r.to = ""
 	r.release = release
-	r.heldReply = ""
-}
-
-// HeldReply is the subject on which the request that HoldNext held gets its answer. A client that gave up on the
-// request no longer listens there, and the server then sends the answer to nobody.
-func (r *UnansweredRelay) HeldReply() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.heldReply
 }
 
 func (r *UnansweredRelay) rewrites(subject string) bool {
@@ -212,7 +202,7 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
 }
 
-func (r *UnansweredRelay) send(subject, reply string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
+func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject || !bytes.Contains(payload, r.carries) {
 		return false, "", nil
 	}
@@ -232,9 +222,6 @@ func (r *UnansweredRelay) send(subject, reply string, payload []byte) (dropped b
 		return true, "", nil
 	}
 	release, r.release = r.release, nil
-	if release != nil {
-		r.heldReply = reply
-	}
 	return false, "", release
 }
 
@@ -336,7 +323,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, to, release := r.send(fields[1], fields[2], payload)
+		dropped, to, release := r.send(fields[1], payload)
 		if dropped {
 			continue
 		}
