@@ -226,22 +226,52 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 //nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the fork, which every goroutine's allocations move.
 func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	const versions, added = 8, 512
+	const paragraph = "A paragraph of the stored history."
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	writer := crdt.New()
 	fragment := writer.GetXmlFragment(fragmentName)
-	var tree *pmdoc.Node
+	tree, _, _, err := pmdoc.ParseWritten(strings.Repeat(paragraph+"\n\n", added), nil)
+	if err != nil {
+		t.Fatalf("parse the first history version: %v", err)
+	}
 	var history [][]byte
 	for version := 1; version <= versions; version++ {
-		next, _, _, err := pmdoc.ParseWritten(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
-		if err != nil {
-			t.Fatalf("parse version %d: %v", version, err)
+		if version > 1 {
+			next := *tree
+			next.Children = make([]*pmdoc.Node, added*version)
+			copy(next.Children, tree.Children)
+			for i := len(tree.Children); i < len(next.Children); i++ {
+				next.Children[i] = &pmdoc.Node{
+					Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: paragraph}},
+				}
+			}
+			pmdoc.EnsureBlockIDs(&next)
+			if version == 2 {
+				reference, _, _, err := pmdoc.ParseWritten(strings.Repeat(paragraph+"\n\n", added*version), tree)
+				if err != nil || !next.Equal(reference) {
+					t.Fatalf("the appended history differs from the parsed version: %v", err)
+				}
+				ids := make(map[string]bool, len(next.Children))
+				for i, node := range reference.Children {
+					if node.ID() == "" || ids[node.ID()] {
+						t.Fatalf("parsed history paragraph %d holds an absent or repeated block ID", i)
+					}
+					ids[node.ID()] = true
+					if i >= len(tree.Children) {
+						node.Attrs.BlockID = next.Children[i].Attrs.BlockID
+					}
+				}
+				if !next.EqualWithBlockIDs(reference) {
+					t.Fatal("the appended history changed which earlier blocks kept their IDs")
+				}
+			}
+			tree = &next
 		}
 		held := writer.StateVector()
-		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
+		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
 			t.Fatalf("write version %d: %v", version, err)
 		}
-		tree = next
 		history = append(history, crdt.EncodeStateAsUpdateV1(writer, held))
 	}
 	appendUpdates(t, NewPgVersioned(database), artifactID, history...)
@@ -265,7 +295,6 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	service := &Service{srv: newRoomServer(websocket.NewServer()), persistence: NewPgVersioned(database)}
 	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
 	var fork *crdt.Doc
-	var err error
 	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
 	if err != nil || fork == nil || !write.cold {
 		t.Fatalf("fork the stored document: %v (cold %t)", err, write.cold)
@@ -273,8 +302,12 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	if forked >= 2*once {
 		t.Errorf("the cold edit's fork allocated %d bytes, %.1f times the %d bytes of one decode of the stored history: it decoded the history more than once", forked, float64(forked)/float64(once), once)
 	}
-	if read, err := treeOf(fork); err != nil || len(read.Children) != versions*added {
+	read, err := treeOf(fork)
+	if err != nil || len(read.Children) != versions*added {
 		t.Fatalf("the fork reads %v (%v), want the %d paragraphs of the stored history", read, err, versions*added)
+	}
+	if !read.EqualWithBlockIDs(tree) {
+		t.Fatal("the fork did not reconstruct the prepared history's tree and block IDs")
 	}
 }
 
