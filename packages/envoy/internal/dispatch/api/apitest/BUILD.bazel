@@ -26,6 +26,7 @@ go_library(
         "agent_upload_repeats.go",
         "agents.go",
         "agents_list_golden.go",
+        "all_visible.go",
         "anchor_blocks.go",
         "anchor_events.go",
         "anchor_mark_flush.go",
