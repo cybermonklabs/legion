@@ -443,6 +443,9 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 		return issue, err
 	}
 	shown, err := w.dispatch.IssueRow(ctx, member.Key)
+	if dispatch.Missing(err) {
+		return w.chainUnread(member, issue, member.Key), nil
+	}
 	if err != nil {
 		return issue, fmt.Errorf("read %s from Dispatch before its event %d moves it out of its tree: %w", member.Key, issue.Seq, err)
 	}
@@ -451,6 +454,9 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 	for ancestor := parent; ancestor != "" && ancestor != member.Key && !slices.Contains(chain, ancestor); {
 		chain = append(chain, ancestor)
 		row, err := w.dispatch.IssueRow(ctx, ancestor)
+		if dispatch.Missing(err) {
+			return w.chainUnread(member, issue, ancestor), nil
+		}
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch, an ancestor of %s, before its event %d moves it out of its tree: %w", ancestor, member.Key, issue.Seq, err)
 		}
@@ -468,6 +474,13 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 		issue.Ancestors, issue.AncestorsKnown = nil, false
 	}
 	return issue, nil
+}
+
+func (w *workflowRuntime) chainUnread(member record.Issue, issue intake.DispatchIssue, missing string) intake.DispatchIssue {
+	w.log.Info("workflow: Dispatch no longer serves an issue on a member's current chain, so its event does not move it out of its tree",
+		"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "missing", missing)
+	issue.Ancestors, issue.AncestorsKnown = nil, false
+	return issue
 }
 
 const (
