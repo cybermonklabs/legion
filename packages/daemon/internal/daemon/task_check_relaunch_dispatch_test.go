@@ -200,6 +200,7 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	}
 	rig.key = production.Key
 	rig.attempt = rig.take(rig.key)
+	rig.quiet("setup: before the daemon's launch of the production check")
 	snapshot := rig.snapshot()
 	slot, _ := relaunchSlot(snapshot, rig.key)
 	attempt, found := taskAttemptOf(snapshot, rig.attempt)
@@ -212,9 +213,9 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 		t.Fatalf("setup: Dispatch does not ready the taken production check's launch:\n%s", relaunchShow(snapshot))
 	}
 	// The rig sends the production check's first launch itself, with the daemon's launch call, and not through a
-	// reconcile of the open issue. So when Dispatch moved the production slot after this read and refused the
-	// confirm (movedSlotEvents), the rig makes its own launch call again on a new read, as take and confirm do,
-	// for at most relaunchSettle.
+	// reconcile of the open issue. It reads once Dispatch's check-state settler owes the issue nothing (quiet); when
+	// Dispatch still moved the production slot after this read and refused the confirm (movedSlotEvents), the rig
+	// makes its own launch call again on a new read, as take and confirm do, for at most relaunchSettle.
 	deadline := time.Now().Add(testwait.Bounded(t, relaunchSettle, testwait.Margin()))
 	for {
 		if err := rig.w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -523,12 +524,92 @@ func (rig *dispatchRelaunchRig) endProcess() {
 func (rig *dispatchRelaunchRig) reconcile(why string) dispatch.WorkflowSnapshot {
 	rig.t.Helper()
 	read := rig.snapshot()
+	rig.apply(why, read)
+	return read
+}
+
+// reconcileMoved runs the done issue's task reconcile on a read of Dispatch after which Dispatch moved the
+// production slot's readiness (moveSlotAfter), as when a settle commits between the daemon's read and its
+// launch, and answers that read. The daemon applies the read that the move made stale.
+func (rig *dispatchRelaunchRig) reconcileMoved(why string) dispatch.WorkflowSnapshot {
+	rig.t.Helper()
+	rig.quiet(why)
+	read := rig.snapshot()
+	rig.moveSlotAfter(why, read)
+	rig.apply(why, read)
+	return read
+}
+
+func (rig *dispatchRelaunchRig) apply(why string, read dispatch.WorkflowSnapshot) {
+	rig.t.Helper()
 	if err := rig.w.applyTaskSnapshot(rig.ctx, read, nil, nil); err != nil {
 		rig.t.Logf("%s: the reconcile returned: %v", why, err)
 		rig.errs = append(rig.errs, fmt.Errorf("%s: %w", why, err))
 	}
 	testwait.Returns(rig.t, "the checker's machine's decisions in flight to end", rig.machine.Wait)
-	return read
+}
+
+// quiet waits, for at most relaunchSettle, until scratch Dispatch's check-state settler owes the issue nothing,
+// by the reads its pass picks issues by (checkStatesSettler.owedIssues, envoy api/delivery/check_states.go:319-354).
+// A read taken then holds each readiness move that the settler owed before it.
+func (rig *dispatchRelaunchRig) quiet(why string) {
+	rig.t.Helper()
+	var owed string
+	settled := func() bool {
+		if err := rig.dispatchQuery(`select coalesce(string_agg(owed, ', '), '') from (
+			select 'a due mark' as owed where exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())
+			union all select 'a check state to publish' where exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
+			union all select 'a check set to publish' where exists (select 1 from check_state_sets where issue_key = $1
+				and (event_seq = 0 or verification_serial is null or pull_checks->>'event_seq' is distinct from event_seq::text))
+			union all select 'a scope mark' where exists (select 1 from check_state_pull_scope_owed where issue_key = $1)
+			union all select 'a basis to restamp' where exists (select 1 from check_state_serials where issue_key = $1
+				and (basis_owed is not null or verification_serial <> serial or parent_verification_owed is not null))
+			union all select 'a review read' where exists (select 1 from workflow_review_checks_owed where issue_key = $1)
+			union all select 'a GitHub readiness read' where exists (select 1 from workflow_task_github_readiness_owed
+				where issue_key = $1 and pending)
+		) o`, []any{rig.issue}, &owed); err != nil {
+			rig.t.Fatalf("%s: read what scratch Dispatch's check-state settler owes %s: %v", why, rig.issue, err)
+		}
+		return owed == ""
+	}
+	if !testwait.Holds(testwait.Bounded(rig.t, relaunchSettle, testwait.Margin()), relaunchPoll, settled) {
+		rig.t.Fatalf("%s: scratch Dispatch's check-state settler still owes %s %s after %s", why, rig.issue, owed, relaunchSettle)
+	}
+}
+
+// moveSlotAfter has scratch Dispatch move the production slot's readiness after the read, every time. It writes
+// what a Verification approval writes, without its scope mark (check_states_owe_verification_approval, envoy
+// store/migrations/20261227102834_check_scope_input_wakes.up.sql:181-195): the issue owes a restamp of its
+// check basis. The check-state settler then settles each task check of the issue again
+// (checkStatesSettler.publish, check_states.go:1400-1434; TaskWorkflow.SettleTaskChecks,
+// workflowstore/task_checks.go:227-276), which moves the readiness of the merged input's production check
+// (TaskReadinessChanged), in the transaction that clears the owed basis. The rig waits for that, for at most
+// relaunchSettle, and fails unless the slot moved past the read.
+func (rig *dispatchRelaunchRig) moveSlotAfter(why string, read dispatch.WorkflowSnapshot) {
+	rig.t.Helper()
+	rig.dispatchExecOne(why+": owe the issue a restamp of its check basis", `with stamped as (
+			insert into check_state_serials (issue_key, serial, basis_owed) values ($1, 0, pg_current_xact_id())
+			on conflict (issue_key) do update set basis_owed = excluded.basis_owed returning issue_key)
+		select check_states_owe(issue_key) from stamped`, rig.issue)
+	took := func() bool {
+		var owed bool
+		if err := rig.dispatchQuery(`select exists (select 1 from check_state_serials where issue_key = $1 and basis_owed is not null)`,
+			[]any{rig.issue}, &owed); err != nil {
+			rig.t.Fatalf("%s: read whether scratch Dispatch restamped the check basis of %s: %v", why, rig.issue, err)
+		}
+		return !owed
+	}
+	if !testwait.Holds(testwait.Bounded(rig.t, relaunchSettle, testwait.Margin()), relaunchPoll, took) {
+		rig.t.Fatalf("%s: scratch Dispatch's check-state settler did not restamp the check basis of %s within %s", why, rig.issue, relaunchSettle)
+	}
+	before, _ := relaunchSlot(read, rig.key)
+	after, _ := relaunchSlot(rig.snapshot(), rig.key)
+	if after.ReadinessRevision == before.ReadinessRevision {
+		rig.t.Fatalf("%s: the restamp of the check basis left the production slot at the read's readiness revision %d, so the "+
+			"daemon's read is not stale and the test does not hold a move after the read", why, before.ReadinessRevision)
+	}
+	rig.t.Logf("%s: Dispatch moved the production slot from readiness revision %d to %d after the read at issue revision %d",
+		why, before.ReadinessRevision, after.ReadinessRevision, read.Revision)
 }
 
 // movedSlotEvents answers whether Dispatch moved the production slot past the readiness revision of the read
@@ -741,9 +822,10 @@ func relaunchShow(snapshot dispatch.WorkflowSnapshot) string {
 // blockers (R22, spec#b-w-done), left the configured production check of the merge open (R13,
 // spec#b-w-retro-merge), so the check is still owed, and its checking session stays live and reachable after
 // the close (concepts.md:928-934, 980, 988-989). When the checker's process ends while the check is open, the
-// done issue's task reconcile starts it again once: Dispatch confirms exactly one launch 2, the daemon leaves
-// no unconfirmed launch behind, a second reconcile starts nothing more, a message then reaches the new
-// process, and the check's close releases the task.
+// done issue's task reconcile starts it again once, also when Dispatch moves the production slot's readiness
+// between the daemon's read and its launch: Dispatch confirms exactly one launch 2, the daemon leaves no
+// unconfirmed launch behind, a second reconcile starts nothing more, a message then reaches the new process,
+// and the check's close releases the task.
 func TestADoneIssuesCheckerWhoseProcessEndsStartsAgainOnceWithDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchRelaunchRig(t, relaunchOrdinaryClose)
@@ -759,9 +841,10 @@ func TestADoneIssuesCheckerWhoseProcessEndsStartsAgainOnceWithDispatch(t *testin
 	rig.endProcess()
 	_, totalBefore := rig.dispatchLaunches(rig.snapshot())
 	before := rig.starts()
-	// When Dispatch moved the production slot after this reconcile's read, the daemon's confirm of launch 2 is
-	// refused and its issue worker relaunches on the event of that move (settleMovedSlot).
-	applied := rig.reconcile("the first reconcile after the checker's process ended")
+	// Dispatch moves the production slot after this reconcile's read, every time (reconcileMoved). So the daemon's
+	// confirm of launch 2 is refused as stale, and its issue worker relaunches on the event of that move
+	// (settleMovedSlot). A move with no event loses the relaunch (movedSlotEvents).
+	applied := rig.reconcileMoved("the first reconcile after the checker's process ended")
 	rig.settleMovedSlot("the relaunch after the checker's process ended", applied, func() bool { return rig.starts() != before })
 	snapshot := rig.snapshot()
 	launches, total := rig.dispatchLaunches(snapshot)
