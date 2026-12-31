@@ -213,7 +213,7 @@ const server = Bun.serve({
       }
       return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
     }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
       return Response.json({ id: "message-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
@@ -363,7 +363,7 @@ describe("the priorities an issue advances", () => {
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/issues/DSP-1",
       "POST /api/v1/issues/DSP-1/status-change",
-      "POST /api/v1/issues/DSP-1/messages",
+      "POST /api/v2/issues/DSP-1/messages",
       "PATCH /api/v1/issues/DSP-1",
     ]);
   });

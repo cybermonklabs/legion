@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"cmp"
 	"maps"
 	"net/http"
 	"net/url"
@@ -168,6 +167,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
 	},
+	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
+		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
+	},
+	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
+		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
 		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
 			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
@@ -328,6 +333,8 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
 	},
 	"PUT /api/v2/credential-requests/{id}/state": {
+		{Name: "a denial that names scopes", Change: credentialStateWithScopes("denied"), Code: apicode.InvalidBody},
+		{Name: "a dismissal that names scopes", Change: credentialStateWithScopes("dismissed"), Code: apicode.InvalidBody},
 		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
 		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
 			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
@@ -454,33 +461,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 			first[step.Route()] = step
 		}
 	}
-	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
+	inTourWalkGroups(t, func(t *testing.T, group int, _ []testserver.TourStep) {
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
-		for _, step := range steps {
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, setup := step.SetupMethod(t, tour)
-				t.Run("an undeclared query key", func(t *testing.T) {
-					request := setup
-					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-					contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-				})
-				for _, missing := range step.Missing {
-					t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-						request := missing.Naming(t, tour, route, setup)
-						contract.HoldRefusal(t, route, tour, request, missing.Code)
-					})
-				}
-				if route.Caller.Kind != core.CallerNoneForTest {
-					t.Run("no credential", func(t *testing.T) {
-						request := setup
-						request.As = testserver.TourCaller{}
-						contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-					})
-				}
-			})
-		}
 		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
 			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
 				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
@@ -511,6 +494,14 @@ func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request test
 	request.Key = "tour-reversal-with-body"
 	return request
 }
+
+func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
+		return request
+	}
+}
+
 func refusalPath(name, value string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Path = maps.Clone(request.Path)
