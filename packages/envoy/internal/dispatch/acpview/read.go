@@ -18,7 +18,6 @@ import (
 
 const (
 	longRead   = 4 << 20
-	longReads  = 2
 	linesAfter = 300
 )
 
@@ -42,9 +41,7 @@ type reading struct {
 	want   span
 	first  int64
 	onward bool
-	loaded bool
 	keep   bool
-	long   bool
 	from   int64
 	start  int64
 	at     int64
@@ -95,7 +92,6 @@ func (s *Source) oneRead(ctx context.Context, sessionID string, before place, re
 
 func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fold, cut, error) {
 	r := &reading{source: s, client: c, want: want, first: c.first, from: want.to + 1, later: want.at}
-	defer r.release()
 	var f *fold
 	var read cut
 	for {
@@ -132,7 +128,6 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 func (s *Source) catchUp(ctx context.Context, c *client, f *fold, keep bool) error {
 	newest := c.newest()
 	r := &reading{source: s, client: c, want: span{session: f.session, to: newest, live: true}, first: f.last + 1, onward: true, keep: keep, from: newest + 1}
-	defer r.release()
 	if _, err := r.back(ctx, false); err != nil {
 		return err
 	}
@@ -161,8 +156,11 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 			if enough {
 				return false, nil
 			}
-			if err := r.becomeLong(ctx); err != nil {
-				return false, err
+			if r.keep {
+				return false, errors.New("more lines came than an open view can take at once")
+			}
+			for i := range r.pieces {
+				r.pieces[i].lines = nil
 			}
 		}
 		if r.start != 0 && !r.onward {
@@ -173,51 +171,27 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 	return true, nil
 }
 
-func (r *reading) becomeLong(ctx context.Context) error {
-	if r.keep {
-		return errors.New("more lines came than an open view can take at once")
-	}
-	for i := range r.pieces {
-		r.pieces[i].lines = nil
-	}
-	if r.long {
-		return nil
-	}
-	select {
-	case r.source.long <- struct{}{}:
-		r.long = true
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (r *reading) release() {
-	if r.long {
-		<-r.source.long
-	}
-}
-
 func (r *reading) partStart(lines []json.RawMessage) (start int64) {
 	for i, raw := range slices.Backward(lines) {
-		r.loaded = r.loaded || !bytes.Contains(raw, []byte(legionacp.KeyAt))
 		if end := turnEnd(raw, r.want.session); end != 0 && end < r.want.to {
 			start = end + 1
 		}
-		if !r.loaded || i == 0 || !bytes.Contains(raw, []byte("user_message_chunk")) {
+		if i == 0 || !bytes.Contains(raw, []byte("user_message_chunk")) {
 			continue
 		}
 		l, _ := readLine(raw)
-		if before, _ := readLine(lines[i-1]); l.session == r.want.session && l.beginsMessage(before) {
+		if before, _ := readLine(lines[i-1]); l.session == r.want.session && l.savedAfter(before.came) && l.beginsMessage(before.update) {
 			start = l.number
 		}
 	}
 	return start
 }
 
-func (l line) beginsMessage(before line) bool {
-	u, last := l.update, before.update
-	return u.Kind == "user_message_chunk" && (last.Kind != u.Kind || last.MessageID != u.MessageID || u.MessageID == "")
+func (l line) savedAfter(before int64) bool { return l.came == 0 || before == 0 }
+
+func (l line) beginsMessage(before update) bool {
+	u := l.update
+	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || before.MessageID != u.MessageID || u.MessageID == "")
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {

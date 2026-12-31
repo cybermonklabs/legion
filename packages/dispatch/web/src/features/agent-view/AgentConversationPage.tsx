@@ -92,7 +92,7 @@ import {
 } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
-type Presence = AgentStreamStatus | "not-listed";
+type Presence = AgentStreamStatus | "not-listed" | "silent";
 
 export const LEFT_LIST_WORDS = "The live session list no longer holds this session";
 
@@ -124,6 +124,7 @@ const STATUS: Record<Presence, PresenceView> = {
     title: LEFT_LIST_WORDS,
   },
   reconnecting: connectionPresence(connectionDotConnecting, "Reconnecting"),
+  silent: connectionPresence(connectionDotFailed, "The agent does not answer"),
   unavailable: connectionPresence(
     connectionDotFailed,
     "This session's conversation is unavailable"
@@ -134,9 +135,11 @@ type ListFact = "gone" | "unresponsive";
 
 function livePresence(
   status: AgentStreamStatus,
+  silent: boolean,
   listFact: ListFact | undefined
 ): Presence | undefined {
   if (status !== "live" && status !== "connecting") return status;
+  if (silent) return "silent";
   if (listFact === "unresponsive") return undefined;
   return listFact === "gone" ? "not-listed" : status;
 }
@@ -156,6 +159,9 @@ export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears he
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
 
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
+
+export const SILENT_AGENT_TEXT =
+  "The agent's program does not answer. It has not ended. What you send reaches it when it answers again.";
 
 export const TOO_MANY_VIEWS_TEXT =
   "Too many live views are open in Dispatch at the moment, so this one waits. New turns appear here when there is room.";
@@ -179,14 +185,17 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
 
 function silenceTexts(
   relaySilent: boolean,
+  silent: boolean,
   crowded: boolean,
   streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
-  if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
-  const { empty, notice } = crowded
-    ? { empty: TOO_MANY_VIEWS_TEXT, notice: TOO_MANY_VIEWS_TEXT }
+  if (!relaySilent && !silent)
+    return listed === undefined ? undefined : { empty: listed, notice: listed };
+  const known = relaySilent ? (crowded ? TOO_MANY_VIEWS_TEXT : undefined) : SILENT_AGENT_TEXT;
+  const { empty, notice } = known
+    ? { empty: known, notice: known }
     : {
         empty: NOT_ANSWERING_EMPTY_TEXT,
         notice: streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE,
@@ -307,9 +316,11 @@ export function AgentConversationPage({
       : agent === undefined && seenListed === sessionId
         ? "gone"
         : undefined;
-  const shown = livePresence(status, listFact);
+  const silent = status === "live" && turn?.silent === true;
+  const shown = livePresence(status, silent, listFact);
   const texts = silenceTexts(
     responding === false,
+    silent,
     crowded,
     conversation.messages.length > 0,
     listFact

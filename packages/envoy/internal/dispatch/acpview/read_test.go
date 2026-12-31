@@ -364,30 +364,19 @@ func TestTheLastPageThatLeavesEndsTheJoin(t *testing.T) {
 	testwait.Receive(t, "the end of the dial after the page left", ended)
 }
 
-func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
+func TestAgentsThatDoNotAnswerHoldUpNoOther(t *testing.T) {
 	t.Parallel()
-	const agents = 4
-	launchers := map[string]*launcher{"short": startLauncher(t)}
-	launchers["short"].say(programSession, person("d1", "A short conversation."))
-	var mu sync.Mutex
-	inside, most := 0, 0
+	const silent = 4
+	launchers := map[string]*launcher{"answers": longTurn(t)}
 	release := make(chan struct{})
-	for i := range agents {
+	for i := range silent {
 		l := longTurn(t)
 		l.onRead(func(read int) {
-			if read != 8 {
-				return
+			if read == 8 {
+				<-release
 			}
-			mu.Lock()
-			inside++
-			most = max(most, inside)
-			mu.Unlock()
-			<-release
-			mu.Lock()
-			inside--
-			mu.Unlock()
 		})
-		launchers[fmt.Sprint("long", i)] = l
+		launchers[fmt.Sprint("silent", i)] = l
 	}
 	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		return launchers[sessionID].dial(ctx, dispatchSession)
@@ -403,31 +392,26 @@ func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
 		frame, err := source.Replay(context.Background(), sessionID)
 		return fmt.Sprint(string(frame), err)
 	}
-	answers := make(chan string, agents)
-	for i := range agents {
-		go func() { answers <- open(fmt.Sprint("long", i)) }()
+	answers := make(chan string, silent)
+	for i := range silent {
+		go func() { answers <- open(fmt.Sprint("silent", i)) }()
 	}
-	testwait.Eventually(t, "two agents are read, and the others have come to the limit", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for i := range agents {
-			if reads, _ := launchers[fmt.Sprint("long", i)].counted(); reads < 4 {
+	testwait.Eventually(t, "each silent agent is asked for a part of its long turn", func() bool {
+		for i := range silent {
+			if reads, _ := launchers[fmt.Sprint("silent", i)].counted(); reads < 8 {
 				return false
 			}
 		}
-		return inside >= 2
+		return true
 	})
-	if answer := open("short"); !strings.Contains(answer, "A short conversation.") {
-		t.Errorf("beside the long readings a short conversation gives %.300s", answer)
+	if answer := open("answers"); !strings.Contains(answer, "I run it.") {
+		t.Errorf("beside the silent agents a long turn gives %.300s", answer)
 	}
 	close(release)
-	for range agents {
+	for range silent {
 		if answer := testwait.Receive(t, "each long turn", answers); !strings.Contains(answer, "I run it.") {
 			t.Errorf("a long turn gives %.300s", answer)
 		}
-	}
-	if most != 2 {
-		t.Errorf("%d long turns were read at once, want 2", most)
 	}
 }
 
@@ -725,16 +709,19 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 	t.Parallel()
 	l := longTurn(t)
 	source := shortSource(t, l)
-	for range longReads {
-		source.long <- struct{}{}
-	}
+	release := make(chan struct{})
+	l.onRead(func(read int) {
+		if read == 4 {
+			<-release
+		}
+	})
 	viewer := watch(t, source)
 	answer := make(chan error, 1)
 	go func() {
 		_, err := source.Replay(context.Background(), dispatchSession)
 		answer <- err
 	}()
-	testwait.Eventually(t, "the opening waits for a place", func() bool { reads, _ := l.counted(); return reads == 4 })
+	testwait.Eventually(t, "the opening waits for the agent", func() bool { reads, _ := l.counted(); return reads == 4 })
 	viewer.stop()
 	if err := testwait.Receive(t, "the end of the opening", answer); err == nil {
 		t.Error("an opening whose page left succeeded")
@@ -744,7 +731,7 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 		defer source.mu.Unlock()
 		return len(source.reads) == 0
 	})
-	<-source.long
+	close(release)
 	newScreen(t).apply(watch(t, source).replay().Frames)
 }
 

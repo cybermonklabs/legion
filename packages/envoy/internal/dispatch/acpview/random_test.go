@@ -87,10 +87,14 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			source.rows = 3
 			viewer := watch(t, source)
 			live := newScreen(t).apply(viewer.replay().Frames)
-			view, loaded := source.view(dispatchSession), seed%2 == 1
-			for i, line := range append(anyConversation(seed, 3, 60, 0), person("last", "Good.")) {
-				loaded = loaded && !strings.Contains(line, "_message_state") && (i < 60 || !strings.Contains(line, `"_turn_started"`))
-				if loaded {
+			view, before := source.view(dispatchSession), []string(nil)
+			lines := append(anyConversation(seed, 3, 60, 0), person("last", "Good."))
+			if seed%2 == 1 {
+				turn := 60 + slices.IndexFunc(lines[60:], func(line string) bool { return strings.Contains(line, `"_turn_started"`) })
+				before, lines = saved(lines[:turn]), lines[turn:]
+			}
+			for i, line := range slices.Concat(before, lines) {
+				if i < len(before) {
 					l.load(line)
 				} else {
 					l.say(programSession, line)

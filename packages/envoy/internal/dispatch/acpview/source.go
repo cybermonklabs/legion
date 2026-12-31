@@ -53,7 +53,6 @@ type Source struct {
 	rows   int
 
 	longRead int
-	long     chan struct{}
 
 	mu    sync.Mutex
 	views map[string]*view
@@ -65,7 +64,7 @@ func New(dial Dial, others agentstream.Source, clk clock.Clock) *Source {
 	ctx, end := context.WithCancel(context.Background())
 	return &Source{
 		dial: dial, others: others, clock: clk, ctx: ctx, end: end,
-		rows: contracts.AgentStreamHistoryMessages, longRead: longRead, long: make(chan struct{}, longReads),
+		rows: contracts.AgentStreamHistoryMessages, longRead: longRead,
 		views: map[string]*view{}, reads: map[string]*agentReads{},
 	}
 }

@@ -214,6 +214,49 @@ user (system Unknown writer)
   text: Typed.`)
 }
 
+func TestATurnThatFailedSaysSo(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "Quota exceeded."), turnEnded("t1", "_failed"),
+		turnStarted("t2"), said("m2", "Hm."), turnEnded("t2", "cancelled"), turnStarted("t3"), turnEnded("t3", "refusal"))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant
+  text: Quota exceeded.
+user (event notice)
+  text: The reply failed:
+  text: The agent's model gave an error.
+assistant
+  text: Hm.
+user (event notice)
+  text: The reply failed:
+  text: The model refused to answer.`)
+}
+
+func TestAProgramThatHangs(t *testing.T) {
+	t.Parallel()
+	state := func(name string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_program_state","state":%q,"since":"2026-12-30T05:01:12Z"}`, name)
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "I wait."), state("silent"))
+	l.state = slices.Clone(l.lines[2:])
+	for i := range 5 {
+		l.say(programSession, said("m2", fmt.Sprint(i)))
+	}
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	if turn := page.state["turn"]; turn["silent"] != true || turn["running"] != true {
+		t.Errorf("while the program hangs the turn is %v", turn)
+	}
+	l.say(programSession, state("answers"))
+	v.waitFor("the program answers again", page, func() bool { return page.state["turn"]["silent"] == nil })
+	if page.state["turn"]["turnId"] != "t1" {
+		t.Errorf("after the hang the turn is %v", page.state["turn"])
+	}
+	l.say(programSession, state("silent"), turnEnded("t1", "end_turn"))
+	v.waitFor("the program hangs again", page, func() bool { return page.state["turn"]["silent"] == true && page.state["turn"]["running"] == false })
+}
+
 func TestAStoppedCallIsNotShownAsRunning(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -447,7 +490,7 @@ func TestPictures(t *testing.T) {
 	)
 	source := newSource(t, l, agentstream.NewMemory())
 	shown := newScreen(t).apply(watch(t, source).replay().Frames)
-	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant\n  text: I see it.")
 	var cursor string
 	for _, row := range shown.rows {
 		for _, image := range row.Message.Images {
@@ -537,7 +580,7 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	})
 	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
 		l := startLauncher(t)
-		for i, update := range longConversation(8) {
+		for i, update := range saved(longConversation(8)) {
 			at := int64(0)
 			if strings.Contains(update, "person:") {
 				at = logStart - 1_000_000 + int64(i)

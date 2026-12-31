@@ -369,6 +369,34 @@ test("a changed line's number takes its line's own colour, since the muted colou
   ]);
 });
 
+test("a diff that does not say where in the file it is draws its lines without numbers", async () => {
+  const user = userEvent.setup();
+  const lines = [
+    { kind: "context", text: "alpha" },
+    { kind: "removed", text: "beta" },
+    { kind: "added", text: "gamma" },
+  ] as const;
+  draw([
+    callFrame(1, [EDIT]),
+    resultFrame(2, {
+      isError: false,
+      output: "",
+      toolCallId: "edit-1",
+      view: {
+        diff: { files: [{ hunks: [{ lines, newStart: 0, oldStart: 0 }], path: "src/parser.ts" }] },
+        kind: "edit",
+      },
+    }),
+  ]);
+  const row = screen.getByTestId("agent-tool-call");
+  await user.click(within(row).getByTestId("agent-tool-header"));
+  expect(
+    within(row)
+      .getAllByTestId("agent-diff-line")
+      .map((line) => line.textContent)
+  ).toEqual([" alpha", "−beta", "+gamma"]);
+});
+
 test("a diff whose line numbers are too large to count apart still draws only its own lines", async () => {
   const user = userEvent.setup();
   type Lines = AgentStreamDiff["files"][number]["hunks"][number]["lines"];
