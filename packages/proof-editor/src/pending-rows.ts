@@ -49,11 +49,13 @@ export interface KeptRow {
   clientId: number;
   seq: number;
   update: Uint8Array;
+  kind: PendingRowKind | undefined;
   at: number;
   deletes: number | undefined;
   login: string | undefined;
   document: RowDocument | undefined;
   parked: boolean;
+  tabOnly: boolean;
 }
 
 export interface PendingTally {
@@ -119,16 +121,18 @@ export function restorable(row: PendingRow, deleteCount: number | undefined): bo
   );
 }
 
-export function keptRow(row: PendingRow): KeptRow {
+export function keptRow(row: PendingRow, tabOnly: boolean): KeptRow {
   return {
     at: row.at,
     clientId: row.clientId,
     deletes: row.deletes,
     document: row.document,
     key: [row.artifactId, row.clientId, row.seq],
+    kind: row.kind,
     login: row.login,
     parked: row.parked === true,
     seq: row.seq,
+    tabOnly,
     update: row.update,
   };
 }

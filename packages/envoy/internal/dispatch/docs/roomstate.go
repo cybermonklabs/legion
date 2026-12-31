@@ -42,6 +42,7 @@ type roomState struct {
 	settleDue         roomSettleDue
 	unrecorded        map[pmdoc.MarkRef]time.Time
 	departed          map[string]time.Time
+	wordingSearched   sync.Map
 	durableAppends    atomic.Int64
 	roomGeneration    uint64
 	liveWriter        *liveWrite
@@ -80,6 +81,7 @@ type documentUpdateClass struct {
 	instance       *roomInstance
 	admission      *schemaAdmission
 	landed         []guardedRange
+	othersMeasured int64
 }
 
 type queuedClass struct {
@@ -124,9 +126,7 @@ func (s *Service) lookUpState(room string, create bool) *roomState {
 			value, _ = s.rooms.LoadOrStore(room, newRoomState())
 		}
 		state := value.(*roomState)
-		if s.afterStateLookup != nil {
-			s.afterStateLookup(room)
-		}
+		s.serviceSeams.runAfterStateLookup(room)
 		state.mu.Lock()
 		if !state.released {
 			return state
@@ -147,9 +147,7 @@ func (s *Service) releaseIfUnused(room string) {
 }
 
 func (s *Service) releaseUnloadedRoom(_ context.Context, room string) {
-	if s.beforeUnloadEndsLoad != nil {
-		s.beforeUnloadEndsLoad(room)
-	}
+	s.serviceSeams.runBeforeUnloadEndsLoad(room)
 	s.roomUnloaded(room, nil)
 	if state := s.lockExistingState(room); state != nil {
 		if state.warmed != nil && s.loadEnded(state.warmed.load) {
@@ -226,6 +224,9 @@ type parkedBytes struct {
 	guarded   bool
 	origin    any
 	admission *schemaAdmission
+
+	othersMeasured int64
+	credit         *UpdateCredit
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {

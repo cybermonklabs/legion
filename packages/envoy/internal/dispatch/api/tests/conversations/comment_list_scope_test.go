@@ -17,11 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func readBuffers(t *testing.T, pool interface {
@@ -169,10 +171,11 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTB")
+	facts.LetRowsDiffer(t, list.database.Pool)
 	build := func(n int) int64 {
 		t.Helper()
 		list.grow(t, n)
-		(*api.ServerCommentListsForTest(list.served)) = api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+		(*api.ServerCommentListsForTest(list.served)) = conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 		(*api.ServerListAnswersForTest(list.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
 		list.recorder.Take()
 		what := fmt.Sprintf("GET %s of %d comments with no list kept", list.target, list.held)

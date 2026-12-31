@@ -1,0 +1,265 @@
+// Package codex is the file of the agent program Codex: how it starts behind its ACP adapter
+// (@agentclientprotocol/codex-acp), and what the messages of the two mean. Codex starts no turn itself
+// over ACP version 1, so each turn is a prompt and its answer.
+package codex
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
+)
+
+// Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
+//
+// Adapter is the command of the ACP adapter, and Codex the binary of Codex. Environment is the
+// environment of the role, to which the package adds its own variables. Directory is the directory that
+// the agent works in. Home is Codex's own directory, with its config.toml, which names the provider of the
+// model, and its conversations. Socket is the path of the agent's socket.
+//
+// RoleText is the file with the role's text. Model is the model, or empty for the one of config.toml.
+// ToolServers are the tool servers that the agent gets beside those of config.toml.
+type Settings struct {
+	Adapter     []string
+	Codex       string
+	Environment []string
+	Directory   string
+	Home        string
+	Socket      string
+	RoleText    string
+	Model       string
+	ToolServers []acp.McpServer
+}
+
+// Codex is Codex behind its adapter, for one run. The runner calls its Update, Nested, Background and Ending
+// one at a time.
+type Codex struct {
+	settings Settings
+	roleText string
+	jobs     jobs
+}
+
+// Prepare reads the role's text and gives the program for one run.
+func Prepare(settings Settings) (*Codex, error) {
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the text of the role: %w", err)
+	}
+	c := &Codex{settings: settings, roleText: string(text)}
+	c.jobs.knows, c.jobs.heard = c.knows, c.heard
+	return c, nil
+}
+
+// Skills names Codex's own directory of skills.
+func (c *Codex) Skills() (host, directory string) {
+	return "codex", filepath.Join(c.settings.Home, "skills")
+}
+
+// Capabilities ask codex-acp for the sessions of subagents, so that the end of a subagent that works
+// on after its turn comes.
+func (c *Codex) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
+}
+
+type config struct {
+	Model    string   `json:"model,omitempty"`
+	Approval string   `json:"approval_policy"`
+	Sandbox  string   `json:"sandbox_mode"`
+	Tools    tools    `json:"tools"`
+	Features features `json:"features"`
+}
+
+type features struct {
+	Subagents bool `json:"multi_agent_v2"`
+}
+
+type tools struct {
+	Questions enabled `json:"experimental_request_user_input"`
+}
+
+type enabled struct {
+	Enabled bool `json:"enabled"`
+}
+
+// Command starts the adapter, which starts Codex. Codex uses each tool without a question, and the model
+// has no tool that asks a person. Codex runs the second version of its subagents with each model: with the
+// first one, it gives the model only the first result of a subagent (jobs).
+func (c *Codex) Command() agentrun.Command {
+	settings, err := json.Marshal(config{Model: c.settings.Model, Approval: "never", Sandbox: "danger-full-access", Features: features{Subagents: true}})
+	if err != nil {
+		panic(err)
+	}
+	return agentrun.Command{
+		Argv: c.settings.Adapter,
+		Environment: append(slices.Clone(c.settings.Environment),
+			"CODEX_HOME="+c.settings.Home,
+			"CODEX_PATH="+c.settings.Codex,
+			"CODEX_CONFIG="+string(settings),
+			"CODEX_ACP_PROMPT_SUGGESTIONS=false",
+			"NO_BROWSER=1",
+			launcherwire.SocketVariable+"="+c.settings.Socket,
+		),
+		Directory: c.settings.Directory,
+	}
+}
+
+// Open opens the conversation, with the role's text after Codex's own instructions.
+func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
+	servers := c.settings.ToolServers
+	if servers == nil {
+		servers = []acp.McpServer{}
+	}
+	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText)}}
+	if id == "" {
+		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})
+	}
+	session, err := conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})
+	if errors.Is(err, acpclient.ErrNoSession) {
+		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
+	}
+	return session, err
+}
+
+// Ask asks for the list of the conversations, which the adapter reads from Codex. After several crashes
+// the adapter does not start Codex again, and says so.
+func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
+	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
+	if failure, answered := errors.AsType[*acp.RequestError](err); answered && failure.Code == codexUnavailable {
+		var data turnFailure
+		if json.Unmarshal(failure.Data, &data) == nil && !data.Restartable {
+			return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
+		}
+	}
+	return err
+}
+
+// Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
+// a picture, which the adapter would write into the message in base64.
+func (c *Codex) Takes(block acp.ContentBlock) bool {
+	switch {
+	case block.Text != nil, block.ResourceLink != nil, block.Image != nil:
+		return true
+	case block.Resource == nil:
+		return false
+	case block.Resource.Resource.TextResourceContents != nil:
+		return true
+	default:
+		file := block.Resource.Resource.BlobResourceContents
+		return file != nil && file.MimeType != nil && strings.HasPrefix(*file.MimeType, "image/")
+	}
+}
+
+// Update gives the result of a background job that the model does not get from Codex, and says that Codex died.
+// No turn begins or ends with an update.
+func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
+	ended := c.jobs.read(update)
+	signal := agentrun.Signal{Ended: append(c.jobs.ended, ended...), Died: c.jobs.died, Lost: c.jobs.lost}
+	c.jobs.ended, c.jobs.died, c.jobs.lost = nil, false, nil
+	return signal
+}
+
+// Background gives the commands and subagents that run. After the death of Codex, it gives those that nobody
+// was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
+func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
+
+// Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
+func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
+
+// Nested says whether the update is one of a subagent's own session.
+func (c *Codex) Nested(update acpclient.Update) bool { return nested(update) }
+
+const codexUnavailable = 1001
+
+type turnFailure struct {
+	Message     string          `json:"message"`
+	Kind        json.RawMessage `json:"codexErrorInfo"`
+	Restartable bool            `json:"restartable"`
+}
+
+// Ending reads how a turn ended. When Codex itself died, the adapter starts it again with the next prompt,
+// so a new try can help.
+func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Ending {
+	ending := journal.Ending{Model: model(response)}
+	switch {
+	case failure != nil:
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
+		if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
+			c.jobs.die()
+		}
+	case response.StopReason == acp.StopReasonCancelled:
+		ending.Reason = launcherwire.EndReasonStopped
+	default:
+		ending.Reason = launcherwire.EndReasonCompleted
+	}
+	return ending
+}
+
+func model(response acp.PromptResponse) string {
+	var quota struct {
+		Models []struct {
+			Name string `json:"model"`
+		} `json:"model_usage"`
+	}
+	if response.Meta.Get("quota", &quota) != nil || len(quota.Models) == 0 {
+		return ""
+	}
+	return quota.Models[0].Name
+}
+
+func turnError(failure error) journal.TurnError {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return journal.TurnError{Message: failure.Error()}
+	}
+	var data turnFailure
+	_ = json.Unmarshal(refused.Data, &data)
+	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message)}
+	if data.Restartable {
+		read.Retryable = new(true)
+	}
+	kind, status := errorKind(data.Kind)
+	read.Code = cmp.Or(kind, read.Code)
+	switch {
+	case status != 0:
+		read.Code, read.Retryable = strconv.Itoa(status), journal.Retryable(status)
+	case slices.Contains([]string{"serverOverloaded", "internalServerError"}, kind):
+		read.Retryable = new(true)
+	case slices.Contains([]string{"badRequest", "contextWindowExceeded"}, kind):
+		read.Retryable = new(false)
+	}
+	return read
+}
+
+func errorKind(raw json.RawMessage) (kind string, status int) {
+	if json.Unmarshal(raw, &kind) == nil {
+		return kind, 0
+	}
+	var detailed map[string]struct {
+		Status int `json:"httpStatusCode"`
+	}
+	if json.Unmarshal(raw, &detailed) == nil {
+		for kind, detail := range detailed {
+			return kind, detail.Status
+		}
+	}
+	return "", 0
+}

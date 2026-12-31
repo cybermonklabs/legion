@@ -1543,7 +1543,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
         keyedAttempt
       )
     );
-    expect(control(CONTROL_LABELS.unpin)?.getAttribute("aria-pressed")).toBe("true");
+    expect(control(CONTROL_LABELS.unpin)?.hasAttribute("aria-pressed")).toBe(false);
 
     await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.resolve }));
     await waitFor(() => expect(resolveComment).toHaveBeenCalledWith("comment-3", keyedAttempt));

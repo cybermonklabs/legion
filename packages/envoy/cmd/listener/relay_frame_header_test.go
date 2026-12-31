@@ -72,6 +72,16 @@ func TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader(t *testing.T) {
 	}
 }
 
+func TestTheSendingNumberFitsTheRelaysFrame(t *testing.T) {
+	t.Parallel()
+	subject := contracts.LegacyAgentSubject("ses_sending_bound")
+	header := bus.RelayFrameHeader(subject, 9_999_999_999, strings.Repeat("f", bus.StreamIDBytes), 999, relayFrameLatest, true, longestRelayGapReason())
+	header.Set(relayHeaderSending, "9999")
+	if written, reserved := bus.MessageBytes(&natsgo.Msg{Header: header}), bus.RelayFrameHeaderBytes(subject); written > reserved {
+		t.Errorf("the headers of a repeat at a 10-digit sequence take %d bytes, more than the %d that the listener reserves", written, reserved)
+	}
+}
+
 func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 	t.Parallel()
 	const session, previous = "ses_scope_fits", "ses_scope_fits_previous"
@@ -139,7 +149,7 @@ func TestTheRelayNamesEachOriginItJudgesACopyBy(t *testing.T) {
 	}
 	named := 0
 	for _, origin := range origins {
-		judged := len(contracts.SubjectProjects(origin)) > 0 || sessionNamedBy(origin) != ""
+		judged := len(contracts.SubjectProjects(origin)) > 0 || contracts.SubjectSession(origin) != ""
 		shown, scope := bus.RelayFrameSubjects(agent, origin)
 		want := ""
 		if judged {

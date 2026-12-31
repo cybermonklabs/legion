@@ -1,22 +1,6 @@
 """Pinned source inputs and the native build action for the push-test recorder."""
 
-_TOOLS = {
-    "busybox-static": {
-        "version": "1.37.0-r24",
-        "aarch64": "109b73f1c6cddcc7b4f16daf95fa2c2b907c80fe19287978a30f84c5efdc336c",
-        "x86_64": "df999906665ef6e59baf870715fc8a19bd350788ba016747f726f29ed3040f22",
-    },
-    "make": {
-        "version": "4.4.1-r3",
-        "aarch64": "5f9be4c947b967b060ea665907b7d0bf159baf78d6972c9e3e617f2061bbe4a7",
-        "x86_64": "5b66eb4c2db0b0452f1c88d19909397f09e72425d1d9769a480d6370d8a9c310",
-    },
-    "patch": {
-        "version": "2.8-r0",
-        "aarch64": "f27c2d1c55950c62f065f3f33c0c6501676ff02f327ab37a345e7fb1ab7c0a8b",
-        "x86_64": "f34098dde672a06d7b601c12d2e585bbf473292dd08d7e0a81e9ad27962196a6",
-    },
-}
+load(":alpine_tools.bzl", "alpine_registry", "fetch_alpine_packages")
 
 def _source_impl(ctx):
     pin = json.decode(ctx.read(ctx.attr.pin))
@@ -26,22 +10,13 @@ def _source_impl(ctx):
         sha256 = pin["archive_sha256"],
     )
     alpine = json.decode(ctx.read(ctx.attr.alpine_lock))
-    tools = _TOOLS | {"musl": alpine["packages"]["musl"]}
-    pending = []
-    for arch in ["aarch64", "x86_64"]:
-        for package, entry in tools.items():
-            archive = "%s/%s.tar.gz" % (arch, package)
-            result = ctx.download(
-                url = "https://dl-cdn.alpinelinux.org/alpine/{}/main/{}/{}-{}.apk".format(alpine["release"], arch, package, entry["version"]),
-                output = archive,
-                sha256 = entry[arch],
-                block = False,
-            )
-            pending.append((result, archive, arch))
-    for result, archive, arch in pending:
-        result.wait()
-        ctx.extract(archive, output = arch)
-        ctx.delete(archive)
+    tools = alpine["strace_packages"] | {"musl": alpine["packages"]["musl"]}
+    arches = ["aarch64", "x86_64"]
+    fetch_alpine_packages(ctx, alpine["release"], arches, tools, alpine_registry(ctx))
+    for arch in arches:
+        for package in tools:
+            ctx.extract(archive = "downloads/%s/%s.tar.gz" % (arch, package), output = arch)
+    ctx.delete("downloads")
     ctx.file(
         "source-manifest.txt",
         "%s %s %s\n" % (pin["version"], pin["archive_size"], pin["archive_sha256"]) +
@@ -75,6 +50,7 @@ prepush_strace_source = repository_rule(
     implementation = _source_impl,
     attrs = {
         "alpine_lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
+        "ci_tools": attr.label(default = "//:.github/ci-tools.yaml", allow_single_file = True),
         "pin": attr.label(mandatory = True, allow_single_file = True),
     },
 )

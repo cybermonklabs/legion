@@ -43,6 +43,32 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 	}).connections
 }
 
+// DisconnectClient closes the server's end of each open client connection named name, as
+// nats-server's kick does (Server.DisconnectClientByID), and answers how many it closed. Each such
+// client reads its connection's end and reconnects through the relay to the server, which runs
+// on, so a request the client had in flight is lost with the connection while every other
+// connection, and the cut client's once it has reconnected, carries on.
+func (s *Server) DisconnectClient(t testing.TB, name string) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("testnats: disconnect %s from the server at %s, which is stopped", name, s.url)
+	}
+	connz, err := srv.Connz(&natsserver.ConnzOptions{State: natsserver.ConnOpen, Limit: math.MaxInt})
+	if err != nil {
+		t.Fatalf("testnats: list the open connections of the server at %s: %v", s.url, err)
+	}
+	closed := 0
+	for _, connection := range connz.Conns {
+		if connection.Kind != clientKind || connection.Name != name {
+			continue
+		}
+		s.CloseConnection(t, connection.Cid)
+		closed++
+	}
+	return closed
+}
+
 func (s *Server) CloseConnection(t testing.TB, cid uint64) {
 	t.Helper()
 	srv := s.natsServer()

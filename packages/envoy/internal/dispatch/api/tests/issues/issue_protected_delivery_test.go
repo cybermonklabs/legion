@@ -53,10 +53,13 @@ func newDeliveryRig(t *testing.T) (testserver.TaskWorkflowRig, testserver.TourCa
 }
 
 // reportTaskPull takes task for team and has the worker report pull request number at its head as
-// the task's result, which binds that pull request to the task's slot.
+// the task's result, which binds that pull request to the task's slot. Dispatch confirms a reported
+// pull request from its recorded observation, so the pull request is first stored open, as GitHub's
+// opened event leaves it.
 func reportTaskPull(t *testing.T, rig testserver.TaskWorkflowRig, task, team string, worker testserver.TourCaller, number int) string {
 	t.Helper()
 	rig.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, number)
+	storeDeliveryHead(t, rig, rig.Issue.Key, number, "main", "open")
 	attempt := rig.Take(t, task, team)
 	binding := rig.Confirm(t, attempt, team, worker)
 	apitest.WantStatus(t, "report "+task+"'s pull request", rig.Submit(t, attempt, binding, worker, report.Facts{
@@ -151,12 +154,12 @@ func closeTestIssue(t *testing.T, handler http.Handler, issue string) {
 }
 
 // protectedDeliveryCounts answers the three delivery members of the fact issue_unmet_blockers
-// judges the issue by, read through the join the product writes (store.IssueBlockerDeliveryJoin).
+// judges the issue by, read through the join the product writes (store.IssueBlockerDecisionJoin).
 func protectedDeliveryCounts(t *testing.T, database *store.Store, issue string) (integrations, qualified, owed int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `
 		select t_delivery.integrations, t_delivery.qualified, t_delivery.owed
-		from issues t`+store.IssueBlockerDeliveryJoin("t")+` where t.key = $1`, issue).
+		from issues t`+store.IssueBlockerDecisionJoin("t")+` where t.key = $1`, issue).
 		Scan(&integrations, &qualified, &owed); err != nil {
 		t.Fatalf("read the delivery counts of %s: %v", issue, err)
 	}

@@ -79,7 +79,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		t.Helper()
 		dispatchCallAs(t, board.base, method, path, body, answer, asPerson)
 	}
-	person(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
+	person(http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
 	var parent, child scratchIssue
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Maintain the release manifest"}, &parent)
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Verify the installer checksum", "parent": parent.Key}, &child)
@@ -100,7 +100,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	}
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), project, session)
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	runner := newOutbox(pool, record.NewStore(), client, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
 		"pub", project, t.TempDir(), "", nil, nil, false, quietLogger())
 	runner.putProjectController, runner.controllerP0 = client.PutProjectController, cfg.ControllerP0

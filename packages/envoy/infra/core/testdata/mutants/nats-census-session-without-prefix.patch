@@ -3,7 +3,7 @@
 # must fail: TestTheCensusReadsTheDefaultRender
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -440,7 +440,7 @@
+@@ -513,7 +513,7 @@
  	if len(session) > exchange.MaxSessionBytes {
  		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
  	}
