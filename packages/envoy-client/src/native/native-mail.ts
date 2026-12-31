@@ -70,6 +70,7 @@ export class NativeMail {
         for (const actor of actors) actor.act();
         this.#session?.act();
       },
+      readRoleMail: () => this.#roles.tell({ kind: "push" }),
       tell: (notice) => this.#tellSession(notice),
       log: this.#log,
       moved: () => {

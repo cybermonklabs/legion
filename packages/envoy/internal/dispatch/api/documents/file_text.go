@@ -75,7 +75,7 @@ type FileTextWakes struct {
 func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
 	// kept for one release: file-search-roll-repair
 	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
-	var lanes sync.WaitGroup
+	var lanes duty.Work
 	// kept for one release: file-search-roll-repair
 	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
 		lanes.Go(func() { duty.RunWoken(ctx, lane) })

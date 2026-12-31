@@ -399,15 +399,14 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 			t.Errorf("%s socket closed with %d, want 1012", name, code)
 		}
 	}
-	testwait.Returns(t, "every live socket's handler, and the subscriptions it ran, to return once the server stopped", core.LiveSocketSetWaitFuncForTest(api.ServerLiveSocketsForTest(rig.Served)))
-	testwait.Returns(t, "the delivery hub's generation to return once the server stopped", core.DeliveryHubWaitFuncForTest(api.ServerDeliveryHubForTest(rig.Served)))
+	testwait.Returns(t, "every live socket's handler, the subscriptions it ran and the delivery hub's generation to return once the server stopped", testserver.JoinOf(rig.Served))
 	if held := hubConnCount(api.ServerDeliveryHubForTest(rig.Served)); held != 0 {
 		t.Fatalf("the hub holds subscriptions of %d closed sockets", held)
 	}
 	select {
 	case <-running.Done:
 	default:
-		t.Fatal("the socket's wait returned with its events subscription still running")
+		t.Fatal("the server's join returned with the socket's events subscription still running")
 	}
 	if stops := running.Stops.Load(); stops != 1 {
 		t.Fatalf("the events subscription was stopped %d times, want once", stops)

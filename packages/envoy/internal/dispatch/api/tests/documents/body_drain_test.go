@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -199,7 +202,7 @@ func createClosedIssue(t *testing.T, handler http.Handler) model.Issue {
 	return closed
 }
 
-// INFRA-258. An answer given before an upload's body is read -
+// An answer given before an upload's body is read -
 // 409 KEY_IN_FLIGHT to a repeat whose first upload still runs, 409 ISSUE_CLOSED to an upload to a
 // closed issue - reaches the client as that answer over a real connection: a client that sends its
 // whole multi-megabyte body before it reads, as WebKit and Firefox do, and net/http's own client,
@@ -283,7 +286,100 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	}
 }
 
-// INFRA-258. An early answer drains at most the route's own limit and one byte
+// TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline serves drainBeforeAnswer under the
+// answer boundary on a drain clock an hour behind, so each drain deadline (readFor) has passed when
+// it is set. A handler whose own read failed on a drain deadline is answered within a second,
+// saying Connection: close, and no drain reads after it: the handler moves the drain clock two
+// hours on, so a second drain would wait on the stalled body. One that then lifted that deadline is
+// answered the same way, before net/http could read the rest of the body under the answer's own
+// due. A body sent slowly to a handler that reads none of it is answered within a second, saying
+// Connection: close, once the drain stopped at its own deadline, which the boundary keeps, so the
+// connection closes within that second too.
+func TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline(t *testing.T) {
+	t.Parallel()
+	const margin = time.Second
+	for _, row := range []struct {
+		name   string
+		reads  bool
+		lifts  bool
+		closes bool
+	}{
+		{name: "a handler whose read failed on the drain's deadline", reads: true, closes: true},
+		{name: "a handler whose read failed on the drain's deadline and that lifted it", reads: true, lifts: true},
+		{name: "a body sent slowly whose drain stops at its own deadline", closes: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			drains := clocktest.New(time.Now().Add(-time.Hour))
+			served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{BodyDrainClock: drains, CredentialCheck: time.Hour}})
+			handler := api.ServerDrainBeforeAnswerForTest(served, core.ApiRouteForTest{RouteRow: core.RouteRowForTest{BodyLimit: core.JsonBodyLimitForTest}, Version: core.ApiV1ForTest}, func(w http.ResponseWriter, r *http.Request) {
+				if row.reads {
+					lift := api.ServerReadForForTest(served, w)
+					if _, err := io.Copy(io.Discard, r.Body); !errors.Is(err, os.ErrDeadlineExceeded) {
+						t.Errorf("the handler's read of the stalled body = %v, want the drain's deadline", err)
+					}
+					if row.lifts {
+						lift()
+					}
+					drains.Advance(2 * time.Hour)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"code":"KEY_IN_FLIGHT"}`)
+			})
+			listening, _ := apitest.AnswerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: 5 * time.Second}})
+			connection, err := net.Dial("tcp", listening.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = connection.Close() })
+			const size = 200 << 10
+			if _, err := fmt.Fprintf(connection, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n{\"title\":\"", size); err != nil {
+				t.Fatal(err)
+			}
+			sent := time.Now()
+			if !row.reads {
+				go func() {
+					chunk := bytes.Repeat([]byte("s"), 1<<10)
+					pace := time.NewTicker(20 * time.Millisecond)
+					defer pace.Stop()
+					for written := 0; written < size; written += len(chunk) {
+						select {
+						case <-t.Context().Done():
+							return
+						case <-pace.C:
+						}
+						if _, err := connection.Write(chunk); err != nil {
+							return
+						}
+					}
+				}()
+			}
+			if err := connection.SetReadDeadline(sent.Add(margin)); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(connection)
+			response, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatalf("no answer within %s of the request: %v", margin, err)
+			}
+			if _, err := io.Copy(io.Discard, response.Body); err != nil {
+				t.Fatalf("read the answer's body: %v", err)
+			}
+			if response.StatusCode != http.StatusConflict || !response.Close {
+				t.Fatalf("the answer was %d with Connection %q, want 409 with Connection: close", response.StatusCode, response.Header.Get("Connection"))
+			}
+			if !row.closes {
+				return
+			}
+			if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("the connection was still open %s after the request: %v", time.Since(sent), err)
+			}
+		})
+	}
+}
+
+// An early answer drains at most the route's own limit and one byte
 // more (routeRow.BodyLimit): a body that runs past it is answered as the limit answers it, 413 with the
 // route's refusal and none of the early answer's headers, and the rest is never read. A body inside
 // the limit is read to its end and the early answer stands, whichever layer gave it: the keyed
@@ -405,7 +501,7 @@ type heldFirstRun struct {
 	once    sync.Once
 }
 
-// INFRA-258. A repeat whose key a first request still holds when
+// A repeat whose key a first request still holds when
 // it arrives is judged once its body has arrived, by that body's digest, as a fresh repeat is - not
 // by what the key held before the body came, which a slow upload outlives. A first request that
 // answered while the repeat's body arrived is replayed that answer; a request whose body differs
@@ -533,7 +629,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	}
 }
 
-// INFRA-258. A drain is bounded in time as well as in bytes: a body that stops arriving is waited
+// A drain is bounded in time as well as in bytes: a body that stops arriving is waited
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
 // one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
@@ -645,7 +741,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	}
 }
 
-// INFRA-258. A client that asks to be told to continue before it
+// A client that asks to be told to continue before it
 // sends its body (Expect: 100-continue) and is refused early gets the refusal with none of its body
 // sent and no 100 Continue ahead of it, and the connection closes after it. Nothing of Dispatch
 // reads such a body: the drain leaves it (drainBeforeAnswer), and the keyed layer answers a repeat

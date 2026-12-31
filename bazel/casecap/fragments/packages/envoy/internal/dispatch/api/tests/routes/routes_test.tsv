@@ -83,7 +83,6 @@
 ["TestAV1AnswerLinksTheV2RouteThatAnswersForIt"]	300
 ["TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore"]	300
 ["TestAV1ReadAnswersAsItDidBefore"]	300
-["TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand"]	300
 ["TestAV2AcceptanceWriteWaitsForAnOpenChildOfAnotherProject"]	300
 ["TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing"]	300
 ["TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing"]	300
@@ -244,9 +243,6 @@
 ["TestServerProcessesWithNothingLiveRequiresACredential"]	300
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAskListOfASourceAnswersItsQuestionMap"]	300
-["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300
-["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300
-["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300
