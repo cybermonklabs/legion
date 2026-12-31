@@ -82,6 +82,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Right before the send the machine reads the news of the approved design that the message carries again, as it reads a typed task's news at its send: news that no longer stands drops out of the text, and a message of news alone ends unsent when none of its news stands.
   The same read gives the text that the plan has now and the working copy of the process that gets the words, as at a typed task's send.
   Words whose text or news changed since they were stored go out under a key of their own, because Envoy drops a second message under a key that it knows, and an earlier try can have been sent although its finish failed.
+  A message of news alone has its key from what it says and not from its row, so Envoy also drops the same news from a newer message.
   The finish of the sent message keeps what it told of the design, so a start that comes later says only what the agent was not yet told.
   Until then a waiting message counts as a queued start of the news that it carries, so the look at the owed news, also at boot, queues no second start of the same news.
   While a person's or the controller's stop holds the claim, the look stores the news as a message too, in place of a start: it waits until the agent is started again, and it starts nobody.

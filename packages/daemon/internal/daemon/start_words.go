@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -153,10 +154,14 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		if d.RetroRun > 0 || d.Phase == phase.Retro {
 			text += d.StepGuidance()
 		}
-		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
+		key, err := wordsKey(row, stored, d)
+		if err != nil {
+			return err
+		}
+		err = machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
 			sent = true
 			return r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: text, IdempotencyKey: wordsKey(row, stored, d), LiveOnly: true})
+				Text: text, IdempotencyKey: key, LiveOnly: true})
 		})
 		switch {
 		case errors.Is(err, supervise.ErrMachineBusy):
@@ -239,13 +244,24 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFact
 	return len(items) == 0 && len(openings) == 0, nil
 }
 
-func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	if now.Task == stored.Task && bytes.Equal(now.News, stored.News) {
-		return key
+func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) (string, error) {
+	key, says := record.OutboxPublishKey(row.ID, row.CreatedAt), now.News
+	switch {
+	case now.NewsOnly && len(now.News) > 0:
+		var news record.DeliveryNews
+		err := json.Unmarshal(now.News, &news)
+		if err == nil {
+			says, err = json.Marshal(news)
+		}
+		if err != nil {
+			return "", fmt.Errorf("outbox row %d: read the news that its words carry: %w", row.ID, err)
+		}
+		key = "legion:design-news"
+	case now.Task == stored.Task && bytes.Equal(now.News, stored.News):
+		return key, nil
 	}
-	sum := sha256.Sum256(slices.Concat([]byte(now.Task), []byte{0}, now.News))
-	return key + ":" + hex.EncodeToString(sum[:8])
+	sum := sha256.Sum256(slices.Concat([]byte(now.Task), []byte{0}, says))
+	return key + ":" + hex.EncodeToString(sum[:8]), nil
 }
 
 func startDelivery(row int64, message record.AgentMessage) supervise.Delivery {
