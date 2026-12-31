@@ -41,6 +41,7 @@ go_test(
         "credential_check_test.go",
         "credential_requests_test.go",
         "design_gate_changes_hooks_test.go",
+        "direct_message_writer_test.go",
         "document_socket_heartbeat_test.go",
         "handler_errors_test.go",
         "iap_socket_test.go",

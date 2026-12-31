@@ -1,5 +1,7 @@
 package access
 
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
@@ -47,14 +49,46 @@ func ItemClause(alias, viewerParam string) string {
 			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
 }
 
+// MessagePartiesSQL names those whom a reader of the direct message idExpr has to be allowed to see: the parties of its
+// conversation, the session that wrote it and, while a project is private, the session that wrote the conversation's first
+// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
+// as that person, so they do not name its session.
 func MessagePartiesSQL(idExpr string) string {
-	return `(select message_node.parties from graph_nodes message_node
+	return `(select ` + withParties("message_node.parties", `
+			select `+writingSession("message_node.made_by")+` as session
+			union all
+			select `+writingSession("first.author")+` from (
+				with recursive above as (
+					select m.in_reply_to, m.author from messages m
+					where m.id = `+store.CastableUUID("message_node.id")+` and (select exists (select 1 from public.projects where visibility = 'private'))
+					union all
+					select up.in_reply_to, up.author from above join messages up on up.id = above.in_reply_to
+				)
+				select author from above where in_reply_to is null
+			) first`) + `
+		from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+}
+
+// NodePartiesSQL is the parties of the graph_nodes row alias and the session that wrote it, for StoreNodeClause.
+func NodePartiesSQL(alias string) string {
+	return `(` + withParties(alias+".parties", `select `+writingSession(alias+".made_by")+` as session`) + `)`
+}
+
+func writingSession(actor string) string {
+	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
+}
+
+func withParties(stored, sessions string) string {
+	return `case when coalesce(cardinality(` + stored + `), 0) = 0 then ` + stored + ` else ` + stored + ` || array(
+			select distinct 'session:' || writer.session as party from (` + sessions + `) writer
+			where writer.session is not null and 'session:' || writer.session <> all(` + stored + `)
+			order by party) end`
 }
 
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else (select `+PartyClause("stated.parties", viewerParam)+` from (select `+MessagePartiesSQL(alias+`.id::text`)+` as parties offset 0) stated) end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees

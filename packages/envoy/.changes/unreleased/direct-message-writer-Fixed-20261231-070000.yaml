@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While a project is private, a direct message that one of its agents wrote is hidden from everybody who may not see that agent, also where the agent works for a person and writes to an agent of another project. Until now Dispatch went by the person and the addressed agent alone, so everybody could read such a message, in the conversation and by its id.
+
+  The agent that the message was sent to still reads and answers it. The answers to a conversation that such an agent began are hidden with it, and an answer that quotes a hidden message no longer shows the quoted text. While no project is private, nothing changes.
+time: 2026-12-31T07:00:00Z
+custom:
+  Issue: direct-message-writer

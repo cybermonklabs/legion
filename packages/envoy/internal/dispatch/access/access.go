@@ -507,7 +507,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
 // every party is a session, and every session party passes both SessionClause and
-// SessionContentClause. Every such conversation is a session's content: a file of its conversation
+// SessionContentClause. The viewer's own session among the parties excuses the others, because the agent
+// was sent that text or wrote beside it, and has to go on working with it; its person is not excused.
+// Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
 // what it wrote bounds, so each session party is held to the rule the live agent view keeps for the
@@ -540,7 +542,9 @@ func PartyClause(partiesExpr, viewerParam string) string {
 					offset 0)))
 			and not exists (
 				select 1 from unnest(%[1]s) party
-				where party like 'session:%%' and not (%[5]s and %[7]s)
+				where party like 'session:%%'
+					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
+					and not (%[5]s and %[7]s)
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),

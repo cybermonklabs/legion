@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
@@ -706,7 +707,15 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if scopeFor == nil {
 		rows, err = q.Query(ctx, messageReplyChainsQuery, seedIDs)
 	} else {
-		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor))
+		caller, _, admitted := AdmittedCallerIn(ctx)
+		if !admitted {
+			return nil, nil, ErrNoAdmittedCaller
+		}
+		credential, credentialErr := access.CredentialArgument(caller)
+		if credentialErr != nil {
+			return nil, nil, credentialErr
+		}
+		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor), credential)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -774,16 +783,21 @@ const messageReplyChainsQuery = messageReplyChainsRelation + `
 		order by created_at, id
 	`
 
+const replyVisibility = `(select arg from reply_visibility)`
+
+// A reply that the caller may not read is left out after the walk, so that one below it stays.
 var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,
 		listed as (
 			select replies.*, false as seed from replies
 			union all
 			select id, issue_key, author, ''::text, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, id, true
 			from messages where id = any($1::uuid[])
-		)
+		),
+		reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select ` + MessageColumns + `, seed_id::text, seed,
 		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
 		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
 		from listed
+		where seed or not ` + access.ViewerFlag(replyVisibility, "private") + ` or ` + access.MessageClause("listed", replyVisibility) + `
 		order by created_at, id
 	`

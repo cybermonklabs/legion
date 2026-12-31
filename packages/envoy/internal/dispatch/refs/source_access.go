@@ -164,6 +164,6 @@ func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id string, _ bool, viewer func() string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
+			and ` + access.StoreNodeClause("source_node.project_key", access.NodePartiesSQL("source_node"), viewer()) + ` offset 0)`
 	}
 }

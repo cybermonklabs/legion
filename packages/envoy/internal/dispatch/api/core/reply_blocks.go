@@ -269,13 +269,21 @@ func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, 
 	return nil
 }
 
+// HydrateThreadReplyBlocks gives each message of the threads the block that it answers. A reply to a message that the
+// chains leave out, because its reader may not read it, gets none: the block is text of that message.
 func HydrateThreadReplyBlocks(ctx context.Context, q Queryer, who model.Actor, roots []model.Message, chains map[string][]model.Message) error {
 	messages := make([]*model.Message, 0, len(roots))
 	for index := range roots {
 		messages = append(messages, &roots[index])
 		chain := chains[roots[index].ID]
+		held := map[string]bool{roots[index].ID: true}
+		for _, reply := range chain {
+			held[reply.ID] = true
+		}
 		for reply := range chain {
-			messages = append(messages, &chain[reply])
+			if answered := chain[reply].InReplyTo; answered == nil || held[*answered] {
+				messages = append(messages, &chain[reply])
+			}
 		}
 	}
 	return HydrateMessageReplyBlocks(ctx, q, who, messages...)
