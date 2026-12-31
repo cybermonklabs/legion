@@ -20,19 +20,24 @@ func unplaced(u rolelease.Unread) rolelease.Unread {
 
 func TestWhoIsToldThatMailWaits(t *testing.T) {
 	lines := map[string][]string{
-		"no lease":                      {"role"},
-		"a lease that only notes a gap": {"role"},
-		"released":                      {"role"},
-		"live":                          {"push"},
-		"seen 300 s ago":                {"push"},
-		"seen 301 s ago":                {"role"},
-		"seen 2 h ago":                  {"role"},
-		"no presence":                   {"role"},
-		"no presence, store 300 s old":  {"push"},
-		"no presence, store 301 s old":  {"role"},
-		"presence unread":               {"push"},
-		"handed back 299 s ago, live":   {"push"},
-		"handed back 300 s ago, live":   {"role"},
+		"no lease":                           {"role"},
+		"a lease that only notes a gap":      {"role"},
+		"released":                           {"role"},
+		"live":                               {"push"},
+		"seen 300 s ago":                     {"push"},
+		"seen 301 s ago":                     {"role"},
+		"seen 2 h ago":                       {"role"},
+		"no presence":                        {"role"},
+		"no presence, store 300 s old":       {"push"},
+		"no presence, store 301 s old":       {"role"},
+		"presence unread":                    {"push"},
+		"handed back 299 s ago, live":        {"push"},
+		"handed back 300 s ago, live":        {"role"},
+		"claimed 119 s ago, no presence":     {"push"},
+		"claimed 120 s ago, no presence":     {"role"},
+		"claimed 119 s ago, seen 10 min ago": {"push"},
+		"claimed 120 s ago, seen 10 min ago": {"role"},
+		"claimed 119 s ago, seen 300 s ago":  {"push"},
 	}
 	table(t, []string{"a message of the role's project"}, lines, func(t *testing.T, f rolelease.Facts, _, want string) {
 		wants := map[string]rolelease.Nudge{

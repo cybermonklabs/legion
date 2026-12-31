@@ -173,6 +173,7 @@ func TestAPushNeedsNoSecret(t *testing.T) {
 		t.Errorf("pushes = %+v, want one while the secret cannot be read", s.world.Pushes())
 	}
 	s.world.Gone(sessionA, "p")
+	s.world.Pass(2 * time.Minute)
 	s.send(sender, "m-2", nil)
 	if err := s.engine.Pass(t.Context()); err == nil || len(s.world.Notices()) != 0 {
 		t.Errorf("a pass without the secret = %v, and stored %+v, want an error and no wake", err, s.world.Notices())
