@@ -255,7 +255,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		testwait.Receive(t, "the cut start", done)
 		again, ends := h.m.startable(h.ctx)
 		defer ends()
-		h.m.markStartGeneration()
+		h.m.nameStart()
 		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true, StartAttempt: attempt})
 		if err := context.Cause(again); err != nil {
 			t.Fatalf("the release's end (%v) cut the second start at generation 1 by %v, want it in flight, since the release cut the start before it", endErr, err)
@@ -303,7 +303,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 			h.deps.BeforeStartCut = func(context.Context, RequestEnd) {
 				starting, ends := h.m.startable(h.ctx)
 				if again.marks {
-					h.m.markStartGeneration()
+					h.m.nameStart()
 				}
 				gap <- begun{starting, ends}
 			}
@@ -344,7 +344,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		testwait.Receive(t, "the cut start", done)
 		_, ends := h.m.startable(h.ctx)
 		defer ends()
-		h.m.markStartGeneration()
+		h.m.nameStart()
 		var clears cutStartClears
 		if settled, err := h.m.SettleCutStart(h.ctx, 1, clears.clear); settled || err != nil || len(clears.generations) != 0 {
 			t.Fatalf("SettleCutStart(1) with a second start at generation 1 = %t, %v, clearing %v; want nothing settled", settled, err, clears.generations)
@@ -369,7 +369,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		testwait.Receive(t, "the cut start", done)
 		_, ends := h.m.startable(h.ctx)
 		defer ends()
-		h.m.markStartGeneration()
+		h.m.nameStart()
 		if got := h.m.UnprovenLaunch(h.ctx); !strings.Contains(got, unanswered.Error()) {
 			t.Fatalf("UnprovenLaunch of the second start at generation 1 = %q, want the runtime's refusal: the release's cut proved only the start before it", got)
 		}

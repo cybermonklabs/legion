@@ -59,9 +59,15 @@ func (m *Machine) namesAnotherStart(attempt string) bool {
 	return attempt != "" && (attempt != m.startAttempt || m.cancelStart != nil && m.startGeneration == 0)
 }
 
-func (m *Machine) markStartGeneration() {
+func (m *Machine) nameStart() {
 	m.startMu.Lock()
 	m.startGeneration, m.startAttempt = m.claim.Generation, rand.Text()
+	m.startMu.Unlock()
+}
+
+func (m *Machine) markStartGeneration() {
+	m.startMu.Lock()
+	m.startGeneration = m.claim.Generation
 	m.startMu.Unlock()
 }
 
