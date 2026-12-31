@@ -23,12 +23,13 @@ const (
 	keptProject
 	keptQuestion
 	keptNoProject
+	keptBroadcast
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads.
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
@@ -36,7 +37,7 @@ var keptAnswers = map[string]keptAnswer{
 
 	"POST /agents/{session_id}/interrupts":     keptNoProject,
 	"POST /agents/{session_id}/messages":       keptNoProject,
-	"POST /broadcasts":                         keptNoProject,
+	"POST /broadcasts":                         keptBroadcast,
 	"DELETE /credential-grants/{id}":           keptNoProject,
 	"POST /credential-grants/{id}/revoke":      keptNoProject,
 	"POST /credential-requests/machine-lookup": keptNoProject,
@@ -141,7 +142,11 @@ func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer m
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
 // A lost answer has no words to hold back (recoveredNamingWrites).
 func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
-	if names == keptNoProject || held.Status != nil && !held.Succeeded() {
+	refused := held.Status != nil && !held.Succeeded()
+	if refused && names == keptBroadcast {
+		return s.refuseTitles(r)
+	}
+	if names == keptNoProject || names == keptBroadcast || refused {
 		return s.refuseOtherWriter(r, held)
 	}
 	ctx := r.Context()
@@ -186,6 +191,20 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+// Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote
+// nothing, so its caller can send the request again under a new key.
+func (s *server) refuseTitles(r *http.Request) error {
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted {
+		return core.ErrNoAdmittedCaller
+	}
+	_, hides, err := s.viewerHidingRows(r, caller)
+	if hides {
+		return errKeptUnjudged
+	}
+	return err
 }
 
 // Every agent of a person shares the person's keys, and nobody can tell from such an answer which project its words are

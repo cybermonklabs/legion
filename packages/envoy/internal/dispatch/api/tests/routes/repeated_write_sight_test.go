@@ -544,20 +544,26 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	apitest.SeedExec(t, rig.Database, "the reviewer works in the hidden project", `insert into session_projects (session_id, project_key) values ('reviewer', $1)`, repeatsHidden)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
-	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	person := personAtSignIn(rig.Handler)
+	empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
+	emptyKeys := map[string]string{}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		path := version + "/broadcasts"
-		empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
-		key := uuid.NewString()
+		key, path := uuid.NewString(), version+"/broadcasts"
 		refusal := person.send(t, path, empty, key)
 		if refusal.Code != http.StatusBadRequest || !strings.Contains(refusal.Body.String(), "Reviewer") {
 			t.Fatalf("a broadcast that reaches nobody: %d %s, want 400 with the title of the one left out", refusal.Code, refusal.Body.String())
 		}
-		if again := person.send(t, path, empty, key); again.Code != refusal.Code || apitest.Replayed(again) {
-			t.Errorf("the refusal is asked for again: %d %s (kept %t), want the request to run anew", again.Code, again.Body.String(), apitest.Replayed(again))
+		if again := person.send(t, path, empty, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
+			t.Errorf("while every project is public, the repeat answers %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
 		}
-
+		emptyKeys[version] = key
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		path := version + "/broadcasts"
+		if again := person.send(t, path, empty, emptyKeys[version]); again.Code != http.StatusBadRequest || !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) || strings.Contains(again.Body.String(), "Reviewer") {
+			t.Errorf("once a project is private, the repeat answers %d %s, want ANSWER_NOT_KEPT without the title", again.Code, again.Body.String())
+		}
 		sent, key := map[string]any{"body": "A word.", "delivery": "steer", "session_ids": []string{"planner", "reviewer"}}, uuid.NewString()
 		requireWritten(t, "a broadcast that leaves the reviewer out", person.send(t, path, sent, key), http.StatusCreated)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
