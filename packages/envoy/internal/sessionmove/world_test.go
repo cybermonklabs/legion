@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
+	"github.com/sjawhar/envoy/internal/sessionmove/sessionmovetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -42,25 +43,13 @@ func (m cutMode) String() string {
 
 type died struct{}
 
-type madeChange struct {
-	sessionmove.Change
-	from native.Side
-}
-
 // world is what a run can reach: the sign-in service as its document says, the records, the old side
 // and a listener that deletes the old consumer when the record permits it.
 type world struct {
 	t     testing.TB
 	clock *ownTime
 
-	path     string
-	link     string
-	programs []native.Side
-	offered  bool
-	oldEnded bool
-	changes  []madeChange
-	refusals map[string]string
-	answers  func(request *sessionmove.Request) error
+	*sessionmovetest.SignIn
 
 	raw        []byte
 	revision   uint64
@@ -69,20 +58,19 @@ type world struct {
 	decoded    native.Transfer
 	decodedAt  uint64
 
-	log                 string
-	first, last         uint64
-	settled             uint64
-	consumer            bool
-	noted               bool
-	topics              []string
-	lanes               map[string]sessionmove.Lane
-	placeErr, listErr   error
-	changing            bool
-	permitted           time.Time
-	listenerTakes       time.Duration
-	requests, idsHanded int
-	deletes             int
-	links               int
+	log               string
+	first, last       uint64
+	settled           uint64
+	consumer          bool
+	noted             bool
+	topics            []string
+	lanes             map[string]sessionmove.Lane
+	placeErr, listErr error
+	changing          bool
+	permitted         time.Time
+	listenerTakes     time.Duration
+	idsHanded         int
+	deletes           int
 
 	events  []*event
 	befores map[string]func()
@@ -110,17 +98,11 @@ type event struct {
 func newWorld(t testing.TB) *world {
 	w := &world{
 		t: t, clock: &ownTime{clocktest.New(morning)},
-		path: "legacy", programs: []native.Side{native.SideLegacy, native.SideNative}, offered: true, refusals: map[string]string{},
 		log: "log-one", first: 100, last: 900, settled: 480, consumer: true, topics: []string{taken, malformed},
 		listenerTakes: 20 * time.Second,
 	}
-	w.link = w.newLink()
+	w.SignIn = sessionmovetest.NewSignIn(func() time.Time { return w.clock.Now() }, oldLogins)
 	return w
-}
-
-func (w *world) newLink() string {
-	w.links++
-	return fmt.Sprintf("%064x", w.links)
 }
 
 func (w *world) newID() string {
@@ -219,26 +201,8 @@ func (w *world) deliverLate() {
 	w.late = nil
 }
 
-func (w *world) ended(c madeChange) bool { return w.clock.Now().Sub(c.At) >= oldLogins }
-
-func (w *world) change(transfer string, from, to native.Side) {
-	w.link, w.path = w.newLink(), string(to)
-	w.changes = append(w.changes, madeChange{sessionmove.Change{TransferID: transfer, Place: uint64(len(w.changes) + 1), Link: w.link, At: w.clock.Now(), Side: to}, from})
-}
-
 func (w *world) Read(_ context.Context, _ string) (path sessionmove.Path, err error) {
-	lost := w.call("read the path", func() {
-		if w.answers != nil {
-			if err = w.answers(nil); err != nil {
-				return
-			}
-		}
-		path = sessionmove.Path{Path: w.path, Link: w.link, Programs: w.programs, Offered: w.offered}
-		for _, c := range w.changes {
-			c.Ended = w.ended(c)
-			path.Changes = append(path.Changes, c.Change)
-		}
-	})
+	lost := w.call("read the path", func() { path, err = w.State() })
 	if lost != nil {
 		return sessionmove.Path{}, lost
 	}
@@ -246,57 +210,11 @@ func (w *world) Read(_ context.Context, _ string) (path sessionmove.Path, err er
 }
 
 func (w *world) Change(_ context.Context, _ string, request sessionmove.Request) (answer sessionmove.Answer, err error) {
-	lost := w.call("ask for "+string(request.To), func() { answer, err = w.judge(request) })
+	lost := w.call("ask for "+string(request.To), func() { answer, err = w.Judge(request) })
 	if lost != nil {
 		return sessionmove.Answer{}, lost
 	}
 	return answer, err
-}
-
-func (w *world) judge(request sessionmove.Request) (sessionmove.Answer, error) {
-	w.requests++
-	if w.answers != nil {
-		if err := w.answers(&request); err != nil {
-			return sessionmove.Answer{}, err
-		}
-	}
-	moved := false
-	for _, c := range w.changes {
-		moved = moved || c.TransferID == request.TransferID
-		if c.TransferID == request.TransferID && c.Side == request.To {
-			c.Ended = w.ended(c)
-			return sessionmove.Answer{Path: w.path, Change: c.Change}, nil
-		}
-	}
-	refuse := func(code string, keep bool) (sessionmove.Answer, error) {
-		if keep {
-			w.refusals[request.TransferID] = code
-		}
-		return sessionmove.Answer{}, &sessionmove.Refused{Code: code, Path: w.path}
-	}
-	from := native.SideLegacy
-	if request.To == native.SideLegacy {
-		from = native.SideNative
-	}
-	if code := w.refusals[request.TransferID]; code != "" {
-		return refuse(code, false)
-	}
-	switch newest := len(w.changes) - 1; {
-	case w.path == sessionmove.PathNone:
-		return refuse("no_path", true)
-	case w.path != string(from) || w.link != request.After:
-		return refuse("other_path", true)
-	case newest >= 0 && w.changes[newest].TransferID != request.TransferID && !w.ended(w.changes[newest]):
-		return refuse("change_open", false)
-	case w.oldEnded && request.To == native.SideLegacy:
-		return refuse("old_path_ended", false)
-	case !slices.Contains(w.programs, request.To):
-		return refuse("program_too_old", !moved)
-	case request.To == native.SideNative && !w.offered:
-		return refuse("not_offered", !moved)
-	}
-	w.change(request.TransferID, from, request.To)
-	return sessionmove.Answer{Path: w.path, Change: w.changes[len(w.changes)-1].Change}, nil
 }
 
 type records struct{ *world }

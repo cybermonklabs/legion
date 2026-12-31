@@ -19,9 +19,9 @@ func (w *world) damage(text string) {
 }
 
 func (w *world) onNative(at uint64) {
-	w.path, w.link = "native", w.newLink()
+	w.Path, w.Link = "native", w.NewLink()
 	if at > 0 {
-		w.change(otherMove, native.SideLegacy, native.SideNative)
+		w.Move(otherMove, native.SideNative)
 	}
 }
 
@@ -43,7 +43,7 @@ func TestARefusalWritesNothing(t *testing.T) {
 		return "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n  " + reason + "\n"
 	}
 	rewrite := sessionmove.Command{Rewrite: true}
-	bare := func(w *world) { w.offered = false }
+	bare := func(w *world) { w.Offered = false }
 	for _, tc := range []struct {
 		name    string
 		set     func(w *world)
@@ -51,12 +51,12 @@ func TestARefusalWritesNothing(t *testing.T) {
 		text    string
 	}{
 		{"it is not offered", bare, sessionmove.Command{}, legacy + "  not_offered: the stack does not offer native to it\n"},
-		{"its program is too old", func(w *world) { w.programs = nil }, sessionmove.Command{}, legacy + "  program_too_old: its program has not said that it can run native. Start or update the program\n"},
-		{"it has no path", func(w *world) { w.path, w.link = sessionmove.PathNone, "" }, sessionmove.Command{}, "refused: the sign-in service stores no path for ses_moved. Nothing was written.\n  no_path: the sign-in service stores no path for it\n"},
-		{"the sign-in is too old", func(w *world) { w.link = "" }, sessionmove.Command{}, legacy + "  sign_in_too_old: the sign-in service does not name the link of its path. Update the service first\n"},
-		{"the sign-in is too old, and it has moved", func(w *world) { w.movedBefore(morning.Add(-oldLogins)); w.link = "" }, sessionmove.Command{}, legacy + "  sign_in_too_old: the sign-in service does not name the link of its path. Update the service first\n"},
+		{"its program is too old", func(w *world) { w.Programs = nil }, sessionmove.Command{}, legacy + "  program_too_old: its program has not said that it can run native. Start or update the program\n"},
+		{"it has no path", func(w *world) { w.Path, w.Link = sessionmove.PathNone, "" }, sessionmove.Command{}, "refused: the sign-in service stores no path for ses_moved. Nothing was written.\n  no_path: the sign-in service stores no path for it\n"},
+		{"the sign-in is too old", func(w *world) { w.Link = "" }, sessionmove.Command{}, legacy + "  sign_in_too_old: the sign-in service does not name the link of its path. Update the service first\n"},
+		{"the sign-in is too old, and it has moved", func(w *world) { w.movedBefore(morning.Add(-oldLogins)); w.Link = "" }, sessionmove.Command{}, legacy + "  sign_in_too_old: the sign-in service does not name the link of its path. Update the service first\n"},
 		{"the login has no right at the sign-in", func(w *world) {
-			w.answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: "not_operator"} }
+			w.Answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: "not_operator"} }
 		}, sessionmove.Command{}, "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  not_operator: the login of this command may not move a session. Give it the right\n"},
 		{"the login has no right to the records", func(w *world) { w.unreadable = sessionmove.ErrDenied }, sessionmove.Command{}, unread("no_right: the hub refused the call")},
 		{"the hub has no records", func(w *world) { w.unreadable = sessionmove.ErrNoRecords }, sessionmove.Command{}, unread("no_records: the hub has no bucket envoy_transfers")},
@@ -84,7 +84,7 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"the record of a change that the sign-in does not know, to be written anew", func(w *world) {
 			bare(w)
 			w.movedBefore(morning.Add(-oldLogins))
-			w.changes = nil
+			w.Changes = nil
 		}, rewrite, legacy + "  record_readable: the record is not damaged\n"},
 		{"there is no record to write anew", bare, rewrite, legacy + "  no_record: it has no record, so none is damaged\n"},
 		{"its consumer is being changed", func(w *world) { w.changing = true }, sessionmove.Command{}, legacy + "  consumer_changes: the listener is changing its consumer at this moment. Run the command again\n"},
@@ -101,7 +101,7 @@ func TestARefusalWritesNothing(t *testing.T) {
 		}, sessionmove.Command{}, legacy + "  controller_lane: the log holds 3 messages on lane.b. Upgrade the daemon that writes them, and wait until they have expired\n  controller_lane: nobody can tell how many messages the log holds on lane.c: no answer\n"},
 		{"its topics are too large", func(w *world) { w.topics = topicsOf(native.ListedTopicsMaxBytes + 1) }, sessionmove.Command{}, legacy + "  list_too_large: its topics take 64001 bytes, the limit is 64000\n"},
 		{"everything stands against it", func(w *world) {
-			w.offered, w.programs, w.topics = false, nil, []string{ciOfAll}
+			w.Offered, w.Programs, w.topics = false, nil, []string{ciOfAll}
 		}, sessionmove.Command{}, legacy + "  not_offered: the stack does not offer native to it\n  program_too_old: its program has not said that it can run native. Start or update the program\n  only_old_path: the new path does not bring " + ciOfAll + " yet\n"},
 	} {
 		for _, check := range []bool{false, true} {
@@ -111,8 +111,8 @@ func TestARefusalWritesNothing(t *testing.T) {
 			tc.command.Check = check
 			out := w.run(context.Background(), tc.command)
 			requireText(t, fmt.Sprintf("%s, dry run %t", tc.name, check), out.Text, tc.text)
-			if out.Code != sessionmove.ExitRefused || w.requests != 0 || w.revision != revision || string(w.raw) != raw || out.progress != "" {
-				t.Errorf("%s, dry run %t: exit %d after %d requests, the record at %d, was %d, and the progress %q", tc.name, check, out.Code, w.requests, w.revision, revision, out.progress)
+			if out.Code != sessionmove.ExitRefused || w.Requests != 0 || w.revision != revision || string(w.raw) != raw || out.progress != "" {
+				t.Errorf("%s, dry run %t: exit %d after %d requests, the record at %d, was %d, and the progress %q", tc.name, check, out.Code, w.Requests, w.revision, revision, out.progress)
 			}
 		}
 	}
@@ -142,16 +142,16 @@ func TestADryRunOfAMoveThatCouldStart(t *testing.T) {
 	w := newWorld(t)
 	out := w.run(context.Background(), sessionmove.Command{Check: true})
 	requireText(t, "the dry run", out.Text, "could start: legacy serves ses_moved. Nothing was written.\n  topics: 1 taken along, 1 refused: "+malformed+"\n")
-	if out.Code != sessionmove.ExitDone || w.revision != 0 || w.requests != 0 {
-		t.Errorf("the dry run ended with %d, at revision %d after %d requests", out.Code, w.revision, w.requests)
+	if out.Code != sessionmove.ExitDone || w.revision != 0 || w.Requests != 0 {
+		t.Errorf("the dry run ended with %d, at revision %d after %d requests", out.Code, w.revision, w.Requests)
 	}
 
 	w.on(w.step(native.TransferStepRead), func() { panic(died{}) })
 	w.run(context.Background(), sessionmove.Command{})
-	revision, requests := w.revision, w.requests
+	revision, requests := w.revision, w.Requests
 	out = w.run(context.Background(), sessionmove.Command{Check: true})
 	requireText(t, "the dry run of an open move", out.Text, "open: move "+w.record().TransferID+" waits for the old side's place and topics, since 10:14:11Z. Nothing was written.\n  The sign-in service says native. Nobody serves ses_moved now. The same command without --check goes on with it.\n")
-	if out.Code != sessionmove.ExitDone || w.revision != revision || w.requests != requests {
+	if out.Code != sessionmove.ExitDone || w.revision != revision || w.Requests != requests {
 		t.Errorf("the dry run of an open move ended with %d and wrote or sent something", out.Code)
 	}
 
@@ -169,7 +169,7 @@ func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 	t.Parallel()
 	for _, kept := range []bool{true, false} {
 		w := newWorld(t)
-		w.offered, w.consumer = false, kept
+		w.Offered, w.consumer = false, kept
 		w.damage("{")
 		out := w.run(context.Background(), sessionmove.Command{Rewrite: true, Check: true})
 		requireText(t, "the dry run", out.Text, "could write the record of ses_moved anew: legacy serves it. Nothing was written.\n")
@@ -178,10 +178,10 @@ func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 		}
 		out = w.run(context.Background(), sessionmove.Command{Rewrite: true})
 		requireText(t, "the rewrite", out.Text, "written anew: legacy serves ses_moved, and its record says so and names no change.\n")
-		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change != nil || record.Kept != kept || w.requests != 0 {
-			t.Errorf("the rewrite ended with %d after %d requests and the record %s", out.Code, w.requests, w.raw)
+		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change != nil || record.Kept != kept || w.Requests != 0 {
+			t.Errorf("the rewrite ended with %d after %d requests and the record %s", out.Code, w.Requests, w.raw)
 		}
-		w.offered = true
+		w.Offered = true
 		if out = w.run(context.Background(), sessionmove.Command{}); out.Code != sessionmove.ExitDone {
 			t.Errorf("the move after it ended with\n%s", out.Text)
 		}

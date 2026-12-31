@@ -30,7 +30,7 @@ type story struct {
 func (w *world) failsFrom(when func() bool, long time.Duration, err error) {
 	var until time.Time
 	w.on(when, func() { until = w.clock.Now().Add(long) })
-	w.answers = func(*sessionmove.Request) error {
+	w.Answers = func(*sessionmove.Request) error {
 		if w.clock.Now().Before(until) {
 			return err
 		}
@@ -41,7 +41,7 @@ func (w *world) failsFrom(when func() bool, long time.Duration, err error) {
 func (w *world) refusesFrom(when func() bool, code string) {
 	refuses := false
 	w.on(when, func() { refuses = true })
-	w.answers = func(*sessionmove.Request) error {
+	w.Answers = func(*sessionmove.Request) error {
 		if refuses {
 			return &sessionmove.Refused{Code: code}
 		}
@@ -49,7 +49,7 @@ func (w *world) refusesFrom(when func() bool, code string) {
 	}
 }
 
-func accepts(w *world) { w.answers = nil }
+func accepts(w *world) { w.Answers = nil }
 
 func (w *world) store(record native.Transfer) {
 	raw, err := native.EncodeTransfer(record)
@@ -61,11 +61,11 @@ func (w *world) store(record native.Transfer) {
 }
 
 func (w *world) movedBefore(at time.Time) {
-	w.change(otherMove, native.SideNative, native.SideLegacy)
-	w.changes[0].At = at
+	w.Move(otherMove, native.SideLegacy)
+	w.Changes[0].At = at
 	w.store(native.Transfer{
 		State: native.TransferClosed, SessionID: session, TransferID: otherMove, To: native.SideNative, OpenedAt: at, Run: otherMove, Log: w.log,
-		Change: &native.TransferChange{TransferID: otherMove, Place: 1, Link: w.link, At: at, Side: native.SideLegacy}, Kept: true,
+		Change: &native.TransferChange{TransferID: otherMove, Place: 1, Link: w.Link, At: at, Side: native.SideLegacy}, Kept: true,
 	})
 }
 
@@ -78,17 +78,17 @@ func (w *world) restoreEndsTheRun(change func()) func() {
 
 func (w *world) newPathLink() {
 	record := w.record()
-	record.PathLink = w.link
+	record.PathLink = w.Link
 	if record.Request != nil {
-		record.Request = &native.TransferRequest{To: record.Request.To, After: w.link}
+		record.Request = &native.TransferRequest{To: record.Request.To, After: w.Link}
 	}
 	w.store(record)
 }
 
 func (w *world) restoreTheChange(writesTheLinks bool) {
-	w.link = w.newLink()
-	last := &w.changes[len(w.changes)-1]
-	last.Link, last.At = w.link, w.clock.Now()
+	w.Link = w.NewLink()
+	last := &w.Changes[len(w.Changes)-1]
+	last.Link, last.At = w.Link, w.clock.Now()
 	if writesTheLinks {
 		w.newPathLink()
 	}
@@ -120,28 +120,28 @@ func stories() []story {
 			w.failsFrom(w.step(native.TransferStepRead), 40*time.Minute, &sessionmove.Unanswered{Closed: true, Err: errDown})
 		}},
 		{name: "the service cannot say the path", side: toSide, set: func(w *world) {
-			path := w.path
+			path := w.Path
 			w.on(w.step(native.TransferStepLogins), func() {
-				path, w.path = w.path, sessionmove.PathUnknown
+				path, w.Path = w.Path, sessionmove.PathUnknown
 				again := w.clock.Now().Add(8 * time.Minute)
-				w.on(func() bool { return !w.clock.Now().Before(again) }, func() { w.path = path })
+				w.on(func() bool { return !w.clock.Now().Before(again) }, func() { w.Path = path })
 			})
 		}},
 		{name: "another move's change is not over", side: toSide, set: func(w *world) { w.movedBefore(morning.Add(-time.Minute)) }},
 		{name: "the offer ends", side: legacy, says: []string{"given up: legacy serves ses_moved. The record of move ", " is closed.\n  not_offered: the stack does not offer native to it\n"},
-			set: func(w *world) { w.on(w.asks(toSide), func() { w.offered = false }) }},
+			set: func(w *world) { w.on(w.asks(toSide), func() { w.Offered = false }) }},
 		{name: "the offer ends after an earlier move", side: legacy, says: []string{"given up: "}, set: func(w *world) {
 			w.movedBefore(morning.Add(-time.Hour))
-			w.on(w.asks(toSide), func() { w.offered = false })
+			w.on(w.asks(toSide), func() { w.Offered = false })
 		}},
 		{name: "the program is too old", side: legacy, says: []string{"given up: ", "  program_too_old: "},
 			set: func(w *world) {
-				w.on(w.asks(toSide), func() { w.programs = []native.Side{legacy} })
+				w.on(w.asks(toSide), func() { w.Programs = []native.Side{legacy} })
 			}},
 		{name: "the path lapses", side: legacy, says: []string{"given up: ", "  no_path: "},
-			set: func(w *world) { w.on(w.asks(toSide), func() { w.path, w.link = sessionmove.PathNone, "" }) }},
+			set: func(w *world) { w.on(w.asks(toSide), func() { w.Path, w.Link = sessionmove.PathNone, "" }) }},
 		{name: "the id belongs to another session", side: legacy, says: []string{"given up: ", "  transfer_used: "}, set: func(w *world) {
-			w.answers = func(request *sessionmove.Request) error {
+			w.Answers = func(request *sessionmove.Request) error {
 				if request == nil {
 					return nil
 				}
@@ -149,37 +149,37 @@ func stories() []story {
 			}
 		}},
 		{name: "a new link before the change", side: legacy, says: []string{"given up: ", "  other_path: "},
-			set: func(w *world) { w.on(w.asks(toSide), func() { w.link = w.newLink() }) }},
+			set: func(w *world) { w.on(w.asks(toSide), func() { w.Link = w.NewLink() }) }},
 		{name: "a new link after the change", side: toSide, ifBack: "other_path",
-			set:    func(w *world) { w.on(w.step(native.TransferStepLogins), func() { w.link = w.newLink() }) },
-			person: func(w *world) { w.change(otherMove, toSide, legacy) }},
+			set:    func(w *world) { w.on(w.step(native.TransferStepLogins), func() { w.Link = w.NewLink() }) },
+			person: func(w *world) { w.Move(otherMove, legacy) }},
 		{name: "a new link after the change, and the way back", side: legacy, needs: "other_path", says: []string{"went back: "},
 			set: func(w *world) {
-				w.on(w.step(native.TransferStepRead), func() { w.link = w.newLink(); w.turnsBack() })
+				w.on(w.step(native.TransferStepRead), func() { w.Link = w.NewLink(); w.turnsBack() })
 			},
-			person: func(w *world) { w.placeErr = nil; w.change(otherMove, toSide, legacy) }},
+			person: func(w *world) { w.placeErr = nil; w.Move(otherMove, legacy) }},
 		{name: "another request sets native before the change", side: legacy, needs: "other_path", says: []string{"given up: "},
-			set:    func(w *world) { w.on(w.asks(toSide), func() { w.change(otherMove, legacy, toSide) }) },
-			person: func(w *world) { w.change(strings.Repeat("d", 32), toSide, legacy) }},
+			set:    func(w *world) { w.on(w.asks(toSide), func() { w.Move(otherMove, toSide) }) },
+			person: func(w *world) { w.Move(strings.Repeat("d", 32), legacy) }},
 		{name: "another request sets legacy while the logins end", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n", "  reason: other_path: "},
 			set: func(w *world) {
-				w.on(w.step(native.TransferStepLogins), func() { w.change(otherMove, toSide, legacy) })
+				w.on(w.step(native.TransferStepLogins), func() { w.Move(otherMove, legacy) })
 			}},
 		{name: "another request sets legacy while the place is read", side: legacy, says: []string{"went back: "},
-			set: func(w *world) { w.on(w.step(native.TransferStepRead), func() { w.change(otherMove, toSide, legacy) }) }},
+			set: func(w *world) { w.on(w.step(native.TransferStepRead), func() { w.Move(otherMove, legacy) }) }},
 		{name: "another request sets legacy after the permission", side: toSide, needs: "other_path", says: []string{"handed over: native serves ses_moved after 480, change 3\n"},
 			set: func(w *world) {
-				w.on(w.step(native.TransferStepDelete), func() { w.change(otherMove, toSide, legacy) })
+				w.on(w.step(native.TransferStepDelete), func() { w.Move(otherMove, legacy) })
 			},
-			person: func(w *world) { w.change(strings.Repeat("d", 32), legacy, toSide) }},
+			person: func(w *world) { w.Move(strings.Repeat("d", 32), toSide) }},
 		{name: "another request sets native on the way back", side: legacy, needs: "other_path", says: []string{"went back: "},
 			set: func(w *world) {
 				w.turnsBack()
 				w.placeErr = nil
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
-				w.on(w.step(native.TransferStepOldSide), func() { w.placeErr = nil; w.change(otherMove, legacy, toSide) })
+				w.on(w.step(native.TransferStepOldSide), func() { w.placeErr = nil; w.Move(otherMove, toSide) })
 			},
-			person: func(w *world) { w.change(strings.Repeat("d", 32), toSide, legacy) }},
+			person: func(w *world) { w.Move(strings.Repeat("d", 32), legacy) }},
 		{name: "the place cannot be read", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n  reason: the old consumer's place could not be read for 15 minutes\n"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
@@ -202,23 +202,23 @@ func stories() []story {
 		{name: "the program is too old on the way back", side: legacy, needs: "program_too_old", says: []string{"went back: "},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
-				w.on(w.asks(legacy), func() { w.placeErr = nil; w.programs = []native.Side{toSide} })
+				w.on(w.asks(legacy), func() { w.placeErr = nil; w.Programs = []native.Side{toSide} })
 			},
-			person: func(w *world) { w.programs = []native.Side{legacy, toSide} }},
+			person: func(w *world) { w.Programs = []native.Side{legacy, toSide} }},
 		{name: "the old path has ended, and the place cannot be read", side: toSide, says: []string{"from the oldest kept message, change 1\n  place: unknown (unreadable)"},
 			set: func(w *world) {
-				w.oldEnded = true
+				w.OldEnded = true
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
 			},
 			check: startsAt(99, native.StartSourceNone, native.FloorUnknownUnreadable)},
 		{name: "the old path has ended, and only it serves a topic", side: toSide, says: []string{"handed over: native serves ses_moved after 480, change 1\n"},
 			set: func(w *world) {
-				w.oldEnded = true
+				w.OldEnded = true
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })
 			}},
 		{name: "a listener that deletes only after 40 minutes", side: toSide, set: func(w *world) { w.listenerTakes = 40 * time.Minute }},
 		{name: "a consumer that is made anew at the refusal", side: legacy, says: []string{"given up: "}, set: func(w *world) {
-			w.on(w.asks(toSide), func() { w.offered = false })
+			w.on(w.asks(toSide), func() { w.Offered = false })
 			w.on(w.step(native.TransferStepOldSide), func() {
 				w.consumer = false
 				again := w.clock.Now().Add(10 * time.Second)
@@ -226,7 +226,7 @@ func stories() []story {
 			})
 		}},
 		{name: "a refusal with neither consumer nor note", side: legacy, noKept: true, says: []string{"given up: ", "  place: unknown"},
-			set: func(w *world) { w.on(w.asks(toSide), func() { w.offered, w.consumer = false, false }) }},
+			set: func(w *world) { w.on(w.asks(toSide), func() { w.Offered, w.consumer = false, false }) }},
 		{name: "only a note of the place", side: toSide, set: func(w *world) { w.consumer, w.noted = false, true },
 			check: startsAt(480, native.StartSourceNote, "")},
 		{name: "neither consumer nor note", side: toSide, says: []string{"  place: unknown (consumer_missing)"}, set: func(w *world) { w.consumer = false },
@@ -235,7 +235,7 @@ func stories() []story {
 			w.on(w.step(native.TransferStepLogins), w.restoreEndsTheRun(func() { w.restoreTheChange(true) }))
 		}},
 		{name: "a restore of the service without the change", side: legacy, says: []string{"given up: "}, set: func(w *world) {
-			w.on(w.asks(toSide), w.restoreEndsTheRun(func() { w.link = w.newLink() }))
+			w.on(w.asks(toSide), w.restoreEndsTheRun(func() { w.Link = w.NewLink() }))
 		}},
 		{name: "a restore during the way back that writes the links", side: legacy, says: []string{"went back: "}, set: func(w *world) {
 			w.on(w.step(native.TransferStepRead), w.turnsBack)
@@ -244,9 +244,9 @@ func stories() []story {
 		{name: "a restore during the way back that writes no links", side: legacy, needs: "other_path", says: []string{"went back: "}, set: func(w *world) {
 			w.on(w.step(native.TransferStepRead), w.turnsBack)
 			w.on(w.asks(legacy), w.restoreEndsTheRun(func() { w.placeErr = nil; w.restoreTheChange(false) }))
-		}, person: func(w *world) { w.change(otherMove, toSide, legacy) }},
+		}, person: func(w *world) { w.Move(otherMove, legacy) }},
 		{name: "a link of the path that is newer than the change, and the way back", side: legacy, says: []string{"went back: "}, set: func(w *world) {
-			w.on(w.step(native.TransferStepLogins), w.restoreEndsTheRun(func() { w.link = w.newLink(); w.newPathLink() }))
+			w.on(w.step(native.TransferStepLogins), w.restoreEndsTheRun(func() { w.Link = w.NewLink(); w.newPathLink() }))
 			w.on(w.step(native.TransferStepRead), w.turnsBack)
 			w.on(w.asks(legacy), func() { w.placeErr = nil })
 		}},
@@ -290,7 +290,7 @@ func (s *story) finish(t testing.TB, w *world, gap time.Duration) output {
 				return out
 			}
 			w.clock.Advance(gap)
-			if w.step(native.TransferStepRead)() && gap >= sessionmove.TimeToRead && !w.oldEnded {
+			if w.step(native.TransferStepRead)() && gap >= sessionmove.TimeToRead && !w.OldEnded {
 				s.side, s.check, s.needs, s.noKept = native.SideLegacy, nil, cmp.Or(s.ifBack, s.needs), !w.consumer && !w.noted
 			}
 			continue
@@ -323,15 +323,15 @@ func (s story) requireOneSide(t testing.TB, w *world, out output) {
 	if record.Change != nil {
 		side = record.Change.Side
 	}
-	path := w.path
+	path := w.Path
 	if path == sessionmove.PathNone {
 		path = "legacy"
 	}
 	if record.State != native.TransferClosed || side != s.side || path != string(s.side) {
-		t.Fatalf("the record is %s with %s, the sign-in service says %s, want %s in both\n%s%s", record.State, side, w.path, s.side, out.progress, out.Text)
+		t.Fatalf("the record is %s with %s, the sign-in service says %s, want %s in both\n%s%s", record.State, side, w.Path, s.side, out.progress, out.Text)
 	}
-	if len(w.changes) > 0 && (record.Change == nil || record.Change.Place != uint64(len(w.changes))) {
-		t.Errorf("the record holds %+v, and the newest change is %d", record.Change, len(w.changes))
+	if len(w.Changes) > 0 && (record.Change == nil || record.Change.Place != uint64(len(w.Changes))) {
+		t.Errorf("the record holds %+v, and the newest change is %d", record.Change, len(w.Changes))
 	}
 	if s.side == native.SideNative {
 		if w.consumer {
@@ -397,10 +397,10 @@ func TestAMoveCutAnywhereEndsOnOneSide(t *testing.T) {
 							w := s.world(t)
 							w.cutAt, w.mode = at, mode
 							out := s.finish(t, w, gap)
-							raw, path, changes := string(w.raw), w.path, len(w.changes)
+							raw, path, changes := string(w.raw), w.Path, len(w.Changes)
 							w.deliverLate()
-							if string(w.raw) != raw || w.path != path || len(w.changes) != changes {
-								t.Errorf("what the dead run had sent changed the ended move: the path is %s, after %s, and the record\n%s\nafter\n%s", w.path, path, w.raw, raw)
+							if string(w.raw) != raw || w.Path != path || len(w.Changes) != changes {
+								t.Errorf("what the dead run had sent changed the ended move: the path is %s, after %s, and the record\n%s\nafter\n%s", w.Path, path, w.raw, raw)
 							}
 							s.requireOneSide(t, w, out)
 						})

@@ -32,14 +32,14 @@ func TestTheOutputOfAMove(t *testing.T) {
 10:14:31Z consumer deleted
 `)
 	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n")
-	raw, requests := string(w.raw), w.requests
+	raw, requests := string(w.raw), w.Requests
 	for _, command := range []sessionmove.Command{{}, {Check: true}} {
 		again := w.run(context.Background(), command)
 		if again.Result != out.Result || again.progress != "" {
 			t.Errorf("the same command again gave %+v", again)
 		}
 	}
-	if string(w.raw) != raw || w.requests != requests {
+	if string(w.raw) != raw || w.Requests != requests {
 		t.Error("the same command again wrote or sent something")
 	}
 }
@@ -80,7 +80,7 @@ func TestAStoppedRunSaysWhereTheMoveStands(t *testing.T) {
 	w := newWorld(t)
 	ctx, stop := context.WithCancel(context.Background())
 	w.on(w.asks(native.SideNative), func() {
-		w.answers = func(*sessionmove.Request) error { return &sessionmove.Unanswered{Err: errDown} }
+		w.Answers = func(*sessionmove.Request) error { return &sessionmove.Unanswered{Err: errDown} }
 		w.on(func() bool { return w.clock.Now().After(morning.Add(time.Minute)) }, stop)
 	})
 	requireText(t, "without an answer", w.run(ctx, sessionmove.Command{}).Text, `still open: stopped while move `+hex("2")+` waited for the sign-in service, since 10:02:11Z.
@@ -120,8 +120,8 @@ func TestALaterRunTakesOver(t *testing.T) {
 		var other output
 		w.before("write the record at ask", func() { other = w.run(context.Background(), sessionmove.Command{}) })
 		takenOver("the run that lost", w.run(context.Background(), sessionmove.Command{}), "taken over: run "+hex("3")+" took over and has ended move "+hex("4")+". The record says that native serves ses_moved.\n")
-		if other.Code != sessionmove.ExitDone || len(w.changes) != 1 {
-			t.Errorf("the run that won ended with\n%safter %d changes", other.Text, len(w.changes))
+		if other.Code != sessionmove.ExitDone || len(w.Changes) != 1 {
+			t.Errorf("the run that won ended with\n%safter %d changes", other.Text, len(w.Changes))
 		}
 	})
 	for _, how := range []string{"at once", "after another move's change"} {
@@ -131,20 +131,20 @@ func TestALaterRunTakesOver(t *testing.T) {
 				w.movedBefore(morning.Add(-time.Minute))
 			}
 			w.before("ask for native", func() {
-				w.offered = false
+				w.Offered = false
 				if out := w.run(context.Background(), sessionmove.Command{}); !strings.HasPrefix(out.Text, "given up: ") {
 					t.Errorf("the later run ended with\n%s", out.Text)
 				}
-				w.offered = true
+				w.Offered = true
 			})
-			raw, changes := "", len(w.changes)
+			raw, changes := "", len(w.Changes)
 			w.on(func() bool {
 				return w.raw != nil && w.record().State == native.TransferClosed && w.record().Run == hex("3")
 			}, func() { raw = string(w.raw) })
 			out := w.run(context.Background(), sessionmove.Command{})
 			takenOver("the earlier run", out, "taken over: run "+hex("3")+" took over and has ended move "+hex("2")+". The record says that legacy serves ses_moved.\n")
-			if string(w.raw) != raw || w.path != "legacy" || len(w.changes) != changes {
-				t.Errorf("the earlier run changed the ended move: the path is %s, and the record\n%s", w.path, w.raw)
+			if string(w.raw) != raw || w.Path != "legacy" || len(w.Changes) != changes {
+				t.Errorf("the earlier run changed the ended move: the path is %s, and the record\n%s", w.Path, w.raw)
 			}
 		})
 	}
