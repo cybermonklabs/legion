@@ -60,6 +60,7 @@ export interface MailHarnessHost {
     "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
   >;
   readonly showsEveryEvent: () => boolean;
+  readonly requireHere: () => void;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
   readonly post: SessionMailHarness["post"];
   readonly stillHandling: SessionMailHarness["stillHandling"];
@@ -212,6 +213,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         const word = await host.controllerWord(rendered);
         if (work.isTaken()) return;
         if (word?.kind === "later") throw new Error(word.reason);
+        host.requireHere();
         work.hand();
         const ask = host.sideTurn();
         const result =
@@ -256,6 +258,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           await begin(body);
           if (work.isTaken()) return;
         }
+        host.requireHere();
         records.took(identity);
         unwritten.awaitTurn(id, {
           sessionID: sessionId,

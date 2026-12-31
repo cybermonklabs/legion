@@ -510,6 +510,13 @@ export async function bootRecordedHost(
     ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
+  const moveTo = (next: ConfirmedJournal): void => {
+    journal.leave();
+    queued.length = 0;
+    busy = false;
+    journal = next;
+    if (native !== undefined) native.session = next.sessionId;
+  };
   const emit = async (name: string, event: unknown = {}): Promise<void> => {
     await fixture.handlers.get(name)?.(event, context);
   };
@@ -722,13 +729,10 @@ export async function bootRecordedHost(
     announceSwitch: (reason: "new" | "resume"): Promise<void> =>
       emit("session_before_switch", { reason }),
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
+    moveTo,
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       if (native !== undefined) await emit("session_before_switch", { reason });
-      journal.leave();
-      queued.length = 0;
-      busy = false;
-      journal = next;
-      if (native !== undefined) native.session = next.sessionId;
+      moveTo(next);
       await emit("session_switch", { reason });
       await settle();
     },

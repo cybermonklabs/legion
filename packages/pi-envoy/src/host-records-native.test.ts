@@ -3,6 +3,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
+import { renderInbound } from "@legion/envoy-client/delivery";
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -28,6 +30,7 @@ import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { cardIdentity } from "./host-records";
+import { createMailHarness, type MailHarnessHost } from "./mail-harness";
 
 useNativeRows();
 
@@ -152,6 +155,78 @@ describe("mail on the native path", () => {
       expect(host.shown("quiet since")).toHaveLength(1);
     })
   );
+
+  test(
+    "a side question that waits for Dispatch as Oh My Pi changes the conversation is not asked in the next one",
+    inRow(async () => {
+      const asked = Promise.withResolvers<"asked">();
+      const { host, envoy } = await start("question-left", new StandInEnvoy(), {
+        runEphemeralTurn: async () => {
+          asked.resolve("asked");
+          return { replyText: "an answer" };
+        },
+      });
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+      const reading = Promise.withResolvers<void>();
+      host.dispatch.readsWaitFor = reading.promise;
+      const raw = personMail({ mode: "btw" });
+      host.dispatch.stores(raw);
+      const word = envoy.library.give("m-1", raw);
+      await until(
+        "the question to wait for Dispatch",
+        rowProbe(() => host.dispatch.reads.length > 0)
+      );
+      host.moveTo(new ConfirmedJournal([], NEXT_SESSION));
+      reading.resolve();
+      expect(await Promise.race([word, asked.promise])).toBe("not-now");
+    })
+  );
+
+  test.each([
+    { what: "a message", body: "Where is the dashboard?" },
+    { what: "a command", body: "/cost" },
+  ])("$what that Oh My Pi prepares as it changes the conversation is not typed into the next one", async ({
+    body,
+  }) => {
+    let isHere = true;
+    const typed: string[] = [];
+    const host: Partial<MailHarnessHost> = {
+      sessionId: RECORDED_SESSION,
+      received: () => undefined,
+      commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
+      async prepareTurn() {
+        isHere = false;
+        return { content: body, pictures: [] };
+      },
+      requireHere() {
+        if (!isHere) throw new Error("the conversation has changed");
+      },
+      async typeInput(turn) {
+        typed.push(turn.body);
+        return { isSubmitted: true, handled: "prompt", reply: undefined };
+      },
+      records: { took: () => undefined } as unknown as MailHarnessHost["records"],
+      unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
+    };
+    const subject = `notifications.agent.${RECORDED_SESSION}`;
+    const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
+    const { delivery } = rendered;
+    if (delivery === undefined) throw new Error("the message names its delivery");
+    const placed = createMailHarness(host as MailHarnessHost).carryOut(
+      {
+        delivery,
+        identity: frameIdentity(RECORDED_SESSION, rendered),
+        isDaemonInstruction: false,
+        lines: [],
+        rendered,
+        startsTurn: true,
+        subject,
+      },
+      async () => undefined
+    );
+    await expect(placed.admitted).rejects.toThrow("the conversation has changed");
+    expect(typed).toEqual([]);
+  });
 });
 
 describe("an outage of the session's mail", () => {

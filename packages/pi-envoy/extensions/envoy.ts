@@ -8813,6 +8813,9 @@ function installMailHarness(
       records,
       unwritten,
       showsEveryEvent: isController,
+      requireHere() {
+        if (!later.sessionOpen(session)) throw new LoggableError(NO_PATH_YET);
+      },
       handOn(message) {
         const mail = native();
         if (mail === undefined) throw new LoggableError(NO_PATH_YET);

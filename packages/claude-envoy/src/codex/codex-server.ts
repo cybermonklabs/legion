@@ -2376,9 +2376,10 @@ function startCodexThreadRuntime(
           recordRuntime = records
           return createCodexUserTurnRouter({
             records,
-            ask: async (question) => {
+            ask: async (question, sessionId) => {
               if (legacy === undefined) await requireActive()
-              return askSideQuestion(command(), runningSession(), question)
+              const thread = podSession === undefined ? sessionId : runningSession()
+              return askSideQuestion(command(), thread, question)
             },
             deliver,
             dispatch: sessionDispatch,

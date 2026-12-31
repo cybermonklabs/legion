@@ -34,7 +34,7 @@ export interface CodexUserTurnOptions {
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
   readonly deliver: (item: CodexInboxItem) => Promise<void>
-  readonly ask: (question: string) => Promise<string>
+  readonly ask: (question: string, sessionId: string) => Promise<string>
   readonly warn: (text: string) => void
   readonly managedAcceptance?:
     | ((sessionId: string) =>
@@ -71,8 +71,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     }
     return true
   }
-  const askAside = (question: string): Promise<DeliveryReplyArgs> =>
-    options.ask(question).then(
+  const askAside = (question: string, sessionId: string): Promise<DeliveryReplyArgs> =>
+    options.ask(question, sessionId).then(
       (body) => ({ body }),
       (error: unknown) => ({ error: messageFor(error) }),
     )
@@ -85,7 +85,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (delivery.mode === "btw") {
         work.hand()
         const result = (await isRunning(sessionId, check))
-          ? await askAside(delivery.body)
+          ? await askAside(delivery.body, sessionId)
           : { error: CODEX_BETWEEN_SESSIONS_REFUSAL }
         return work.end({ kind: "answered-side-question", result })
       }
@@ -146,7 +146,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               const isHere = await isRunning(acceptingSessionId, checked)
               start()
               return await answerOnce(
-                isHere ? await askAside(delivery.body) : { error: CODEX_BETWEEN_SESSIONS_REFUSAL },
+                isHere
+                  ? await askAside(delivery.body, acceptingSessionId)
+                  : { error: CODEX_BETWEEN_SESSIONS_REFUSAL },
               )
             }),
         }

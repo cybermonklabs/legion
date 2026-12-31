@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -18,7 +18,7 @@ import { ELSEWHERE, Machine, SESSION } from "./stopped-session"
 import { askAllTheTime, OTHER_PROCESS, ROLE, THIRD, WatchedService } from "./watched-service"
 
 isolatePaneEnvironment()
-useRowGuard(30_000)
+beforeEach(() => useRowGuard(30_000))
 
 const LATER = "77777777-7777-4777-8777-777777777777"
 const LAST = "88888888-8888-4888-8888-888888888888"

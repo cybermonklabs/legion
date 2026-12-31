@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { appendFile, readFile, rm } from "node:fs/promises"
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
@@ -44,7 +44,7 @@ import {
 } from "./stopped-session"
 
 isolatePaneEnvironment()
-useRowGuard(30_000)
+beforeEach(() => useRowGuard(30_000))
 
 const TEAM_TOPIC = "notifications.team.platform.all"
 const OTHER_INBOX = legacyAgentSubject("ses_other")
@@ -1192,7 +1192,7 @@ test.each([
 })
 
 test("a killed process ends though a call of its store waits for the lock of the records' file", async () => {
-  const { envoy, process } = await startNative()
+  const { envoy, machine, process } = await startNative()
   const { tries, free } = await process.lockRecords()
   void envoy.library.give("m-1", agentMail("card-1"))
   await until("a call of the store to wait for the lock", () => tries.onRealClock > 0)
@@ -1200,4 +1200,6 @@ test("a killed process ends though a call of its store waits for the lock of the
   await turnsUntil("that call to wait on the fake clock", () => tries.onFakeClock > 0)
   await free()
   await killed
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
 })

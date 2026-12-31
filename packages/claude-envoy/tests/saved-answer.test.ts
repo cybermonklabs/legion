@@ -5,6 +5,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
@@ -24,6 +25,7 @@ import { personIdentity } from "../src/claude-record-takeover"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
+import { place } from "../src/placed"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
@@ -33,6 +35,7 @@ import { personSendFrame } from "./dispatch-frames"
 const temp = temporaryDirectories("saved-answer-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
 const messageId = "44444444-4444-4444-8444-444444444444"
+const NEXT_THREAD = "55555555-5555-4555-8555-555555555555"
 const binding = { sessionId, journalId: sessionId }
 const subject = `notifications.agent.${sessionId}`
 const runtimes = new Set<ClaudeRecordRuntime>()
@@ -136,6 +139,35 @@ function deliveryOn(
 
 const HOSTS = ["Claude Code", "Codex"] as const
 
+const unusedBegin = async (): Promise<void> => {
+  throw new Error("a side question begins no command")
+}
+
+interface SideQuestions {
+  readonly ask: (question: string, session?: string) => Promise<string>
+  readonly reply: UserTurnRouterOptions["reply"]
+  readonly runningSession?: () => string
+}
+
+function codexRouter(
+  runtime: ClaudeRecordRuntime,
+  { ask, reply, runningSession = () => sessionId }: SideQuestions,
+) {
+  const unused = async () => {
+    throw new Error("a side question must only ask")
+  }
+  return createCodexUserTurnRouter({
+    records: runtime,
+    runningSession,
+    sessionId: () => sessionId,
+    ask,
+    deliver: unused,
+    dispatch: unused,
+    reply,
+    warn: () => undefined,
+  })
+}
+
 function sideQuestionsOn(
   host: (typeof HOSTS)[number],
   f: Fixture,
@@ -143,30 +175,15 @@ function sideQuestionsOn(
   {
     ask,
     reply,
-    runningSession = () => sessionId,
+    runningSession,
     ...options
-  }: {
-    readonly ask: (question: string) => Promise<string>
-    readonly reply: UserTurnRouterOptions["reply"]
-    readonly runningSession?: () => string
-  } & Partial<Pick<ClaudeRecordDeliveryOptions, "dispatch" | "notifier" | "runningTurns">>,
+  }: SideQuestions &
+    Partial<Pick<ClaudeRecordDeliveryOptions, "dispatch" | "notifier" | "runningTurns">>,
 ) {
-  const unused = async () => {
-    throw new Error("a side question must only ask")
-  }
   const router =
     host === "Claude Code"
       ? claudeRouter(f, runtime, reply, { fork: ask })
-      : createCodexUserTurnRouter({
-          records: runtime,
-          runningSession,
-          sessionId: () => sessionId,
-          ask,
-          deliver: unused,
-          dispatch: unused,
-          reply,
-          warn: () => undefined,
-        })
+      : codexRouter(runtime, { ask, reply, ...(runningSession && { runningSession }) })
   return deliveryOn(runtime, router, reply, options)
 }
 
@@ -344,13 +361,58 @@ test("a side question is asked only in its own Codex thread, also where Codex le
   }).enqueue({ subject, raw: f.raw }, openDelivery)
   await store.failed
   const seen = looks
-  running = "55555555-5555-4555-8555-555555555555"
+  running = NEXT_THREAD
   store.answers()
   await until("Codex to ask or to look again", () => askedIn.length > 0 || looks > seen)
   running = sessionId
   await answered
   expect(askedIn).toEqual([sessionId])
 })
+
+test.each(["the relay", "the native path"] as const)(
+  "on %s, a side question is asked in its own Codex thread, also where Codex leaves it just before the question",
+  async (path) => {
+    const f = await fixture("what blocks it?", "btw")
+    const dispatch = answersAtDispatch()
+    const askedIn: (string | undefined)[] = []
+    const looks = [sessionId]
+    const questions: SideQuestions = {
+      ask: async (_, session) => {
+        askedIn.push(session)
+        return `the answer of ${session}`
+      },
+      reply: dispatch.reply,
+      runningSession: () => looks.shift() ?? NEXT_THREAD,
+    }
+    const answer = { body: `the answer of ${sessionId}` }
+    if (path === "the relay") {
+      await sideQuestionsOn("Codex", f, f.runtime, questions).enqueue(
+        { subject, raw: f.raw },
+        openDelivery,
+      )
+      expect(dispatch.stored).toEqual([answer])
+    } else {
+      const rendered = renderInbound(f.raw, sessionId, subject)
+      const { delivery } = rendered
+      if (delivery === undefined) throw new Error("the question names its delivery")
+      const message = {
+        delivery,
+        identity: f.identity,
+        isDaemonInstruction: false,
+        lines: [],
+        rendered,
+        startsTurn: true,
+        subject,
+      }
+      const placed = place<PersonEnd>(
+        async (work) => codexRouter(f.runtime, questions).carryOut?.(message, unusedBegin, work),
+        async () => "seen",
+      )
+      expect(await placed.effect).toEqual({ kind: "answered-side-question", result: answer })
+    }
+    expect(askedIn).toEqual([sessionId])
+  },
+)
 
 test.each(HOSTS)(
   "on %s, the records name a side question before it is asked, and its end can be waited for",
