@@ -2844,17 +2844,22 @@ entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matc
 `http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them.
-Where the run binds `github.com`, or writes the trust bundle below, it also appends
-`url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit `C`, the
-characters a GitHub owner's name can start with. git rewrites a URL by the longest `insteadOf`
-that is a prefix of it, so these keep a `https://github.com/OWNER/` URL on GitHub over a rewrite
-of `https://github.com/` itself, from an inherited pair or any configuration file, such as the
-catch-all of a pod's git cache. Without them, git under the run would go to the cache, which is
-outside the run's proxy, so nothing puts the value in place of a placeholder git sends there; and
+Before it writes git's pairs, the run asks git, in the environment and directory the command
+inherits, without anything the run adds, where `https://github.com/a` goes
+(`git ls-remote --get-url`, held to 10 seconds). Where the answer is an `https` URL on a host
+other than `github.com`, such as the catch-all of a pod's git cache, and the run binds
+`github.com` or writes the trust bundle below,
+it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit
+`C`, the characters a GitHub owner's name can start with. git rewrites a URL by the longest
+`insteadOf` that is a prefix of it, so these keep a `https://github.com/OWNER/` URL on GitHub
+over that route. Without them, git under the run would go to the cache, which is outside the
+run's proxy, so nothing puts the value in place of a placeholder git sends there; and
 `GIT_SSL_CAINFO`, which names the run's trust bundle, takes the place of the CA file the cache's
-configuration names. A rewrite of a longer prefix, such as `https://github.com/OWNER/`, still
-wins over them, and they do not cover a URL whose path starts with another character, such as
-`%`. The
+configuration names. The run appends none where git keeps the URL on `github.com`, rewrites it
+to ssh or to a URL that carries a token on `github.com`, is missing, or fails to answer; it then
+goes on as before. A rewrite of a longer prefix, such as `https://github.com/OWNER/`, still wins
+over the appended ones, and they do not cover a URL whose path starts with another character,
+such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while

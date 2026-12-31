@@ -208,7 +208,7 @@ func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	if proxy == "" {
 		t.Fatal("the child has no HTTPS_PROXY")
 	}
-	requireGitPairs(t, envEntries(stdout), slices.Concat(proxyPairs(capturedResultsHost, proxy), githubSelfMaps())...)
+	requireGitPairs(t, envEntries(stdout), proxyPairs(capturedResultsHost, proxy)...)
 }
 
 func TestResultGrantsCommandGetsNoOIDCRequest(t *testing.T) {

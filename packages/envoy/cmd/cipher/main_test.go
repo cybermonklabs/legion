@@ -944,11 +944,6 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 		"AGENT_SECRETS_KEY_DIR=/run/user/1000/agent-secrets",
 	}
 	placeholder := "agent-secrets-placeholder-" + strings.Repeat("a", 32)
-	byName := func(a, b string) int {
-		nameA, _, _ := strings.Cut(a, "=")
-		nameB, _, _ := strings.Cut(b, "=")
-		return strings.Compare(nameA, nameB)
-	}
 	for _, row := range []struct {
 		name    string
 		environ []string
@@ -973,29 +968,29 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 				ProxyPassword: placeholder,
 				Names:         map[string]AirlockName{"AIRLOCK_ME": {Value: placeholder, Slots: map[string]string{"value": placeholder}, Hosts: []string{"api.example.com"}}},
 			},
-			want: append(append([]string{}, kept...), slices.SortedFunc(slices.Values(slices.Concat([]string{
-				"AIRLOCK_ME=" + placeholder,
-				"AWS_CA_BUNDLE=" + testAirlockFiles.bundle,
-				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=" + testAirlockFiles.bundle,
-				"CURL_CA_BUNDLE=" + testAirlockFiles.bundle,
-				"GIT_CONFIG_COUNT=64",
+			want: append(append([]string{}, kept...),
+				"AIRLOCK_ME="+placeholder,
+				"AWS_CA_BUNDLE="+testAirlockFiles.bundle,
+				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+testAirlockFiles.bundle,
+				"CURL_CA_BUNDLE="+testAirlockFiles.bundle,
+				"GIT_CONFIG_COUNT=2",
 				"GIT_CONFIG_KEY_0=http.https://api.example.com/.proxy",
 				"GIT_CONFIG_KEY_1=http.https://api.example.com/.proxyAuthMethod",
-				"GIT_CONFIG_VALUE_0=" + userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
+				"GIT_CONFIG_VALUE_0="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
 				"GIT_CONFIG_VALUE_1=basic",
-				"GIT_SSL_CAINFO=" + testAirlockFiles.bundle,
+				"GIT_SSL_CAINFO="+testAirlockFiles.bundle,
 				"GRANT_ME=released",
-				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=" + testAirlockFiles.bundle,
-				"HTTPS_PROXY=" + userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
-				"NODE_EXTRA_CA_CERTS=" + testAirlockFiles.bundle,
+				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="+testAirlockFiles.bundle,
+				"HTTPS_PROXY="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
+				"NODE_EXTRA_CA_CERTS="+testAirlockFiles.bundle,
 				"NODE_USE_ENV_PROXY=1",
 				"NO_PROXY=keep.example.com,localhost,127.0.0.1,::1,.svc,.cluster.local,.internal,.ts.net,metadata.google.internal,169.254.169.254,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,broker.internal.example",
-				"REQUESTS_CA_BUNDLE=" + testAirlockFiles.bundle,
-				"SSL_CERT_FILE=" + testAirlockFiles.bundle,
-				"WGETRC=" + testAirlockFiles.wgetrc,
-				"https_proxy=" + userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
+				"REQUESTS_CA_BUNDLE="+testAirlockFiles.bundle,
+				"SSL_CERT_FILE="+testAirlockFiles.bundle,
+				"WGETRC="+testAirlockFiles.wgetrc,
+				"https_proxy="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
 				"no_proxy=keep.example.com,localhost,127.0.0.1,::1,.svc,.cluster.local,.internal,.ts.net,metadata.google.internal,169.254.169.254,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,broker.internal.example",
-			}, pairEntriesFrom(2, githubSelfMaps()))), byName)...),
+			),
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

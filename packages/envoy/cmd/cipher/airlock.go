@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -641,6 +643,10 @@ const githubURL = "https://" + githubHost + "/"
 
 const githubOwnerStarts = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+const gitRouteProbeURL = githubURL + "a"
+
+const gitRouteProbeWait = 10 * time.Second
+
 const gitPlaceholderVar = "CIPHER_GIT_PLACEHOLDER"
 
 func gitProxyPairs(plan gitPlan, inherited inheritedGitConfig, proxy string) map[string]string {
@@ -681,16 +687,18 @@ type gitPlan struct {
 	hosts       []string
 	githubHosts []string
 	placeholder string
+	routed      bool
 	keepsGitHub bool
 }
 
-func planGitPairs(hosts, githubHosts []string, placeholder string) gitPlan {
+func planGitPairs(hosts, githubHosts []string, placeholder string, routed bool) gitPlan {
 	folded := foldedHosts(hosts)
-	return gitPlan{hosts: folded, githubHosts: foldedHosts(githubHosts), placeholder: placeholder, keepsGitHub: proxyrules.HostBound(folded, githubHost)}
+	return gitPlan{hosts: folded, githubHosts: foldedHosts(githubHosts), placeholder: placeholder, routed: routed,
+		keepsGitHub: routed && proxyrules.HostBound(folded, githubHost)}
 }
 
 func (p gitPlan) withBundle() gitPlan {
-	p.keepsGitHub = true
+	p.keepsGitHub = p.routed
 	return p
 }
 
@@ -700,6 +708,37 @@ func (p gitPlan) pairs() int {
 		pairs += len(githubOwnerStarts)
 	}
 	return pairs
+}
+
+func gitHubRouted(environ []string) bool {
+	git := commandOnPath(environ, "git")
+	if git == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitRouteProbeWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, git, "ls-remote", "--get-url", gitRouteProbeURL)
+	cmd.Env = environ
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	target, err := url.Parse(strings.TrimSpace(string(out)))
+	return err == nil && target.Scheme == "https" && target.Hostname() != "" && !strings.EqualFold(target.Hostname(), githubHost)
+}
+
+func commandOnPath(environ []string, name string) string {
+	for _, dir := range filepath.SplitList(envValue(environ, "PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return ""
 }
 
 const gitProxyAuthMethod = "basic"
@@ -1270,7 +1309,8 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	if len(github) == 1 {
 		githubHosts, placeholder = github[0].hosts, github[0].placeholder
 	}
-	plan := planGitPairs(hosts, githubHosts, placeholder)
+	routed := release != nil && git.takes && gitHubRouted(environ)
+	plan := planGitPairs(hosts, githubHosts, placeholder, routed)
 	for _, n := range names {
 		if n.held == nil || n.Variable == "" {
 			continue
