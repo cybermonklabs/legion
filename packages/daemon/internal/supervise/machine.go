@@ -399,6 +399,7 @@ type Deps struct {
 	Specs                   Specs
 	AgentRun                func(claim.Token, uint64) bool
 	TaskByCommand           func(Claim) bool
+	TellHeld                func(ctx context.Context, c Claim, d Delivery, words string) error
 	Clock                   Clock
 	Log                     *slog.Logger
 	Limits                  Limits

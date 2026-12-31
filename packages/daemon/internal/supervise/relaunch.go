@@ -176,6 +176,10 @@ func (m *Machine) DropAgentRelaunch(ctx context.Context, byCommand bool) error {
 func (m *Machine) TaskMessageBlocked(reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.taskMessageBlocked(reason)
+}
+
+func (m *Machine) taskMessageBlocked(reason string) {
 	p := m.claim.Pending
 	if p == nil {
 		return
