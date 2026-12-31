@@ -26,6 +26,9 @@ create trigger pull_request_moves_retain_delete
   after delete on pull_request_moves_owed
   for each row execute function pull_request_moves_retain();
 
+-- Keep the retained-move trigger callable through its table and remove the default PUBLIC grant.
+revoke execute on function public.pull_request_moves_retain() from public;
+
 -- CREATE TRIGGER holds off deletes on the original queue until commit. The backfill sees
 -- deletes that committed before that lock, and later deletes run the trigger.
 insert into pull_request_moves_retained (repo, number, revision)
