@@ -28,6 +28,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
 	url := workflowNATS(t)
 	clock := newWaveClock()
+	clock.now = clock.now.Add(-3 * time.Minute)
 	p := newFlowLive(t, url, "FP", "", clock)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
