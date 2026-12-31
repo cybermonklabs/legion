@@ -161,12 +161,20 @@ func TestV2Retries(t *testing.T) {
 		if relayed := approvals(); relayed != 0 {
 			t.Fatalf("the approval its approver already made was relayed %d times, want never", relayed)
 		}
+		withScopes := decide
+		withScopes.Body = map[string]any{"state": "approved", "code": "ABCD-1234", "scopes": []string{"person"}}
+		if named := tour.Send(t, route, withScopes, ""); named.Code != http.StatusOK {
+			t.Fatalf("the approval with scopes of a request its approver approved: %d %s, want the broker's answer relayed", named.Code, named.Body.String())
+		}
+		if relayed := approvals(); relayed != 1 {
+			t.Fatalf("the approval with scopes was relayed %d times, want once: the lookup does not say which scopes were approved", relayed)
+		}
 		decide.As = bob
 		if other := tour.Send(t, route, decide, ""); other.Code != http.StatusOK {
 			t.Fatalf("bob's approval of alice's request: %d %s, want the broker's answer relayed", other.Code, other.Body.String())
 		}
-		if relayed := approvals(); relayed != 1 {
-			t.Fatalf("bob's approval was relayed %d times, want once: he is not the request's approver", relayed)
+		if relayed := approvals(); relayed != 2 {
+			t.Fatalf("the approvals were relayed %d times after bob's, want his too: he is not the request's approver", relayed)
 		}
 	})
 
@@ -181,6 +189,12 @@ func TestV2Retries(t *testing.T) {
 			return testserver.TourRequest{Path: map[string]string{"id": tour.Ask(t, tour.Issue(t)), "session_id": apitest.TourSession}, As: alice}, bob
 		}},
 		{"an architecture source by any caller", "/projects/{key}/architecture-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
+			return testserver.TourRequest{
+				Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
+			}, bob
+		}},
+		{"a spec source by any caller", "/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
 			return testserver.TourRequest{
 				Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
