@@ -152,7 +152,7 @@ func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (O
 	if len(query.IDs) > MaxEventIDs {
 		return OwnerEventsRead{}, Errorf(apicode.InvalidQuery, "ids names %d events; it names at most %d", len(query.IDs), MaxEventIDs)
 	}
-	excludeTypes, err := parseEventExcludeTypes(strings.Join(query.ExcludeTypes, ","))
+	excludeTypes, err := parseEventExcludeTypes(query.ExcludeTypes)
 	if err != nil {
 		return OwnerEventsRead{}, err
 	}

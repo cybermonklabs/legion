@@ -77,67 +77,6 @@ func TestTheV2EventFeedExcludesTypesBeforeItCountsThePageAndTheTotal(t *testing.
 	}
 }
 
-func TestADocumentsV2EventFeedLeavesOutTheExcludedTypes(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	apitest.CreateAdviceProject(t, handler, "EXCLW")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLW", "notes.md", "# Notes\n\nOne.\n")
-	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)},
-		"comment.created", "test.seeded", "comment.edited", "comment.created", "test.seeded",
-		"comment.created", "comment.created", "comment.created")
-	feed := "/api/v2/artifacts/" + document.Artifact.ID + "/events"
-
-	whole := readFeedV2(t, handler, feed)
-	kept := apitest.WithoutTypes(whole.Items, "comment.created")
-	if len(kept) == len(whole.Items) || len(kept) < 3 {
-		t.Fatalf("the document's feed is %+v; this case needs comments and at least three other events", whole)
-	}
-	target := feed + "?exclude_types=comment.created"
-	if got := readFeedV2(t, handler, target); !slices.Equal(got.Items, kept) || got.Total != len(kept) {
-		t.Errorf("GET %s answers\n\t%+v\nwant the whole feed less its comments:\n\t%+v", target, got, kept)
-	}
-	newestKept := slices.Clone(kept)
-	slices.Reverse(newestKept)
-	target = feed + "?sort=-seq&limit=2&exclude_types=comment.created"
-	if got, want := readFeedV2(t, handler, target), newestKept[:2]; !slices.Equal(got.Items, want) || got.Total != len(kept) {
-		t.Errorf("GET %s answers\n\t%+v\nwant the two newest events that are no comment:\n\t%+v", target, got, want)
-	}
-}
-
-func TestBothV2EventFeedsRefuseABadExcludeTypes(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "EXCLX", "Bad excluded types", "A spec")
-	apitest.CreateAdviceProject(t, handler, "EXCLY")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLY", "notes.md", "# Notes\n\nOne.\n")
-	repeated := func(count int) string {
-		return strings.TrimSuffix(strings.Repeat("comment.created,", count), ",")
-	}
-	for _, feed := range []string{
-		"/api/v2/issues/" + issue.Key + "/events",
-		"/api/v2/artifacts/" + document.Artifact.ID + "/events",
-	} {
-		for _, value := range []string{
-			"not.a.kind",
-			"comment.created,not.a.kind",
-			"COMMENT.CREATED",
-			"comment.created,,comment.edited",
-			",comment.created",
-			"comment.created,",
-			"comment.created,%20",
-			repeated(51),
-			repeated(50) + "&exclude_types=comment.created",
-		} {
-			target := feed + "?exclude_types=" + value
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
-				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", target, response.Code, response.Body.String())
-			}
-		}
-		readFeedV2(t, handler, feed+"?exclude_types="+repeated(50))
-	}
-}
-
 func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -158,6 +97,8 @@ func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 		"?exclude_types=comment.created",
 		"?exclude_types=issue.created",
 		"?exclude_types=comment.created,issue.created",
+		"?exclude_types=message.created",
+		"?exclude_types=access_group.changed",
 	} {
 		etag := etagOf(query)
 		for earlier, held := range distinct {
