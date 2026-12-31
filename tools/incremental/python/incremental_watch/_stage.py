@@ -895,7 +895,7 @@ def _hear_c_code() -> None:
     _notes, _why_deaf = None, _library.NO_LIBRARY
     try:
         if (held := _load_library()) is not None:
-            _notes = _library.Notes(held.begin(_scratch, _places))
+            _notes = _library.Notes(held.begin(_scratch, _places), held)
     except OSError as error:
         _why_deaf = str(error)
 
@@ -1004,7 +1004,7 @@ def _find_askers(path: str) -> None:
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
     global _places, _running, _scratch, _threads_of_host
-    _threads_of_host = _threads() - _threads_left
+    _threads_of_host = _threads().keys() - _threads_left
     _places, _scratch = places(root, [*aside, scratch]), scratch
     _running = seen = Seen()
     _hear_left(seen)
@@ -1271,11 +1271,13 @@ def _find_ways_of_process(seen: Seen) -> None:
     if any(type(one) is zipimport.zipimporter for one in [*sys.path_importer_cache.values()]):
         ways["archive-on-path"] = None
     global _threads_left
-    _threads_left = _threads() - _threads_of_host
-    of_python = sum(isinstance(thread, int) for thread in _threads_left)
-    if of_python:
+    threads = _threads()
+    _threads_left = threads.keys() - _threads_of_host
+    of_kernel = [one for one in threads if isinstance(one, str)]
+    if any(isinstance(one, int) for one in _threads_left):
         ways["thread-left"] = None
-    if len(_threads_left) > 2 * of_python or not os.path.isdir(_TASKS):
+    at_work = sum(threads[one] for one in _threads_left)
+    if not of_kernel or len(_threads_left.intersection(of_kernel)) > at_work:
         ways["c-thread-left"] = None
 
 
@@ -1285,15 +1287,17 @@ _threads_left: set[int | str] = set()
 """Of the stages of this process. Those of Python are here twice, as `_threads` has them."""
 
 
-def _threads() -> set[int | str]:
+def _threads() -> dict[int | str, bool]:
     """Each by the number that the kernel gives it, as text, and those that Python knows by its
-    number too. The one that asks is of the host."""
+    number too, with whether Python code is at work there. The one that asks is of the host."""
+    if _held is not None:
+        return {**dict.fromkeys(map(str, _held.threads()), False), **_held.threads_of_python()}
     with _hooks.quiet():
         try:
             of_kernel = posix.listdir(_TASKS)
         except OSError:  # not on Linux
             of_kernel = []
-    return {*of_kernel, *sys._current_frames()}
+    return {**dict.fromkeys(of_kernel, False), **dict.fromkeys(sys._current_frames(), True)}
 
 
 def _find_searches(seen: Seen) -> None:

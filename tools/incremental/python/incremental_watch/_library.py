@@ -18,6 +18,7 @@ import pathlib
 import posix
 import signal
 import struct
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Generator, Iterator
@@ -52,6 +53,8 @@ MODULES = "{} looked for modules, and nobody heard which: one that appears does 
 _MAGIC = b"WATCH\0\0\1"
 _USED, _LOST, _FIRST_NOTE, _TURN = 8, 24, 32, 32816
 _TAKEN = 1 << 31
+_MOST_AT_ONCE = 1 << 26
+"""So many bytes of notes are read while no other thread runs."""
 
 _LINKS = "/proc/self"  # a directory with a link in it
 
@@ -87,6 +90,33 @@ class Library:
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
         self._look = told_look(held)
 
+        def keeps_lock(name: str, gives: type, *takes: type) -> Callable[..., Any]:
+            """A function that keeps the lock of Python: no other thread runs until it is over."""
+            return ctypes.PYFUNCTYPE(gives, *takes)((name, held))
+
+        self._threads = keeps_lock(
+            "watch_threads", ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int
+        )
+        self._threads_of_python = keeps_lock(
+            *("watch_threads_of_python", ctypes.c_int),
+            *(ctypes.POINTER(ctypes.c_int64), ctypes.c_int),
+        )
+        self._take = keeps_lock(
+            *("watch_take", ctypes.c_int64, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint64),
+            *(ctypes.c_char_p, ctypes.c_uint64),
+        )
+        self._drop = keeps_lock("watch_drop", ctypes.c_int, ctypes.c_char_p)
+        self._ready = keeps_lock("watch_ready", ctypes.c_int, ctypes.c_char_p)
+        self._stop = held.watch_stop
+        self._stop.argtypes, self._stop.restype = [], None
+        self._place = ""  # where the notes are
+        self._is_near = held.watch_is_near
+        self._is_near.argtypes, self._is_near.restype = [ctypes.c_char_p], ctypes.c_int
+        self._near = dict[str, bool]()
+        self._numbers = (ctypes.c_int * 256)()
+        self._states = (ctypes.c_int64 * 256)()
+        self._room = ctypes.create_string_buffer(1 << 16)
+
     def add_hook(self, hook: Callable[..., None], events: tuple[str, ...]) -> bool:
         """Python calls this hook for these events alone from now on, as `sys.addaudithook` has it
         called for each one. False where that can't be."""
@@ -106,6 +136,8 @@ class Library:
         error = 0
         for place in (directory, "/dev/shm", tempfile.gettempdir()):
             notes = f"{place}/{os.getpid()}-{next(_numbers)}.notes"
+            if self._near.get(place):
+                self._ready(os.fsencode(notes))
             again = self._begin(os.fsencode(notes))
             if again == errno.ENOENT:
                 with contextlib.suppress(OSError):
@@ -113,6 +145,7 @@ class Library:
                 again = self._begin(os.fsencode(notes))
             if not again:
                 told.is_listening, told.look = True, self._look[0]
+                self._place = place
                 if place not in _knows_mapped:  # this process has them mapped now, and nobody else
                     _knows_mapped[place] = _has_no_lease(notes) is True
                 if not self._is_connected and not self._hears_python():
@@ -139,8 +172,60 @@ class Library:
         return bool(self._is_ours(found))
 
     def end(self) -> None:
-        self._end()
-        told.is_listening = False
+        if told.is_listening:
+            self._stop() if self._near.get(self._place) else self._end()
+            told.is_listening = False
+
+    def threads(self) -> list[int]:
+        """The numbers that the kernel gives the threads of this process. Without a wait."""
+        import ctypes
+
+        while (count := self._threads(self._numbers, len(self._numbers))) > len(self._numbers):
+            self._numbers = (ctypes.c_int * (2 * count))()
+        return self._numbers[: max(count, 0)]
+
+    def threads_of_python(self) -> dict[int, bool]:
+        """Those that Python knows, each with whether code of it is at work there. A new one is here
+        as soon as it was asked for, before it runs. By numbers that no two of an interpreter have,
+        at once or one after another; 0 is for all those of other interpreters."""
+        import ctypes
+
+        others = len(sys._current_frames())
+        room = len(self._states)
+        while (count := self._threads_of_python(self._states, room)) > room:
+            room = 2 * count
+            self._states = (ctypes.c_int64 * room)()
+        found = {abs(one): one > 0 for one in self._states[: max(count, 0)]}
+        if others > sum(found.values()):
+            found[0] = True
+        return found
+
+    def is_near(self, notes: str) -> bool:
+        """Whether their directory is on a disk of this machine, or in its memory."""
+        place = os.path.dirname(notes)
+        if place not in self._near:
+            self._near[place] = bool(self._is_near(os.fsencode(place)))
+        return self._near[place]
+
+    def take(self, notes: str, since: int, *, asks: bool) -> tuple[bytes, bytes] | None:
+        """The head of the notes and what came since this place, without a wait. None where somebody
+        else can have them. With `asks` the kernel says that."""
+        import ctypes
+
+        path = os.fsencode(notes)
+        size = self._take(path, asks, since, self._room, len(self._room))
+        if len(self._room) < size <= _MOST_AT_ONCE:
+            self._room = ctypes.create_string_buffer(size)
+            size = self._take(path, asks, since, self._room, size)
+        if not _FIRST_NOTE + 8 <= size <= len(self._room):
+            return None
+        data = ctypes.string_at(self._room, size)
+        return data[: _FIRST_NOTE + 8], data[_FIRST_NOTE + 8 :]
+
+    def drop(self, notes: str) -> None:
+        """Takes them away, without a wait."""
+        if error := self._drop(os.fsencode(notes)):
+            raise OSError(error, os.strerror(error), notes)
 
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
@@ -222,8 +307,9 @@ class Notes:
     """The notes of a stage. A process that it started and that goes on after its end writes into
     them, and a program that this one starts finds the file by its name."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, held: Library | None = None) -> None:
         self.path = path
+        self._held = held if held is not None and held.is_near(path) else None
         self.goes_on = False
         """Whether somebody could still write as they were read."""
         self.asked = 0
@@ -248,13 +334,15 @@ class Notes:
         """As the function `read`, what came since the last call. From now on each process notes
         anew what it noted before. The file goes once nobody can write into it."""
         self.asked = time.time_ns()
+        if (found := self._read_at_once()) is not None:
+            return found
         is_shared = _is_shared(self.path)
         end, now_lost = (0, 0) if is_shared is False else _next_turn(self.path)
         stays = self._has_others if is_shared is None else is_shared
         if stays and self.goes_on and not self._torn and (end, now_lost) == (self._at, self._lost):
             return [], 0
         found, torn, lost = _read(self.path, self._at)
-        self._has_others |= any(kind in "PXSCk" for kind, _ in found)
+        self._has_others |= any(kind in _SAYS_OF_OTHERS for kind, _ in found)
         self.goes_on = self._has_others if is_shared is None else is_shared
         said = lost - self._lost + len(torn)
         # One that is not whole yet comes with the next ones, unless its writer was killed.
@@ -265,6 +353,24 @@ class Notes:
             os.unlink(self.path)
         return found, said
 
+    def _read_at_once(self) -> tuple[list[tuple[str, str]], int] | None:
+        """The same where nobody else has them, as after nearly every stage. A thread that computes
+        would get the lock of Python after each call to the kernel, and the stage wait for it."""
+        knows = _knows_mapped.get(os.path.dirname(self.path), False)
+        if self._held is None or (self._has_others and not knows):
+            return None
+        if (taken := self._held.take(self.path, self._at, asks=knows)) is None:
+            return None
+        found, torn, lost = _noted(*taken, self._at)
+        if not knows and any(kind in _SAYS_OF_OTHERS for kind, _ in found):
+            return None
+        self.goes_on = False
+        self._held.drop(self.path)
+        return found, lost - self._lost + len(torn)
+
+
+_SAYS_OF_OTHERS = "PXSCk"
+"""The kinds of the notes that a process can have made that goes on."""
 
 _knows_mapped = dict[str, bool]()
 """By directory, whether the kernel says there that somebody has a file mapped who closed it. On an
@@ -316,12 +422,18 @@ def _read(notes: str, since: int) -> tuple[list[tuple[str, str]], list[int], int
         head = file.read(_FIRST_NOTE + 8)
         if head[:8] != _MAGIC:
             raise ValueError(f"{notes} has no notes")
-        used, lost, first = (
-            struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE)
-        )
-        begin = since or first
-        file.seek(begin)
-        data = file.read(max(used - begin, 0) + 4)
+        used, first = (struct.unpack_from("<Q", head, at)[0] for at in (_USED, _FIRST_NOTE))
+        file.seek(since or first)
+        data = file.read(max(used - (since or first), 0) + 4)
+    return _noted(head, data, since)
+
+
+def _noted(head: bytes, data: bytes, since: int) -> tuple[list[tuple[str, str]], list[int], int]:
+    """As `_read`, from the head of the file and what is there from this place on."""
+    used, lost, first = (
+        struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE)
+    )
+    begin = since or first
     found, torn = list[tuple[str, str]](), list[int]()
     for at, kind, text in _records(data, min(used - begin, len(data))):
         if kind:

@@ -119,6 +119,7 @@
 #include <link.h>
 #include <locale.h>
 #include <mntent.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -666,6 +667,8 @@ static struct {
     void (*hold)(void *);
     void *(*interpreter)(void), *(*thread)(void);
     void (*no_tracing)(void *), (*tracing)(void *);  // since Python 3.11
+    void *(*first_thread)(void *), *(*next_thread)(void *), *(*frame_of)(void *);
+    uint64_t (*id_of)(void *);
 } of_python;
 
 static void find_python(void) {
@@ -694,6 +697,10 @@ static void find_python(void) {
     of_python.thread = (__typeof__(of_python.thread))dlsym(RTLD_DEFAULT, "PyThreadState_Get");
     of_python.no_tracing = (__typeof__(of_python.no_tracing))dlsym(RTLD_DEFAULT, "PyThreadState_EnterTracing");
     of_python.tracing = (__typeof__(of_python.tracing))dlsym(RTLD_DEFAULT, "PyThreadState_LeaveTracing");
+    of_python.first_thread = (__typeof__(of_python.first_thread))dlsym(RTLD_DEFAULT, "PyInterpreterState_ThreadHead");
+    of_python.next_thread = (__typeof__(of_python.next_thread))dlsym(RTLD_DEFAULT, "PyThreadState_Next");
+    of_python.frame_of = (__typeof__(of_python.frame_of))dlsym(RTLD_DEFAULT, "PyThreadState_GetFrame");
+    of_python.id_of = (__typeof__(of_python.id_of))dlsym(RTLD_DEFAULT, "PyThreadState_GetID");
 }
 
 // The watch's hook in Python, and the events that it does something for. A hook in Python is called for each event, and
@@ -3296,6 +3303,20 @@ static void write_kept(struct place *p) {
     else K1(SYS_unlink, path);
 }
 
+static struct place *over;   // of a stage that is over: this process still has them mapped
+static struct place *ready;  // of the next one: nobody notes in them yet
+
+// Takes the map of `over` away, which the kernel counts as somebody who has the notes.
+static void tidy(void) {
+    struct place *p = over;
+    if (!p) return;
+    over = NULL;
+    if (atomic_load(&writing) == 0)
+        K2(SYS_munmap, p->notes, p->length);
+    else
+        K6(SYS_mmap, p->notes, p->length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+}
+
 static void end(void) {
     struct place *p = atomic_load(&here);
     if (!p) return;
@@ -3304,10 +3325,7 @@ static void end(void) {
     write_kept(p);
     atomic_store(&here, NULL);
     in_stage = 0;
-    if (atomic_load(&writing) == 0)
-        K2(SYS_munmap, p->notes, p->length);
-    else
-        K6(SYS_mmap, p->notes, p->length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    tidy(), over = p;
 }
 
 // This process is itself a program whose notes somebody reads, and now makes notes of its own, with this library or with
@@ -3323,16 +3341,9 @@ static void leave_others(void) {
     is_other ? others_note('U', text) : watch_note('U', text);
 }
 
-/// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
-/// program that it starts. A stage that was noted before ends. The first call puts an audit hook into Python, where this
-/// process has Python, and this library's functions into the tables of each library that is there: the interpreter (main
-/// program and libpython) gets all but the looks, the C library, the loader and this library none. A call of `dlsym` for one
-/// of these names from such a library finds ours. 0, or errno.
-OUT int watch_begin(const char *notes) {
-    int before = errno;
-    if (!notes || !*notes) return EINVAL;
-    leave_others();
-    end();
+// Makes the notes at `notes`, maps them to `ready`, and forgets what this process noted before. 0, or errno.
+static int make_ready(const char *notes) {
+    if (ready) K1(SYS_unlink, PATH_OF(ready)), K2(SYS_munmap, ready->notes, ready->length), free(ready), ready = NULL;
     char path[PATH_MAX];
     size_t size = strlen(notes), at = 0;
     if (*notes != '/') {
@@ -3346,19 +3357,18 @@ OUT int watch_begin(const char *notes) {
     K1(SYS_unlink, path);
     int fd = (int)K4(SYS_openat, AT_FDCWD, path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd < 0) return -fd;
-    uint64_t first = sizeof(struct notes), ready = (first + CHUNK + CHUNK - 1) & ~(CHUNK - 1);
-    long got = fsize_allows(ready) ? K4(SYS_fallocate, fd, 0, 0, ready) : -EFBIG;
+    uint64_t first = sizeof(struct notes), filled = (first + CHUNK + CHUNK - 1) & ~(CHUNK - 1);
+    long got = fsize_allows(filled) ? K4(SYS_fallocate, fd, 0, 0, filled) : -EFBIG;
     K1(SYS_close, fd);
     struct place *p = got < 0 ? NULL : malloc(sizeof *p + sizeof WATCH + strlen(path));
     if (!p || !attach(path, p, sizeof WATCH + strlen(path))) {
         free(p);
         K1(SYS_unlink, path);
-        errno = before;
         return got < 0 ? (int)-got : ENOMEM;
     }
     struct notes *n = p->notes;
     atomic_store(&n->used, first);
-    atomic_store(&n->ready, ready);
+    atomic_store(&n->ready, filled);
     atomic_store(&n->first, first);
     fill_known(n->known);
     struct timespec now;
@@ -3367,6 +3377,25 @@ OUT int watch_begin(const char *notes) {
     memcpy(n->magic, MAGIC, 8);
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    ready = p;
+    return 0;
+}
+
+/// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
+/// program that it starts. A stage that was noted before ends. The first call puts an audit hook into Python, where this
+/// process has Python, and this library's functions into the tables of each library that is there: the interpreter (main
+/// program and libpython) gets all but the looks, the C library, the loader and this library none. A call of `dlsym` for one
+/// of these names from such a library finds ours. 0, or errno.
+OUT int watch_begin(const char *notes) {
+    int before = errno;
+    if (!notes || !*notes) return EINVAL;
+    leave_others();
+    end(), tidy();
+    int error = ready && !strcmp(PATH_OF(ready), notes) ? 0 : make_ready(notes);
+    errno = before;
+    if (error) return error;
+    struct place *p = ready;
+    ready = NULL;
     hook_python(1);
     static int once;
     if (!once++) __register_atfork(NULL, NULL, in_a_fork, NULL);
@@ -3382,9 +3411,107 @@ OUT int watch_begin(const char *notes) {
 /// starts finds the file by its name, and so does one that needs more room.
 OUT void watch_end(void) {
     int before = errno;
+    end(), tidy();
+    errno = before;
+}
+
+/// As watch_end, but this process keeps the notes mapped until the next call of `watch_take`, `watch_begin` or `watch_end`.
+/// What needs the loader is done here, so that the lock of Python is given up for that alone.
+OUT void watch_stop(void) {
+    int before = errno;
     end();
     errno = before;
 }
+
+// The next five are for whoever keeps the lock of Python meanwhile. Python gives it up for each of its own calls to the
+// kernel, and then a thread that computes can have it for 5 ms, for which the stage waits. So nothing here waits for another
+// thread, another process or another machine: only what is on this one (`watch_is_near`) is opened and taken away here.
+
+/// Makes the notes for the next watch_begin with this path, which then waits for no file. Nothing where a stage goes on.
+/// 0, or errno.
+OUT int watch_ready(const char *notes) {
+    int before = errno;
+    int error = !notes || !*notes ? EINVAL : atomic_load(&here) ? EBUSY : (tidy(), make_ready(notes));
+    errno = before;
+    return error;
+}
+
+/// The numbers that the kernel gives the threads of this process: how many there are, with the first `room` of them in
+/// `into`, or a negative errno.
+OUT int watch_threads(int *into, int room) {
+    int fd = (int)K3(SYS_openat, AT_FDCWD, "/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return fd;
+    char list[4096] __attribute__((aligned(8)));
+    int count = 0;
+    long got;
+    while ((got = K3(SYS_getdents64, fd, list, sizeof list)) > 0)
+        for (long at = 0; at < got; at += ((struct dirent64 *)(list + at))->d_reclen) {
+            const char *name = ((struct dirent64 *)(list + at))->d_name;
+            if (*name == '.') continue;
+            int number = 0;
+            for (; *name; name++) number = 10 * number + (*name - '0');
+            if (count < room) into[count] = number;
+            count++;
+        }
+    K1(SYS_close, fd);
+    return got < 0 ? (int)got : count;
+}
+
+/// The threads that this interpreter of Python knows: how many there are, with the first `room` of them in `into`, each by
+/// the number that Python gives none but it, and that below zero where no code of Python is at work in it. One that was
+/// asked for is there before it runs. -1 where there is no such Python. Who calls this has the lock of Python, without which
+/// no thread that Python knows can end.
+OUT int watch_threads_of_python(int64_t *into, int room) {
+    if (!python.drop || !of_python.interpreter || !of_python.first_thread || !of_python.next_thread || !of_python.frame_of || !of_python.id_of)
+        return -1;
+    int count = 0;
+    for (void *one = of_python.first_thread(of_python.interpreter()); one; one = of_python.next_thread(one), count++) {
+        if (count >= room) continue;
+        void *at_work = of_python.frame_of(one);
+        into[count] = at_work ? (int64_t)of_python.id_of(one) : -(int64_t)of_python.id_of(one);
+        if (at_work) python.drop(at_work);
+    }
+    return count;
+}
+
+/// Whether what is in this directory is kept by this machine, as far as the kind of its file system says. This call itself
+/// can wait where it is not.
+OUT int watch_is_near(const char *directory) {
+    // tmpfs, ramfs, ext2 to ext4, xfs, btrfs, overlay, f2fs, zfs, bcachefs
+    static const uint32_t near[] = {0x01021994, 0x858458f6, 0xef53, 0x58465342, 0x9123683e, 0x794c7630, 0xf2f52010, 0x2fc12fc1, 0xca451a4e};
+    struct statfs s;
+    if (!directory || K2(SYS_statfs, directory, &s)) return 0;
+    for (size_t i = 0; i < sizeof near / sizeof *near; i++)
+        if ((uint32_t)s.f_type == near[i]) return 1;
+    return 0;
+}
+
+/// The notes at `path` where nobody else has them: the start of the file as far as `known`, and after it the notes from
+/// `since` on (0: all) with four bytes more. How many bytes that is; where it is more than `room`, nothing useful is in
+/// `into`. -1 where somebody has them, or the kernel does not say so. Without `asks` it is not asked. Nothing is changed.
+OUT int64_t watch_take(const char *path, int asks, uint64_t since, char *into, uint64_t room) {
+    enum { HEAD = offsetof(struct notes, known) };
+    tidy();
+    int fd = path && room >= HEAD ? (int)K3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) return -1;
+    // The kernel gives this lease only where nobody has the file open or mapped to write. Who opens it before it is closed
+    // here makes a signal, and the usual one ends a process.
+    int is_alone = !asks || (!K3(SYS_fcntl, fd, F_SETSIG, SIGURG) && !K3(SYS_fcntl, fd, F_SETLEASE, F_RDLCK));
+    int64_t size = -1;
+    if (is_alone && K4(SYS_pread64, fd, into, HEAD, 0) == HEAD && !memcmp(into, MAGIC, 8)) {
+        uint64_t used = atomic_load(&((struct notes *)into)->used), from = since ? since : atomic_load(&((struct notes *)into)->first);
+        size = (int64_t)(HEAD + (used > from ? used - from : 0) + 4);
+        if ((uint64_t)size <= room) {
+            long got = K4(SYS_pread64, fd, into + HEAD, size - HEAD, from);
+            size = got < 0 ? -1 : HEAD + got;
+        }
+    }
+    K1(SYS_close, fd);
+    return size;
+}
+
+/// Takes the notes at `path` away. 0, or errno.
+OUT int watch_drop(const char *path) { return path ? (int)-K1(SYS_unlink, path) : EINVAL; }
 
 /// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process,
 /// but a path that was taken away (g) and is made again (w, b, m), or the other way round, is noted again. These tell a new

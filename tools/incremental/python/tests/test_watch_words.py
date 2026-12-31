@@ -67,11 +67,25 @@ STAGES = {
         c = ctypes.CDLL(None)
         c.pthread_create(ctypes.byref(ctypes.c_ulong()), None, c.pause, None)
     """,
+    "c-thread-left, that Python knows": """
+        import ctypes
+        c, own = ctypes.CDLL(None), ctypes.PyDLL('./libsecret.so')
+        c.pthread_create(ctypes.byref(ctypes.c_ulong()), None, own.stays, None)
+        import time
+        time.sleep(0.5)
+    """,
     "archive-on-path": "import sys; sys.path.insert(0, 'code.zip'); import inside",
     "c:sqlite3": "import sqlite3",
     "c:c": "import ctypes; ctypes.CDLL('libc.so.6')",
     "c:other": "import ctypes; ctypes.CDLL('./libsecret.so')",
 }
+SECRET = """
+#include <unistd.h>
+int PyGILState_Ensure(void);
+void *PyEval_SaveThread(void);
+int secret(void) { return 1; }
+void *stays(void *nothing) { PyGILState_Ensure(), PyEval_SaveThread(), pause(); return nothing; }
+"""
 READS = "open('words.txt').read()"
 
 
@@ -87,7 +101,7 @@ def words_of(record: watch.Record) -> set[str]:
 def filled(root: pathlib.Path) -> pathlib.Path:  # noqa: F811
     with zipfile.ZipFile(root / "code.zip", "w") as archive:
         archive.writestr("inside.py", "")
-    made = compiled(root.parent, "int secret(void) { return 1; }", "-shared", "-fPIC")
+    made = compiled(root.parent, SECRET, "-shared", "-fPIC")
     os.rename(made, root / "libsecret.so")
     return root
 
@@ -103,6 +117,16 @@ def test_the_record_has_the_word_for_what_a_stage_does(
     assert word in words_of(does) and word not in words_of(without)
     assert "secret" not in does["ways"]
     assert _ways.UNKNOWN not in words_of(does)
+
+
+def test_a_thread_of_python_that_stays_is_one_for_each_later_stage(
+    root: pathlib.Path,  # noqa: F811
+    library: str,
+) -> None:
+    starts = "import _thread, time; _thread.start_new_thread(lambda: time.sleep(9), ())"
+    [_, *later], _ = do(root, library, starts, "import time; time.sleep(0.1)", READS)
+    for record in later:
+        assert {"thread-left"} == {word for word in words_of(record) if "thread" in word}
 
 
 def test_a_program_that_calls_the_kernel_itself_has_its_word(
