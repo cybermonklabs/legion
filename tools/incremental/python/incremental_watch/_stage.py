@@ -2089,8 +2089,9 @@ def _rights(seen: Seen, counts: _Counts, temporary: Callable[[], str]) -> _Right
     one for temporary files is another one in each session."""
 
     def is_asked(path: str) -> bool:
-        is_ours = path.startswith(_places.root) and not temporary().startswith(_places.root)
-        is_kept = is_ours or not (path + "/").startswith(temporary())
+        inside = path + "/"
+        is_ours = inside.startswith(_places.root) and not temporary().startswith(_places.root)
+        is_kept = is_ours or not inside.startswith(temporary())
         return is_kept and counts.outside_of_folders(path) and not counts.is_below(path)
 
     def now(path: str, right: str, then: bool) -> bool:

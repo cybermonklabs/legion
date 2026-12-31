@@ -233,10 +233,11 @@ class Notes:
         self._has_others = False
 
     def are_silent(self, root: str) -> bool:
-        """Whether nothing was noted beside that this directory is one, nothing was lost, and no
-        other process can still note something. False also where that can't be known, and the next
-        call of `read` says why. A host that goes to its project before each stage leaves that
-        note, and no stage could begin where the directory is not there."""
+        """Whether nothing was noted beside that this directory is one, nothing was lost, and nobody
+        knows of another process that can still note something: where the kernel does not say it
+        (`_knows_mapped`), `read` hears no more of one either. False also where they can't be read,
+        and the next call of `read` says why. A host that goes to its project before each stage
+        leaves that note, and no stage could begin where the directory is not there."""
         if self._at or self._has_others or _is_shared(self.path):
             return False
         try:

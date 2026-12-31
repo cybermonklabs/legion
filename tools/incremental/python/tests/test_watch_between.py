@@ -4,6 +4,7 @@ short way (`_stage._ends_silent_time`), and each stage has to say what it says a
 from __future__ import annotations
 
 import json
+import mmap
 import os
 import pathlib
 import re
@@ -13,6 +14,7 @@ import textwrap
 from typing import Any
 
 import pytest
+from incremental_watch import _library
 
 # What the project's own code does in a thread that its first stage leaves.
 LEFT = """
@@ -168,6 +170,17 @@ def ends(
     ]
 
 
+def does_kernel_say_who_has_a_file(folder: pathlib.Path) -> bool:
+    """Who has it mapped and closed it, as each process has the notes."""
+    with (folder / "mapped").open("w+b") as file:
+        file.truncate(1)
+        held = mmap.mmap(file.fileno(), 1, trackfd=False)
+    try:
+        return _library._has_no_lease(file.name) is True
+    finally:
+        held.close()
+
+
 @pytest.mark.parametrize("moment", MOMENTS)
 def test_what_a_left_thread_reads_as_the_next_stage_begins_counts(
     moment: str, root: pathlib.Path, library: str
@@ -206,10 +219,12 @@ def test_a_look_at_another_directory_is_not_that_of_the_host(
 def test_a_process_that_nobody_said_anything_of_is_heard_after_the_time_between(
     root: pathlib.Path, library: str
 ) -> None:
-    """The library lets a clone by `syscall` go past. Only the kernel says who has its notes."""
+    """The library lets a clone by `syscall` go past. Only the kernel says who has its notes, and on
+    an overlay it does not: there no way hears the child."""
+    is_said = does_kernel_say_who_has_a_file(root.parent)
     is_short, short = ends(root, library, "by_a_child", "in the time between", is_short=True)
-    assert not is_short
-    assert ["words.txt" in one["files"] for one in short[:2]] == [False, True]
+    assert is_short is not is_said
+    assert ["words.txt" in one["files"] for one in short[:2]] == [False, is_said]
     assert ends(root, library, "by_a_child", "in the time between", is_short=False) == (
         False,
         short,

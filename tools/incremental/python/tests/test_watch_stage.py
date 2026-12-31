@@ -356,8 +356,9 @@ def test_what_comes_from_where_the_host_keeps_its_own_is_not_read_for_the_record
     (root / ".host").mkdir()
     (root / ".host/new.txt").write_text("1")
     (root / "words.txt").write_text("2")
-    read, real = [], _stage._content_of
-    monkeypatch.setattr(_stage, "_content_of", lambda *given: read.append(given[0]) or real(*given))
+    os.utime(root / "words.txt", (1, 1))
+    read, real = set[str](), _stage._content_of
+    monkeypatch.setattr(_stage, "_content_of", lambda *given: read.add(given[0]) or real(*given))
 
     def work() -> None:
         for source, made in ((".host/new.txt", "out.txt"), ("words.txt", "other.txt")):
@@ -365,9 +366,9 @@ def test_what_comes_from_where_the_host_keeps_its_own_is_not_read_for_the_record
             open(made).read()
 
     record = stage(work, aside=(".host",))
-    assert read == [str(root / "words.txt")]
-    assert record["left"] == ["other.txt", "out.txt"]
-    assert record["found_first"] == {"other.txt": sha256(b"2")}
+    assert read == {str(root / "words.txt")}
+    assert record["left"] == ["other.txt", "out.txt", "words.txt"]
+    assert record["found_first"] == dict.fromkeys(("other.txt", "words.txt"), sha256(b"2"))
 
 
 def test_a_file_that_it_put_in_place_by_another_name_is_its_own(
@@ -843,7 +844,8 @@ def use():
     assert record() == short
     assert str(root / ".host") in looks
     assert short["wrote_in"] == [".", ".host", ".host/new", "outputs"]
-    assert short["may"] == ({} if where == "host" else {"outputs": {"write": True}})
+    changed = {} if where == "host" else {".": {"write": True}, "outputs": {"write": True}}
+    assert short["may"] == changed
     assert short["left"] == ([] if where == "host" else ["words.txt"])
 
 
