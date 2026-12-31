@@ -740,7 +740,7 @@ func (s *Server) relatedKeywordSearch(
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, viewer, dropUnheldTerms)
 	pick.chose(picked, err)
 	switch {
 	case err != nil:

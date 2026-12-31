@@ -694,6 +694,10 @@ A statement that finds no count wrong fetches the count of each word it changes 
 A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
+The worker's job walks before it fills the BM25 word counts, and a pass of that fill ends once a look, about one a minute, finds a project on the list, so the walk never waits for the fill.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, for at most a second (`relatedCountBound`).
+That count reads at most 3,001 items for the project and for each word, and takes the item count of a larger project from the planner's statistics: the project's share of the table's rows.
+When the second ends the count, the check weighs the words by those statistics alone, and a word that they do not list as common counts as rare.
 A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
 No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:

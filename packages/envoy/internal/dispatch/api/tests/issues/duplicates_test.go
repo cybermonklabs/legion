@@ -745,8 +745,7 @@ func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommi
 // (searchItemsWorkerRuns), the worker runs beside the case (startSearchItemsWorker), and the copy
 // is sent once the worker has taken the issue, so the live count reads the issue's row. Nothing
 // walks the list in the case, and the case reads the project still on it after the create. A pick
-// that gave up on a listed project without counting, as one past the bound does, lets the copy in
-// unchecked.
+// that gave up on a listed project without counting lets the copy in unchecked.
 func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -771,6 +770,29 @@ func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	if !apitest.SearchWordsListed(t, database, "LISTED") {
 		t.Fatal("LISTED is off the counts' list after the create, so the gate may have read its kept counts rather than count it live")
 	}
+}
+
+// TestANearCopyInAListedProjectIsRefusedThoughItsCountIsCut: a count that its limit ends takes no
+// create past the gate. The gate scores the project's issues by words that no count weighed, and a near
+// copy shares them all.
+func TestANearCopyInAListedProjectIsRefusedThoughItsCountIsCut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	trace := &apitest.StatementTrace{}
+	options := testserver.NearCopyVerdictOptions(t)
+	options.Tracer = trace
+	handler, database, _ := testserver.NewTestServer(t, options)
+	apitest.CreateDuplicateTestProject(t, handler, "CUT")
+	original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("CUT")))
+	apitest.DrainSearchItems(t, ctx, database)
+	if err := database.RecountSearchWordCounts(ctx, "CUT"); err != nil {
+		t.Fatalf("put CUT on the counts' list: %v", err)
+	}
+	var response *httptest.ResponseRecorder
+	apitest.CutListedCount(t, database, trace, func() {
+		response = apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("CUT"))
+	})
+	requireNamesCandidate(t, "the near copy whose count was cut", apitest.RequireDuplicateRefusal(t, response), original.Key)
 }
 
 func requireNamesCandidate(t *testing.T, what string, refusal apitest.DuplicateRefusal, key string) {
