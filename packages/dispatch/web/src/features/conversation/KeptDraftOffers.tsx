@@ -45,6 +45,7 @@ function handingOn({ label, press }: OfferPress) {
 export function DraftOffer({
   body,
   drop: dropped,
+  landing,
   lead,
   left,
   note,
@@ -53,16 +54,18 @@ export function DraftOffer({
 }: {
   readonly body: string;
   readonly drop: OfferPress;
+  readonly landing?: string;
   readonly lead: ReactNode;
   readonly left?: RefCallback<HTMLElement>;
   readonly note?: string;
   readonly replacement?: string;
   readonly take?: OfferPress;
 }): ReactNode {
-  const drop = left === undefined ? dropped : handingOn(dropped);
-  const take = left === undefined || taken === undefined ? taken : handingOn(taken);
+  const free = landing !== undefined;
+  const drop = free ? dropped : handingOn(dropped);
+  const take = free || taken === undefined ? taken : handingOn(taken);
   return (
-    <div className="space-y-2" ref={left}>
+    <div className="space-y-2" ref={left} {...(free ? focusGoesTo(landing) : {})}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
         <p>{lead}</p>
         <blockquote
@@ -124,7 +127,7 @@ export function KeptReplyOffer({
   const draft = refused?.draft.draft ?? typed;
   if (draft === undefined) return null;
   return (
-    <div className="mt-2" {...(landing === undefined ? {} : focusGoesTo(landing))}>
+    <div className="mt-2">
       <DraftOffer
         body={draft.body}
         drop={{
@@ -134,6 +137,7 @@ export function KeptReplyOffer({
             else unsent.write(name, undefined);
           },
         }}
+        landing={landing}
         lead={lead}
         note={
           refused?.refusal instanceof SendInterruptedError
