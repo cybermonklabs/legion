@@ -255,7 +255,7 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 		next = *e
 		next.Notices = slices.Clone(next.Notices)
 	}
-	next.RegisteredAfter = 0
+	next.RegisteredAfter, next.Confirmed = 0, nil
 	next.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: revision})
 	return &next
 }
