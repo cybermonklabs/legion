@@ -38,7 +38,6 @@
     "/api/v1/me/documents/{id}/read",
     "/api/v1/me/replies",
     "/api/v1/me/state",
-    "/api/v1/people/{login}/nodes",
     "/api/v1/priorities",
     "/api/v1/priorities/{id}/history",
     "/api/v1/projects",
@@ -57,6 +56,7 @@
     "/api/v2/me/agent-tokens",
     "/api/v2/me/inbox",
     "/api/v2/me/push",
+    "/api/v2/nodes",
     "/api/v2/projects",
     "/api/v2/projects/{key}/artifacts",
     "/api/v2/settings/delivery"
