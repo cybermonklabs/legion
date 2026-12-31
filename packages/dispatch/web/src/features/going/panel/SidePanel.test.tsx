@@ -447,6 +447,26 @@ test("a follow-up keeps the earlier question and its answer above it, and brings
   }
 });
 
+test("a follow-up to the question the bar gave the panel carries that turn and says nothing is left out", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    expect(runsStarted(shell)[1]).toMatchObject({
+      continues: "run-1",
+      words: "which waits longest",
+    });
+    expect(panel().querySelector("[data-plan-carried]")?.textContent).toBeUndefined();
+    expect(
+      panel().querySelector(":scope [data-plan-turn] ~ [data-plan-answer]")?.textContent
+    ).toContain("DEMO-10 waits longest.");
+  } finally {
+    shell.restore();
+  }
+});
+
 test("after a reload the panel opens again with every turn of its conversation", async () => {
   const first = openShell();
   let stored: ReadonlyMap<string, string> = new Map();
