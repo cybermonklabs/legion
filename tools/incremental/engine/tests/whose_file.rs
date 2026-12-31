@@ -210,6 +210,10 @@ impl<'s> Says<'s> {
         for (number, one) in scratch.read(&format!("says/{name}")).split(", ").enumerate() {
             let (place, one) = one.split_once('|').unwrap_or(("", one));
             let at = |path: &str| self.places.get(place).map_or(path.to_owned(), |place| format!("{place}/{path}"));
+            if one == "a text" {
+                ran.outputs.insert(format!("output {number}"), Output::Text("the same".to_owned()));
+                continue;
+            }
             if one == "waits" {
                 // So that the times of what it writes say that it came after it was decided.
                 std::thread::sleep(Duration::from_millis(30));
@@ -2810,4 +2814,32 @@ fn two_units_have_no_place_together_by_whichever_path() {
     for (link, paths) in [(("way", "out"), ["way/a", "out/a"]), (("out", "real/out"), ["real/out/a", "out/a"])] {
         assert_eq!(told(Some(link), paths), by_one_path, "{paths:?}");
     }
+}
+
+/// A unit ran and left a file in this run. Then another one wrote what the first one reads, and an earlier result of the first one
+/// is the right one again. The file goes, though the run began before there was a result that had it.
+#[test]
+fn what_a_unit_left_earlier_in_the_same_run_goes() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    says.drive(&[("one", "out/a"), ("other", "out/o")], &[]);
+    fs::remove_file(scratch.path("out/a")).unwrap();
+    let ends = says.drive(&[("one", "out/b"), ("other", "says/one = out/a")], &[]);
+    assert_eq!(
+        (words(&ends).as_str(), names(&scratch.path("out")).join(" ")),
+        ("one restored, other ran", "a o".to_owned())
+    );
+}
+
+/// An output that was a file is a short text in the newest result. That one has the file nowhere, so it goes, though the newest
+/// result itself left nothing that the older one does not have.
+#[test]
+fn a_file_goes_where_the_newest_result_has_a_text() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    says.drive(&[("one", "out/x, out/a")], &[]);
+    says.drive(&[("one", "out/x, a text")], &[]);
+    fs::remove_file(scratch.path("out/x")).unwrap();
+    let ends = says.drive(&[("one", "out/x, a text")], &[]);
+    assert_eq!((words(&ends).as_str(), names(&scratch.path("out"))), ("one restored", vec!["x".to_owned()]));
 }

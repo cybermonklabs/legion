@@ -30,6 +30,23 @@ pub type Number = (u64, u64);
 /// leftover.
 pub const IN_A_WHOLE: &str = "a unit has something in it now";
 
+/// Whether nothing of a result that had these outputs lies where one that has those of `now` would leave none. Results of a unit
+/// have their outputs in the same order: where that is not so, this says no.
+pub fn leaves_nothing(had: &BTreeMap<String, Kept>, now: &BTreeMap<String, Kept>) -> bool {
+    had.len() == now.len() && had.values().zip(now.values()).all(|(had, now)| is_same_place(had, now))
+}
+
+/// Whether this output of now is where that one was. A link that was there leads elsewhere, so there it has to be the same one.
+pub fn is_same_place(had: &Kept, now: &Kept) -> bool {
+    match (had, now) {
+        (Kept::Path(was, content), Kept::Path(is, _)) => {
+            was.place == is.place && was.path == is.path && (had == now || world::kind_of(content).0 != Kind::Link)
+        }
+        (Kept::Path(..), Kept::Text(_)) => false,
+        (Kept::Text(_), _) => true,
+    }
+}
+
 /// Whose a file is that a result left.
 enum Whose {
     Nobodys,

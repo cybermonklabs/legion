@@ -4846,15 +4846,11 @@ impl<'a> Engine<'a> {
         mut each: impl FnMut(&Below, &str, &HashSet<(&'o str, &'o str)>),
     ) {
         let waiting = self.store.waiting(unit);
-        let is_link = |content: &str| world::kind_of(content).0 == world::Kind::Link;
         // Nearly all results of a unit have the same paths.
-        let is_same = |(had, now): (&Kept, &Kept)| match (had, now) {
-            (Kept::Path(path, content), now) => is_at(now, path) && (now == had || !is_link(content)),
-            (Kept::Text(_), _) => true,
-        };
-        let has_others = |had: &&BTreeMap<String, Kept>| {
-            had.len() != outputs.len() || !had.values().zip(outputs.values()).all(is_same)
-        };
+        let leaves_nothing = |had: &BTreeMap<String, Kept>| left::leaves_nothing(had, outputs);
+        if waiting.is_empty() && self.reads.last_of_equals(&self.store, unit).is_some_and(leaves_nothing) {
+            return;
+        }
         let now = LazyCell::new(|| {
             let mut dirs = HashSet::new();
             for kept in outputs.values() {
@@ -4866,9 +4862,10 @@ impl<'a> Engine<'a> {
             }
             dirs
         });
-        for kept in self.outputs_of(unit).chain(&waiting).filter(has_others).flat_map(BTreeMap::values) {
+        let others = self.outputs_of(unit).chain(&waiting).filter(|had| !leaves_nothing(had));
+        for kept in others.flat_map(BTreeMap::values) {
             if let Kept::Path(path, content) = kept
-                && !outputs.values().any(|now| is_at(now, path) && (now == kept || !is_link(content)))
+                && !outputs.values().any(|now| left::is_same_place(kept, now))
             {
                 each(path, content, LazyCell::force(&now));
             }
