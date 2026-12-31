@@ -100,7 +100,7 @@ func (r *runner) find(s *sent) (shown, read bool) {
 
 func (r *runner) locate(s *sent) bool {
 	for _, sought := range s.sought {
-		places, err := r.program.Shows(s.conversation, sought)
+		places, err := r.shows(s.conversation, sought)
 		if err != nil {
 			r.log.Error("look for a message in the conversation", "message", s.id, "error", err)
 			return false
@@ -185,7 +185,7 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 
 func (r *runner) isRead(conversation string, place Place) (bool, error) {
 	for _, id := range []string{place.Row, place.Message} {
-		if places, err := r.program.Shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
+		if places, err := r.shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
 			return err == nil, err
 		}
 	}

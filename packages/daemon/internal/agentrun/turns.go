@@ -293,6 +293,21 @@ func (r *runner) place(sought Sought) Place {
 	return place
 }
 
+func (r *runner) shows(conversation string, sought Sought) ([]Place, error) {
+	past, before := r.compacts()
+	places, err := r.program.Shows(conversation, sought)
+	if now, after := r.compacts(); sought.Seen && (before || after || now != past) {
+		return nil, err
+	}
+	return places, err
+}
+
+func (r *runner) compacts() (past int, compacts bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.past, r.turn != nil && r.turn.kind == journal.KindCompact
+}
+
 func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
 	taken := make([]acp.ContentBlock, len(blocks))
 	for i, block := range blocks {
