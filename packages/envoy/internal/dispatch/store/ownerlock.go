@@ -20,34 +20,6 @@ const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
 
-const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
-
-const deliveryEvidenceWriteLock = `select pg_advisory_xact_lock_shared(` + deploymentDeliveryEvidenceLock + `)`
-
-// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
-// commit. Acquire it after the existing graph lock and before taking issue owner locks.
-func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
-		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
-	}
-	return nil
-}
-
-// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
-// their writes commit. Take it before repository, pull request or owner locks. A transaction
-// that already takes the graph lock exclusively has the required hold.
-func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, deliveryEvidenceWriteLock); err != nil {
-		return fmt.Errorf("lock delivery evidence for write: %w", err)
-	}
-	return nil
-}
-
-// QueueLockDeliveryEvidence queues LockDeliveryEvidence before any repository, pull request or owner locks.
-func QueueLockDeliveryEvidence(batch *LockBatch) {
-	QueueLockWait(batch, "lock delivery evidence for write", deliveryEvidenceWriteLock)
-}
-
 type OwnerKind string
 
 const (
@@ -156,9 +128,7 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 	if turn := openingTurn(tx); turn != nil {
 		return owners, turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, read)
 	}
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.locks(tx, owners)
-	}
+	watchLocks(tx, owners)
 	keys := lockKeys(owners)
 	batch := &LockBatch{}
 	var held []Owner
@@ -262,9 +232,7 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	if len(owners) == 0 {
 		return
 	}
-	if watchedTurns.Load() != nil {
-		b.watched = append(b.watched, owners...)
-	}
+	b.locks.add(owners...)
 	keys := lockKeys(owners)
 	name := ownerLockExclusive.name(owners, keys)
 	if what != "" {
@@ -276,9 +244,7 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 // QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
 // because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
-	if watchedTurns.Load() != nil {
-		b.watched = append(b.watched, owner)
-	}
+	b.locks.add(owner)
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 

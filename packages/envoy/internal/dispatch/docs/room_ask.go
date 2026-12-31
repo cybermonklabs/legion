@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	roomQuestionWindow = 2 * time.Minute
+	roomQuestionWindow = 2 * roombus.SealWindow
 	roomQuestionLimit  = 1024
 )
 

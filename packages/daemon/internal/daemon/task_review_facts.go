@@ -11,12 +11,12 @@ import (
 var reviewEventKinds = []string{"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered", "artifact.version", "artifact.approved", "artifact.changes_requested", "artifact.digest"}
 
-func (q *taskIssueQueue) applyReviewFact(ctx context.Context, hint intake.IssueHint) error {
+func (q *taskIssueQueue) applyReviewFact(ctx context.Context, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	w := q.work
 	if !slices.Contains(reviewEventKinds, hint.Kind) || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil || fact == nil {
 		return err
 	}
