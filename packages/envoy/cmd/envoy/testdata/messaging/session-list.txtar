@@ -1,4 +1,5 @@
-# session list: one page in text, as the page's bytes, with --fields, with the selectors, and its refusals.
+# session list: one page in text, as the page's bytes, with --fields, with the selectors, and its refusals;
+# an empty --machine is refused before any request, since it would widen the list to every machine.
 env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
 fake-route listener GET /v1/sessions page.route
@@ -24,6 +25,14 @@ stderr 'limit must be between 1 and 1000'
 envoy-exit 2 session list --machine m --all-machines
 ! stdout .
 stderr 'Choose --machine or --all-machines'
+
+envoy-exit 2 session list --machine ''
+! stdout .
+stderr '\-\-machine needs a machine ID'
+
+envoy-exit 2 session list --machine ' ' --json
+! stdout .
+stderr '\-\-machine needs a machine ID'
 
 fake-route listener GET /v1/sessions refused.route
 envoy-exit 1 session list --json

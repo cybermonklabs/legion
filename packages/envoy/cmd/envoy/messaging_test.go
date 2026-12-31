@@ -541,6 +541,7 @@ func TestCommandAllSessions(t *testing.T) {
 		{"session list --all", []string{"session", "list", "--all", "--json"}, false},
 		{"session broadcast", []string{"session", "broadcast", "--message-file", "-", "--json"}, false},
 		{"session broadcast --dry-run", []string{"session", "broadcast", "--dry-run", "--json"}, false},
+		{"session broadcast --dry-run --all-machines", []string{"session", "broadcast", "--dry-run", "--all-machines", "--json"}, false},
 		{"session list keeps its page", []string{"session", "list", "--json"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -561,6 +562,9 @@ func TestCommandAllSessions(t *testing.T) {
 			}
 			if query := reads[0].Query; query.Has("limit") != tc.limited || query.Has("page_token") {
 				t.Errorf("list query %v; want a limit only on the bounded page, and no page token", query)
+			}
+			if query := reads[0].Query; slices.Contains(tc.args, "--all-machines") && query.Has("machine") {
+				t.Errorf("list query %v; want no machine key, since every machine is selected", query)
 			}
 			if tc.limited {
 				var page []json.RawMessage

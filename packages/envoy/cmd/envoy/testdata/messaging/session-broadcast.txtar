@@ -2,7 +2,8 @@
 # whole matching array (no limit, no page token, no total); a send keys each recipient
 # from the invocation id and sends the bytes the file held at the start; a failed step exits 1
 # with every step in the problem; an unknown step exits 75 and names each unknown step's key and
-# the session send that recovers it; the invocation id refusal; --idempotency-key is no flag here.
+# the session send that recovers it; the invocation id refusal; --idempotency-key is no flag here;
+# an empty --machine is refused before any request.
 env ENVOY_TEST_ANCESTRY=timer
 env ENVOY_MACHINE_ID=machine-1
 fake-start listener ENVOY_URL
@@ -42,6 +43,14 @@ stderr 'invocation-id must be a UUID'
 envoy-exit 2 session broadcast --message hello --idempotency-key 0d5db34e-498b-5c79-90c5-d05ccd69cf5d
 ! stdout .
 stderr 'idempotency-key'
+
+envoy-exit 2 session broadcast --dry-run --machine ''
+! stdout .
+stderr '\-\-machine needs a machine ID'
+
+envoy-exit 2 session broadcast --message hello --machine ' '
+! stdout .
+stderr '\-\-machine needs a machine ID'
 
 fake-expect listener expect.json
 
