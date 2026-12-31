@@ -90,7 +90,7 @@ func claimLater() ClaimDecision {
 
 func (in ClaimInput) refuse(held Held) ClaimDecision {
 	return ClaimDecision{Answer: native.RoleClaimAnswer{
-		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: in.tell(held, in.By),
+		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: in.tell(held, in.By, in.Public),
 	}}
 }
 

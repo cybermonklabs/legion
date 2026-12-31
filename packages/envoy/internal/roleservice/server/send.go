@@ -1,6 +1,6 @@
 // Package server is the role service: it takes the calls about roles from one NATS connection, checks
 // each against the caller that its subject names, and answers it from the stores that it has on another
-// connection, or has a listener serve a send.
+// connection, or has a listener serve a send or say who holds a role.
 package server
 
 import (
@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -16,11 +17,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Caller is who asks for a send: the caller that the request's subject names, and the caller that
-// its authority proves. The two differ where a listener sends for the caller that it delegates.
+// Caller is who makes a call: the caller that the request's subject names, and the caller that its
+// authority proves. The two differ where a listener calls for the caller that it delegates. Ceiling is
+// that listener's own scope, which limits the call, and nil for every other caller.
 type Caller struct {
 	Subject  native.RoleServiceCaller
 	Verified native.VerifiedDelegatedCaller
+	Ceiling  *native.CanonicalScope
 }
 
 func (c Caller) kind() string { return cmp.Or(c.Verified.Kind, c.Subject.Kind) }
@@ -88,11 +91,14 @@ func namesOneMessage(kind string, request native.RoleSendRequest, dedupeKey, rol
 	return attempt == 1 || attempt > 1 && kind == native.RoleCallerDispatch
 }
 
-func refusalOf(caller native.VerifiedDelegatedCaller, stated contracts.Envelope) string {
+var listenersSenders = []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerUnnamed}
+
+func refusalOf(caller Caller, stated contracts.Envelope) string {
+	by := caller.Verified
 	switch {
-	case caller.Kind == native.RoleCallerListener || !caller.Scope.MaySend():
+	case caller.Subject.Kind == native.RoleCallerListener && !slices.Contains(listenersSenders, by.Kind) || !by.Scope.MaySend():
 		return native.RoleSendRefusalForbiddenCaller
-	case caller.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != caller.Session:
+	case by.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != by.Session:
 		return native.RoleSendRefusalSenderMismatch
 	}
 	return ""

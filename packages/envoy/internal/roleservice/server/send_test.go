@@ -256,7 +256,6 @@ func TestEachCallerStatesItsOwnSourceAlone(t *testing.T) {
 		{"operator", newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), native.RoleRequestAuthority{Scope: &ofOperator}, "agent"},
 		{"dispatch", newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), native.RoleRequestAuthority{Scope: &ofDispatch}, "dispatch"},
 		{"listener for a session", speaker, delegating(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Scope: scope}), "agent"},
-		{"listener for a dispatch", speaker, delegating(native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: behind("dispatch:dispatch-a", scope)}), "dispatch"},
 	} {
 		for _, source := range []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"} {
 			request := sendOf(t, "publish.source", scope, map[string]any{"source": source, "source_session": nil})
@@ -406,7 +405,7 @@ func TestAnAnswerGoesOnlyToTheCallersOwnReplySubject(t *testing.T) {
 		{newCaller(t, url, native.RoleCallerDaemon, "infra", ""), of(native.RoleRequestAuthority{Scope: &ofDaemon})},
 		{newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), of(native.RoleRequestAuthority{Scope: &ofOperator})},
 	} {
-		inbox, found := strings.CutSuffix(row.caller.replies, ".roles")
+		inbox, _, found := strings.Cut(row.caller.replies, ".roles")
 		require.True(t, found, row.caller.replies)
 		for _, reply := range []string{fmt.Sprintf("elsewhere.%d", i), inbox + ".a"} {
 			answers, err := conn.SubscribeSync(reply)
