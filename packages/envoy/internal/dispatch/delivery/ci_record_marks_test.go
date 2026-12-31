@@ -292,7 +292,10 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		t.Parallel()
 		r := newRecordWatchRig(t, testnats.URL(t))
 		r.openBucket()
-		between := func() { r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "") }
+		between := func() {
+			time.Sleep(250 * time.Millisecond)
+			r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "")
+		}
 		r.between.Store(&between)
 		r.startKeyedIntake()
 		r.awaitAttaches(1)
