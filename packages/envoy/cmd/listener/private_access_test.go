@@ -99,8 +99,14 @@ func narrowStoredProjects(t *testing.T, sessions *session.SessionRegistry, sessi
 	if err != nil {
 		t.Fatalf("read %s's credential: %v", sessionID, err)
 	}
-	if _, narrowed, err := sessions.NarrowCredentialWithin(testwait.Context(t), sessionID, held, projects); err != nil || !narrowed {
-		t.Fatalf("narrow %s's stored projects to %v: %t, %v", sessionID, projects, narrowed, err)
+	entry, _, err := sessions.StoredByWriter(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read %s's entry: %v", sessionID, err)
+	}
+	token := entry.TokenProjects()
+	token.Named = projects
+	if narrowed, err := sessions.NarrowTokenProjectsWithin(testwait.Context(t), sessionID, held, token, 0, false); err != nil || narrowed.Revision == 0 {
+		t.Fatalf("narrow %s's stored projects to %v: %+v, %v", sessionID, projects, narrowed, err)
 	}
 }
 
@@ -138,6 +144,9 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 		{name: "the next registration gains it, and a record withheld before stays withheld", start: own, has: true, change: func(t *testing.T, c *accessCase) {
 			c.record(t, "PRIV", true)
 			c.requireNone(t)
+			if c.broad {
+				c.private.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's record before the registration")
+			}
 			c.register(t, http.StatusOK, c.token(both...), c.topics("INFRA", "PRIV", "OSS")...)
 		}},
 		{name: "a registration that lost it is refused", start: both, change: func(t *testing.T, c *accessCase) {
@@ -279,6 +288,10 @@ func limitMessageSize(t *testing.T, rig *relayRig, stream string, size int32) (r
 	return func() { t.Helper(); set(info.Config.MaxMsgSize) }
 }
 
+func (c *accessCase) endNarrowing() {
+	c.rig.harness.sessionClock.Advance(c.rig.deps.registrationBudgetOr() + knownRecordWriteBound())
+}
+
 // TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess is the same table on an edge listener, where no
 // session can follow every project. A refusal at another replica narrows the stored entry alone, so
 // the two lists of the session's projects differ here: every frame of the session waits until the
@@ -310,6 +323,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 		}},
 		{name: "a registration that lost it is refused", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
 			c.register(t, http.StatusForbidden, c.token(own...), c.topics("INFRA", "PRIV")...)
+			c.endNarrowing()
 		}},
 		{name: "another replica's refusal is followed by a registration that lost it", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
 			waiting := refusedElsewhere(t, c, "INFRA", "PRIV")
@@ -327,6 +341,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 			waiting := refusedElsewhere(t, c, append(slices.Repeat([]string{"PRIV"}, relayEdgeInFlight+1), "INFRA")...)
 			c.rig.repositories.failWith(http.StatusServiceUnavailable)
 			c.register(t, http.StatusServiceUnavailable, c.token(own...), append(c.topics("INFRA"), "notifications.github.acme.priv.>")...)
+			c.endNarrowing()
 			requireFrames(t, c.standIn.receive(t, 1), waiting[len(waiting)-1])
 		}},
 		{name: "the stored entry names the same projects in another order", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
@@ -349,6 +364,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := &accessCase{rig: newEdgeRigServing(t, both, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
+			c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now)
 			c.rig.deps.consumers.consumers.SetMaxAckPending(relayEdgeInFlight)
 			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
 			c.register(t, http.StatusOK, c.token(row.start...), c.topics(row.start...)...)
@@ -394,9 +410,10 @@ func (c *accessCase) awaitGivenBack(t *testing.T, messages int) {
 
 // TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges: a session's token names INFRA, then PRIV,
 // and both work in acme/pub. The first registration with the new token narrows the session's access
-// to no project and then fails, before the listener admits it or after. An event of acme/pub waits
-// until the next registration and arrives then, with no gap. It fails where the relay asks which
-// repositories no project works in: it then acknowledges the event as withheld and tells of a gap.
+// to no project and then fails, before the listener admits it or after. An event of acme/pub that
+// comes once the time of the failed one has passed waits until the next registration and arrives
+// then, with no gap. It fails where the relay asks which repositories no project works in: it then
+// acknowledges the event as withheld and tells of a gap.
 func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 	t.Parallel()
 	const event = "notifications.github.acme.pub.>"
@@ -424,6 +441,7 @@ func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 
 			restore := row.fail(t, c)
 			c.register(t, row.status, c.token("PRIV"), append(c.topics("PRIV"), event)...)
+			c.endNarrowing()
 			stored := c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
 			c.awaitGivenBack(t, 1)
 			restore()
@@ -492,7 +510,7 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 				t.Errorf("an ordinary listener's relay answers %d (%q), want %d", got.action, got.reason, row.ordinary)
 			}
 			edge := &sessionRelays{sessions: rig.deps.sessions, delivery: &sessionDelivery{}, repositories: repositories}
-			edge.delivery.admissions.admit(sessionID, row.projects)
+			edge.delivery.admissions.admitUnstored(sessionID, row.projects)()
 			if got := edge.edgeWithholds(sessionID, message); got.action != row.edge {
 				t.Errorf("an edge listener's relay answers %d (%q), want %d", got.action, got.reason, row.edge)
 			} else if got.action == frameDrop && got.reason != withheldProjectNotHeld {
