@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/envoyops",
         "//packages/envoy/envoyops/envoyopstest",
         "//packages/envoy/envoytools/envoytoolstest",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerclient/listenerclienttest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/slackpost",
