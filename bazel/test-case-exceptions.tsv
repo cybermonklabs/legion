@@ -3696,7 +3696,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAnAskReadsWithItsAuthorAndReplies"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAnIssueReadWithADueDateDecodesAsWithoutIt"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestApprovalNamesOnlyAnOpenRequest"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestApprovalReturnsCurrentDocumentApproval"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds"]	300	-
@@ -3721,13 +3720,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestEventsAfterPagesTheIssuesEventLogInOrder"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestEveryRequestStatesTheContractItsClientWasMadeWith"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestEveryWriteNamesTheSessionItsClientWritesAs"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestForwardMergesUsesCallLocalTimeoutAndDecodesAnswers"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestGatedStepsPublishSendsTheListUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestHandOverWritesTheStatusAndTheLabelsInOnePatch"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestHashGateApprovalReadsTheVerdict"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestIssueResultsReadsEachCheckState"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestIssueRowKeepsItsLinks"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestIssueRowReturnsWorkflowFields"]	300	-
@@ -3767,12 +3763,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheDispatchClientsErrorHoldsNoTailOfThePassword"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTransportFailureClassifiesEachRealServerShape"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestUnlandedDistinguishesUnkeyedRefusalsFromStored503"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestUnreachableClassifiesEachErrorShape"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestWebhookAppInstalledReadsDispatchsAnswer"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestAnOutOfRangeProviderReportStatusIsTakenAsAbsent"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestAnUnreadableEnvoy404GivesNeitherCallerARoleVerdict"]	300	-
