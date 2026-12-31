@@ -386,6 +386,7 @@ type Client struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	ciDeliveries                sync.Map
+	ciCopyFence                 atomic.Pointer[ciCopyFence]
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
 	lastStreamID                atomic.Pointer[string]
@@ -2250,19 +2251,60 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.WriterCopy, keep.header(), keep.OriginDropped)
 }
 
+// PublishStoredEachWithin stores item on stream under privateKey's message id and tells published
+// of the stored message. It refuses the CI copy stream with an error and sends nothing: a copy is
+// stored only fenced to the stream's incarnation, by PublishCICopyWithin.
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	if stream == ciCopyStream {
+		return 0, fmt.Errorf("bus: publish %s on %s: %w", item.Topic, stream, errCICopyUnfenced)
+	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return 0, subjectNotDeployed(item.Topic)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
 	ack, err := c.publishJetStreamAs(ctx, item.Topic, item, header, physicalMessageID(ForwardMsgID(privateKey, item.Topic)))
+	return toldStored(item.Topic, ack, err, published)
+}
+
+func toldStored(topic string, ack StoredAck, err error, published func(string, bool, bool, int)) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
 	if published != nil {
-		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
+		published(topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
 	}
 	return ack.Sequence, nil
+}
+
+// PublishStoredOnceWithin stores item on stream with no Nats-Msg-Id, so the stream remembers no id
+// for it and deduplicates nothing. It sends the publish once, since a resend could store it twice.
+func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	if err := ownTopicTooLarge(int64(len(msg.Data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return 0, err
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return 0, err
+	}
+	ack, err := c.sendStoredWithin(ctx, msg, 0)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
+}
+
+func storedOnceMsg(item contracts.Envelope, stream string) (*nats.Msg, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}, nil
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
@@ -2333,7 +2375,7 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg, 0)
-	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+	if err == nil && expectedPublishStream(header) == ciCopyStream {
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
@@ -2366,8 +2408,15 @@ func unacknowledged(err error, mayHold bool) error {
 
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
+func expectedPublishStream(header nats.Header) string {
+	if stream := header.Get(nats.ExpectedStreamHdr); stream != "" || !ciCopyFenced(header) {
+		return stream
+	}
+	return ciCopyStream
+}
+
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {
-	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
+	once := msg.Header.Get(nats.MsgIdHdr) == "" || msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" && !ciCopyFenced(msg.Header)
 	type answer struct {
 		ack *nats.PubAck
 		err error
@@ -2412,8 +2461,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 			}
 		}
 	}
-	expected := msg.Header.Get(nats.ExpectedStreamHdr)
-	if expected == "" {
+	expected := expectedPublishStream(msg.Header)
+	verifyStream := expected != ""
+	if !verifyStream {
 		expected = Stream
 	}
 	willNotTake := func(ctx context.Context) bool {
@@ -2483,7 +2533,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
-	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+	if verifyStream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil

@@ -185,8 +185,10 @@ go_test(
         "caller_key_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
+        "ci_copy_resend_test.go",
         "ci_publish_test.go",
         "ci_pull_test.go",
+        "ci_stream_store_step_test.go",
         "clear_max_age_test.go",
         "clickhouse_durable_test.go",
         "clock_options_hooks_test.go",
@@ -521,6 +523,7 @@ go_test(
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",

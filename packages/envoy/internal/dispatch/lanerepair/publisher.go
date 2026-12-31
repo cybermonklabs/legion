@@ -53,8 +53,8 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	reader, ok := p.Readers[o.Kind]
-	if !ok {
+	reader := p.Readers[o.Kind]
+	if reader == nil {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
 	}
 	owner, repo, ok := strings.Cut(o.Repo, "/")
