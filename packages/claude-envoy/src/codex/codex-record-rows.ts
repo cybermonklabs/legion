@@ -25,6 +25,8 @@ import {
 } from "./codex-rollouts"
 import type { CodexSourceReads } from "./codex-source-reads"
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 interface ShownInput {
   readonly kind: "user" | "hook"
   readonly text: string
@@ -301,7 +303,13 @@ export function createCodexRecordRows(options: {
   async function placeOwn(): Promise<void> {
     for (const rollout of held.values()) rollout.placed = false
     for (const thread of options.threads()) {
-      for (const path of await threadRollouts(options.codexHome, thread, true)) {
+      const paths = await threadRollouts(options.codexHome, thread, true).catch(
+        (error: unknown) => {
+          if (takesOut("only-missing-is-gone")) return []
+          throw error
+        },
+      )
+      for (const path of paths) {
         const rollout = await place(await realpath(path))
         rollout.owner = thread
       }
@@ -312,7 +320,7 @@ export function createCodexRecordRows(options: {
       const rollout = await place(await realpath(named))
       rollout.owner = options.thread
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) throw error
+      if (!hasErrnoCode(error, "ENOENT") && !takesOut("only-missing-is-gone")) throw error
     }
   }
 
@@ -431,6 +439,11 @@ export function createCodexRecordRows(options: {
       const { journal, location } = row
       const from = shown.get(rolloutRowKey(row))
       const rollout = held.get(journal.incarnation)
+      if (rollout?.placed === false && takesOut("gone-is-absent")) {
+        throw new Error(
+          `the Codex rollout ${rollout.path} is gone, so its rows cannot be confirmed`,
+        )
+      }
       if (
         location.kind !== "bytes" ||
         rollout?.placed !== true ||
@@ -447,8 +460,11 @@ export function createCodexRecordRows(options: {
         (start, length) => readExactly(rollout.file, start, length),
         group,
       )
-      const named = await stat(rollout.path)
-      if (`${named.dev}:${named.ino}` !== rollout.incarnation || !isHeld) return undefined
+      const named = await stat(rollout.path).catch((error: unknown) => {
+        if (takesOut("only-missing-is-gone")) return undefined
+        throw error
+      })
+      if (`${named?.dev}:${named?.ino}` !== rollout.incarnation || !isHeld) return undefined
     }
     return new Map([...shown].map(([key, { at }]) => [key, at]))
   }
