@@ -954,6 +954,12 @@ func (h *Harness) Dependents(issue, project string, n int) {
 // the payload goes through delivery.RecordWindowEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
+	if err := h.deliver(payload); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *Harness) deliver(payload map[string]any) error {
 	ctx := h.t.Context()
 	payload["repo"] = Repo
 	if payload["kind"] == "pr" {
@@ -970,12 +976,12 @@ func (h *Harness) Deliver(payload map[string]any) {
 			head.IssueKey = &key
 		}
 		if err := delivery.UpsertPullRequestHead(ctx, h.Store.Pool, nil, head); err != nil {
-			h.t.Fatalf("write the head row of #%d: %v", number, err)
+			return fmt.Errorf("write the head row of #%d: %w", number, err)
 		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		h.t.Fatal(err)
+		return err
 	}
 	record := delivery.RecordWindowEnvelope
 	if h.readsOnClock {
@@ -984,8 +990,9 @@ func (h *Harness) Deliver(payload map[string]any) {
 		}
 	}
 	if _, err := record(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
-		h.t.Fatalf("record %s: %v", encoded, err)
+		return fmt.Errorf("record %s: %w", encoded, err)
 	}
+	return nil
 }
 
 func (h *Harness) pr(n int, action string) map[string]any {
@@ -1010,9 +1017,24 @@ func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 // OpenLinked opens the pull request and stores the issue's exact external link to it.
 func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
-	h.Open(n, issue, head, headRef, baseRef)
-	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
+	if err := h.TryOpenLinked(n, issue, head, headRef, baseRef); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// TryOpenLinked is OpenLinked answering its error rather than failing the test, so a goroutine
+// other than the test's can open pull requests beside others: t.Fatal ends only the goroutine that
+// calls it. Pull requests opened at once write each their own rows, as the intake writes the
+// events of several pull requests at once.
+func (h *Harness) TryOpenLinked(n int, issue, head, headRef, baseRef string) error {
+	if err := h.openFrom(n, issue, head, headRef, baseRef, Repo); err != nil {
+		return err
+	}
+	const link = `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`
+	if _, err := h.Store.Pool.Exec(h.t.Context(), link, issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n)); err != nil {
+		return fmt.Errorf("%s: %w", link, err)
+	}
+	return nil
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
@@ -1020,13 +1042,19 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 // event that names no head repository leaves it unknown to Dispatch, never to GitHub.
 func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.t.Helper()
+	if err := h.openFrom(n, issue, head, headRef, baseRef, headRepo); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *Harness) openFrom(n int, issue, head, headRef, baseRef, headRepo string) error {
 	h.mu.Lock()
 	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
 	h.GitHub.update(n, func(p *Pull) {
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
 	})
-	h.Deliver(h.pr(n, "opened"))
+	return h.deliver(h.pr(n, "opened"))
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -1220,8 +1248,16 @@ func (h *Harness) dismiss(n int, id int64, which func(Review) bool) {
 // the CI intake does after the batch that changed it (SettleAsRecorded).
 func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
+	if err := h.TrySettle(n, head, failed...); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// TrySettle is Settle answering its error rather than failing the test, for a goroutine other
+// than the test's, as TryOpenLinked is.
+func (h *Harness) TrySettle(n int, head string, failed ...string) error {
 	h.CI.Failed(head, failed...)
-	h.SettleAsRecorded(n, head)
+	return h.settleAsRecorded(n, head)
 }
 
 // SettleAsRecorded records the window's view of head's record as it stands, which
@@ -1230,13 +1266,20 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 // (delivery.CIWindow.RecordHead).
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
+	if err := h.settleAsRecorded(n, head); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *Harness) settleAsRecorded(n int, head string) error {
 	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
 	if h.readsOnClock {
 		window.ReadClock = h.Clock.Now
 	}
 	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
-		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
+		return fmt.Errorf("record the window's view of #%d at %s: %w", n, head, err)
 	}
+	return nil
 }
 
 // RecordChecks writes view as the window's checks of pull request n at head, read, as the CI intake
