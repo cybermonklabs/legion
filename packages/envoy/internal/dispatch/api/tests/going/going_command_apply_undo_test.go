@@ -653,7 +653,7 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 	f.pauses.Advance(core.GoingCallTimeForTest)
 	f.RequireSuggestions(t, 1, 1)
 	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
-	f.RequireSuggestions(t, 1, 0)
+	f.RequireSuggestions(t, 0, 0)
 }
 
 // The undo of a row is refused by a busy issue as the row is, and is sent again the same way for as
@@ -692,5 +692,5 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 		pauses.Advance(core.GoingCallTimeForTest)
 	}
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
-	f.RequireSuggestions(t, 1, 0)
+	f.RequireSuggestions(t, 0, 0)
 }
