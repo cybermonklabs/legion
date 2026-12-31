@@ -94,6 +94,8 @@ go_library(
         "machinecache_lock_other.go",
         "machinecache_lock_unix.go",
         "main.go",
+        "managed_relay_other.go",
+        "managed_relay_unix.go",
         "pending_join.go",
         "pod.go",
         "pod_lock_other.go",
