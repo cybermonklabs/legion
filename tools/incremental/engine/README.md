@@ -552,11 +552,14 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   It changes 20 files that only your program itself read, one at a time.
   With each change it asks again all that the records rest on, and prints each answer that changed and does not say that it rests on that file.
   Then it runs each unit again that was kept, and prints each that gives something else.
-  At its end it writes the old text back into each file that it changed, without a look at what is there: what somebody saves into one of them meanwhile is lost, so edit nothing in the project while it runs.
+  At its end it puts the old text back into each file that it changed.
+  What somebody saves into one of them meanwhile stays, and the command says where the old text is.
+  A file that somebody saves right as it is to be changed is left alone and not checked, and the command says that too.
+  Still edit nothing in the project while it runs: nobody can say then what it checked.
   Each file is once empty and once has one more line, so your program can stop, as it does where the file no longer compiles.
   If it stops with both, the file is not checked: the command says which files these are and ends with 2.
   Give it a copy of your project and a store of its own.
-  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
+  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since, and says so.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.

@@ -1295,6 +1295,8 @@ impl Store {
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
     /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+        // What the killed check had moved from its place is there again then, or beside it.
+        self.clean(root)?;
         let dir = self.dir.join("originals");
         let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -1306,25 +1308,30 @@ impl Store {
             }
             let (was, made) = (read("was")?, read("made")?);
             // The check writes each content whole, so anything else is somebody's.
-            match fs::read(&path) {
-                Ok(now) if now == was => remove(&place)?,
+            let is_back = match fs::read(&path) {
+                Ok(now) if now == was => true,
                 Ok(now) if now == made => {
-                    self.write_whole(&path, &was)?;
-                    remove(&place)?;
+                    let outcome = replace_whole(&self.halves(), &path, &made, &was, None)?;
+                    outcome.beside.iter().for_each(|beside| tell_beside(root, &path, beside));
+                    if outcome.done {
+                        crate::aside::tell(&format!(
+                            "{}: put back as it was before a check that was stopped",
+                            path.strip_prefix(root).unwrap_or(&path).display()
+                        ));
+                    }
+                    outcome.done
                 }
-                _ => edited.push((path, place.join("was"))),
+                _ => false,
+            };
+            match is_back {
+                true => remove(&place)?,
+                false => edited.push((path, place.join("was"))),
             }
         }
         Ok(edited)
     }
 
-    /// Gives a file of the project this content at once: what is at its path is the old content or the new one, also where
-    /// the engine is killed. It keeps its permissions.
-    pub fn write_whole(&self, path: &Path, bytes: &[u8]) -> Result<()> {
-        write_whole(&self.halves(), path, bytes)
-    }
-
-    /// The directory of the notes of halves, which [`Store::clean`] removes.
+    /// The directory of the notes of what the engine moves from its place or builds beside it ([`Note`]).
     pub fn halves(&self) -> PathBuf {
         self.dir.join("halves")
     }
@@ -2163,26 +2170,40 @@ impl Drop for Apart {
     }
 }
 
-/// [`Store::write_whole`] with the directory of the notes of halves of a store.
-pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let beside = parent.join(format!(".{name}.incremental-{}", engine()));
-    remove(&beside)?;
-    // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
-    let note = Note::of(halves, &beside).on(halves.display())?;
-    let write = || {
+/// Gives a file of the project that has the content `was` this one at once: what is at its path is the one or the other, also
+/// where the engine is killed. It keeps its permissions, and gets this time of the last write where one is given. `halves` is
+/// [`Store::halves`].
+///
+/// Where the file has another content as it changes, somebody saved it meanwhile. Then it comes back to its place, and nothing
+/// is done.
+pub fn replace_whole(
+    halves: &Path,
+    path: &Path,
+    was: &[u8],
+    bytes: &[u8],
+    time: Option<SystemTime>,
+) -> Result<Outcome> {
+    let replace = || {
         let permissions = fs::metadata(path)?.permissions();
-        fs::write(&beside, bytes)?;
-        fs::set_permissions(&beside, permissions)?;
-        fs::rename(&beside, path)
+        let content = |bytes| world::digest(bytes) + if permissions.mode() & 0o100 != 0 { " x" } else { "" };
+        let new = away::private_name(path);
+        let note = Note::of(halves, &new)?;
+        let write = || {
+            fs::write(&new, bytes)?;
+            if let Some(time) = time {
+                fs::File::options().write(true).open(&new)?.set_modified(time)?;
+            }
+            fs::set_permissions(&new, permissions.clone())
+        };
+        if let Err(error) = write() {
+            if remove(&new).is_ok() {
+                note.done();
+            }
+            return Err(error);
+        }
+        note.put_in(path, &Expect { look: None, content: Some(content(was)) }, Other::Back(&content(bytes)))
     };
-    let written = write().on(path.display());
-    if written.is_err() {
-        remove(&beside)?;
-    }
-    note.done();
-    written
+    replace().on(path.display())
 }
 
 /// The answer to the question for an output.

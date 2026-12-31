@@ -942,6 +942,36 @@ fn what_is_saved_into_a_file_right_before_the_next_run_puts_it_back_after_a_kill
     stays(&KILLED_CHECK);
 }
 
+/// The file at the end of a link is changed, and only one of the project. The link stays one.
+#[test]
+fn a_check_changes_the_file_at_the_end_of_a_link_and_not_the_link() {
+    if !hands_out("a_check_changes_the_file_at_the_end_of_a_link_and_not_the_link") {
+        return;
+    }
+    let _alone = lock(&ONE_AT_A_TIME);
+    let cases = [("kept/plan.txt", true, false), ("../elsewhere.txt", false, false), ("kept/plan.txt", true, true)];
+    for (end, is_ours, is_linked) in cases {
+        let scratch = Scratch::new();
+        plan_txt(&scratch, "a plan");
+        fs::create_dir(scratch.path("kept")).unwrap();
+        fs::rename(scratch.path("plan.txt"), scratch.path(end)).unwrap();
+        symlink(end, scratch.path("plan.txt")).unwrap();
+        if is_linked {
+            // The project itself is reached by a link.
+            let project = scratch.store_dir().with_file_name("project");
+            fs::rename(&project, project.with_file_name("real")).unwrap();
+            symlink("real", &project).unwrap();
+        }
+        lock(&TOLD).clear();
+        let ended = check_beside(&scratch).unwrap();
+        assert_eq!(ended.contains("plan.txt"), is_ours, "{end}, {is_linked}: {ended}");
+        assert_eq!(fs::read_link(scratch.path("plan.txt")).unwrap(), Path::new(end), "the link is no link any more");
+        assert_eq!(fs::read_to_string(scratch.path(end)).unwrap(), "a plan", "{end}");
+        let told = lock(&TOLD).clone();
+        assert_eq!(told.iter().any(|line| line.starts_with("plan.txt: this link leads out")), !is_ours, "{told:?}");
+    }
+}
+
 /// The first text can not come back to its place, as the person saved something else there meanwhile. Both stay.
 #[test]
 fn what_comes_to_the_place_before_the_first_text_is_back_stays_beside_it() {

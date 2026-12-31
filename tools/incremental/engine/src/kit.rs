@@ -14,7 +14,7 @@ use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
 use crate::message::{Answer, Complete, Question};
 use crate::plugin::Program;
-use crate::store::{Maker, Store, remove, write_whole};
+use crate::store::{Maker, Store, remove, replace_whole, tell_beside};
 use crate::today::{Answers, Difference};
 use crate::world::{Moment, World};
 use crate::{Error, On, Result};
@@ -101,35 +101,79 @@ pub struct Report {
     pub stopped: Vec<(String, Change, String)>,
 }
 
-/// Puts a file back when it goes away: its path, its content, how it was, where the store has the content for an engine that
-/// is killed before that, and the directory of the store's notes of halves.
-struct Put(PathBuf, Vec<u8>, fs::Metadata, PathBuf, PathBuf);
+/// A file that has another content until this goes away.
+struct Put {
+    root: PathBuf,
+    path: PathBuf,
+    /// Its content before, and the one that it has now.
+    was: Vec<u8>,
+    made: Vec<u8>,
+    /// How it was before.
+    there: fs::Metadata,
+    /// Where the store has the content of before, for an engine that is killed before this goes away.
+    original: PathBuf,
+    /// [`Store::halves`].
+    halves: PathBuf,
+}
 
 impl Drop for Put {
     fn drop(&mut self) {
         // The same bytes under the old time: nothing of the project is another one afterwards.
-        if write_whole(&self.4, &self.0, &self.1).is_ok() {
-            let _ = remove(&self.3);
-        }
-        if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(&self.0)) {
-            let _ = file.set_modified(time);
+        let time = self.there.modified().ok();
+        match replace_whole(&self.halves, &self.path, &self.made, &self.was, time) {
+            Ok(outcome) if outcome.done => {
+                let _ = remove(&self.original);
+            }
+            Ok(outcome) => {
+                outcome.beside.iter().for_each(|beside| tell_beside(&self.root, &self.path, beside));
+                crate::aside::tell(&format!(
+                    "{}: a check had changed this file, and somebody edited it since. It is left as it is. What it was before the \
+                     check is in {}",
+                    self.path.display(),
+                    self.original.join("was").display()
+                ));
+            }
+            // The next engine puts it back.
+            Err(error) => {
+                crate::aside::tell(&format!("a check could not put a file back that it had changed: {error}"))
+            }
         }
     }
 }
 
-/// Gives a file of the project another content until what this gives goes away. `None` where the change changes nothing.
+/// Gives a file of the project another content until what this gives goes away. `None` where the change changes nothing, or where
+/// somebody saves the file at that moment: it is his then, and stays as it is.
 fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Option<Put>> {
-    let at = world.place(file);
-    let Ok(there) = fs::metadata(&at) else { return Ok(None) };
+    let mut path = world.place(file);
+    if path.is_symlink() {
+        // The link stays one, and the file at its end is changed. A link can be on the way to the project too.
+        let (Ok(end), Ok(root)) = (path.canonicalize(), world.root().canonicalize()) else { return Ok(None) };
+        let Ok(below) = end.strip_prefix(root) else {
+            crate::aside::tell(&format!(
+                "{file}: this link leads out of the project, so what is at its end was not checked"
+            ));
+            return Ok(None);
+        };
+        path = world.root().join(below);
+    }
+    let Ok(there) = fs::metadata(&path) else { return Ok(None) };
     if !there.is_file() {
         return Ok(None);
     }
-    let content = fs::read(&at).on(at.display())?;
-    let Some(changed) = change.of(&content) else { return Ok(None) };
-    let original = store.keep_original(&at, &content, &changed)?;
-    let put = Put(at, content, there, original, store.halves());
-    store.write_whole(&put.0, &changed)?;
-    Ok(Some(put))
+    let was = fs::read(&path).on(path.display())?;
+    let Some(made) = change.of(&was) else { return Ok(None) };
+    let original = store.keep_original(&path, &was, &made)?;
+    // The content that is kept for the way back is the one that comes out here: with any other one nothing is done.
+    let outcome = replace_whole(&store.halves(), &path, &was, &made, None)?;
+    if !outcome.done {
+        outcome.beside.iter().for_each(|beside| tell_beside(world.root(), &path, beside));
+        crate::aside::tell(&format!(
+            "{file}: somebody saved this file as the check was about to change it, so it was not checked"
+        ));
+        remove(&original)?;
+        return Ok(None);
+    }
+    Ok(Some(Put { root: world.root().to_owned(), path, was, made, there, original, halves: store.halves() }))
 }
 
 /// Changes up to `count` files that only the plug-in's own processes used, one at a time. With each it first asks the plug-in
