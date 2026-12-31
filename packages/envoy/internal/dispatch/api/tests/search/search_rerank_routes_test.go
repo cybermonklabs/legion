@@ -18,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -240,6 +242,94 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 	}
 	if !everySlotFree() {
 		t.Error("a meaning slot is still held after the search")
+	}
+}
+
+// A search that names only a project its reader may not see answers nothing before its reranker's
+// part, on the read of what the reader sees at the request's start (findNothing in
+// runSearchStages). Where the project is given to the reader after that read, the search still
+// finds nothing, calls no reranker, records no rerank step and keeps no meaning slot. The next
+// search reads the project: its words are reranked once, and a key alone keeps its order without
+// the reranker, though the issue that names the key gives the reranker a hit to order.
+func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *testing.T) {
+	t.Parallel()
+	const word = "Lanternwort"
+	for _, row := range []struct {
+		name     string
+		words    func(key string) string
+		calls    int32
+		reranked []string
+	}{
+		{"a word", func(string) string { return word }, 1, []string{"reranked"}},
+		{"a key alone", func(key string) string { return key }, 0, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			embedder := &apitest.FakeEmbedder{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+				Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
+			})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			key := rig.Issue(t, apitest.PrivateTestProject, word+" orrery", nil)
+			naming := rig.Issue(t, apitest.PrivateTestProject, word+" harbour beside "+key, nil)
+			rig.MakePrivate(t)
+			apitest.ProcessAllPending(t, rig.Database, embedder)
+			testserver.AwaitQuietDatabase(t, rig.Database, false)
+			everySlotFree := func() bool {
+				return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(rig.Served))), core.DefaultMeaningSlots)
+			}
+			var calls atomic.Int32
+			api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+				calls.Add(1)
+				return reverseRerank(ctx, q, inputs)
+			})}
+			path := "/api/v1/search?" + url.Values{"q": {row.words(key)}, "project": {apitest.PrivateTestProject}}.Encode()
+			search := func(what string) (order []string, called int32, reranked []string) {
+				t.Helper()
+				calls.Store(0)
+				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: %s as %s answered %d %s, want 200", what, path, apitest.SnapshotReader, response.Code, response.Body.String())
+				}
+				called = calls.Load()
+				id := apitest.SearchIDOf(t, path, response)
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
+					if step.Name == core.SearchStepRerankForTest {
+						reranked = append(reranked, step.Outcome)
+					}
+				}
+				return searchOrder(apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results), called, reranked
+			}
+			hook.Act = func() {
+				apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+						model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+					return err
+				})
+			}
+			hook.Armed.Store(true)
+			order, called, reranked := search("the search the grant came into")
+			if !hook.Ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so nothing was given to it", path)
+			}
+			if len(order) != 0 || called != 0 || len(reranked) != 0 {
+				t.Errorf("%s as %s, given the project after its first read, found %q, called the reranker %d times and recorded the rerank steps %q, want nothing found, no call and no rerank step",
+					path, apitest.SnapshotReader, order, called, reranked)
+			}
+			if !everySlotFree() {
+				t.Error("a meaning slot is still held after the search the grant came into")
+			}
+			order, called, reranked = search("the next search")
+			if !slices.Contains(order, "issue/"+key) || !slices.Contains(order, "issue/"+naming) {
+				t.Errorf("%s as %s found %q once the project is open, want %s and %s", path, apitest.SnapshotReader, order, key, naming)
+			}
+			if called != row.calls || !slices.Equal(reranked, row.reranked) {
+				t.Errorf("%s as %s called the reranker %d times and recorded the rerank steps %q once the project is open, want %d and %q",
+					path, apitest.SnapshotReader, called, reranked, row.calls, row.reranked)
+			}
+		})
 	}
 }
 
