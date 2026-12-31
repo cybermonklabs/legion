@@ -436,7 +436,7 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	}
 	actor := model.Actor{Kind: "system", ID: "dispatch"}
 	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
-		core.IssueOwner(held.Issue).Event("", actor, nil), actor, report.TaskChanged{Task: task}))
+		core.IssueOwner(held.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}

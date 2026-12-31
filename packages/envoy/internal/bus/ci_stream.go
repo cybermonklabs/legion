@@ -132,18 +132,48 @@ func (c *Client) newCICopyFenceMarker(ctx context.Context, epoch int64) (ciCopyF
 	if err != nil {
 		return ciCopyFenceMarker{}, err
 	}
-	reply, err := c.requestStoreStep(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
+	stored, err := askLeader(ctx, c, leadersAnswer[bool], func(ctx context.Context) (bool, error) {
+		return c.ciCopyFenceStored(ctx, data, subject, epoch)
+	})
 	if err != nil {
 		return ciCopyFenceMarker{}, err
 	}
-	var info nats.StreamInfo
-	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return ciCopyFenceMarker{}, err
-	}
-	if StreamEpoch(info.Created) != epoch || info.State.Subjects[subject] != 1 {
+	if !stored {
 		return ciCopyFenceMarker{}, fmt.Errorf("CI copy stream did not confirm a write fence in epoch %d", epoch)
 	}
 	return ciCopyFenceMarker{subject: subject, sequence: seq}, nil
+}
+
+// ciCopyFenceStored asks the copy stream whether its incarnation epoch holds one message on the
+// fence marker's subject. Only the stream's leader's answer counts: a copy that is behind can answer
+// while its group has no leader, without the newest writes, so another answer fails with
+// ErrNotFromLeader and askLeader asks again.
+func (c *Client) ciCopyFenceStored(ctx context.Context, data []byte, subject string, epoch int64) (bool, error) {
+	reply, err := c.requestStoreStep(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
+	if err != nil {
+		return false, err
+	}
+	var info struct {
+		Created time.Time `json:"created"`
+		Config  struct {
+			Replicas int `json:"num_replicas"`
+		} `json:"config"`
+		State struct {
+			Subjects map[string]uint64 `json:"subjects"`
+		} `json:"state"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return false, err
+	}
+	if info.Error != nil {
+		return false, fmt.Errorf("bus: read the write fence of %s: %w", ciCopyStream, info.Error)
+	}
+	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
+		return false, fmt.Errorf("bus: read the write fence of %s: %w", ciCopyStream, err)
+	}
+	return StreamEpoch(info.Created) == epoch && info.State.Subjects[subject] == 1, nil
 }
 
 func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelope, msgID string, epoch int64) (StoredAck, error) {
@@ -272,19 +302,26 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 }
 
 // CIStreamInfoFromLeader reads stream's state as CIStreamInfo does, from the stream's leader alone:
-// a copy that is behind can answer while its group has no leader, and any other answer fails with
+// a copy that is behind can answer while its group has no leader. Where another server answers
+// first, the leader is asked again for up to a second (LeaderAsks), and then the read fails with
 // ErrNotFromLeader.
 func (c *Client) CIStreamInfoFromLeader(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, true)
+	return c.ciStreamInfoFromLeader(ctx, stream, c.requestConfirmed)
 }
 
 // CIStreamInfoWithin reads stream's state as CIStreamInfoFromLeader does, as one step of a store
-// whose later steps need the time that it leaves: it waits for the stream's answer at most
-// PublishBound, on the clock of a stored publish's bound, and sends its STREAM.INFO once more where
-// half of that passes with no answer. So a server that never answers holds the read no longer than an
+// whose later steps need the time that it leaves: it waits for each answer at most PublishBound, on
+// the clock of a stored publish's bound, and sends its STREAM.INFO once more where half of that
+// passes with no answer. So a server that never answers holds the read no longer than an
 // unanswered stored publish.
 func (c *Client) CIStreamInfoWithin(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestStoreStep, true)
+	return c.ciStreamInfoFromLeader(ctx, stream, c.requestStoreStep)
+}
+
+func (c *Client) ciStreamInfoFromLeader(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error)) (NotificationStreamState, error) {
+	return askLeader(ctx, c, leadersAnswer[NotificationStreamState], func(ctx context.Context) (NotificationStreamState, error) {
+		return c.ciStreamInfo(ctx, stream, request, true)
+	})
 }
 
 func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error),
