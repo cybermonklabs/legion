@@ -14,10 +14,6 @@ import (
 // the prefix to the role service's.
 const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
-// PrivateRoleWakes are the subjects on which the role service wakes the daemon of a private project: each
-// that listenerwire.ProjectWakeSubject gives for one.
-const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
-
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
 // stores its notices and wakes. It writes the groups' records only to put back a spoiled value, but it
@@ -63,7 +59,7 @@ func RoleStorage() Permissions {
 		bus.KeptDaemonPrefix+"*.*.*",
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
-		PrivateRoleWakes,
+		bus.PrivateLegionWakeSubjects(),
 		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)
@@ -77,8 +73,12 @@ func RoleStorage() Permissions {
 func asksAboutItsLogin(p Permissions) bool {
 	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService(), CatchupAnswer()}, func(grant Permissions) bool {
 		return slices.Equal(p.Publish, grant.Publish) && slices.Equal(p.Subscribe, grant.Subscribe) &&
-			slices.Equal(p.PublishDeny, grant.PublishDeny) && slices.Equal(p.SubscribeDeny, grant.SubscribeDeny)
+			holdsEach(p.PublishDeny, grant.PublishDeny) && holdsEach(p.SubscribeDeny, grant.SubscribeDeny)
 	})
+}
+
+func holdsEach(entries, wanted []string) bool {
+	return !slices.ContainsFunc(wanted, func(entry string) bool { return !slices.Contains(entries, entry) })
 }
 
 func roleCall(subject string, err error) []string {
