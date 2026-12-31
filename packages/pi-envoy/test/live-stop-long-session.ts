@@ -1,5 +1,5 @@
 import { existsSync, watch } from "node:fs";
-import { open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import {
+  bunOptionsPath,
   call,
   newestMessage,
   ownMessages,
@@ -20,7 +21,7 @@ import { settled, span } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { AssistantEntry, liveStopFixture, stopped, UserEntry } from "./live-stop-omp-fixture";
 import { writeLongSession } from "./long-session";
-import { loopTimerExtension, overlaps } from "./loop-timer";
+import { loopTimerExtension, overlaps, startupProfilerPreload } from "./loop-timer";
 
 export interface LongSessionWindows {
   readonly sendWindowMs: number;
@@ -124,6 +125,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
   async function startLongSession(
     storedSteps: number,
     startupReport: string,
+    profilerPreload: string,
     onData: (data: Uint8Array) => void,
     extensions: readonly string[] = []
   ) {
@@ -142,6 +144,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
             args: ["--resume", resumed],
             env: {
               ...host.env,
+              BUN_OPTIONS: `--preload ${bunOptionsPath(profilerPreload)}`,
               LEGION_TEST_STOP_STARTUP_REPORT: startupReport,
               PI_TIMING: "1",
               PI_DEBUG_STARTUP: "1",
@@ -178,10 +181,11 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     const loopReport = join(timerDirectory, "loop-report.json");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
     const startupReport = join(timerDirectory, "host-startup.jsonl");
-    await writeFile(
-      loopTimer,
-      loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), loopReport)
-    );
+    const profileReport = join(timerDirectory, "startup-profile.json");
+    const preload = join(timerDirectory, "startup-profiler.ts");
+    const timerSource = join(import.meta.dir, "loop-timer.ts");
+    await writeFile(loopTimer, loopTimerExtension(timerSource, loopReport));
+    await writeFile(preload, startupProfilerPreload(timerSource, profileReport));
     const began = performance.now();
     const startupOutput: { at: number; text: string }[] = [];
     const decoder = new TextDecoder();
@@ -189,6 +193,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     const session = await startLongSession(
       LONG_SESSION_STEPS,
       startupReport,
+      preload,
       (data) => {
         if (captureStartup) {
           startupOutput.push({
@@ -460,7 +465,20 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     console.log(
       `live Stop host startup: ${JSON.stringify({ ...session.hostStartupBounds, marks })}`
     );
-    console.log(`live Stop Oh My Pi timings: ${JSON.stringify(ompStartupLines(startupOutput))}`);
+    const timings = ompStartupLines(startupOutput);
+    console.log(`live Stop Oh My Pi timings: ${JSON.stringify(timings)}`);
+    const profileWindows = ["createSessionManager", "createAgentSession"].map((phase) => {
+      const row = timings.find(([, text]) => text.startsWith(`${phase}: `))?.[1];
+      const span = row?.match(/: ([\d.]+)ms .*@(\d+)ms$/);
+      if (!span) throw new Error(`missing startup timings for ${phase}`);
+      const start = Number(span[2]);
+      return { phase, start, end: start + Number(span[1]) };
+    });
+    const windows = `${profileReport}.pending-request`;
+    await writeFile(windows, JSON.stringify(profileWindows));
+    await rename(windows, `${profileReport}.request`);
+    await session.observe("the host's startup profile", () => existsSync(profileReport));
+    console.log(`live Stop host CPU profile: ${await readFile(profileReport, "utf8")}`);
     return found;
   }
 
