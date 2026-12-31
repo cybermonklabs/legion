@@ -227,6 +227,8 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
+// windowReadinessFence holds what review and status events said about a pull request until a
+// GitHub read proves it.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -403,6 +405,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
 				return err
 			}
+		}
+		if p["action"] == "dismissed" {
+			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
+			// matters whichever head the event names.
+			sha = ""
 		}
 	case "pr":
 		switch p["action"] {

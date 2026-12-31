@@ -1240,7 +1240,7 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	}()
 	go func() {
 		reads[1].started <- goroutinetest.ID()
-		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
+		_, err := quoteBlock(context.Background(), service, artifactID, "Bravo paragraph.")
 		reads[1].answered <- err
 	}()
 	for _, read := range reads {
