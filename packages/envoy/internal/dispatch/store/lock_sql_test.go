@@ -64,7 +64,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		ownerLock, PullRequestHeadsLock, SessionOwnersLock,
+		ownerLock, SessionOwnersLock,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,
 		`select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`,

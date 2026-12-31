@@ -1,10 +1,12 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -23,10 +25,14 @@ func PullRequestHeadLockArg(repo string, number int) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
 
-// PullRequestHeadsLock locks one repository's distinct pull request heads in key order.
-const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
-	from (select distinct ` + PullRequestHeadLockKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+// LockPullRequestHeads takes the lock of PullRequestHeadLockOf for each of numbers in repo.
+func LockPullRequestHeads(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	args := make([]string, len(numbers))
+	for index, number := range numbers {
+		args[index] = PullRequestHeadLockArg(repo, int(number))
+	}
+	return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
+}
 
 // SessionOwnerLock is the namespace for changes to a person's session ownership.
 const SessionOwnerLock = "dispatch-session-owner"
