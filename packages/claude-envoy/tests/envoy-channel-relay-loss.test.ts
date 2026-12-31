@@ -1042,7 +1042,7 @@ async function inSessionOfRefusingStore(
     }
   }
   const state = (): string =>
-    `in ${identity.id}; refused saves: ${left.refusals} in ${LEFT}, ${next.refusals} in ${NEXT}; ` +
+    `${left.saved.filter(({ kind }) => kind === "follow-change").length} follow changes saved: ${JSON.stringify(left.saved.map(({ kind, payload }) => [kind, payload]))}; in ${identity.id}; refused saves: ${left.refusals} in ${LEFT}, ${next.refusals} in ${NEXT}; ` +
     `the store of ${NEXT} was ${next.isOpened ? "opened" : "not opened"}`
   const until = (what: string, done: () => boolean): Promise<void> =>
     turnsUntil(what, done, { state, each: pass, turn: fileTurn })
@@ -1212,7 +1212,7 @@ test("a session opened again while its store still refuses the follow that it le
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: true },
-    async ({ session, left, goTo, openRelayOf, until }) => {
+    async ({ session, left, goTo, openRelayOf, passes, until }) => {
       await goTo(NEXT)
       await openRelayOf(NEXT)
       expect(session.topics()).not.toContain(FOLLOWED)
@@ -1222,9 +1222,13 @@ test("a session opened again while its store still refuses the follow that it le
       expect(session.topics()).toContain(FOLLOWED)
       expect(left.saved).toEqual([])
 
-      void session.unfollow([FOLLOWED])
       left.answers = true
-      await until("the end of the follow saved", () => left.follows()?.length === 0)
+      await passes(5)
+      void session.unfollow([FOLLOWED])
+      const changes = () => left.saved.filter(({ kind }) => kind === "follow-change")
+      if (process.env["LEGION_CONTROL"] === "follow-end-old") await until("the follow and its end saved", () => changes().length === 2)
+      else await until("the end of the follow saved", () => left.follows()?.length === 0)
+      console.log(changes().length, JSON.stringify(changes().map(({ payload }) => payload)))
     },
   )
 }, 30_000)

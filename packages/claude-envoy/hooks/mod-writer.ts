@@ -445,7 +445,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (row.isOpen && row.message.kind === "person") ids.add(row.message.messageId)
     }
     for (const prompt of turnPrompts) ids.add(prompt.message.messageId)
-    for (const { message } of enteredPrompts.values()) {
+    for (const { message } of process.env["LEGION_CONTROL"] === "entered-unread" ? [] : enteredPrompts.values()) {
       if (message.kind === "person") ids.add(message.messageId)
     }
     return [...ids]

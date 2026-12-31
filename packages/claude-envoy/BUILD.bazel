@@ -879,3 +879,68 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_entered_unread_0",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'next server hears that a message whose line'"],
+    env = {"LEGION_CONTROL": "entered-unread", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_entered_unread_1",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'unread until the save of its line is answered'"],
+    env = {"LEGION_CONTROL": "entered-unread", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_entered_unread_2",
+    size = "small",
+    srcs = ["tests/claude-busy-note.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'comes again as no card and is handled once'"],
+    env = {"LEGION_CONTROL": "entered-unread", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_follow_end_old_3",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'keeps that follow, and saves its end at last'"],
+    env = {"LEGION_CONTROL": "follow-end-old", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_follow_end_passes_4",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'keeps that follow, and saves its end at last'"],
+    env = {"LEGION_CONTROL": "follow-end-passes", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
