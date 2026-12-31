@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `SEARCH_DEGRADED_MEANING_PARTIAL` (`"meaning_partial"`), the `SearchResponse.degraded` value of a
+  search of the present whose document and comment meaning arms skipped a project whose meaning
+  graph no search may walk yet (after a server or database restart, or until the pass after a
+  rebuild of the graph): that project's documents and comments were ranked by their keywords and
+  the meaning of the keyword hits' own windows. It takes precedence over `indexes_building`. Go
+  reads it as `contracts.SearchDegradedMeaningPartial`.
+time: 2026-12-19T02:47:20Z
+custom:
+    Issue: INFRA-8556
