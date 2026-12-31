@@ -645,7 +645,7 @@ const approveAt = (clientX: number) =>
   pointAt(clientX, screen.getByRole("button", { name: "Approve" }));
 
 async function afterApprovingTheFirst(
-  nextIs: "reading" | "read",
+  nextIs: "reading" | "read" | "asking back",
   presses: (next: {
     approved: () => readonly string[];
     comes: () => void;
@@ -657,7 +657,11 @@ async function afterApprovingTheFirst(
   const queryClient = signedInClient();
   const first = approvalRow();
   const next = { ...approvalRow(), id: "ask-b" } as InboxRow;
-  type Shown = { readonly ask: InboxRow; readonly documents: readonly RequestDocument[] };
+  type Shown = {
+    readonly ask: InboxRow;
+    readonly documents: readonly RequestDocument[];
+    readonly held?: boolean;
+  };
   let draw: (shown: Shown) => void = () => {};
   function Place(): ReactNode {
     const [shown, setShown] = useState<Shown>({ ask: first, documents: waitingDocuments });
@@ -667,6 +671,7 @@ async function afterApprovingTheFirst(
         artifact={leadDocument()}
         ask={shown.ask}
         documents={shown.documents}
+        held={shown.held}
         key={shown.ask.id}
         onAnswered={() => undefined}
       />
@@ -683,7 +688,11 @@ async function afterApprovingTheFirst(
       approved: () => answerAsk.mock.calls.map(([id]) => id),
       comes: () =>
         act(() =>
-          draw({ ask: next, documents: nextIs === "read" ? waitingDocuments : readingDocuments })
+          draw({
+            ask: next,
+            documents: nextIs === "reading" ? readingDocuments : waitingDocuments,
+            held: nextIs === "asking back",
+          })
         ),
       lands: () => act(() => draw({ ask: next, documents: [...waitingDocuments] })),
     });
@@ -694,61 +703,78 @@ async function afterApprovingTheFirst(
   }
 }
 
-test("a click beside Approve and one on its other side as soon as the next request's documents land never approve it", async () => {
-  await afterApprovingTheFirst("reading", async ({ approved, comes, lands }) => {
-    await approveAt(300);
-    await pointAt(320);
-    await tick(300);
-    comes();
-    await tick(3_400);
-    lands();
-    await approveAt(288);
-    expect(approved()).toEqual(["ask-a"]);
-  });
-});
+const holds = [
+  ["documents land", "reading"],
+  ["question back lands", "asking back"],
+] as const;
 
-test("slow clicks on the next request's held Approve do not let one on the other side through when its documents land", async () => {
-  await afterApprovingTheFirst("reading", async ({ approved, comes, lands }) => {
-    await approveAt(300);
-    await pointAt(320);
-    await tick(300);
-    comes();
-    await tick(1_300);
-    await approveAt(300);
-    await tick(1_100);
-    await approveAt(300);
-    await tick(1_000);
-    lands();
-    await approveAt(288);
-    expect(approved()).toEqual(["ask-a"]);
-  });
-});
+test.each(holds)(
+  "a click beside Approve and one on its other side as soon as the next request's %s never approve it",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await pointAt(320);
+      await tick(300);
+      comes();
+      await tick(3_400);
+      lands();
+      await approveAt(288);
+      expect(approved()).toEqual(["ask-a"]);
+    });
+  }
+);
 
-test("a press more than 24 px from the one that approved approves the next request as soon as its documents land", async () => {
-  await afterApprovingTheFirst("reading", async ({ approved, comes, lands }) => {
-    await approveAt(300);
-    await tick(300);
-    comes();
-    await tick(3_400);
-    lands();
-    await approveAt(325);
-    expect(approved()).toEqual(["ask-a", "ask-b"]);
-  });
-});
+test.each(holds)(
+  "slow clicks on the next request's held Approve do not let one on the other side through when its %s",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await pointAt(320);
+      await tick(300);
+      comes();
+      await tick(1_300);
+      await approveAt(300);
+      await tick(1_100);
+      await approveAt(300);
+      await tick(1_000);
+      lands();
+      await approveAt(288);
+      expect(approved()).toEqual(["ask-a"]);
+    });
+  }
+);
 
-test("a press at the same spot a second after the next request's documents land approves it", async () => {
-  await afterApprovingTheFirst("reading", async ({ approved, comes, lands }) => {
-    await approveAt(300);
-    await pointAt(320);
-    await tick(300);
-    comes();
-    await tick(3_400);
-    lands();
-    await tick(1_050);
-    await approveAt(300);
-    expect(approved()).toEqual(["ask-a", "ask-b"]);
-  });
-});
+test.each(holds)(
+  "a press more than 24 px from the one that approved approves the next request as soon as its %s",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await tick(300);
+      comes();
+      await tick(3_400);
+      lands();
+      await approveAt(325);
+      expect(approved()).toEqual(["ask-a", "ask-b"]);
+    });
+  }
+);
+
+test.each(holds)(
+  "a press at the same spot a second after the next request's %s approves it",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await pointAt(320);
+      await tick(300);
+      comes();
+      await tick(3_400);
+      lands();
+      await tick(1_050);
+      await approveAt(300);
+      expect(approved()).toEqual(["ask-a", "ask-b"]);
+    });
+  }
+);
 
 test("a request whose documents are there when it is drawn takes a press at the same spot after a second, also across a read of them", async () => {
   await afterApprovingTheFirst("read", async ({ approved, comes, lands }) => {

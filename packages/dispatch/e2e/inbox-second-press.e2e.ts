@@ -234,6 +234,60 @@ test("a click beside Approve and one on its other side as soon as the next reque
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+// SLOW(>=2s): seeds two documents, asks back on one, approves the other, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("a click at the spot that approved the next request never approves the one drawn back as its question back lands", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = [await approval("Ledger"), await approval("Mirror")];
+  await page.goto("/");
+  const [first, next] = await inListOrder(inboxList(page), asked);
+  await selectRow(page, first);
+  await expect(paneApprove(page, first)).not.toHaveAttribute("aria-disabled", "true");
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route("**/api/v1/issues/*/comments", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  const foot = inboxPane(page).locator("[data-held-foot]");
+  await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
+  await foot.getByRole("button", { exact: true, name: "Reply" }).click();
+  await expect(paneApprove(page, first)).toHaveAttribute("aria-disabled", "true");
+
+  await selectRow(page, next);
+  await expect(paneApprove(page, next)).not.toHaveAttribute("aria-disabled", "true");
+  const spot = await centreOf(paneApprove(page, next));
+  await POINTERS.click(page, spot);
+  await expect.poll(() => stateOf(next)).toBe("answered");
+  await expect(paneApprove(page, first)).toHaveAttribute("aria-disabled", "true");
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  await POINTERS.click(page, spot);
+  release();
+  await page.waitForFunction(
+    ({ id, spot: { x, y } }) => {
+      const control = [...document.querySelectorAll(`[data-ask-card="${id}"] button`)].find(
+        (button) => button.textContent?.trim() === "Approve"
+      );
+      return (
+        control !== undefined &&
+        control.getAttribute("aria-disabled") !== "true" &&
+        control.contains(document.elementFromPoint(x, y))
+      );
+    },
+    { id: first, spot },
+    { polling: "raf" }
+  );
+  await POINTERS.click(page, spot);
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await stateOf(first)).toBe("open");
+
+  await POINTERS.click(page, spot);
+  await expect.poll(() => stateOf(first)).toBe("answered");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 // SLOW(>=2s): seeds a question and an answered one, answers the first, and waits out the hold.
 // If this test fails because it is brittle, delete it.
 test("the second click on Answer never posts the reply typed on the next item", async ({
