@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -19,10 +18,8 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 		name, check string
 		pins        []int64
 		runs        []mergewindow.CheckRun
-		approval    mergewindow.ApprovalCheck
 		failed      string
 	}{
-		{name: "the_approval_check_is_not_asked_for", check: "approved", pins: []int64{otherApp}, approval: mergewindow.ApprovalCheck{Name: "approved", AppID: otherApp}},
 		{name: "dispatch_verification_is_not_asked_for", check: checknames.DispatchVerificationCheck},
 		{name: "a_pin_to_the_bots_app_alone_is_kept", check: "extra", pins: []int64{mergewindow.MergeBotApp},
 			runs: []mergewindow.CheckRun{{Name: "extra", App: otherApp, Conclusion: "success"}}, failed: "extra"},
@@ -41,12 +38,8 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 			if len(row.pins) > 0 {
 				snapshot.Rules.CheckApps[row.check] = row.pins
 			}
-			snapshot.ApprovalCheck = row.approval
 			for i := range snapshot.PullRequests {
 				pr := &snapshot.PullRequests[i]
-				if row.approval.Name != "" {
-					pr.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: pr.Head, AppID: otherApp, ID: 1, Conclusion: "success", CompletedAt: botPassAt.Add(-time.Hour)}
-				}
 				pr.PassedChecks = append(slices.Clone(pr.PassedChecks), row.check)
 				pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), row.check)
 				pr.CheckRuns = slices.Clone(pr.CheckRuns)

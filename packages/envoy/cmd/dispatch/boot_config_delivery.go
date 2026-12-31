@@ -33,7 +33,6 @@ type deliveryBootConfig struct {
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
-	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
 }

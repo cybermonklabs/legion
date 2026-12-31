@@ -207,8 +207,6 @@ func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
 		return nil, false
 	case name == checknames.MergeBotCheck:
 		own = mergewindow.MergeBotApp
-	case s.ApprovalCheck.Name != "" && name == s.ApprovalCheck.Name:
-		own = s.ApprovalCheck.AppID
 	default:
 		return pins, true
 	}
@@ -217,9 +215,21 @@ func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
 }
 
 // stagingCheckList is the list of checks that must pass at a staging commit (spec R21): the checks
-// that the rules require, less those Dispatch posts itself.
+// that the rules require, the whole-CI gate first, less the window's checks and those Dispatch
+// posts itself.
 func stagingCheckList(s mergewindow.Snapshot) []string {
-	return slices.DeleteFunc(mergewindow.RequiredHeadChecks(s.RequiredChecks), func(name string) bool {
+	list := make([]string, 0, len(s.RequiredChecks))
+	for _, gate := range []string{CIOKCheck, CICheck} {
+		if slices.Contains(s.RequiredChecks, gate) {
+			list = append(list, gate)
+		}
+	}
+	for _, name := range s.RequiredChecks {
+		if name != checknames.MergeWindowCheck && name != checknames.MergeOrderCheck && !slices.Contains(list, name) {
+			list = append(list, name)
+		}
+	}
+	return slices.DeleteFunc(list, func(name string) bool {
 		_, owed := stagingApps(s, name)
 		return !owed
 	})
