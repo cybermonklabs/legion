@@ -196,8 +196,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A registration that replaces the record without having read the promise carries it over in the same write (`session.stampClaim`).
   The mark names its registration and its start, so it no longer counts once a listener of an earlier build has registered the session, though that listener keeps the field.
   The promise ends with the record, at the session's stop.
-  Both checks tell the consumers of a session apart by their creation time (`recordedOrder`), as a late delete's repair does.
+  Both checks tell the consumers of a session apart by their creation time (`session.SessionEntry.ConsumerOrder`), as a late delete's repair does.
   A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it or one with such a mark, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
+  A session that returns with no resume point, while the bucket holds no registration of it, asks for the start after its resume record's floor, so that neither a create that is still to be made nor a consumer that was made after its stop skips what it has not confirmed (`sessionDelivery.returnStart`).
   A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
   The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
   A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
@@ -1852,6 +1853,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   A create that brought no answer counts as one still being made.
+  Neither counts once the session's record names a consumer that another call made since: the walk then reads the session's place from that one.
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
@@ -2113,7 +2115,7 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 
 - `lost`: a session whose relay found no consumer, and whose next registration, or that relay, made it again.
 
-- `repair`: `repairRegistered` made a consumer the session's entry lacked, or a registration made a consumer again that starts later than the session asks (`owedBefore`).
+- `repair`: `repairRegistered` made a consumer the session's entry lacked, or a registration made a consumer again that starts later than the session asks or its resume record says (`owedBefore`).
 
 - `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after a pull of this listener's relay itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
 
@@ -3024,7 +3026,7 @@ of a missing consumer (`sendCreate`). Its start and gap are fixed under the sess
 waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
 answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
 lands at exactly that start. While it is in flight, a registration of the same session answers
-with that start and sends no create; its gap is that start's, or its own resume point's when that
+with that start, or with the earlier one that it asks for, and sends no create; its gap is that start's, or its own resume point's when that
 point names another stream or lies past the stream's end (`resumeGap`), and a registration whose
 second stream read for that fails is refused. A relay restart pauses, and a delete waits for the
 create within its bound before it reads the bucket. The landing repairs the consumer under the

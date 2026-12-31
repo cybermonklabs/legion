@@ -2044,13 +2044,17 @@ func (s *SessionConsumers) CreateUnderWay(sessionID string) bool {
 }
 
 // StartUnderWay returns the start of the create of sessionID's consumer that is under way, and false
-// when none is (CreateUnderWay).
+// when none is (CreateUnderWay). Its PriorCreated is the creation time of the consumer that the create
+// replaces, and zero where this listener deleted none for it.
 func (s *SessionConsumers) StartUnderWay(sessionID string) (SessionConsumerStart, bool) {
 	name, ok := SessionConsumerName(sessionID)
 	if !ok || s == nil || s.fresh != nil {
 		return SessionConsumerStart{}, false
 	}
 	sent, underWay := s.createUnderWay(name)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	sent.start.PriorCreated = s.pendingRead[name].Created
 	return sent.start, underWay
 }
 

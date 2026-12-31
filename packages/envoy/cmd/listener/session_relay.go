@@ -1684,7 +1684,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // Between its delete and its create the restart asks owedSince for the start that a registration
 // made meanwhile was promised, and creates the consumer no later than that. It asks too where it
 // finds a consumer after a create that brought no answer, since a registration can have been answered
-// an earlier start than the consumer's while that create was under way (startInFlight).
+// an earlier start than the consumer's while that create was under way (startNoLater).
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -1882,13 +1882,7 @@ func (m *sessionRelays) owedSince(ctx context.Context, sessionID string, read bu
 	if err != nil {
 		return 0, err
 	}
-	order, named := recordedOrder(entry, read.Created)
-	// A registration can be answered before its create lands, and its record then names no consumer.
-	// Only the record's own time tells whether such a record came after the read.
-	if order > 0 || !named && entry.UpdatedAt >= read.At.UnixMilli() {
-		return entry.ConsumerStart, nil
-	}
-	return 0, nil
+	return entry.OwedSince(read), nil
 }
 
 func (m *sessionRelays) consumerStands(ctx context.Context, run *relayRun, start bus.SessionConsumerStart) *standingConsumer {
@@ -2168,7 +2162,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		missing: met.NewFixedCounter(consumerMissingMetric,
 			"Restarts of a session's relay on this listener that found no consumer for the session, one for each time it went missing"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
-			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration or the relay made again the consumer that the relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
+			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration or the relay made again the consumer that the relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised, or a registration made again one that started later than the session asks), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
 		lacking: map[string]struct{}{},
 	}

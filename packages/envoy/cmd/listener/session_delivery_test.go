@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -1395,6 +1396,72 @@ func TestARegistrationWhoseConsumerCreateIsHeldAnswersItsFixedStartAndSendsOneCr
 		t.Fatalf("the consumer of %s starts at %d; want %d, the start its registrations answered", sessionID, got, first)
 	}
 	rig.awaitPending(t, sessionID, 2)
+}
+
+type createToldTwice struct {
+	*sessionConsumerRig
+	held          *heldCreates
+	landed        chan string
+	streamID      string
+	first, second uint64
+}
+
+func holdCreateAtSecond(t *testing.T, sessionID string, cause error) *createToldTwice {
+	t.Helper()
+	rig, clock, _, start := heldCreateRig(t)
+	c := &createToldTwice{sessionConsumerRig: rig, landed: make(chan string, 1), streamID: rig.streamID(t)}
+	rig.deps.consumers.afterLand = func(id string) { c.landed <- id }
+	c.first = rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	c.second = rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	c.held = holdCreates(t, rig, sessionID, cause)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig, consumerResumeRegistration(sessionID, "epoch-1", c.streamID, c.first), answers)
+	testwait.Receive(t, "the registration's create to reach the hub", c.held.entered)
+	clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+	clock.Advance(consumerCreateGrace)
+	told := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+	if told.Delivery.ConsumerStart != c.second {
+		t.Fatalf("control: the registration whose create is held was told the start %d, want %d", told.Delivery.ConsumerStart, c.second)
+	}
+	return c
+}
+
+func TestARegistrationRefusedDuringACreateMovesTheStartOfNoLaterOne(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_refused_during_create"
+	c := holdCreateAtSecond(t, sessionID, nil)
+	var refused listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(consumerResumeRegistration(sessionID, "epoch-2", c.streamID, c.first-1)), &refused); err != nil {
+		t.Fatal(err)
+	}
+	outcome, refusal, release := c.deps.consumers.consumerFor(testwait.Context(t), c.deps, refused, nil, false, nil)
+	release()
+	if refusal != nil || outcome.consumerStart != c.first {
+		t.Fatalf("control: the registration whose write is refused afterwards had the start %d, refused %v; want %d", outcome.consumerStart, refusal, c.first)
+	}
+	next := c.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if start := next.Delivery.ConsumerStart; start != c.second {
+		t.Errorf("the registration after a refused one was told the start %d, want %d, the only start that the session was told", start, c.second)
+	}
+}
+
+func TestTheFailureOfACreateNamesTheEarlierStartThatWasToldMeanwhile(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_earlier_told_during_create"
+	cause := errors.New("the hub lost the create in this test")
+	c := holdCreateAtSecond(t, sessionID, cause)
+	earlier := c.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", c.streamID, c.first-1))
+	if start := earlier.Delivery.ConsumerStart; start != c.first {
+		t.Fatalf("control: the registration that asks for an earlier start than the create's was told %d, want %d", start, c.first)
+	}
+	c.held.let()
+	testwait.Receive(t, "the failed create's landing to return", c.landed)
+
+	again := c.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	if start := again.Delivery.ConsumerStart; start != c.first {
+		t.Errorf("the registration after the failed create was told the start %d, want %d", start, c.first)
+	}
+	requireAnsweredCreateFailureWarning(t, "the registration after the failed create", again.Warnings, sessionID, cause.Error(), c.first)
 }
 
 func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsTheGap(t *testing.T) {

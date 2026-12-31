@@ -548,6 +548,240 @@ func TestARegistrationWhoseCreateMeetsALaterConsumerIsToldThatItsOwnIsStarting(t
 	}
 }
 
+type returningSession struct {
+	here                 *relayRig
+	there                *sessionConsumerRig
+	create               *testnats.UnansweredRelay
+	sessionID, streamID  string
+	first, second, third uint64
+}
+
+func startCreateBesideAnotherListener(t *testing.T, sessionID string, inFlight bool) *returningSession {
+	t.Helper()
+	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
+	client := relayRigClient(t, url)
+	r := &returningSession{sessionID: sessionID}
+	r.create = testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+	r.here = startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, client, url, r.create.URL(), nil, nil, time.Now), url, nil)
+	r.there = newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	fake := clocktest.New(time.Now())
+	r.here.deps.clock, r.here.deps.consumers.clock = fake, fake
+	r.streamID = r.here.streamID(t)
+	r.here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	r.first, r.second, r.third = r.here.store(t, subject), r.here.store(t, subject), r.here.store(t, subject)
+
+	r.create.Arm(1)
+	t.Cleanup(r.create.Drop)
+	grace, answers := fake.Now().Add(consumerCreateGrace), make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(r.here.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-1", r.streamID, r.second), answers)
+	testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+		sent := r.create.Sent()
+		return sent, sent == 1
+	})
+	if inFlight {
+		fake.AwaitArmedAt(t, "the registration's grace for its create", grace)
+		fake.Set(grace)
+	} else {
+		r.create.Drop()
+	}
+	told := decodeSubscribed(t, "the registration whose create no server answers", testwait.Receive(t, "the registration's answer", answers))
+	requireLateCreateAnswer(t, told, sessionID, r.streamID, r.third)
+
+	r.there.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", r.streamID, r.first-1))
+	awaitSessionConsumerStored(t, r.there.harness.client.Conn, sessionID)
+	if start := r.there.startSeq(t, sessionID); start != r.first {
+		t.Fatalf("control: the other listener's consumer of %s starts at %d, want %d", sessionID, start, r.first)
+	}
+	return r
+}
+
+func (r *returningSession) confirmFirst(t *testing.T) {
+	t.Helper()
+	r.there.settle(t, r.sessionID, 1)
+	awaitAckState(t, r.there.consumers, r.sessionID, 0, r.first)
+	awaitSessionConsumerStored(t, r.there.harness.client.Conn, r.sessionID)
+}
+
+func (rig *sessionConsumerRig) anotherConsumerAt(t *testing.T, sessionID string, start uint64) (makeIt func()) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	standing, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	js, err := jetstream.New(rig.harness.client.Conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := standing.Config
+	config.OptStartSeq = start
+	return func() {
+		t.Helper()
+		if _, err := js.CreateConsumer(ctx, bus.Stream, config); err != nil {
+			t.Fatalf("make the consumer of %s at %d with no word to a listener: %v", sessionID, start, err)
+		}
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	}
+}
+
+func TestASessionThatReturnsWithNoStartDuringACreateIsOwedWhatItDidNotConfirm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID        string
+		foundHere, stoppedHere bool
+	}{
+		{name: "found here and stopped here", sessionID: "ses_return_here_here", foundHere: true, stoppedHere: true},
+		{name: "found here and stopped at another listener", sessionID: "ses_return_here_there", foundHere: true},
+		{name: "served and stopped at another listener", sessionID: "ses_return_there_there"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startCreateBesideAnotherListener(t, row.sessionID, false)
+			if row.foundHere {
+				if found := r.here.subscribe(t, consumerRegistration(r.sessionID, "epoch-3")); found.Delivery.ConsumerStart != r.first {
+					t.Fatalf("control: the registration that found the other listener's consumer was told the start %d, want %d", found.Delivery.ConsumerStart, r.first)
+				}
+			}
+			r.confirmFirst(t)
+			if row.stoppedHere {
+				r.here.deregister(t, r.sessionID, "")
+			} else {
+				r.there.deregister(t, r.sessionID, "")
+			}
+			if start, underWay := r.here.deps.consumers.consumers.StartUnderWay(r.sessionID); !underWay || start.StartSeq != r.third {
+				t.Fatalf("control: the create at %d is under way: %t, from %d", r.third, underWay, start.StartSeq)
+			}
+
+			back := r.here.subscribe(t, consumerRegistration(r.sessionID, "epoch-4"))
+			if start := back.Delivery.ConsumerStart; start != r.second {
+				t.Errorf("the session that confirmed %d and returned with no start was told the start %d, want %d", r.first, start, r.second)
+			}
+			if promised := r.here.entry(t, r.sessionID).PromisedStart(); promised != r.second {
+				t.Errorf("the session's record promises the start %d, want %d, the first message that the session did not confirm", promised, r.second)
+			}
+		})
+	}
+}
+
+func TestAConsumerMadeAfterTheSessionsStopSkipsNothingThatTheSessionDidNotConfirm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		here            bool
+	}{
+		{name: "the session returns to the listener that sent the create", sessionID: "ses_late_after_stop_here", here: true},
+		{name: "the session returns to a listener that knows of no create", sessionID: "ses_late_after_stop_there"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startCreateBesideAnotherListener(t, row.sessionID, false)
+			r.confirmFirst(t)
+			makeLate := r.there.anotherConsumerAt(t, r.sessionID, r.third)
+			r.there.deregister(t, r.sessionID, "")
+			makeLate()
+
+			returns := r.there
+			if row.here {
+				returns = r.here.sessionConsumerRig
+			}
+			back := returns.subscribe(t, consumerRegistration(r.sessionID, "epoch-3"))
+			if start := back.Delivery.ConsumerStart; start != r.second {
+				t.Errorf("the session that confirmed %d and returned with no start was told the start %d, want %d", r.first, start, r.second)
+			}
+			if start := r.there.startSeq(t, r.sessionID); start != r.second {
+				t.Errorf("the consumer of %s starts at %d, want %d, the first message that the session did not confirm", r.sessionID, start, r.second)
+			}
+		})
+	}
+}
+
+func TestARegisteredSessionKeepsTheConsumerThatARestartMadeAfterWhatItConfirmed(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_restarted_while_registered"
+	rig, subject := newSessionConsumerRig(t), contracts.LegacyAgentSubject(sessionID)
+	first, second, third := rig.store(t, subject), rig.store(t, subject), rig.store(t, subject)
+	confirm := func(seq uint64) {
+		t.Helper()
+		if start := rig.startSeq(t, sessionID); start != seq {
+			t.Fatalf("control: the consumer of %s starts at %d, want %d", sessionID, start, seq)
+		}
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		rig.settle(t, sessionID, 1)
+		awaitAckState(t, rig.consumers, sessionID, 0, seq)
+	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	confirm(first)
+	rig.deregister(t, sessionID, "")
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	confirm(second)
+	makeAgain := rig.anotherConsumerAt(t, sessionID, third)
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+		t.Fatalf("delete the consumer of %s, as a restart does: %v", sessionID, err)
+	}
+	makeAgain()
+
+	next := rig.subscribe(t, consumerRegistration(sessionID, "epoch-3"))
+	if told, start := next.Delivery.ConsumerStart, rig.startSeq(t, sessionID); told != third || start != third {
+		t.Errorf("the session that confirmed %d was told the start %d and its consumer starts at %d, want %d for both, where the restart made it", second, told, start, third)
+	}
+}
+
+func TestTheWalkAsksForThePlaceOfASessionThatAnotherListenersConsumerServes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		inFlight        bool
+	}{
+		{name: "beside a create that brought no answer", sessionID: "ses_walk_beside_unanswered"},
+		{name: "beside a create in flight", sessionID: "ses_walk_beside_in_flight", inFlight: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startCreateBesideAnotherListener(t, row.sessionID, row.inFlight)
+			testwait.Until(t, "this listener to have the other one's registration", func() (time.Time, bool) {
+				cached, _, _ := r.here.deps.sessions.CachedWithRevision(r.sessionID)
+				return cached.ConsumerCreatedAt, !cached.ConsumerCreatedAt.IsZero()
+			})
+			if start, creating := r.here.deps.consumers.consumerCreating(r.sessionID); !creating || start.StartSeq != r.third {
+				t.Fatalf("control: a create of %s is under way: %t, from %d; want the one from %d", r.sessionID, creating, start.StartSeq, r.third)
+			}
+			if floor, starting := r.here.relays.expiryStartFloor(r.sessionID, r.streamID); starting {
+				t.Errorf("the walk takes %s to have read each message through %d, though its consumer starts at %d and it confirmed none; want the server asked", r.sessionID, floor, r.first)
+			}
+		})
+	}
+}
+
+func TestTheWalkWaitsForTheConsumerThatReplacesTheOneOfTheRecord(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_walk_replaced"
+	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
+	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+	rig := startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), url, nil)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	read := rig.store(t, subject)
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+		t.Fatalf("remove the consumer of %s with no word to the listener: %v", sessionID, err)
+	}
+
+	create.Arm(1)
+	t.Cleanup(create.Drop)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), read), answers)
+	testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+		sent := create.Sent()
+		return sent, sent == 1
+	})
+	if floor, starting := rig.relays.expiryStartFloor(sessionID, rig.streamID(t)); !starting || floor != read {
+		t.Errorf("while the server makes the consumer of %s again the walk takes the floor %d, starting: %t; want %d, the sequence before the create's start", sessionID, floor, starting, read)
+	}
+	create.Drop()
+	testwait.Receive(t, "the registration's answer", answers)
+}
+
 func noGrantFault(string) error {
 	return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, bus.ErrPublishDenied)
 }

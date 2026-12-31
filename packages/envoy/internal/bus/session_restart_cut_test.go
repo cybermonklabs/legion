@@ -429,6 +429,7 @@ func TestALostCreateAfterALossIsMadeAgainAsAStartAfterALoss(t *testing.T) {
 			consumers.ackWait, consumers.pastEndWait = observer.ackWait, -1
 			first := publishStored(t, owner, filters[0], "held")
 			createAsAnEarlierBuild(t, observer, row.session, filters, 2)
+			replaced := consumerInfo(t, observer, row.session).Created
 
 			relay.Arm(1)
 			began := fake.Now()
@@ -439,6 +440,9 @@ func TestALostCreateAfterALossIsMadeAgainAsAStartAfterALoss(t *testing.T) {
 			moveTo(t, fake, began.Add(restartTimeLimit), "the restart's bound")
 			if start, err := lost.await(t, "the restart to end at its bound"); !errors.Is(err, context.DeadlineExceeded) || !consumers.CreateUnderWay(row.session) {
 				t.Fatalf("control: the restart, whose create no server answers, = %+v, %v, under way %t; want its deadline and the create under way", start, err, consumers.CreateUnderWay(row.session))
+			}
+			if start, _ := consumers.StartUnderWay(row.session); !start.PriorCreated.Equal(replaced) {
+				t.Errorf("the restart's create names the consumer of %s as the one that it replaces, want the one made at %s", start.PriorCreated, replaced)
 			}
 
 			fake.Set(fake.Now().Add(unansweredCreateSettles))

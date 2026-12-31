@@ -241,6 +241,20 @@ func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID 
 	return record.Floor, recorded, err
 }
 
+// RecordedStart is the start that sessionID's resume record gives a consumer that is made now in the
+// stream named streamID: the sequence after the record's floor, and 0 where no record counts. In the
+// fresh naming mode it is always 0, since the session's selection record holds its place there.
+func (s *SessionConsumers) RecordedStart(ctx context.Context, sessionID, streamID string) (uint64, error) {
+	if s.fresh != nil {
+		return 0, nil
+	}
+	floor, recorded, err := s.resumeFloor(ctx, sessionID, streamID)
+	if err != nil || !recorded {
+		return 0, err
+	}
+	return floor + 1, nil
+}
+
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
 
 func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (SessionResumeRecord, bool, error) {

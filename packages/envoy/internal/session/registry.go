@@ -237,6 +237,30 @@ func (e SessionEntry) PromisedStart() uint64 {
 	return e.ConsumerStart
 }
 
+// OwedSince is the start that a consumer of e's session must have at the latest when a call makes it
+// again after read, its last read of the one before, and 0 where e is no later than that read. A mark
+// (PromisedStart) from before the read counts for nothing here: the position that was read holds what
+// the session has confirmed since, and only a registration makes a consumer that starts too late again.
+func (e SessionEntry) OwedSince(read bus.ConsumerRead) uint64 {
+	order, named := e.ConsumerOrder(read.Created)
+	// A registration can be answered before its create lands, and its record then names no consumer.
+	// Only the record's own time tells whether such a record came after the read.
+	if order > 0 || !named && e.UpdatedAt >= read.At.UnixMilli() {
+		return e.ConsumerStart
+	}
+	return 0
+}
+
+// ConsumerOrder compares the consumer that e names with the one that a call read, by their creation
+// times, since each consumer of a session has the same name: 0 is the same consumer, and 1 is one that
+// was created after it. named is false where one of the two times is not known.
+func (e SessionEntry) ConsumerOrder(read time.Time) (order int, named bool) {
+	if e.ConsumerCreatedAt.IsZero() || read.IsZero() {
+		return 0, false
+	}
+	return e.ConsumerCreatedAt.Compare(read), true
+}
+
 func (e SessionEntry) unconfirmedMark() string {
 	return e.AdmissionToken + "/" + strconv.FormatUint(e.ConsumerStart, 10)
 }
