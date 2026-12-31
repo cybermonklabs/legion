@@ -4,12 +4,10 @@ import type { IssueChild } from "../api/types";
 
 type TreeChild = NonNullable<IssueTreeRead["nodes"][number]["child"]>;
 
-/** The tree read of /api/v2 types a status as the closed set of statuses (#17001); the child of
- * /api/v1 that a test builds keeps strings, so the page gives the child and each blocker that type. */
 function treeChild(child: IssueChild): TreeChild {
   return {
     ...child,
-    blockers: child.blockers.map((blocker) => ({
+    blockers: (child.blockers ?? []).map((blocker) => ({
       ...blocker,
       status: blocker.status as TreeChild["blockers"][number]["status"],
     })),
