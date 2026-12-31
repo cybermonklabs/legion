@@ -4,8 +4,14 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -182,6 +188,41 @@ func instrumentChannelEntrypoint(t *testing.T, pluginDir, proofDir, nonce string
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented envoy-channel.js: %v", err)
 	}
+}
+
+func roleKeyPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate the role's key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("encode the role's key: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+func natsDialWatch(t *testing.T) (url string, dialed <-chan struct{}) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the channel server's NATS dial: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	first := make(chan struct{})
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		close(first)
+		for err == nil {
+			_ = conn.Close()
+			conn, err = listener.Accept()
+		}
+	}()
+	return "nats://" + listener.Addr().String(), first
 }
 
 func instrumentSessionStartMarker(t *testing.T, pluginDir string) {
@@ -633,6 +674,10 @@ func TestMultiLeadDelivery(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(keysDir, "projected"), []byte("guard-projected\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(keysDir, "key.pem"), roleKeyPEM(t), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		natsURL, natsDialed := natsDialWatch(t)
 		legion := legionCopy(t)
 		launch := write("launch-bridge", fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\"\n", strings.ReplaceAll(legion, "'", `'"'"'`)), 0o700)
 
@@ -652,7 +697,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 			"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_KEY_DIR=" + keysDir,
 			"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + filepath.Join(keysDir, "projected"),
 			"DISPATCH_TOKEN_BROKER=1", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
-			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=nats://127.0.0.1:1",
+			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=" + natsURL,
 			"XDG_RUNTIME_DIR=" + root,
 		}, install.Environment(home, prompt, spec)...)
 
@@ -731,6 +776,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		if chk.owner != nil && chk.standby != nil && chk.owner.pid == chk.standby.pid {
 			t.Errorf("%s: owner and standby have the same pid=%d (must be distinct processes)", name, chk.owner.pid)
 		}
+		testwait.Receive(t, name+" channel server to dial NATS, which its start does only after it emptied the inbox", natsDialed)
 
 		controlNonce := randomHex(8)
 
