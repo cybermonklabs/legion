@@ -127,6 +127,8 @@ type DispatchIssue struct {
 	// current managing architect's proven session: its active child's move to backlog (R35).
 	ManagingParentPark bool
 
+	ExplicitStop bool
+
 	OutdatedBy int64
 }
 
