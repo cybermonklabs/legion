@@ -239,7 +239,7 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 
 func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
 	t.Helper()
-	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
+	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool, time.Now())
 	if err != nil {
 		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
 	}
