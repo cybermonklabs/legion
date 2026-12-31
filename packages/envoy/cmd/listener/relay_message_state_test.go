@@ -366,6 +366,15 @@ var cellSessionNakRows = []cellRow{
 	{"*", cellWant{counts: orderCounts{nak: 1}}},
 }
 
+var cellGivenBackRows = []cellRow{
+	{"U", cellWant{next: "S·c", afterNak: -1, counts: orderCounts{sent: 1}}},
+	{"S·c/nak", cellWant{afterNak: 1}},
+	{"S·c/naked S·c/seen S·o/seen D·c/seen D·o/seen A·c/seen A·o/seen C·c/seen C·o/seen F/seen F·o/seen", cellWant{afterNak: -1}},
+	{"G/done", cellWant{counts: orderCounts{sent: 1, redelivered: 1, consumerNaks: 1}}},
+	{"G", cellWant{counts: orderCounts{sent: 1, consumerNaks: 1}}},
+	{"*", cellWant{afterNak: -1}},
+}
+
 var cellNothing = []cellRow{{"*", cellWant{}}}
 
 var cellEvents = []cellEvent{
@@ -499,7 +508,7 @@ var cellEvents = []cellEvent{
 		{"G", cellWant{counts: orderCounts{sent: 1, consumerNaks: 1}}},
 		{"*", cellWant{}},
 	}},
-	{name: "E7d the bare-marked nak", provesW: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyNak, markedHeader()) }, rows: cellSessionNakRows},
+	{name: "E7d the bare-marked nak", provesW: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyNak, markedHeader()) }, rows: cellGivenBackRows},
 	{name: "E7d the edge's withheld nak to a notice", apply: func(c *cellRig) { c.reply("N", bus.RelayReplyNak, withheldHeader(cellReason)) }, rows: cellSessionNakRows},
 	{name: "E7e the bare-marked received", answersW: true, provesW: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyReceived, markedHeader()) }, rows: cellReceivedRows},
 	{name: "E7f the edge's withheld received", provesW: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyReceived, withheldHeader(cellReason)) }, rows: cellWithheldReceivedRows},

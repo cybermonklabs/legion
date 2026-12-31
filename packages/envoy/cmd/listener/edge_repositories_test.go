@@ -96,9 +96,7 @@ func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 		t.Fatalf("the acme/two event %s stored after acme/two left the answer reached the session", left.EventID)
 	}
 	requireFrames(t, frames, stays)
-	if got := rig.withheld(t, "not_in_project"); got != 1 {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="not_in_project"} = %d, want 1: the acme/two event withheld`, got)
-	}
+	rig.awaitWithheld(t, "not_in_project", 1, "the acme/two event withheld")
 
 	rig.tick(t)
 	recorder := rig.call(t, http.MethodGet, token, "/v1/registry/"+sessionID, "")
@@ -130,6 +128,7 @@ func TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames(t *testing.T) {
 		"a registration naming acme/pub while the answer is 503")
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.5")
+	rig.awaitWithheld(t, "answer_unknown", 1, "the acme/pub event withheld while no answer stands")
 	agent, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frames := standIn.receive(t, 1)
 	if frames[0].item.EventID != agent.EventID {
@@ -158,6 +157,7 @@ func TestARepositoryGapOutlivesARelayRestart(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitEdgeAckOnFirstDelivery(t, rig, sessionID, firstSeq)
 
+	rig.copyReachesEveryMessage(t)
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
@@ -189,6 +189,7 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitEdgeAckOnFirstDelivery(t, rig, sessionID, firstSeq)
 
+	rig.copyReachesEveryMessage(t)
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
@@ -755,6 +756,7 @@ func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil f
 	if err != nil {
 		t.Fatalf("read %s's entry: %v", sessionID, err)
 	}
+	rig.copyReachesEveryMessage(t)
 	rig.deps.sessions.StopWatch()
 	if err := spoil(bucket, sessionID); err != nil {
 		t.Fatalf("make %s's stored entry one no mark can be written on: %v", sessionID, err)
@@ -1055,9 +1057,7 @@ func TestAnEdgeRelaysOnlyTheEventsOfTheRepositoryItsAnswerNames(t *testing.T) {
 		t.Fatalf("the event of acme/a_b reached a session whose answer names acme/a.b alone")
 	}
 	requireFrames(t, frames, own)
-	if got := rig.withheld(t, "not_in_project"); got != 1 {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="not_in_project"} = %d, want 1: the acme/a_b event withheld`, got)
-	}
+	rig.awaitWithheld(t, "not_in_project", 1, "the acme/a_b event withheld")
 }
 
 func TestAnEdgeRepositoriesRefusalRecordsTheUnrenewedClaims(t *testing.T) {

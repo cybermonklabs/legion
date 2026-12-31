@@ -833,7 +833,7 @@ func (o *orderOracle) edgeAnswered(e orderEvent, record *orderTokenRecord, live 
 				o.settle()
 			}
 		}
-	case e.answer.reply == bus.RelayReplyNak:
+	case e.answer.reply == bus.RelayReplyNak && e.withheld == orderWithheldAnswer:
 		o.nak(record, live)
 	case e.answer.reply == bus.RelayReplyDone && e.answer.token.notice:
 		if o.counting() {
