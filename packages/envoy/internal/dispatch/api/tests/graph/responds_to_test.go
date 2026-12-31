@@ -222,7 +222,7 @@ func TestRespondsToThatNamesNoRowBesideTheWriteIsRefusedAlike(t *testing.T) {
 					t.Errorf("%s: status=%d body=%s, want 400 UNDER_INPUT", target.name, response.Code, response.Body.String())
 					continue
 				}
-				said := strings.Replace(response.Body.String(), "responds_to "+target.respondsTo+" names", "responds_to <sent> names", 1)
+				said := strings.ReplaceAll(response.Body.String(), "responds_to "+target.respondsTo+" names", "responds_to <sent> names")
 				switch {
 				case first == "":
 					first = said
@@ -396,7 +396,7 @@ func TestRespondsToARowUnderANodeTheWriterMayNotReadIsRefusedAlike(t *testing.T)
 						t.Errorf("%s: status=%d body=%s, want 400 UNDER_INPUT", name, response.Code, response.Body.String())
 						continue
 					}
-					said := strings.Replace(response.Body.String(), "responds_to "+target+" names", "responds_to <sent> names", 1)
+					said := strings.ReplaceAll(response.Body.String(), "responds_to "+target+" names", "responds_to <sent> names")
 					switch {
 					case strings.Contains(said, h.parentID):
 						t.Errorf("%s names alice's own comment: %s", name, said)
