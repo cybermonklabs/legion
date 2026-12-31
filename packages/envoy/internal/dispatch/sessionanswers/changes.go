@@ -463,7 +463,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
 			return err
 		}
-		if gained, err := access.GainedBetween(ctx, tx, viewer, after.ID, upTo); err != nil {
+		if gained, err := access.GainedBetween(ctx, tx, viewer, upTo, upTo); err != nil {
 			return err
 		} else if gained {
 			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
