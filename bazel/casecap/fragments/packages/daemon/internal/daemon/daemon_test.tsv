@@ -332,7 +332,6 @@
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120
 ["TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord"]	120
 ["TestAReplacementWithAMissingSessionReceivesThePhaseTask"]	120
-["TestAReplayOfAMoveALevelReadPassedStopsNothing"]	120
 ["TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing"]	120
 ["TestARepositoryCorrectionMovesEachTasksPullRequest"]	120
 ["TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers"]	120
@@ -394,7 +393,6 @@
 ["TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne"]	120
 ["TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch"]	120
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
-["TestASlowLogReadDoesNotStarveTheReconcile"]	120
 ["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
 ["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
 ["TestAStaleHandOverRowLeavesANewerLingersFence"]	120
@@ -571,7 +569,6 @@
 ["TestDeploymentReadsTheConfigurationAlone"]	120
 ["TestEachLaneKeepsItsOrderUnderTheBound"]	120
 ["TestEachReviewHoldEndsWithItsOwnDelivery"]	120
-["TestEachWakeReadsWhatItsLossOwes"]	120
 ["TestEventsDuringAnOutageEndWhereTheyWouldHaveServed"]	120
 ["TestEveryBuilderRecordsExactlyTheNewsItsTextNames"]	120
 ["TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice"]	120

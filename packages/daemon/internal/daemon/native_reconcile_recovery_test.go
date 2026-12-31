@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -207,14 +209,15 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			completed.Store(true)
-			return nil
+			err := ctx.Err()
+			completed.Store(err == nil)
+			return err
 		}
 	}}
 	rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
-	rig.pass(t)
-	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); !completed.Load() || got.DispatchStatus != "backlog" || got.Slot {
-		t.Fatalf("%s after reconciliation = %+v, slow history read completed: %t, want Backlog applied and its slot released", backlogStopRoot, got, completed.Load())
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); !completed.Load() || got.DispatchStatus != "backlog" || got.Slot || left.all || len(left.issues) != 0 {
+		t.Fatalf("%s after reconciliation = %+v, slow history read completed: %t, reads owed: %+v, want Backlog applied and its slot released", backlogStopRoot, got, completed.Load(), left)
 	}
 }
 
@@ -275,12 +278,12 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			rig.receive(t, later)
 			rig.receive(t, todo)
 			got := readIssue(t, rig.w.pool, backlogStopRoot)
-			wantStop := ""
 			if laterStatus == "backlog" {
-				wantStop = backlogStopRoot
-			}
-			if got == nil || got.Generation != 2 || got.ReadmittedSeq != todo.Seq || got.StoppedBy != wantStop || got.LastDispatchSeq != later.Seq {
-				t.Fatalf("after Todo and the later %s = %+v, want generation 2 from the Todo, cursor %d and stop %q", laterStatus, got, later.Seq, wantStop)
+				if got == nil || got.Generation != 1 || got.StoppedBy != backlogStopRoot || got.StopSeq != later.Seq || got.LastDispatchSeq != later.Seq {
+					t.Fatalf("after the later Backlog = %+v, want its stop at %d on the original generation", got, later.Seq)
+				}
+			} else if got == nil || got.Generation != 2 || got.ReadmittedSeq != todo.Seq || got.StoppedBy != "" || got.LastDispatchSeq != todo.Seq {
+				t.Fatalf("after Todo and the later in_progress = %+v, want generation 2 from the Todo at %d", got, todo.Seq)
 			}
 		})
 	}
@@ -295,18 +298,25 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 				t.Run(key, func(t *testing.T) {
 					rig := newBacklogStopRig(t, true)
 					parent := backlogStopRoot
-					putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: parent, Parent: &parent, Project: "CAPTURE", Title: child,
-						Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", HandedOver: true,
-						LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-					rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent, Title: child,
-						Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/widgets"})
-					rig.receive(t, rig.client.move(t, parent, "status", backlogStopPerson, backlogStopTo("backlog")))
 					if key == child {
-						rig.receive(t, rig.client.move(t, parent, "status", backlogStopPerson, backlogStopTo("todo")))
+						putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: parent, Parent: &parent, Project: "CAPTURE", Title: child,
+							Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "in_progress", Rank: "C",
+							LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+						seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+							if _, err := records.MarkStoppedBy(ctx, tx, []string{child}, parent, record.StopActorDispatch); err != nil {
+								return err
+							}
+							_, err := records.HoldStopSeq(ctx, tx, child, parent, 1)
+							return err
+						})
+						rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent, Title: child,
+							Status: "in_progress", Rank: "C", LastSeq: 1, ResolvedRepo: "acme/widgets"})
+					} else {
+						rig.receive(t, rig.client.move(t, parent, "status", backlogStopPerson, backlogStopTo("backlog")))
 					}
 					stopped := readIssue(t, rig.w.pool, key)
 					if stopped == nil || stopped.StoppedBy != parent || stopped.Generation != 1 {
-						t.Fatalf("after the parent's Backlog = %+v, want %s stopped by %s in generation 1", stopped, key, parent)
+						t.Fatalf("premise: %s = %+v, want it stopped by %s in generation 1", key, stopped, parent)
 					}
 					actor, fields := dispatch.Actor{Kind: "session", ID: "ses-controller"}, map[string]any{"status_role": "controller"}
 					if throughDaemon {
@@ -322,7 +332,7 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 					rig.receive(t, todo)
 					got := readIssue(t, rig.w.pool, key)
 					if key == child {
-						if got == nil || got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Seq || got.LastDispatchSeq != later.Seq {
+						if got == nil || got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Seq || !record.InWorkflow(*got) {
 							t.Fatalf("%s after the controller's Todo and later edit = %+v, want the child resumed once by its Todo at %d", key, got, todo.Seq)
 						}
 					} else if got == nil || got.StoppedBy != parent || got.Generation != 1 {
