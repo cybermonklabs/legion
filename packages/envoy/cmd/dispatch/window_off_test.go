@@ -738,8 +738,8 @@ func (g *windowOffGitHub) brokerGraphQL(query string, variables map[string]any) 
 			"mergeQueue":{"entries":{%s,"nodes":[{"headCommit":{"oid":%q},"position":1,"state":%q,
 			"pullRequest":{"number":8,"headRefOid":%q}}]}}}`, f.base, page, f.group, windowOffQueueState, f.peer)
 	case strings.Contains(query, "pullRequests(states:OPEN"):
-		return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":2,"nodes":[` +
-			f.pull(7, false) + `,` + f.pull(8, false) + `]}}`
+		return "open pull request list", repo + fmt.Sprintf(`,"defaultBranchRef":{"name":"main","target":{"oid":%q}}`, f.base) +
+			`,"pullRequests":{` + page + `,"totalCount":2,"nodes":[` + f.pull(7, false) + `,` + f.pull(8, false) + `]}}`
 	case strings.Contains(query, "p0:pullRequest("):
 		rollups := strings.Contains(query, "readinessHead:statusCheckRollup")
 		kind := "direct pull request read"

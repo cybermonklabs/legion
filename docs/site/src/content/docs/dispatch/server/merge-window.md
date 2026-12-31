@@ -172,6 +172,7 @@ An unconfirmed answer waits five minutes after Dispatch sends its REST confirmat
 The repair keeps the other pull requests' deadlines when GitHub leaves one answer incomplete.
 These reads work with or without the notification stream.
 Dispatch lists a repository's open pull requests for initial coverage, after a recorded event gap, and once an hour to recover changes that have no event.
+The census's first page also reads the repository's name as GitHub spells it, the default branch and that branch's tip, so a census sends no GraphQL request before its list; the merge queue is read by ordinary reconciliation alone.
 The first recorded move of the default branch or the target of an open pull request also schedules a census after five minutes.
 Later pushes keep that deadline, and a push during a census can schedule the next one.
 When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.

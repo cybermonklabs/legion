@@ -255,8 +255,9 @@ func TestGitHubReadinessCensusRejectsIncompleteMembership(t *testing.T) {
 					nodes = append(nodes, pull)
 				}
 				mustEncode(t, w, map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": 1},
-					"repository": map[string]any{"nameWithOwner": "acme/widgets", "pullRequests": map[string]any{
-						"pageInfo": page, "totalCount": total, "nodes": nodes}}}})
+					"repository": map[string]any{"nameWithOwner": "acme/widgets",
+						"defaultBranchRef": map[string]any{"name": fake.trunk(), "target": map[string]any{"oid": fake.tip()}},
+						"pullRequests":     map[string]any{"pageInfo": page, "totalCount": total, "nodes": nodes}}}})
 				return true
 			}
 			if err := r.sweepGitHubReadiness(ctx); err == nil {

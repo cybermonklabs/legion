@@ -403,7 +403,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 //     (windowRepairsDue) rather than each wake. Only an ask an event's fence stamped again (writePull)
 //     or a later CI batch asked again stays due;
 //   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
-//     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
+//     and no failed read holds the repository's refreshes off (queue_retry_at): readWindowQueue's read,
 //     which answers every move recorded before it began;
 //   - each pull request an issue link owes the window a read of and whose read is due
 //     (readLinkedHeads), which an issue write that linked or unlinked it owed in its transaction
@@ -521,7 +521,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		}
 	}
 	if queueDue {
-		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
+		if _, err := r.readWindowQueue(ctx, repo, cost); err != nil && failed("queue", err) {
 			cost.filesLeft += len(deferred)
 			return errs
 		}
@@ -692,7 +692,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "queue"
-	queue, err := r.readQueue(ctx, repo, cost)
+	queue, err := r.readWindowQueue(ctx, repo, cost)
 	if err != nil {
 		return whole, err
 	}

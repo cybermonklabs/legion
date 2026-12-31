@@ -37,7 +37,13 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 			r.readVerifiedReadinessReviews(ctx, repo, windowGitHubPull{Number: 7, Head: "head"}, "APPROVED", []windowReadinessReviewProof{{windowReadinessReviewRef: windowReadinessReviewRef{Node: "review-node", Commit: "head"}, state: "APPROVED"}}, cost)
 		}},
 		{name: "readiness census", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","pullRequests":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"number":7,"state":"OPEN","headRefOid":"head","baseRefName":"main"}]}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.readReadinessCensus(ctx, windowReadinessRepo{windowRepo: repo}, cost, windowReadinessIdentity, func([]windowGitHubPull, time.Time) error { return nil })
+			_, _ = r.readReadinessCensus(ctx, windowReadinessRepo{windowRepo: repo}, cost, windowReadinessIdentity, nil, func([]windowGitHubPull, time.Time) error { return nil })
+		}},
+		{name: "readiness census with its default branch", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","defaultBranchRef":{"name":"main","target":{"oid":"base"}},"pullRequests":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"number":7,"state":"OPEN","headRefOid":"head","baseRefName":"main"}]}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
+			start := func(page windowReadinessCensusStart) (windowReadinessRepo, error) {
+				return windowReadinessRepo{windowRepo: page.repo, trunk: page.branch}, nil
+			}
+			_, _ = r.readReadinessCensus(ctx, windowReadinessRepo{windowRepo: repo}, cost, windowReadinessIdentity, start, func([]windowGitHubPull, time.Time) error { return nil })
 		}},
 		{name: "readiness batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readReadinessBatch(ctx, windowReadinessRepo{windowRepo: repo}, numbers, nil, cost)
@@ -50,7 +56,7 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 			_ = r.readMergeableTargets(ctx, repo, targets, cost)
 		}},
 		{name: "queue pages", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","defaultBranchRef":{"name":"main","target":{"oid":"base"}},"mergeQueue":{"entries":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.readQueueForCoverage(ctx, repo, cost)
+			_, _ = r.readWindowQueue(ctx, repo, cost)
 		}},
 		{name: "open pages", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readOpen(ctx, repo, nil, cost, &windowRepairBatch{})
