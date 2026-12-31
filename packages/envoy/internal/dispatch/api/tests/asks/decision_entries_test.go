@@ -184,7 +184,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	apitest.SettleIssue(t, documents, issue.Key)
 	answered, declined, openInSpec := apitest.BlockAskID(t, handler, issue.Key, "a1"), apitest.BlockAskID(t, handler, issue.Key, "a3"), apitest.BlockAskID(t, handler, issue.Key, "a4")
 	apitest.AnswerDecisionBlock(t, handler, answered, "bob", []string{"REST"}, viewAnswer, nil)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+declined+"/decline", map[string]any{"note": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+declined+"/state", map[string]any{"state": "declined", "reason": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice declines a3: status=%d body=%s", response.Code, response.Body.String())
 	}
 	testserver.AgentEdit(t, handler, spec.Id, apitest.LatestVersion(t, database, spec.Id).Number+1,
