@@ -93,8 +93,19 @@ export async function appendActRunReport(
   record: Record<string, unknown>
 ): Promise<void> {
   await withRunReport(async (file) => {
-    if ((await readReportRows(file)).some((row) => row?.key === key)) return;
+    if ((await readReportRows(file)).some((row) => row?.key === key && row.type === record.type))
+      return;
     await file.writeFile(`${JSON.stringify({ ...record, key })}\n`);
     await file.sync();
   });
+}
+
+export async function actRunReportKeys(type: string): Promise<ReadonlySet<string>> {
+  const keys = new Set<string>();
+  await withRunReport(async (file) => {
+    for (const row of await readReportRows(file)) {
+      if (row?.type === type && typeof row.key === "string") keys.add(row.key);
+    }
+  });
+  return keys;
 }

@@ -6,11 +6,12 @@ import { newEntry } from "../../lib/entry.ts";
 import { proxySession, report } from "../../lib/failure-report.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
-import { appendActRunReport } from "../../lib/run-report-file.ts";
+import { actRunReportKeys, appendActRunReport } from "../../lib/run-report-file.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
 import { requireDispatchSession } from "./identity.ts";
 import { inspectFollow } from "./inspect.ts";
 import type { FollowRecord } from "./records.ts";
+import type { FollowWrite } from "./types.ts";
 import { observeDispatchDecision, prepareFollowWork } from "./wake.ts";
 import { followWorker } from "./worker.ts";
 import { readFollowWrite } from "./write-record.ts";
@@ -99,26 +100,38 @@ async function followCommand(args: string[], configPath?: string) {
 
 export async function reconcileCommittedFollowReports(
   records: readonly FollowRecord[],
-  config: ProxyConfig
+  config: ProxyConfig,
+  onFailure?: (key: string, error: unknown) => Promise<void>
 ) {
+  const pending = new Map<string, FollowWrite>();
   for (const entry of records) {
     if (entry.type !== "followed" || entry.state !== "committed_unattributed") continue;
     const write = readFollowWrite(entry);
-    if (!write) continue;
-    const key = `follow-through:${write.key}`;
-    const report = records.find(
-      (row) =>
-        row.type === "report" &&
-        row.failure_type === "dispatch_committed_unattributed" &&
-        row.failure_key === key
-    );
-    if (report) {
-      await appendActRunReport(key, { ...report, type: report.failure_type });
-    } else {
-      const location = requireCurrentLedger(config);
-      const session = proxySession();
-      if (location.startsWith("dispatch://")) await requireDispatchSession(session);
-      await recordDispatchCommittedUnattributed(openLedger(location), { ...write, key, session });
+    if (write) pending.set(`follow-through:${write.key}`, write);
+  }
+  if (pending.size === 0) return;
+  const type = "dispatch_committed_unattributed";
+  const journaled = await actRunReportKeys(type);
+  const reports = new Map(
+    records
+      .filter((row) => row.type === "report" && row.failure_type === type)
+      .map((row) => [row.failure_key, row] as const)
+  );
+  for (const [key, write] of pending) {
+    if (journaled.has(key)) continue;
+    try {
+      const report = reports.get(key);
+      if (report) {
+        await appendActRunReport(key, { ...report, type });
+      } else {
+        const location = requireCurrentLedger(config);
+        const session = proxySession();
+        if (location.startsWith("dispatch://")) await requireDispatchSession(session);
+        await recordDispatchCommittedUnattributed(openLedger(location), { ...write, key, session });
+      }
+    } catch (error) {
+      if (!onFailure) throw error;
+      await onFailure(key, error);
     }
   }
 }
@@ -126,7 +139,17 @@ export async function reconcileCommittedFollowReports(
 export function registerFollowCommand() {
   registerDispatchDecisionObserver(observeDispatchDecision);
   registerOverdueWork(async (state, config) => {
-    await reconcileCommittedFollowReports(state.records, config);
+    const unreadable = (key: string, error: unknown) =>
+      state.report({
+        type: "follow_report_recovery_failed",
+        key: `follow-report-recovery:${key}`,
+        message: `Could not repair the follow-through report: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    try {
+      await reconcileCommittedFollowReports(state.records, config, unreadable);
+    } catch (error) {
+      await unreadable("journal", error);
+    }
     return prepareFollowWork(state, config);
   });
   registerCommand("follow", followCommand);

@@ -202,3 +202,74 @@ test.each(["terminal row", "ledger report"])(
     });
   }
 );
+
+test("journal repair keeps a second record type with the same key", async () => {
+  await withLedger(async (directory) => {
+    const source = new URL("lib/run-report-file.ts", skill).pathname;
+    const result = await invoke(
+      [
+        "-e",
+        `import { appendActRunReport, runReportPath } from ${JSON.stringify(source)};
+         await appendActRunReport("same", { type: "first" });
+         await appendActRunReport("same", { type: "second" });
+         await appendActRunReport("same", { type: "second" });
+         console.log(JSON.stringify((await Bun.file(runReportPath()).text()).trim().split("\\n").map(JSON.parse)));`,
+      ],
+      directory
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      { key: "same", type: "first" },
+      { key: "same", type: "second" },
+    ]);
+  });
+});
+
+test("a damaged committed-write journal does not stop the follow wake", async () => {
+  await withLedger(async (directory, location) => {
+    const result = await invoke(
+      [
+        "-e",
+        `import { mkdir } from "node:fs/promises";
+         import { dirname } from "node:path";
+         import { registerFollowCommand } from ${JSON.stringify(new URL("kinds/follow/command.ts", skill).pathname)};
+         import { openLedger } from ${JSON.stringify(new URL("lib/ledger.ts", skill).pathname)};
+         import { runReportPath } from ${JSON.stringify(new URL("lib/run-report-file.ts", skill).pathname)};
+         import { registeredOverdueWork } from ${JSON.stringify(new URL("lib/wake-hooks.ts", skill).pathname)};
+         import { WakeState } from ${JSON.stringify(new URL("lib/wake-state.ts", skill).pathname)};
+         process.env.OMP_SESSION_ID = ${JSON.stringify(session)};
+         const ledger = openLedger(${JSON.stringify(location)});
+         const records = await ledger.readDays();
+         const { decision } = records.find((row) => row.type === "decision_observed");
+         const other = { ...decision, receipt: "/api/v2/events/43", item: decision.item.replace("EXAMPLE-42", "EXAMPLE-43") };
+         records.push(
+           { ...decision, id: "committed", type: "followed", state: "committed_unattributed",
+             follow: { decision, step: "asker_action", since: decision.at, due: decision.at, stalls: 0 },
+             action_key: "owner-proxy:" + "a".repeat(64), action_item: decision.item, action_operation: "follow_comment" },
+           { ...other, id: "unrelated", type: "decision_observed", decision: other }
+         );
+         await mkdir(dirname(runReportPath()), { recursive: true });
+         await Bun.write(runReportPath(), "malformed committed report journal\\n");
+         let id = 0;
+         const config = { ledger: ${JSON.stringify(location)}, path: ${JSON.stringify(join(directory, "proxy.yaml"))}, due: { answer: 3600000 } };
+         const state = new WakeState({
+           now: new Date(decision.at), records,
+           sources: [{ kind: "questions", mode: () => "shadow" }],
+           append: async (fields) => ({ ...fields, id: "next-" + ++id, at: decision.at }),
+           report: async () => ({ ownerDelivered: false, locallyRecorded: true, pending: [], errors: [] }),
+           alwaysAsk: [],
+         });
+         registerFollowCommand();
+         await registeredOverdueWork(config)(state);
+         console.log(JSON.stringify({ reports: state.reports, due: state.records.filter((row) => row.type === "next_due") }));`,
+      ],
+      directory
+    );
+    expect(result.code, result.stderr).toBe(0);
+    const { reports, due } = JSON.parse(result.stdout);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ type: "follow_report_recovery_failed" });
+    expect(due).toHaveLength(1);
+    expect(due[0]).toMatchObject({ item: item.replace("EXAMPLE-42", "EXAMPLE-43") });
+  });
+});
