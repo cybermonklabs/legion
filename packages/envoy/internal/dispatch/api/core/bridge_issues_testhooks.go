@@ -174,8 +174,6 @@ var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
 
 var IssueMovedJoinForTest = IssueMovedJoin
 
-type IssuePatchAnswerForTest = IssuePatchAnswer
-
 var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
 
 type IssuePullRequestForTest = IssuePullRequest

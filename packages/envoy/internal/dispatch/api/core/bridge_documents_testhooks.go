@@ -115,8 +115,6 @@ const RelatedFusedSQLForTest = relatedFusedSQL
 
 var RelatedKeywordLegsForTest = relatedKeywordLegs
 
-var RelatedTermWeightsForTest = relatedTermWeights
-
 var SearchKindsExclusionForTest = SearchKinds.exclusion
 
 var SearchMeaningArmsForTest = searchMeaningArms
