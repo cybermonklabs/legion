@@ -174,13 +174,13 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
     await moreOf(drawer).click();
     await expect(drawer.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0);
     expect(await typeFilterCount(page, "Threads", drawer)).toBe(REPLY_THREADS + AGENT_THREADS);
-    await expectInboxCount(page, ASKS);
+    await expectInboxCount(page, ASKS, true);
     await expect(drawer.locator("[data-inbox-row]")).toHaveCount(GROUP_PAGE);
 
     held.release();
     await held.settled();
     await expect.poll(async () => unreadThreadRows()).toBe(0);
-    await expectInboxCount(page, ASKS);
+    await expectInboxCount(page, ASKS, true);
   } finally {
     await alice.close();
   }
