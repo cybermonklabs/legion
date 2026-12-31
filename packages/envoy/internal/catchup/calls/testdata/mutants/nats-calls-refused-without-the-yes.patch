@@ -3,12 +3,12 @@
 # must fail: TestACopyCountsOnceWhereTwoReplicasWriteTheSame
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
-@@ -119,7 +119,7 @@
+@@ -111,7 +111,7 @@
+ 	if err := c.send(ctx, letters, repeated); err != nil {
  		return "", err
  	}
- 	decision.Reservations[len(decision.Reservations)-1].Told = true
--	if at, err = c.keep(ctx, at, decision.Reservations); err == nil && at.Wrote {
-+	if at, err = c.keep(ctx, at, decision.Reservations); err == nil {
+-	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err == nil && at.Wrote {
++	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err == nil {
  		c.settings.Copies(Rejected, 1)
  	}
  	return native.SessionRefuseStatusRefused, nil

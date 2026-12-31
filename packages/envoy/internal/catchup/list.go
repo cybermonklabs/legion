@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -66,8 +67,9 @@ func (s *Service) subscribeCalls(p *logins) error {
 }
 
 func refusedCall(err error) (verb string) {
-	_, subject, _ := strings.Cut(err.Error(), `Subscription to "`+native.CatchupPrefix)
-	if verb, _, _ = strings.Cut(subject, "."); verb == native.HeartbeatVerb {
+	subject, _ := bus.RefusedSubscriptionSubject(err)
+	call, ours := strings.CutPrefix(subject, native.CatchupPrefix)
+	if verb, _, _ = strings.Cut(call, "."); !ours || verb == native.HeartbeatVerb {
 		return ""
 	}
 	return verb

@@ -1,10 +1,14 @@
-# nats-mailrules-finished-ignores-must-ask: a confirmed place hides a number whose server read is still owed.
+# nats-mailrules-finished-ignores-must-ask: a confirmed place hides a number above it whose server read is still owed.
 # package: ./internal/catchup/mailrules/
 # must fail: TestAReplacedMailboxIsFinishedOnlyPastEveryLink/must_ask
 --- a/packages/envoy/internal/catchup/mailrules/handover.go
 +++ b/packages/envoy/internal/catchup/mailrules/handover.go
-@@ -129,3 +129,3 @@
--	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.MustAskOpen {
-+	if f.GapsOpen || f.LateOpen || f.ReplayOpen {
+@@ -144,7 +144,7 @@
+ 	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.UnseenOpen {
  		return false
  	}
+-	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return asked.Seq > f.Place }) {
++	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return asked.Seq > f.Place && false }) {
+ 		return false
+ 	}
+ 	for _, place := range f.Required {

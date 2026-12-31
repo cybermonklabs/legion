@@ -20,15 +20,20 @@ type Viewer struct {
 	// Channels are the Slack channels of each private project. A project whose channels are not known stands in it with nil.
 	// Nothing names the channels of a public project.
 	Channels map[string][]string
-	// Move is the number of the session's newest move.
+	// Move is the number of the newest move of the session whose mailbox is read.
 	Move uint64
 	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. It holds back no mail to the
 	// session or to a role, and no notice of the daemon to a controller, since these come without a follow.
 	MayFollow []string
 }
 
-// Judged is what a page does with one entry. Disposition is the word of mailrules.PageStep, and empty where the entry
-// has to wait. Copy is set for the word copy alone, without HandledElsewhere, which only the session's record shows.
+// RemovedForAnother is the disposition of a word that a project is gone, for every reader but the session whose mailbox
+// holds it. The word speaks of the rights of that session. For any other it says that mail can be missing since then.
+const RemovedForAnother = "removed_for_another"
+
+// Judged is what a page does with one entry. Disposition is the word of mailrules.PageStep or RemovedForAnother, and
+// empty where the entry has to wait. Copy is set for the word copy alone, without HandledElsewhere, which only the
+// session's record shows.
 type Judged struct {
 	Disposition string
 	Copy        native.SessionMailCopy
@@ -48,6 +53,8 @@ func Judge(v Viewer, e Entry) Judged {
 	case e.Fault != nil:
 		out.Fault = e.Fault.Error()
 		return Judged{Disposition: "copy", Copy: out}
+	case e.Removed != nil && e.Session != v.Reader.Session:
+		return Judged{Disposition: RemovedForAnother}
 	case e.Removed != nil:
 		out.FirstAt, out.OriginProject = e.Removed.FirstAt, e.Removed.OriginProject
 		return Judged{Disposition: "copy", Copy: out}
@@ -62,7 +69,7 @@ func Judge(v Viewer, e Entry) Judged {
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
 		out.FirstAt, out.PublicationDigest, out.Publisher = e.Body.FirstAt, e.Body.PublicationDigest, e.Body.Publisher
-		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = e.Body.MentionDedupeKeys, e.Body.OriginSubject, e.Body.OriginProject
+		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.mentions(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
 		out.Body = string(without(verdict.Data, "github_body"))
 		return Judged{Disposition: "copy", Copy: out}
 	case visible.Withheld:
@@ -73,12 +80,25 @@ func Judge(v Viewer, e Entry) Judged {
 	return Judged{}
 }
 
+func (v Viewer) mentions(keys map[string]string) map[string]string {
+	if len(keys) == 0 {
+		return keys
+	}
+	out := map[string]string{}
+	for session, key := range keys {
+		if session == v.Reader.Session || slices.Contains(v.Reader.Replaced, session) {
+			out[session] = key
+		}
+	}
+	return out
+}
+
 func (v Viewer) closes(subject string) bool {
 	to, ofSubagent := contracts.TaskSubagentTopicOwner(subject)
 	if !ofSubagent {
 		to = contracts.SubjectSession(subject)
 	}
-	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Replaced, to)) {
+	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
 		return false
 	}
 	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

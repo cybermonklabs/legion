@@ -1,4 +1,4 @@
-// Package calls answers what a session asks about its mail. It knows no subject, no login and no metric.
+// Package calls answers what a session asks about its mail. It knows no subject of a call, no login and no metric.
 //
 // A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
 // share its places.
@@ -74,12 +74,13 @@ type Calls struct {
 	settings Settings
 	moves    func(ctx context.Context, store *stores.Store, session string) moveRecord
 
-	mu    sync.Mutex
-	taken map[takenEntry]int64
+	mu     sync.Mutex
+	taken  map[takenEntry]int64
+	hidden map[string]hiddenLate
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}}
+	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

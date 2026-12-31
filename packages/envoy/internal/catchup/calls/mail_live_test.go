@@ -577,18 +577,16 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	require.Equal(t, map[string]uint64{session: own.Seq, replaced: others.Seq}, reached(read.page))
 	require.Empty(t, read.page.Gaps)
 
-	position := mailrules.Position(own)
-	require.Equal(t, &position, s.numbersIn(session).WithheldNewest)
-	position = mailrules.Position(others)
-	require.Equal(t, &position, s.numbersIn(replaced).WithheldNewest)
+	require.Equal(t, []mailrules.NumberRange{{From: own.Seq, To: own.Seq}}, s.numbersIn(session).Withheld)
+	require.Equal(t, []mailrules.NumberRange{{From: others.Seq, To: others.Seq}}, s.numbersIn(replaced).Withheld)
 	written := s.last(recordsStream)
 	s.advance(topics.PrivateFor + time.Second)
 	require.Equal(t, seqsOf(read.page), seqsOf(s.mail(session, nil)))
 	require.Equal(t, written, s.last(recordsStream))
 
-	s.changeRecord(session, func(record *stores.Session) { record.WithheldNewest = nil })
+	s.changeRecord(session, func(record *stores.Session) { record.Withheld = nil })
 	s.givesNone(s.losing(recordsBucket+"session."+session), session, nil)
-	require.Nil(t, s.numbersIn(session).WithheldNewest)
+	require.Empty(t, s.numbersIn(session).Withheld)
 
 	read = during(func() {
 		s.loses(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: strings.Repeat("f", 32), Before: lossValue, Through: 1, At: 1, StreamID: "mail-a"})
@@ -596,7 +594,7 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	var again *lists.TryAgain
 	require.ErrorAs(t, read.err, &again, "the mailboxes are not those at which the page began")
 	require.Zero(t, read.page)
-	require.Nil(t, s.numbersIn(session).WithheldNewest, "what such a page has found proves nothing")
+	require.Empty(t, s.numbersIn(session).Withheld, "what such a page has found proves nothing")
 }
 
 func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {
@@ -619,7 +617,7 @@ func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {
 	page := s.mail(session, nil)
 	require.Equal(t, want, seqsOf(page))
 	require.Equal(t, map[string]uint64{session: want[session][1], replaced: want[replaced][1]}, reached(page))
-	require.Nil(t, s.numbersIn(session).WithheldNewest, "nothing was held back")
+	require.Empty(t, s.numbersIn(session).Withheld, "nothing was held back")
 	require.Equal(t, []string{replaced, session}, slices.Compact(sessionsOf(page)))
 }
 

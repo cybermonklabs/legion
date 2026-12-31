@@ -172,7 +172,7 @@ func TestAReceiptEndsItsGapsBeforeItNotesNewOnes(t *testing.T) {
 	got, err := s.receiptOf(s.replica, session, fullScope, receipt)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), got.Places[session].Seq)
-	require.Equal(t, written+1, s.last(recordsStream), "room, cut and gap are one write")
+	require.Equal(t, written+2, s.last(recordsStream), "the ended gap is one write, the cut with its gap another")
 	record := s.record(session)
 	require.Equal(t, "mail-a."+present, record.MailboxID)
 	require.Equal(t, uint64(3), record.Place.Seq)

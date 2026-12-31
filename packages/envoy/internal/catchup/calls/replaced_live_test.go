@@ -4,7 +4,9 @@ package calls
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -175,11 +178,13 @@ func TestWhatTheReplacedSessionCouldNotSeeIsToldOnce(t *testing.T) {
 		return json.RawMessage(fmt.Sprintf(`{"seq":%d,"log_seq":%d}`, place.Seq, place.LogSeq))
 	}
 	s.changeRecord(itself, func(record *stores.Session) {
-		record.Place, record.PassedUnseen = stores.CopyPosition{Seq: places[itself][1].Seq, LogSeq: places[itself][1].LogSeq}, at(places[itself][0])
+		record.Place = stores.CopyPosition{Seq: places[itself][1].Seq, LogSeq: places[itself][1].LogSeq}
+		record.PassedUnseen = json.RawMessage(fmt.Sprintf(`{"seq":%d}`, places[itself][0].Seq))
 	})
 	for _, name := range []string{another, hidden} {
 		s.changeRecord(name, func(record *stores.Session) {
-			record.OthersPlace, record.OthersPassedUnseen = at(places[name][1]), at(places[name][1])
+			record.OthersPlace = at(places[name][1])
+			record.OthersPassedUnseen = json.RawMessage(fmt.Sprintf(`{"seq":%d,"by":"ses_before"}`, places[name][1].Seq))
 		})
 	}
 	lost := func(page native.SessionMailPage) map[string]uint64 {
@@ -192,12 +197,12 @@ func TestWhatTheReplacedSessionCouldNotSeeIsToldOnce(t *testing.T) {
 		return out
 	}
 	page := s.mail(session, nil)
-	require.Equal(t, map[string]uint64{itself: places[itself][0].Seq, another: places[another][1].Seq}, lost(page), "this one may not see the hidden copy either")
+	require.Equal(t, map[string]uint64{itself: places[itself][0].Seq, another: places[another][1].Seq, hidden: places[hidden][1].Seq}, lost(page), "also of a copy that this one may not see either")
 	require.Equal(t, map[string][]uint64{itself: {places[itself][2].Seq}, another: {places[another][2].Seq}, hidden: {places[hidden][2].Seq}}, seqsOf(page))
 	require.Empty(t, s.gaps(session), "a lost gap stands in the record of the mailbox's session")
-	require.Equal(t, append(s.gapIDs(itself), s.gapIDs(another)...), toldIn(page))
+	require.Equal(t, slices.Concat(s.gapIDs(itself), s.gapIDs(another), s.gapIDs(hidden)), toldIn(page))
 	require.Equal(t, toldIn(page), toldIn(s.mail(session, nil)))
-	for _, name := range []string{itself, another} {
+	for _, name := range []string{itself, another, hidden} {
 		s.changeRecord(name, func(record *stores.Session) { record.Gaps = nil })
 	}
 	require.Empty(t, s.mail(session, nil).Gaps)
@@ -219,16 +224,17 @@ func TestAHeartbeatTakesAFinishedNameOut(t *testing.T) {
 		require.Equal(t, map[string]uint64{session: 0, waiting: left}, s.stands(session).Newest)
 		require.Equal(t, written+writes, s.last(recordsStream))
 	}
-	looks(1)
+	looks(2)
+	require.Equal(t, []string{finished}, s.led(session), "beside the look it notes that the handovers of this one lead here")
 	s.namesStand(session, []int{0, 2}, finished, waiting, elsewhere)
-	looks(1)
-	s.advance(time.Minute / 2)
-	looks(1)
-	s.namesStand(session, []int{0, 2}, finished, waiting, elsewhere)
+	looks(2)
 	s.advance(time.Minute / 2)
 	looks(2)
+	s.namesStand(session, []int{0, 2}, finished, waiting, elsewhere)
+	s.advance(time.Minute / 2)
+	looks(3)
 	s.namesStand(session, nil, waiting)
-	looks(2)
+	looks(3)
 }
 
 func TestAHeartbeatNamesACopyThatStillStands(t *testing.T) {
@@ -342,4 +348,168 @@ func TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor(t *testing.T) {
 	var refused *Refused
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, native.SessionCallRefusalNoList, refused.Code)
+}
+
+const namingTopic = "notifications.dispatch.issue.ALPHA-1.comment.created"
+
+func eventNaming(session string) string {
+	return `{"event_id":"event-1","source":"dispatch","source_event_id":"s-1","topic":"` + namingTopic + `","dedupe_key":"key-1","issued_at":1798387100000,"payload_summary":"one","payload":"{\"type\":\"comment.created\",\"issue_key\":\"ALPHA-1\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"payload\":{\"id\":\"c1\",\"body\":\"one\",\"deliveries\":[{\"target\":\"role:reviewer\",\"session_id\":\"` + session + `\",\"title\":\"title of ` + session + `\"}]}}","trace_id":"trace-1"}`
+}
+
+func (s *stocked) led(session string) (names []string) {
+	s.t.Helper()
+	message, err := s.js.GetLastMsg(recordsStream, recordsBucket+"replaced."+session)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil
+	}
+	require.NoError(s.t, err)
+	var stored struct {
+		Sessions []struct {
+			Session string `json:"session"`
+			Led     bool   `json:"led"`
+		} `json:"sessions"`
+	}
+	require.NoError(s.t, json.Unmarshal(message.Data, &stored))
+	for _, name := range stored.Sessions {
+		if name.Led {
+			names = append(names, name.Session)
+		}
+	}
+	return names
+}
+
+func (s *stocked) sentTo(session, name string) native.SessionPlace {
+	s.t.Helper()
+	subject := contracts.LegacyAgentSubject(name)
+	return s.holdsOf(session, subject, "", envelopeOn(subject, sentFrom), nil)
+}
+
+func (s *stocked) loseValue(key string) {
+	s.t.Helper()
+	require.NoError(s.t, s.js.PurgeStream(recordsStream, &nats.StreamPurgeRequest{Subject: recordsBucket + key}))
+}
+
+func TestWhatAnEventSaysOfASessionNeedsItsWay(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, stranger, predecessor = "ses_a", "ses_stranger", "ses_before"
+	s.listsPrivate()
+	list := s.signIn(session, ownTopic)
+	s.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Replaces: []string{stranger, predecessor}})
+	require.Len(t, s.replaced(session).Sessions, 2)
+	require.Empty(t, s.led(session), "the host alone states a name")
+	s.plant(predecessor, s.handover(predecessor, session, 0))
+	s.fanoutPasses(s.lastNumber())
+	s.mail(session, nil)
+	require.Equal(t, []string{predecessor}, s.led(session))
+
+	s.loseValue("list." + predecessor)
+	s.loseValue("session." + predecessor)
+	ofStranger := s.holdsOf(session, namingTopic, "ALPHA", eventNaming(stranger), nil)
+	ofPredecessor := s.holdsOf(session, namingTopic, "ALPHA", eventNaming(predecessor), nil)
+	toStranger, toPredecessor := s.sentTo(session, stranger), s.sentTo(session, predecessor)
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: {ofStranger.Seq, ofPredecessor.Seq, toStranger.Seq, toPredecessor.Seq}}, seqsOf(page), "no copy waits for a proof")
+	require.NotContains(t, page.Copies[0].Body, stranger, "neither its id nor the title of its delivery")
+	require.Contains(t, page.Copies[1].Body, "title of "+predecessor, "its list has ended, and its way led here all the same")
+	require.Equal(t, []string{predecessor}, s.led(session))
+
+	for _, copied := range []native.SessionPlace{toStranger, toPredecessor} {
+		status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+		require.NoError(t, err)
+		require.Equal(t, native.SessionRefuseStatusRefused, status, "what a page shows can be refused")
+	}
+}
+
+func TestAMessageToAReplacedSessionIsReadInTheOwnMailbox(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	s.listsPrivate()
+	const replaced = "ses_p"
+	for _, row := range []struct {
+		name    string
+		happens func(session, before string, states func(names ...string)) *replica
+		led     bool
+		later   bool
+	}{
+		{"finished_and_its_way_not_noted", func(session, before string, states func(names ...string)) *replica {
+			states(before)
+			s.plant(before, s.handover(before, session, 0))
+			return s.losing(recordsBucket + "replaced." + session)
+		}, false, true},
+		{"the_value_is_gone", func(session, before string, states func(names ...string)) *replica {
+			states(before)
+			s.plant(before, s.handover(before, session, 0))
+			s.loseValue("replaced." + session)
+			return s.replica
+		}, true, true},
+		{"stopped_before_unfinished_was_written", func(session, before string, states func(names ...string)) *replica {
+			states(before)
+			s.plant(before, s.handover(before, session, 0))
+			s.changeRecord(session, func(record *stores.Session) { record.Unfinished = nil })
+			return s.replica
+		}, false, false},
+		{"behind_one_that_woke_before", func(session, before string, states func(names ...string)) *replica {
+			woken := "ses_k_" + session
+			s.signIn(woken, ownTopic)
+			states(before, woken)
+			s.plant(before, s.handover(before, session, 0))
+			return s.replica
+		}, true, true},
+	} {
+		session, before := "ses_n_"+row.name, replaced+"_"+row.name
+		base := &s.signIn(session, ownTopic).SessionListBase
+		reads := row.happens(session, before, func(names ...string) {
+			s.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: base, Replaces: names})
+		})
+		sent := s.sentTo(session, before)
+		named := s.holdsOf(session, namingTopic, "ALPHA", eventNaming(before), nil)
+		s.fanoutPasses(s.lastNumber())
+		shows := func(p *replica) {
+			t.Helper()
+			page, err := s.mailOf(s.context(), p, session, nil)
+			require.NoError(t, err, row.name)
+			require.Equal(t, map[string][]uint64{session: {sent.Seq, named.Seq}}, seqsOf(page), row.name)
+			require.Equal(t, row.led || row.later, strings.Contains(page.Copies[1].Body, "title of "+before), row.name)
+		}
+		shows(reads)
+		require.Equal(t, row.led, slices.Contains(s.led(session), before), row.name)
+		shows(s.replica)
+		require.Equal(t, row.later, slices.Contains(s.led(session), before), row.name)
+		require.NotContains(t, s.led(session), "ses_k_"+session)
+	}
+}
+
+func TestTheWordOfAGoneProjectIsOnlyForItsOwnSession(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced = "ses_a", "ses_b"
+	const since = 1798387100000
+	s.listsPrivate("ALPHA")
+	s.signIn(session, ownTopic)
+	s.replaces(session, replaced)
+	body, err := native.RemovalBody{FirstAt: since, OriginProject: "ALPHA"}.Encode()
+	require.NoError(t, err)
+	word := s.appends(replaced, native.CopyHeader{LogSeq: s.lastNumber(), ListSeq: 1, Kind: native.SessionMailCopyKindProjectRemoved, LogTime: testwait.Now().UnixNano()}, body, nil)
+	behind := s.holds(replaced, nil).Seq
+	s.fanoutPasses(s.lastNumber())
+
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{replaced: {behind}}, seqsOf(page))
+	require.Equal(t, s.gapIDs(replaced), toldIn(page))
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, native.SessionMailPageGap{
+		GapID: page.Gaps[0].GapID, Kind: native.SessionMailGapKindLost, Session: replaced, MailboxID: mailIdentity, LastLost: word, Since: since,
+	}, page.Gaps[0])
+	require.Empty(t, s.numbersIn(replaced).Withheld)
+	status, err := s.refusalOf(s.replica, session, fullScope, replaced, word)
+	require.NoError(t, err)
+	require.Equal(t, native.SessionRefuseStatusNotHere, status)
+	require.Empty(t, s.letters())
+
+	s.wakes(replaced)
+	page = s.mail(replaced, nil)
+	require.Equal(t, map[string][]uint64{replaced: {word, behind}}, seqsOf(page))
+	require.Equal(t, native.SessionMailCopyKindProjectRemoved, page.Copies[0].Kind)
+	require.Equal(t, "ALPHA", page.Copies[0].OriginProject)
 }

@@ -30,7 +30,6 @@ const (
 type standing struct {
 	mailrules.StartEntry
 	StoredAt int64
-	LogSeq   uint64
 }
 
 func standingOf(entry copies.Entry, found chains.Found) *standing {
@@ -40,7 +39,7 @@ func standingOf(entry copies.Entry, found chains.Found) *standing {
 	case chains.Here:
 		return &standing{
 			StartEntry: mailrules.StartEntry{Readable: true, SessionMatches: true, Before: entry.Header.MailboxBefore},
-			StoredAt:   entry.StoredAt, LogSeq: entry.Header.LogSeq,
+			StoredAt:   entry.StoredAt,
 		}
 	}
 	return &standing{}
@@ -73,6 +72,8 @@ type lossVerdict struct {
 	// MustAsk are the numbers that have to stand in must_ask before the page goes out, and Settled those that leave it.
 	MustAsk []uint64
 	Settled []uint64
+	// Expired are the numbers whose copies have ended before this page could read them.
+	Expired []uint64
 	// Start is what NewStretch takes for the entry at After. It is nil where the page waits for that entry or needs none.
 	Start *mailrules.StartEntry
 	Found []lists.Case
@@ -100,7 +101,7 @@ func judgeLosses(f lossFacts) *lossJudge {
 		j.splitChain()
 	}
 	if j.verdict.EndsBefore != 0 {
-		j.verdict.Losses = nil
+		j.verdict.Losses, j.verdict.Expired = nil, nil
 		return j
 	}
 	for _, number := range f.Run.Beside {
@@ -142,6 +143,7 @@ func (j *lossJudge) gone() {
 	if known {
 		j.settles(0, last)
 	}
+	j.verdict.Expired = numbers
 	since, open := mailrules.LostGapStart(j.Now, nil)
 	j.loses(j.Run.Behind, last, since, open)
 }

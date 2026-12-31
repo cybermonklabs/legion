@@ -49,7 +49,7 @@ func TestARepeatedNoticeIsStoredOnce(t *testing.T) {
 	store := connectedStore(t, hold.URL())
 	envelope := []byte(`{"event_id":"` + refusalWord + `"}`)
 	notice := func(timeout time.Duration, project, word string, prior bool) (WriteOutcome, error) {
-		return store.WriteNotice(testnats.Context(t), timeout, project, "ses_sender", word, envelope, prior)
+		return store.WriteNotice(testnats.Context(t), timeout, native.NoticePrefix+project+".ses_sender", word, envelope, prior)
 	}
 
 	held := hold.Hold(native.NoticePrefix)
@@ -63,7 +63,7 @@ func TestARepeatedNoticeIsStoredOnce(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, WriteOutcome{Attempt: Stored, Operation: Stored}, got)
 	}
-	_, err = notice(10*time.Second, "", anotherWord, false)
+	_, err = notice(10*time.Second, "_", anotherWord, false)
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"notifications.envoy.notice.PRJ.ses_sender notice.catchup." + refusalWord,
@@ -86,7 +86,7 @@ func TestARepeatedRefusalIsStoredOnce(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, WriteOutcome{Attempt: Stored, Operation: Stored}, got)
 	}
-	_, err := store.WriteNotice(testnats.Context(t), 10*time.Second, "PRJ", "ses_sender", refusalWord, []byte(`{}`), false)
+	_, err := store.WriteNotice(testnats.Context(t), 10*time.Second, native.NoticePrefix+"PRJ.ses_sender", refusalWord, []byte(`{}`), false)
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"notifications.envoy.deadletter.ses_a." + refusalContext + " refusal.catchup." + refusalWord,
@@ -105,7 +105,7 @@ func TestAWordThatIsNoneWritesNothing(t *testing.T) {
 	for _, word := range []string{"", "word", strings.ToUpper(strings.Repeat("a", 32)), refusalWord + "1"} {
 		_, err := store.WriteRefusal(testnats.Context(t), time.Second, "ses_a", refusalContext, word, []byte(`{}`), false)
 		require.Error(t, err, word)
-		_, err = store.WriteNotice(testnats.Context(t), time.Second, "PRJ", "ses_sender", word, []byte(`{}`), false)
+		_, err = store.WriteNotice(testnats.Context(t), time.Second, native.NoticePrefix+"PRJ.ses_sender", word, []byte(`{}`), false)
 		require.Error(t, err, word)
 	}
 	require.Empty(t, messageIDs(t, js))
@@ -127,7 +127,7 @@ func TestARepeatThatMeetsItsFirstWritingLeavesTheOutcomeOpen(t *testing.T) {
 			var got WriteOutcome
 			testwait.Until(t, "the answerer to be known to each server", func() (string, bool) {
 				var err error
-				got, err = store.WriteNotice(testnats.Context(t), 10*time.Second, "PRJ", sender, refusalWord, []byte(`{}`), false)
+				got, err = store.WriteNotice(testnats.Context(t), 10*time.Second, native.NoticePrefix+"PRJ."+sender, refusalWord, []byte(`{}`), false)
 				require.Error(t, err)
 				return err.Error(), strings.Contains(err.Error(), "err_code=")
 			})

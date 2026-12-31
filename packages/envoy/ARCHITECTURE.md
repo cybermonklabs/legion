@@ -30,7 +30,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The hub ends each login after at most 10 minutes, so a replica signs in anew before that and leaves the old logins only once the new ones take heartbeats.
   `cmd/catchup/README.md` holds its settings, metrics, logs and lifecycle.
 
-- `internal/catchup/mailrules` holds the rules of session mail as pure functions: which topics a session has, which mail it lacks, what counts as lost, and what a receipt changes.
+- `internal/catchup/mailrules` holds the rules of session mail as pure functions: which topics a session has, which mail it lacks, how a loss is told, and what a receipt changes.
   Its import guard (`checks/subject-order/depguard.yml`) allows no store, connection or clock, so that a model in its tests can play every order of events with a loss in each store.
   What a caller could not read is a fact of its own, never an empty value: a rule that takes an unread store for an empty one loses mail and says nothing.
 
@@ -47,13 +47,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   `internal/catchup/mailrules` decides, and imports no store, connection or clock.
   One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
+  Another stays in `calls`: whether a number of a mailbox has ended unread, by the 71 hours of the store and the ten minutes for which it is asked, and since when mail is missing then.
   `internal/catchup/forms` turns stored values into those of the rules and back.
   `internal/catchup/topics` judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.
   `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
-  `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
+  `internal/catchup/calls` answers what a session asks, and knows no subject of a call, no login and no metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
 
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
@@ -67,10 +68,17 @@ The four share one module, which pins their dependency versions, and one image; 
   What a page has found stands in the session's record before the page goes out, so a stop between the two can tell a loss twice and never hides one.
   What one call finds at once for one mailbox is one gap, also where it has noted a part of that while it put the list right; a gap of an earlier call stays by itself.
   A page and a receipt that touch the mail of replaced sessions write the records of those first, and the session's own last.
+  Before all that a receipt ends the losses that it names, each in the record that holds it and by a write that needs no list: so a full record gets room, whatever else is wrong with the session.
+  A copy that its reader's rights hide is passed, and the record keeps its number: whoever reads the mailbox of a replaced session next hears once that mail may be missing, without a look at that copy, and until then that mailbox counts as unfinished.
   Whoever goes by the list of a replaced session reads that session's record before the copy of its list, since its sign-in writes the record first and the list last: so a write that rests on an older list fails at the record.
   The name of a replaced session leaves the record only once two looks, 60 seconds apart, have found its mailbox finished or read by another session, since a server that led the stores before can still answer with older values, or where 1,000 newer names leave it no room.
   Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
+  A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
+  What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
+  The caller's names keep that as `led`, and a name that leads here leaves the record only after it, since nothing can prove it once the replaced session's list has ended.
+  A page doesn't wait for that write.
+  The word that a project is gone tells of the rights of the session whose mailbox holds it, so every other reader gets a gap in its place, and it never counts as a copy that the rights hide.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
   A refusal stands in the session's record first, then in the log with the notice to the sender, and only then is the number marked as told: until that mark the copy comes again, and a repeat writes the same two messages.
 

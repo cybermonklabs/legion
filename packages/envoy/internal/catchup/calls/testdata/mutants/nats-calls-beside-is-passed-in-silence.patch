@@ -3,8 +3,8 @@
 # must fail: TestEachNumberBesideTheChainHasItsOwnRange
 --- a/packages/envoy/internal/catchup/calls/losses.go
 +++ b/packages/envoy/internal/catchup/calls/losses.go
-@@ -108,11 +108,6 @@
- 		j.verdict.Losses = nil
+@@ -105,11 +105,6 @@
+ 		j.verdict.Losses, j.verdict.Expired = nil, nil
  		return j
  	}
 -	for _, number := range f.Run.Beside {

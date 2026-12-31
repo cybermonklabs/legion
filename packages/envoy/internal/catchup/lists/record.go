@@ -30,6 +30,30 @@ func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap
 	return k.note(ctx, store, at, &gap, edit, false)
 }
 
+// EndGaps takes the gaps that saved names out of the session's record, by their ids alone, and gives back the record as
+// it stands then. It needs no list and no identity, so it makes room in a full record whatever else is wrong with the
+// session. Where the record holds none of them, it writes nothing.
+func (k *Keeper) EndGaps(ctx context.Context, store *stores.Store, session string, saved []mailrules.GapReceipt) (stores.Session, error) {
+	at, record, err := store.ReadSession(ctx, session)
+	if err != nil {
+		return stores.Session{}, k.failed(session, "the session's record was not read", err)
+	}
+	numbers, err := forms.Numbers(session, record)
+	if err != nil {
+		return stores.Session{}, k.failed(session, "the session's record is not readable", err)
+	}
+	left := mailrules.ConfirmGaps(numbers.Gaps, saved)
+	if len(left) == len(numbers.Gaps) {
+		return record, nil
+	}
+	numbers.Gaps = left
+	if err := forms.PutNumbers(&record, numbers); err != nil {
+		return stores.Session{}, k.failed(session, "the session's record was not changed", err)
+	}
+	r := &reading{State: State{Session: session, RecordAt: at}}
+	return record, k.record(ctx, &call{store: store}, r, record, false)
+}
+
 func (k *Keeper) note(ctx context.Context, store *stores.Store, at State, gap *mailrules.Gap, edit func(*stores.Session) error, anew bool) (State, error) {
 	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
 	r := &reading{State: at}
@@ -124,7 +148,7 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 }
 
 func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Record, body []byte) (stores.Record, error) {
-	got, err := c.store.WriteRecord(ctx, writeTimeout(ctx), at, body, false)
+	got, err := c.store.WriteRecord(ctx, stores.WriteTimeout(ctx), at, body, false)
 	c.wrote = err == nil && got.Attempt == stores.Stored
 	switch {
 	case err != nil:

@@ -76,7 +76,10 @@ const (
 // Reader is the session that a copy is for, with its rights of this moment.
 type Reader struct {
 	Session string
-	// Replaced holds the sessions whose direct mail comes to this one.
+	// Addressed holds the sessions whose direct mail comes to this one. No session can follow the direct name of another,
+	// so a host's word for a name is enough: a copy for that session lies here only since it was replaced.
+	Addressed []string
+	// Replaced holds the sessions of which an event shows this one what it shows them. A host's word is no proof for that.
 	Replaced []string
 	// Projects are the projects that the rights name. They count only where RightsKnown is true.
 	Projects    []string
@@ -151,7 +154,7 @@ type Copy struct {
 // The text that a verdict holds is ready for the session. Nothing in it is for the servers alone, so a
 // caller that hands it out has no step left.
 func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
-	if copied.isInputTo(reader.Replaced) {
+	if copied.isInputTo(reader.Addressed) {
 		return Verdict{Answer: AnotherSession}
 	}
 	if copied.TopicClosed {
@@ -427,5 +430,5 @@ func (r Reader) isAddressedBy(subject string) bool {
 }
 
 func (r Reader) is(session string) bool {
-	return session != "" && (session == r.Session || slices.Contains(r.Replaced, session))
+	return session != "" && (session == r.Session || slices.Contains(r.Addressed, session))
 }

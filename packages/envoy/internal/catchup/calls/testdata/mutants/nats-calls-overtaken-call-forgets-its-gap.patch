@@ -3,12 +3,12 @@
 # must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -56,7 +56,7 @@
+@@ -60,7 +60,7 @@
  }
  
  func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
--	m.names = nil
-+	m.names, m.noted = nil, map[string]string{}
+-	m.names, m.here = nil, nil
++	m.names, m.here, m.noted = nil, nil, map[string]string{}
  	at, err := m.settings.Keeper.Settle(ctx, m.store, m.caller.Session, lists.Ask{})
  	if err != nil {
  		if _, full := Wait(err); full {

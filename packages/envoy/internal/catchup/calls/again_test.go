@@ -118,6 +118,60 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		require.Len(t, box.numbers.Late, 2)
 	})
 
+	t.Run("hidden_ones_take_no_place", func(t *testing.T) {
+		t.Parallel()
+		const secret = "notifications.dispatch.issue.SECRET-1.comment"
+		for _, row := range []struct {
+			hidden uint64
+			size   int
+			late   bool
+		}{{15, 0, true}, {16, 0, true}, {255, 0, true}, {24, mailrules.AnswerMaxBytes / 8, true}, {15, 0, false}, {24, 0, false}} {
+			p := newPage(t)
+			p.private.Projects = []string{"SECRET"}
+			for _, seq := range upTo(row.hidden) {
+				hidden := linkedOn(replacer, secret, seq, seq-1)
+				hidden.Body.Body = strings.Replace(hidden.Body.Body, "secret text", strings.Repeat("x", row.size), 1)
+				p.holds(hidden)
+			}
+			visible := row.hidden + 1
+			p.holds(directTo(replacer, visible, row.hidden))
+			record, by := recordAt(visible), uint64(77)
+			if row.late {
+				record.Late, by = lateAt(upTo(visible)...), 100+visible
+			} else {
+				givesAgain(&record, 1, visible)
+			}
+			box := p.lists(replacer, record, rowOn(0, upTo(visible)...), ofReplica())
+			require.Equal(t, []string{fmt.Sprintf("ses_a %d of %d", visible, by)}, givenOf(p.reads()), "%+v", row)
+			if row.late {
+				require.Len(t, box.numbers.Late, int(visible), "a later reader can have other rights")
+			}
+		}
+	})
+
+	t.Run("the_next_call_goes_on_behind_hidden_ones", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		p.private.Projects = []string{"SECRET"}
+		for _, seq := range upTo(30) {
+			hidden := linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", seq, seq-1)
+			hidden.Body.Body = strings.Replace(hidden.Body.Body, "secret text", strings.Repeat("x", mailrules.AnswerMaxBytes/2), 1)
+			p.holds(hidden)
+		}
+		p.holds(directTo(replacer, 31, 30))
+		record := recordAt(31)
+		record.Late = lateAt(upTo(31)...)
+		pages := func() []string {
+			p.boxes, p.asked = nil, nil
+			p.lists(replacer, record, rowOn(0, upTo(31)...), ofReplica())
+			return givenOf(p.reads())
+		}
+		require.Empty(t, pages())
+		require.ElementsMatch(t, upTo(16), p.asked, "eight megabytes of hidden text are the most of one call")
+		require.Equal(t, []string{"ses_a 31 of 131"}, pages())
+		require.ElementsMatch(t, []uint64{17, 18, 19, 20, 21, 22, 23, 24}, p.asked[:8], "it does not begin at the same ones")
+	})
+
 	t.Run("it_ends_before_what_cannot_be_judged", func(t *testing.T) {
 		t.Parallel()
 		for _, silent := range []bool{false, true} {
@@ -163,7 +217,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		t.Parallel()
 		p := newPage(t)
 		large := directTo(replacer, 40, 3)
-		large.Body.Body = strings.Replace(large.Body.Body, "secret text", strings.Repeat("x", answerMaxBytes-4000), 1)
+		large.Body.Body = strings.Replace(large.Body.Body, "secret text", strings.Repeat("x", mailrules.AnswerMaxBytes-4000), 1)
 		record := recordAt(3)
 		record.Late = lateAt(1, 2, 3)
 		for seq := uint64(1); seq <= 3; seq++ {
@@ -178,7 +232,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		require.NotEmpty(t, page.GivenAgain)
 		size, err := native.SessionMailPageSize(gapID, page)
 		require.NoError(t, err)
-		require.LessOrEqual(t, size, answerMaxBytes)
+		require.LessOrEqual(t, size, mailrules.AnswerMaxBytes)
 		require.False(t, page.More)
 	})
 

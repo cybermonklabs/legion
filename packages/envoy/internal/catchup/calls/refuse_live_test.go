@@ -160,6 +160,7 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	require.Equal(t, native.SessionRefuseStatusNotHere, status)
 	_, err = refuses(fullScope, second.Seq+1, false)
 	require.ErrorAs(t, err, &again)
+	require.ErrorIs(t, err, ErrPlaceTooHigh)
 
 	full := make([]stores.Numbered, 256)
 	for i := range full {

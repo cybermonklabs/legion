@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -68,7 +69,7 @@ type Session struct {
 	PassedUnseen       json.RawMessage `json:"passed_unseen,omitempty"`
 	Refused            json.RawMessage `json:"refused,omitempty"`
 	ContextID          string          `json:"context_id,omitempty"`
-	WithheldNewest     json.RawMessage `json:"withheld_newest,omitempty"`
+	Withheld           [][2]uint64     `json:"withheld,omitempty"`
 	NotedLost          [][2]uint64     `json:"noted_lost,omitempty"`
 	MustAsk            json.RawMessage `json:"must_ask,omitempty"`
 	Late               json.RawMessage `json:"late,omitempty"`
@@ -99,7 +100,10 @@ func DecodeSession(body []byte) (Session, error) {
 		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) {
 		return Session{}, errors.New("stores: session identities or place are malformed")
 	}
-	if err := checkNotedLost(fields["noted_lost"]); err != nil {
+	if err := checkRanges("noted_lost", fields, notedLostMaxRanges); err != nil {
+		return Session{}, err
+	}
+	if err := checkRanges("withheld", fields, withheldMaxRanges); err != nil {
 		return Session{}, err
 	}
 	if err := checkLeaving(value.Leaving, len(value.Unfinished)); err != nil {
@@ -109,9 +113,8 @@ func DecodeSession(body []byte) (Session, error) {
 	return value, nil
 }
 
-// checkNotedLost reads the raw ranges, since encoding/json fills a short pair with 0 and drops the
-// surplus of a long one without an error.
-func checkNotedLost(raw json.RawMessage) error {
+func checkRanges(name string, fields Fields, most int) error {
+	raw := fields[name]
 	if raw == nil {
 		return nil
 	}
@@ -119,10 +122,10 @@ func checkNotedLost(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &ranges); err != nil {
 		return err
 	}
-	if len(ranges) > notedLostMaxRanges || slices.ContainsFunc(ranges, func(lost []uint64) bool {
-		return len(lost) != 2 || !inRange(lost[0]) || !inRange(lost[1]) || lost[1] < lost[0]
+	if len(ranges) > most || slices.ContainsFunc(ranges, func(each []uint64) bool {
+		return len(each) != 2 || !inRange(each[0]) || !inRange(each[1]) || each[1] < each[0]
 	}) {
-		return errors.New("stores: noted losses are malformed or exceed the stored bounds")
+		return fmt.Errorf("stores: the ranges of %s are malformed or exceed the stored bounds", name)
 	}
 	return nil
 }

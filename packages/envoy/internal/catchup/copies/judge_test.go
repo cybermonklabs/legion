@@ -29,7 +29,7 @@ func whole(private ...string) visible.PrivateList {
 func viewer(projects ...string) Viewer {
 	return Viewer{
 		Reader: visible.Reader{
-			Session: own, Replaced: []string{replaced}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true,
+			Session: own, Addressed: []string{replaced}, Replaced: []string{replaced}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true,
 		},
 		Private: whole("PRIV"), Channels: map[string][]string{"PRIV": {}}, MayFollow: []string{"notifications.>"},
 	}
@@ -118,6 +118,8 @@ func TestEachAnswerOfVisibleBecomesOneStep(t *testing.T) {
 	removed := Entry{Seq: 41, Session: own, Header: headerOf(native.SessionMailCopyKindProjectRemoved), Removed: &native.RemovalBody{FirstAt: firstAt, OriginProject: "PRIV"}}
 	word := byName(removed)
 	word.FirstAt, word.OriginProject = firstAt, "PRIV"
+	inherited := removed
+	inherited.Session = replaced
 	recovered := message(t, ownName, "agent")
 	recovered.Header.MailboxID = "mail-0"
 
@@ -142,6 +144,9 @@ func TestEachAnswerOfVisibleBecomesOneStep(t *testing.T) {
 		{"damaged", closed, damaged, Judged{"copy", unreadable}},
 		{"later kind", closed, later, Judged{"copy", unknown}},
 		{"project removed", infra, removed, Judged{"copy", word}},
+		{"project removed for a replaced session", infra, inherited, Judged{Disposition: RemovedForAnother}},
+		{"project removed for a replaced session, and the reader has it", ofFullMember(viewer("PRIV")), inherited, Judged{Disposition: RemovedForAnother}},
+		{"project removed for a replaced session, and no mail in the rights", closed, inherited, Judged{Disposition: RemovedForAnother}},
 		{"from before a recovery", infra, recovered, Judged{"copy", inFull(recovered)}},
 		{"gap", infra, Entry{Seq: 41, Session: own, Header: headerOf(native.SessionLiveGap), Gap: &native.FanoutGap{Since: firstAt}}, Judged{}},
 	} {
@@ -336,6 +341,43 @@ func TestACopyFromBeforeTheMoveIsPassed(t *testing.T) {
 				got = append(got, Judge(v, entry).Disposition)
 			}
 			require.Equal(t, append(slices.Repeat([]string{stays}, 2), "before_move"), got)
+		})
+	}
+}
+
+func TestAPageGivesOnlyTheMentionKeysOfItsReader(t *testing.T) {
+	t.Parallel()
+	const stranger = "ses_stranger"
+	of := func(names ...string) map[string]string {
+		keys := map[string]string{}
+		for _, name := range names {
+			keys[name] = "mention of " + name
+		}
+		return keys
+	}
+	limited := viewer("INFRA")
+	unproved := limited
+	unproved.Reader.Replaced = nil
+	for _, row := range []struct {
+		name        string
+		v           Viewer
+		keys, given map[string]string
+	}{
+		{"a limited member", limited, of(own, stranger), of(own)},
+		{"a full member", ofFullMember(limited), of(own, stranger), of(own)},
+		{"a full member where no project is private", withList(ofFullMember(limited), whole()), of(own, stranger), of(own)},
+		{"a session that it replaced", limited, of(own, replaced, stranger), of(own, replaced)},
+		{"a session that a host alone names", unproved, of(own, replaced), of(own)},
+		{"names that are no session of the reader", limited, of("", "subagent~c2VzX3g~child", stranger), of()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			entry := issueEvent(t, "INFRA", "issue.updated", `{}`)
+			entry.Body.MentionDedupeKeys = row.keys
+			judged := Judge(row.v, entry)
+			require.Equal(t, "copy", judged.Disposition)
+			require.Equal(t, row.given, judged.Copy.MentionDedupeKeys)
+			require.Len(t, entry.Body.MentionDedupeKeys, len(row.keys), "the stored copy was changed")
 		})
 	}
 }

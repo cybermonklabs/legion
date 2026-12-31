@@ -1,6 +1,9 @@
 package mailrules
 
-import "cmp"
+import (
+	"cmp"
+	"slices"
+)
 
 // HandoverNode is the current entry of one session, not a name kept in another record.
 // Number and FirstNumber are those of its ListEntry: its own number in the log, and that of its first writing, which is 0 where the entry carries none.
@@ -107,7 +110,8 @@ func JudgeReplacement(f ReplacementFacts) ReplacementDecision {
 // MailboxFinishFacts supplies facts read in slice-place, behind-mark, then row order.
 // Change is the present stay; BehindChange is the mark's unfiltered change, or nil when absent.
 // BehindKnown distinguishes an absent mark from an unread one; no mark position is needed.
-// GapsOpen, LateOpen, ReplayOpen and MustAskOpen name the mailbox's unconfirmed obligations.
+// Place is the higher of the mailbox's two places.
+// GapsOpen, LateOpen and ReplayOpen name the mailbox's unconfirmed obligations, and UnseenOpen that UnseenLosses names one.
 type MailboxFinishFacts struct {
 	LeadsHere    bool
 	FanoutPassed uint64
@@ -121,10 +125,12 @@ type MailboxFinishFacts struct {
 	GapsOpen     bool
 	LateOpen     bool
 	ReplayOpen   bool
-	MustAskOpen  bool
+	UnseenOpen   bool
+	MustAsk      []CopyQuestion
 }
 
 // MailboxFinished excludes names whose chain leads elsewhere and reopens every mailbox after loss.
+// A question at or below Place is settled, whatever became of its copy.
 func MailboxFinished(f MailboxFinishFacts) bool {
 	if !f.LeadsHere {
 		return true
@@ -135,7 +141,10 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	if f.StoreChanged || f.Place < f.Newest {
 		return false
 	}
-	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.MustAskOpen {
+	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.UnseenOpen {
+		return false
+	}
+	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return asked.Seq > f.Place }) {
 		return false
 	}
 	for _, place := range f.Required {

@@ -306,8 +306,8 @@ func askEnd(l *login) (left time.Duration, err error) {
 }
 
 func refusesEnd(err error) bool {
-	if refusesSubscription(err) {
-		return strings.Contains(err.Error(), `Subscription to "`+natsgrant.CatchupAnswerInbox+`.`)
+	if subject, refused := bus.RefusedSubscriptionSubject(err); refused {
+		return strings.HasPrefix(subject, natsgrant.CatchupAnswerInbox+".")
 	}
 	subject, refused := bus.RefusedPublishSubject(err)
 	return refused && subject == natsgrant.LoginSubject

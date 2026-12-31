@@ -64,6 +64,7 @@ func TestWhatAReceiptAndARefusalEnd(t *testing.T) {
 func TestALogOfARefusalHoldsNoTextOfTheHolder(t *testing.T) {
 	for reason, want := range map[native.DeadLetterReason]string{
 		{Kind: "the payload said hello"}:                                          "reason=other",
+		{Kind: native.AgentInputRefused, Case: "hello_from_the_payload"}:          "reason=other",
 		{Kind: native.AgentInputRefused, Case: native.AgentInputRefusalMalformed}: "reason=" + native.AgentInputRefusalMalformed,
 	} {
 		s, a, log := plainScene(t), agent(sessionA), &bytes.Buffer{}

@@ -165,7 +165,7 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 
 		got, err := r.Finished(r.ctx(), r.store, "ses_c", &before)
 		if err == nil {
-			_, _ = r.Cut(r.ctx(), r.store, got.State, nil, nil)
+			_, _ = r.Cut(r.ctx(), r.store, got.State, nil)
 		}
 		require.ErrorIs(t, err, ErrChanged)
 		_, record, gaps := r.recordOf("ses_c")
@@ -174,7 +174,7 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 		require.Len(t, gaps, 1)
 	})
 
-	t.Run("a_cut_has_three_parts_and_one_write", func(t *testing.T) {
+	t.Run("a_cut_and_its_change_are_one_write", func(t *testing.T) {
 		now, err := r.Settle(r.ctx(), r.store, "ses_n", Ask{})
 		require.NoError(t, err)
 		got, err := r.Finished(r.ctx(), r.store, "ses_d", &now)
@@ -191,21 +191,33 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 			return err
 		})
 		require.NoError(t, err)
-		_, err = r.Cut(r.ctx(), r.store, got.State, nil, movesTo(6))
+		_, err = r.Cut(r.ctx(), r.store, got.State, movesTo(6))
 		require.True(t, requireAgain(t, err).GapsFull)
 
-		cut, err := r.Cut(r.ctx(), r.store, got.State, func(record *stores.Session) (err error) {
-			require.Equal(t, earlier, record.MailboxID)
-			require.Equal(t, uint64(10), record.Place.Seq)
-			record.Gaps, err = stores.EncodeGaps(full[1:])
-			return err
-		}, func(record *stores.Session) error {
+		ended := []mailrules.GapReceipt{{Session: "ses_d", ID: full[0].ID}}
+		left, err := r.EndGaps(r.ctx(), r.store, "ses_d", ended)
+		require.NoError(t, err)
+		at, record, gaps := r.recordOf("ses_d")
+		require.JSONEq(t, string(record.Gaps), string(left.Gaps))
+		require.Len(t, gaps, 31)
+		require.Equal(t, full[1].ID, gaps[0].ID)
+		require.Equal(t, earlier, record.MailboxID, "it cuts nothing")
+		require.Equal(t, uint64(10), record.Place.Seq)
+		_, err = r.EndGaps(r.ctx(), r.store, "ses_d", ended)
+		require.NoError(t, err)
+		again, _, _ := r.recordOf("ses_d")
+		require.Equal(t, at.Value.Seq, again.Value.Seq, "it holds none of them")
+
+		got, err = r.Finished(r.ctx(), r.store, "ses_d", &now)
+		require.NoError(t, err)
+		cut, err := r.Cut(r.ctx(), r.store, got.State, func(record *stores.Session) error {
 			require.Equal(t, r.mailID(), record.MailboxID)
 			require.Equal(t, uint64(7), record.Place.Seq)
 			return movesTo(8)(record)
 		})
 		require.NoError(t, err)
-		at, record, gaps := r.recordOf("ses_d")
+		at, record, gaps = r.recordOf("ses_d")
+		require.Equal(t, again.Value.Seq+1, at.Value.Seq)
 		require.Equal(t, cut.RecordAt.Value.Seq, at.Value.Seq)
 		require.Equal(t, uint64(8), record.Place.Seq)
 		require.Len(t, gaps, 32)
@@ -213,7 +225,7 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 		require.Equal(t, r.mailID(), gaps[31].MailboxID)
 		require.Equal(t, gaps[31].ID, cut.Gap.ID)
 
-		same, err := r.Cut(r.ctx(), r.store, cut, nil, movesTo(8))
+		same, err := r.Cut(r.ctx(), r.store, cut, movesTo(8))
 		require.NoError(t, err)
 		require.Equal(t, at.Value.Seq, same.RecordAt.Value.Seq, "nothing has changed")
 	})

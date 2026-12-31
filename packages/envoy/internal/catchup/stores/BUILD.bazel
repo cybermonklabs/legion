@@ -35,7 +35,6 @@ go_library(
         "//packages/envoy/internal/catchup/jsonobject",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/cipher/exchange",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/privacyentry",
         "//packages/envoy/listenerwire",

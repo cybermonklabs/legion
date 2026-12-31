@@ -3,12 +3,12 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -78,7 +78,7 @@
+@@ -98,7 +98,7 @@
  	if !ofSubagent {
  		to = contracts.SubjectSession(subject)
  	}
--	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Replaced, to)) {
-+	if to == "" && (to == v.Reader.Session || slices.Contains(v.Reader.Replaced, to)) {
+-	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
++	if to == "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
  		return false
  	}
  	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

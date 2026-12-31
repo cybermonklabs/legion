@@ -22,7 +22,7 @@ func (r *rig) handled(session string, seq uint64) stores.Record {
 	require.NoError(r.t, err)
 	at, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
 		record.Place = stores.CopyPosition{Seq: seq, LogSeq: 3}
-		record.PassedUnseen = json.RawMessage(`{"seq":9,"log_seq":2}`)
+		record.PassedUnseen = json.RawMessage(`{"seq":9}`)
 		record.Late = json.RawMessage(`[{"seq":5,"log_seq":1,"given_at":7},{"seq":8,"log_seq":2,"given_at":8}]`)
 		return nil
 	})
@@ -358,7 +358,7 @@ func TestANewIdentityOfTheRecordsDropsTheFirstLook(t *testing.T) {
 	looked(older)
 	at, err := r.Finished(r.ctx(), r.store, "ses_a", nil)
 	require.NoError(t, err)
-	_, err = r.Cut(r.ctx(), r.store, at.State, nil, func(record *stores.Session) error {
+	_, err = r.Cut(r.ctx(), r.store, at.State, func(record *stores.Session) error {
 		require.Nil(t, record.Leaving)
 		return nil
 	})

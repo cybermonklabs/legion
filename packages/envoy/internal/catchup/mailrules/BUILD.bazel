@@ -108,7 +108,10 @@ go_test(
         "ENVOY_LIST_RULE_MODEL",
         "ENVOY_LIST_RULE_STATES",
     ],
-    deps = ["//packages/envoy/internal/bus"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 # keep

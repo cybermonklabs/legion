@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -227,7 +226,8 @@ func (l *login) trouble(ctx context.Context) string {
 }
 
 func refusesSubscription(err error) bool {
-	return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Subscription to "`)
+	_, refused := bus.RefusedSubscriptionSubject(err)
+	return refused
 }
 
 func (s *Service) report(status, why string) {

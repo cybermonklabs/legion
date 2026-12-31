@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -28,15 +27,16 @@ type mailbox struct {
 	single    map[uint64]single
 	taken     int64
 
-	stop     mailrules.StretchStop
-	steps    []mailrules.PageStep
-	copies   map[uint64]native.SessionMailCopy
-	verdict  lossVerdict
-	losses   []mailrules.MailboxLoss
-	withheld *mailrules.Position
-	replay   *mailrules.ReplayStretch
-	ended    []mailrules.LateCopy
-	expired  int
+	stop    mailrules.StretchStop
+	steps   []mailrules.PageStep
+	copies  map[uint64]native.SessionMailCopy
+	verdict lossVerdict
+	losses  []mailrules.MailboxLoss
+	hidden  []uint64
+	seen    []uint64
+	replay  *mailrules.ReplayStretch
+	ended   []mailrules.LateCopy
+	expired int
 }
 
 type single struct {
@@ -60,12 +60,7 @@ func newMailbox(at lists.State, own bool) (*mailbox, error) {
 	return &mailbox{own: own, at: at, numbers: numbers, index: chains.Index(at.Row, at.Mailboxes), replay: numbers.GivenAgain}, nil
 }
 
-func (b *mailbox) place() mailrules.Position {
-	if !b.own && b.numbers.OthersPlace.Seq > b.numbers.Place.Seq {
-		return b.numbers.OthersPlace
-	}
-	return b.numbers.Place
-}
+func (b *mailbox) place() mailrules.Position { return b.numbers.PlaceFor(!b.own) }
 
 func (b *mailbox) begins(after map[string]uint64) {
 	seq, named := after[b.at.Session]
@@ -96,9 +91,6 @@ func (b *mailbox) wants(now int64) []uint64 {
 	if !b.fromKnown {
 		numbers = append(numbers, b.from.Seq)
 	}
-	if at := b.unseenByOthers(); at != 0 && !b.noted(at) {
-		numbers = append(numbers, at)
-	}
 	slices.Sort(numbers)
 	return slices.DeleteFunc(slices.Compact(numbers), func(number uint64) bool {
 		_, asked := b.single[number]
@@ -119,33 +111,6 @@ func (b *mailbox) noted(number uint64) bool {
 	return slices.ContainsFunc(b.numbers.NotedLost, func(lost mailrules.NumberRange) bool { return lost.From <= number && number <= lost.To })
 }
 
-func (b *mailbox) unseenByOthers() uint64 {
-	if at := b.numbers.OthersPassedUnseen; !b.own && at != nil && at.Seq <= b.from.Seq {
-		return at.Seq
-	}
-	return 0
-}
-
-func (b *mailbox) seesOthers(v copies.Viewer) string {
-	number := b.unseenByOthers()
-	if number == 0 {
-		return "deny"
-	}
-	if b.noted(number) {
-		return "allow"
-	}
-	switch got := b.single[number]; {
-	case got.found == chains.NoAnswer:
-		return ""
-	case got.found == chains.Foreign || got.entry.Gap != nil:
-		return "deny"
-	case got.found != chains.Here:
-		return "allow"
-	default:
-		return accessOf(copies.Judge(v, got.entry))
-	}
-}
-
 func accessOf(judged copies.Judged) string {
 	switch judged.Disposition {
 	case "copy":
@@ -161,25 +126,18 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	if got := b.single[b.from.Seq]; !b.fromKnown && got.found == chains.Here {
 		b.from = b.behind(got.entry, b.from)
 	}
-	unseen, known := mailrules.UnseenLosses(mailrules.UnseenFacts{Record: b.numbers, Own: b.own, SeesOthers: b.seesOthers(v)})
-	if !known {
-		b.stop = mailrules.StretchUnjudged
-		return
-	}
-	for _, number := range unseen {
+	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 		if number <= b.from.Seq {
 			since, open := mailrules.LostGapStart(now, nil)
 			b.loses(mailrules.Gap{LastLost: number, Since: since, OpenStart: open}, nil)
+			b.losses[len(b.losses)-1].Unseen = true
 		}
 	}
-	facts := b.facts(now, store)
-	b.verdict = lossesOf(facts)
+	b.verdict = lossesOf(b.facts(now, store))
 	b.losses = append(b.losses, b.verdict.Losses...)
-	if b.run.Gone != 0 && b.run.Gone < b.run.First && b.verdict.EndsBefore == 0 {
-		for _, number := range (&lossJudge{lossFacts: facts}).lostNumbers() {
-			if number > b.place().Seq && !b.noted(number) {
-				b.expired++
-			}
+	for _, number := range b.verdict.Expired {
+		if number > b.place().Seq && !b.noted(number) {
+			b.expired++
 		}
 	}
 	b.stop = stopOf(b.run.Stop)
@@ -239,9 +197,14 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 			b.copies = map[uint64]native.SessionMailCopy{}
 		}
 		b.copies[entry.Seq] = judged.Copy
+		b.seen = append(b.seen, entry.Seq)
 	case "hidden":
+		b.hidden = append(b.hidden, entry.Seq)
+	case copies.RemovedForAnother:
 		at := step.Position
-		b.withheld = &at
+		b.loses(mailrules.Gap{LastLost: entry.Seq, Since: int64(entry.Removed.FirstAt)}, &at)
+		step.Disposition = "noted_fanout_gap"
+		b.seen = append(b.seen, entry.Seq)
 	}
 	return judged.Disposition != ""
 }
@@ -289,20 +252,6 @@ func isInput(entry copies.Entry) bool {
 	return entry.Body != nil && native.ParseAgentInputSubject(entry.Body.OriginSubject).Class == native.AgentInputInFamily
 }
 
-func addressee(entry copies.Entry) string {
-	if entry.Body == nil {
-		return ""
-	}
-	subject := entry.Body.OriginSubject
-	if session, ok := contracts.TaskSubagentTopicOwner(subject); ok {
-		return session
-	}
-	if to := native.ParseAgentInputSubject(subject); to.Class == native.AgentInputInFamily {
-		return to.Input.Session
-	}
-	return contracts.SubjectSession(subject)
-}
-
 func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {
 	next = b.numbers
 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
@@ -317,7 +266,8 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 		return next, false, true
 	}
 	if noted.Write {
-		next.Gaps, next.NotedLost, changed = noted.Record.Gaps, noted.Record.NotedLost, true
+		noted.Record.Place = next.Place
+		next, changed = noted.Record, true
 	}
 	asked := slices.DeleteFunc(slices.Clone(next.MustAsk), func(q mailrules.CopyQuestion) bool { return slices.Contains(b.verdict.Settled, q.Seq) })
 	for _, number := range b.verdict.MustAsk {
@@ -328,9 +278,9 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	if !slices.Equal(asked, next.MustAsk) {
 		next.MustAsk, changed = asked, true
 	}
-	if b.withheld != nil {
+	if len(b.hidden) != 0 {
 		var write bool
-		next, write = mailrules.NoteWithheld(next, *b.withheld)
+		next, write = mailrules.NoteWithheld(next, b.hidden, b.seen)
 		changed = changed || write
 	}
 	if b.replay != next.GivenAgain {

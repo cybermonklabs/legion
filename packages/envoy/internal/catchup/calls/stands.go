@@ -15,7 +15,8 @@ import (
 )
 
 // MailStands answers the mail part of a heartbeat. It notes which names it has found finished, and takes out those that
-// an earlier look had found so too. Its answer is right without that write, and the next heartbeat repeats it.
+// an earlier look had found so too. One that leads to the session leaves only once the session's names say so, and where
+// that is not written it stays. The answer is right without these writes, and the next heartbeat repeats them.
 func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.HeartbeatMail)
 	if err != nil {
@@ -34,7 +35,7 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 		c.settings.Found(ReplacedUnread, session)
 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
 	}
-	if next := at.Record; forms.LeaveUnfinished(&next, behind.look, c.settings.Clock.Now().UnixMilli()) {
+	if next := at.Record; forms.LeaveUnfinished(&next, behind.leaves, c.settings.Clock.Now().UnixMilli()) {
 		_, _ = c.settings.Keeper.Note(ctx, store, at, func(record *stores.Session) error {
 			record.Unfinished, record.Leaving = next.Unfinished, next.Leaving
 			return nil

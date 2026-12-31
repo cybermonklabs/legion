@@ -373,7 +373,7 @@ func (k *Keeper) askComparison(ctx context.Context, c *call, r *reading, seq uin
 		if stands(at) && asked.Begun == nil {
 			return nil
 		}
-		got, err := c.store.WriteComparison(ctx, writeTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
+		got, err := c.store.WriteComparison(ctx, stores.WriteTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
 		if err == nil && got.Operation != stores.Stored && got.Current.Value.Seq == at.Value.Seq {
 			err = got.WriteError
 		}

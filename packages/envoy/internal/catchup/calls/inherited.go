@@ -12,7 +12,7 @@ type inheritance struct {
 	newest     map[string]uint64
 	gaps       bool
 	givenAgain bool
-	look       map[string]bool
+	leaves     map[string]bool
 }
 
 func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.State) (inheritance, error) {
@@ -21,18 +21,20 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 	if err != nil {
 		return out, err
 	}
-	if out.look, err = looked(read); err != nil {
+	look, err := looked(read)
+	if err != nil {
 		return out, err
 	}
+	out.leaves = c.mayLeave(ctx, store, at.Session, read, look)
 	for _, each := range read {
-		if out.look[each.Session] {
+		if look[each.Session] {
 			continue
 		}
 		numbers, err := forms.Numbers(each.Session, each.At.Record)
 		if err != nil {
 			return out, err
 		}
-		out.newest[each.Session] = each.newest()
+		out.newest[each.Session] = newestIn(each.At.State)
 		out.gaps = out.gaps || len(numbers.Gaps) != 0
 		out.givenAgain = out.givenAgain || numbers.GivenAgain != nil
 	}

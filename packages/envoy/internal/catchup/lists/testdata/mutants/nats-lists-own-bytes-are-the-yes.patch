@@ -8,7 +8,7 @@
 @@ -125,7 +125,7 @@
  
  func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Record, body []byte) (stores.Record, error) {
- 	got, err := c.store.WriteRecord(ctx, writeTimeout(ctx), at, body, false)
+ 	got, err := c.store.WriteRecord(ctx, stores.WriteTimeout(ctx), at, body, false)
 -	c.wrote = err == nil && got.Attempt == stores.Stored
 +	c.wrote = err == nil && got.Operation == stores.Stored
  	switch {

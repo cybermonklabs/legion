@@ -5,15 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -21,13 +24,33 @@ const (
 	takenMax    = 1000
 )
 
+func readerOf(at lists.State, scope native.CanonicalScope, known lists.Names, here []string) visible.Reader {
+	reader := visible.ReaderOf(at.Session, scope, visible.LimitedMember)
+	reader.Addressed, reader.Replaced = slices.Clone(at.Record.Unfinished), slices.Clone(here)
+	for _, name := range known.Sessions {
+		reader.Addressed = append(reader.Addressed, name.Session)
+		if name.Led {
+			reader.Replaced = append(reader.Replaced, name.Session)
+		}
+	}
+	return reader
+}
+
+func leadingHere(read []replaced) (names []string) {
+	for _, each := range read {
+		if each.Here {
+			names = append(names, each.Session)
+		}
+	}
+	return names
+}
+
 type replaced struct {
 	Session  string
 	At       lists.Reading
-	Entry    mailrules.ListEntry
-	End      mailrules.ChainEnd
 	Here     bool
 	Passed   bool
+	reader   string
 	handover mailrules.ListEntry
 	full     bool
 }
@@ -145,7 +168,7 @@ func beyond(links map[string]link) (names []string) {
 }
 
 func (r *replaced) leads(own lists.State, links map[string]link) error {
-	r.Entry = links[r.Session].entry
+	r.reader = own.Session
 	var nodes []mailrules.HandoverNode
 	lost, logs := false, map[string]bool{}
 	passed := map[string]bool{}
@@ -159,16 +182,16 @@ func (r *replaced) leads(own lists.State, links map[string]link) error {
 			r.handover = at.entry
 		}
 	}
-	r.End = mailrules.FollowHandovers(r.Session, nodes)
-	if !r.End.Known || len(logs) > 1 {
+	way := mailrules.FollowHandovers(r.Session, nodes)
+	if !way.Known || len(logs) > 1 {
 		return errors.New("calls: the way of a replaced session is not known")
 	}
-	r.Here = r.End.End == own.Session
+	r.Here = way.End == own.Session
 	facts := r.arrival()
 	if place := r.At.Place; place.LogID == own.Log.Name && !lost && !ofAnotherLog(r.At.State) {
 		facts.FanoutPassed = place.LogSeq
 	}
-	facts.Required = r.End.Places
+	facts.Required = way.Places
 	r.Passed = r.Here && mailrules.MailboxFinished(facts)
 	return nil
 }
@@ -181,8 +204,6 @@ func (r replaced) arrival() mailrules.MailboxFinishFacts {
 	return facts
 }
 
-func (r replaced) newest() uint64 { return chains.Index(r.At.Row, r.At.Mailboxes).Newest }
-
 func (r replaced) finished() (bool, error) {
 	if !r.Here {
 		return true, nil
@@ -192,10 +213,10 @@ func (r replaced) finished() (bool, error) {
 		return false, err
 	}
 	facts := r.arrival()
-	facts.Place, facts.Newest = max(numbers.Place.Seq, numbers.OthersPlace.Seq), r.newest()
+	facts.Place, facts.Newest = numbers.PlaceFor(true).Seq, newestIn(r.At.State)
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
-	facts.GapsOpen, facts.LateOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0
-	facts.ReplayOpen, facts.MustAskOpen = numbers.GivenAgain != nil, len(numbers.MustAsk) != 0
+	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil
+	facts.UnseenOpen, facts.MustAsk = len(mailrules.UnseenLosses(numbers, r.Session, r.reader)) != 0, numbers.MustAsk
 	return mailrules.MailboxFinished(facts), nil
 }
 
@@ -209,6 +230,24 @@ func looked(read []replaced) (map[string]bool, error) {
 		look[each.Session] = finished
 	}
 	return look, nil
+}
+
+func (c *Calls) mayLeave(ctx context.Context, store *stores.Store, session string, read []replaced, look map[string]bool) map[string]bool {
+	led := slices.DeleteFunc(leadingHere(read), func(name string) bool { return !look[name] })
+	if len(led) == 0 {
+		return look
+	}
+	waits := led
+	if known, err := c.settings.Keeper.Names(ctx, store, session); err == nil {
+		if _, stay, err := c.settings.Keeper.NoteLed(ctx, store, session, known, led); err == nil {
+			waits = stay
+		}
+	}
+	leaves := maps.Clone(look)
+	for _, name := range waits {
+		delete(leaves, name)
+	}
+	return leaves
 }
 
 type takenEntry struct {

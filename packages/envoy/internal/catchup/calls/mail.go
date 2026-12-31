@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -22,16 +21,20 @@ const (
 	rowRetryMax = 2 * time.Second
 
 	readsFor = 7 * time.Second
-
-	answerMaxBytes = 1 << 20
 )
 
-// Mail answers the call mail. A page names a gap only once it stands in the record. Nothing is judged before the reading
-// that closes the page, so the rights and the private projects are those of the answer.
+// Mail answers the call mail. A page names a gap only once it stands in the record. Nothing goes out by a judgement from
+// before the reading that closes the page, so the rights and the private projects are those of the answer. A copy to give
+// again is judged before it too: one that is hidden then takes no place on the page, and a call that finds none to give
+// lets the next one of this replica go on behind it.
 //
 // A session that has woken reads on from its own place, whatever others have handled since. A stretch that is given again
 // waits until fan-out's row names all of it, since a receipt for one copy settles all lower ones. A late copy that only
 // this reader may not see stays in the record until it ends, for a reader with other rights.
+//
+// A copy for a session that a host has named as replaced is mail for the caller, whether or not anything proves that name.
+// What an event says of such a session goes out only once a call has followed its handovers to the caller. The caller's
+// names say so then for later calls. Where that is not written the page goes out all the same, and the next call tries it.
 func (c *Calls) Mail(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.Mail)
 	if err != nil {
@@ -50,13 +53,14 @@ type mailCall struct {
 	began   time.Time
 	noted   map[string]string
 
-	names  *[]stores.ReplacedName
+	names  *lists.Names
+	here   []string
 	copies int
 	bytes  int
 }
 
 func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
-	m.names = nil
+	m.names, m.here = nil, nil
 	at, err := m.settings.Keeper.Settle(ctx, m.store, m.caller.Session, lists.Ask{})
 	if err != nil {
 		if _, full := Wait(err); full {
@@ -167,6 +171,7 @@ func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes
 		if read, err = m.settleReplaced(ctx, m.store, at, next); err != nil {
 			break
 		}
+		m.here = append(m.here, leadingHere(read)...)
 		for _, each := range read {
 			finished, err := each.finished()
 			if err != nil {
@@ -178,7 +183,7 @@ func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes
 			if each.full {
 				return nil, 0, &each.At.State, nil
 			}
-			cut, err := m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil, nil)
+			cut, err := m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil)
 			if _, noRoom := Wait(err); err != nil && noRoom {
 				return nil, 0, &each.At.State, nil
 			}
@@ -198,13 +203,13 @@ func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes
 	return boxes, uint64(len(names)), nil, err
 }
 
-func (m *mailCall) replacedNames(ctx context.Context) ([]stores.ReplacedName, error) {
+func (m *mailCall) replacedNames(ctx context.Context) (lists.Names, error) {
 	if m.names == nil {
-		_, known, err := m.store.ReadReplaced(ctx, m.caller.Session)
+		known, err := m.settings.Keeper.Names(ctx, m.store, m.caller.Session)
 		if err != nil {
-			return nil, &lists.TryAgain{Why: "the names of the replaced sessions are unread", Err: err}
+			return known, err
 		}
-		m.names = &known.Sessions
+		m.names = &known
 	}
 	return *m.names, nil
 }
@@ -217,9 +222,9 @@ func (m *mailCall) newestFirst(ctx context.Context, at lists.State) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	order := make(map[string]int, len(known))
-	for i, name := range known {
-		order[name.Session] = i - len(known)
+	order := make(map[string]int, len(known.Sessions))
+	for i, name := range known.Sessions {
+		order[name.Session] = i - len(known.Sessions)
 	}
 	names := slices.Clone(at.Record.Unfinished)
 	slices.SortStableFunc(names, func(a, b string) int { return order[a] - order[b] })
@@ -238,12 +243,26 @@ type reading struct {
 
 func (r *reading) all() []*mailbox { return append(slices.Clone(r.boxes), r.own) }
 
+func (r *reading) hasText() bool {
+	for _, box := range r.all() {
+		if slices.ContainsFunc(box.run.Entries, func(entry copies.Entry) bool { return entry.Body != nil }) {
+			return true
+		}
+		for _, got := range box.single {
+			if got.entry.Body != nil {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(r.again, func(given *givenCopy) bool { return given.entry.Body != nil })
+}
+
 func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, own *mailbox) (*reading, error) {
 	r := &reading{boxes: boxes, own: own}
 	for _, box := range r.all() {
 		box.begins(m.request.After)
 	}
-	m.copies, m.bytes = native.SessionMailPageMaxCopies, answerMaxBytes
+	m.copies, m.bytes = native.SessionMailPageMaxCopies, mailrules.AnswerMaxBytes
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()
@@ -266,13 +285,20 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	for _, box := range r.all() {
 		box.reads(entries, one, r.now)
 	}
-	r.again = readAgain(entries, one, r.all(), m.bytes)
+	var err error
+	if r.again, err = m.readAgain(entries, one, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
+		return nil, err
+	}
 	closed, err := page.Close(ctx)
 	if err != nil {
 		return nil, &lists.TryAgain{Why: "the mailboxes changed under the page", Err: err}
 	}
 	r.first = closed.Info.State.FirstSeq
-	viewer, err := m.viewer(ctx, r)
+	m.names = nil
+	if err := m.proves(ctx); err != nil {
+		return nil, err
+	}
+	viewer, err := m.viewer(ctx, at, r.hasText())
 	if err != nil {
 		return nil, err
 	}
@@ -329,40 +355,32 @@ func blocked(now int64, boxes []*mailbox, drained func(*mailbox) bool) bool {
 	return !mailrules.OwnMailReady(now, waits)
 }
 
-func (m *mailCall) viewer(ctx context.Context, r *reading) (copies.Viewer, error) {
-	reader := visible.ReaderOf(m.caller.Session, m.caller.Scope, visible.LimitedMember)
-	for _, box := range r.boxes {
-		reader.Replaced = append(reader.Replaced, box.at.Session)
+func (m *mailCall) proves(ctx context.Context) error {
+	if len(m.here) == 0 {
+		return nil
 	}
-	if r.namesOthersThan(reader) {
-		names, err := m.replacedNames(ctx)
-		if err != nil {
+	known, err := m.replacedNames(ctx)
+	if err != nil {
+		return err
+	}
+	if next, _, err := m.settings.Keeper.NoteLed(ctx, m.store, m.caller.Session, known, m.here); err == nil {
+		m.names = &next
+	}
+	return nil
+}
+
+func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copies.Viewer, error) {
+	var known lists.Names
+	if named {
+		var err error
+		if known, err = m.replacedNames(ctx); err != nil {
 			return copies.Viewer{}, err
-		}
-		for _, name := range names {
-			reader.Replaced = append(reader.Replaced, name.Session)
 		}
 	}
 	private, channels := m.settings.Private.Look(ctx, m.conn, m.store)
-	return copies.Viewer{Reader: reader, Private: private, Channels: channels, MayFollow: m.settings.MayFollow}, nil
-}
-
-func (r *reading) namesOthersThan(reader visible.Reader) bool {
-	other := func(entry copies.Entry) bool {
-		to := addressee(entry)
-		return to != "" && to != reader.Session && !slices.Contains(reader.Replaced, to)
-	}
-	for _, box := range r.all() {
-		if slices.ContainsFunc(box.run.Entries, other) {
-			return true
-		}
-		for _, got := range box.single {
-			if other(got.entry) {
-				return true
-			}
-		}
-	}
-	return slices.ContainsFunc(r.again, func(given *givenCopy) bool { return other(given.entry) })
+	return copies.Viewer{
+		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: private, Channels: channels, MayFollow: m.settings.MayFollow,
+	}, nil
 }
 
 func (r *reading) retryAfter() time.Duration {

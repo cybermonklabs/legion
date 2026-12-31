@@ -3,7 +3,7 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -74,10 +74,7 @@
+@@ -94,10 +94,7 @@
  }
  
  func (v Viewer) closes(subject string) bool {
@@ -12,6 +12,6 @@
 -		to = contracts.SubjectSession(subject)
 -	}
 +	to := contracts.SubjectSession(subject)
- 	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Replaced, to)) {
+ 	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
  		return false
  	}

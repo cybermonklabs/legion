@@ -123,19 +123,19 @@ func TestALostNumberGoesByNumberAndAge(t *testing.T) {
 			lossVerdict{EndsBefore: 9, MustAsk: []uint64{9}, Found: []lists.Case{ServerNotAsked}}},
 
 		{"the_first_message_is_old", lossFacts{Run: ofOld(8, 0, 9), Index: upToNine, Row: youngRow, Store: old},
-			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, Expired: []uint64{6, 8}}},
 		{"what_has_ended_is_asked_for_no_more", lossFacts{Run: ofOld(8, 0, 9), Index: upToNine, Store: old, MustAsk: asksSince(waits, 3, 6, 8, 9)},
-			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, Settled: []uint64{3, 6, 8}}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, Settled: []uint64{3, 6, 8}, Expired: []uint64{6, 8}}},
 		{"the_newest_number_is_old", lossFacts{Run: ofOld(9, 0, 10), Index: upToNine, Row: row, Store: young},
-			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 9)}}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 9)}, Expired: []uint64{6, 8, 9}}},
 		{"the_newest_number_is_young", lossFacts{Run: ofOld(9, 0, 10), Index: upToNine, Row: youngRow, Store: young, MustAsk: asksSince(waited, 9)},
 			lossVerdict{EndsBefore: 9, Found: []lists.Case{CopyTooYoung}}},
 		{"nothing_shows_its_age", lossFacts{Run: ofOld(8, 0, 9), Index: upToNine, Row: row, Store: young},
 			lossVerdict{EndsBefore: 8, MustAsk: []uint64{6, 8}, Found: []lists.Case{CopyTooYoung}}},
 		{"nothing_shows_its_age_for_ten_minutes", lossFacts{Run: ofOld(8, 0, 9), Index: upToNine, Row: row, Store: young, MustAsk: asksSince(waited, 8)},
-			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, MustAsk: []uint64{6, 8}}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, MustAsk: []uint64{6, 8}, Expired: []uint64{6, 8}}},
 		{"behind_an_entry_that_stands", lossFacts{Run: ofOld(8, 6, 9), Index: upToNine, Store: old},
-			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(6, 8)}}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(6, 8)}, Expired: []uint64{8}}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			got, read := judged(t, each.f, nil)
@@ -261,7 +261,7 @@ func TestEachNumberBesideTheChainHasItsOwnRange(t *testing.T) {
 		{"one_below_all_that_is_known", lossFacts{After: 7, Run: passesBy(ofOld(0, 0, 1, linked(9, 7)), 2)},
 			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(1, 2)}, Found: twice[:1]}},
 		{"beside_a_number_that_is_lost", lossFacts{After: 3, Run: passesBy(ofOld(8, 0, 9, linked(9, 8), linked(12, 9)), 10), Store: firstStored(hoursAgo(71))},
-			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8), lostAlone(10, linkedAt(9))}, Found: twice[:1]}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8), lostAlone(10, linkedAt(9))}, Expired: []uint64{8}, Found: twice[:1]}},
 		{"none_while_the_page_waits_for_a_lost_one", lossFacts{After: 3, Run: passesBy(ofOld(8, 0, 1, linked(9, 8)), 5, 10)},
 			lossVerdict{EndsBefore: 8, MustAsk: []uint64{8}, Found: []lists.Case{ServerNotAsked}}},
 	} {

@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -11,24 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-const (
-	storeTimeout = 3 * time.Second
-	sendRounds   = 4
-)
-
-func writeTimeout(ctx context.Context) time.Duration {
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		return storeTimeout
-	}
-	return min(storeTimeout, time.Until(deadline)/2)
-}
+const sendRounds = 4
 
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
 // newest one. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has
 // finished in between counts as stored by this call.
-//
-// Each write has at most half of the time that is left, since one without an answer needs a reading after it.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
 	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
 	r := &reading{State: at}
@@ -244,7 +230,7 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 		return false, err
 	}
 	attempt := decision.Write
-	got, err := c.store.WriteList(ctx, writeTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
+	got, err := c.store.WriteList(ctx, stores.WriteTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
 		return false, k.failed(r.Session, "the log did not take the list", err)
 	}

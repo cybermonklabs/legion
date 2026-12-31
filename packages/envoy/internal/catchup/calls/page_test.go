@@ -64,6 +64,7 @@ func slackAt(seq, before uint64) copies.Entry {
 
 type paged struct {
 	t       *testing.T
+	calls   *Calls
 	request native.SessionMailRequest
 	private visible.PrivateList
 	stands  map[uint64]single
@@ -78,7 +79,9 @@ type paged struct {
 }
 
 func newPage(t *testing.T) *paged {
-	return &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]single{}, fates: map[Fate]int{}}
+	p := &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]single{}, fates: map[Fate]int{}}
+	p.calls = New(Settings{Copies: func(what Fate, n int) { p.fates[what] += n }})
+	return p
 }
 
 func recordAt(place uint64) stores.Session {
@@ -112,7 +115,7 @@ func (p *paged) reads() native.SessionMailPage {
 	p.request.RequestID = gapID
 	last := len(p.boxes) - 1
 	r := &reading{boxes: p.boxes[:last], own: p.boxes[last], ownBlocked: p.blocked, more: p.more, now: lossNow, first: 1}
-	call := &mailCall{Calls: New(Settings{Copies: func(what Fate, n int) { p.fates[what] += n }}), request: p.request, caller: Caller{Session: replacer, Scope: fullScope}}
+	call := &mailCall{Calls: p.calls, request: p.request, caller: Caller{Session: replacer, Scope: fullScope}, bytes: mailrules.AnswerMaxBytes}
 	one := func(_ context.Context, _ string, seq uint64) single {
 		p.mu.Lock()
 		p.asked = append(p.asked, seq)
@@ -125,13 +128,15 @@ func (p *paged) reads() native.SessionMailPage {
 	reader := visible.ReaderOf(replacer, fullScope, visible.LimitedMember)
 	for _, box := range p.boxes {
 		if !box.own {
-			reader.Replaced = append(reader.Replaced, box.at.Session)
+			reader.Addressed, reader.Replaced = append(reader.Addressed, box.at.Session), append(reader.Replaced, box.at.Session)
 		}
 		box.begins(p.request.After)
 		box.reads(p.t.Context(), one, lossNow)
 	}
-	r.again = readAgain(p.t.Context(), one, p.boxes, answerMaxBytes)
 	viewer := copies.Viewer{Reader: reader, Private: p.private, MayFollow: []string{topics.EveryTopic}}
+	var err error
+	r.again, err = call.readAgain(p.t.Context(), one, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
+	require.NoError(p.t, err)
 	for _, box := range p.boxes {
 		box.judge(viewer, lossNow, firstStored(hoursAgo(71)))
 	}
@@ -215,6 +220,36 @@ func TestAPageBeginsAtAfterOrAtThePlace(t *testing.T) {
 			require.Equal(t, &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: lossMailbox}, fits(request, lossMailbox))
 		}
 	})
+}
+
+func TestAnUnseenCopyIsToldOnlyByAPageThatBeginsAboveIt(t *testing.T) {
+	t.Parallel()
+	for _, each := range []struct {
+		name   string
+		after  map[string]uint64
+		copies []string
+		told   bool
+	}{
+		{"at_the_place", nil, []string{"ses_p 9"}, true},
+		{"below_the_copy", map[string]uint64{sleeper: 5}, []string{"ses_p 6", "ses_p 8", "ses_p 9"}, false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			p := newPage(t)
+			p.request.After = each.after
+			before := directTo(sleeper, 5, 0)
+			p.stands[5] = single{before, chains.Here}
+			record := recordAt(8)
+			record.PassedUnseen = json.RawMessage(`{"seq":6}`)
+			entries := []copies.Entry{directTo(sleeper, 6, 5), directTo(sleeper, 8, 6), directTo(sleeper, 9, 8)}
+			box := p.lists(sleeper, record, rowOn(5, 6, 8, 9), ofReplica(entries[len(entries)-len(each.copies):]...))
+			p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica())
+			page := p.reads()
+			require.Equal(t, each.copies, numbersOf(page))
+			require.Equal(t, each.told, len(page.Gaps) == 1)
+			require.Equal(t, &mailrules.UnseenCopy{Seq: 6, Told: each.told}, box.numbers.PassedUnseen)
+		})
+	}
 }
 
 func TestThroughNamesHowFarThePageReaches(t *testing.T) {
@@ -341,7 +376,7 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 		require.Equal(t, []string{"ses_a 6"}, numbersOf(page))
 		require.Equal(t, uint64(6), page.Through[replacer].Seq)
 		require.NotZero(t, page.RetryAfterMs)
-		require.Nil(t, box.withheld)
+		require.Empty(t, box.hidden)
 	})
 
 	t.Run("a_hundred_and_one_copies", func(t *testing.T) {
@@ -470,7 +505,7 @@ func TestHandledElsewhereOfEachCopy(t *testing.T) {
 	}{
 		{"never_replaced", replacer, func(record *stores.Session) { record.MaybeUpTo = uncertain }, []string{"no", "no", "no", "no"}},
 		{"it_woke_and_another_one_has_handled_it", replacer, func(record *stores.Session) {
-			record.OthersPlace, record.OthersPassedUnseen = json.RawMessage(`{"seq":8,"log_seq":80}`), json.RawMessage(`{"seq":7,"log_seq":70}`)
+			record.OthersPlace, record.OthersPassedUnseen = json.RawMessage(`{"seq":8,"log_seq":80}`), json.RawMessage(`{"seq":7,"by":"ses_n","told":true}`)
 		}, []string{"maybe", "maybe", "yes", "no"}},
 		{"in_a_replaced_mailbox", sleeper, func(record *stores.Session) { record.MaybeUpTo = uncertain }, []string{"maybe", "maybe", "no", "no"}},
 		{"what_another_mailbox_was_unsure_of", sleeper, func(record *stores.Session) {
@@ -521,6 +556,54 @@ func TestHandledElsewhereOfEachCopy(t *testing.T) {
 		box := p.lists(sleeper, recordAt(5), rowOn(5, 8, 9), ofReplica(linkedOn(sleeper, other, 8, 5), directTo(sleeper, 9, 8)))
 		p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica())
 		require.Equal(t, []string{"ses_p 9"}, numbersOf(p.reads()))
-		require.Nil(t, box.numbers.WithheldNewest, "it goes by without a trace")
+		require.Empty(t, box.numbers.Withheld, "it goes by without a trace")
 	})
+}
+
+func removedFrom(session string, seq, before uint64) copies.Entry {
+	entry := directTo(session, seq, before)
+	entry.Header.Kind, entry.Body = native.SessionMailCopyKindProjectRemoved, nil
+	entry.Removed = &native.RemovalBody{OriginProject: "ALPHA", FirstAt: uint64(hoursAgo(5))}
+	return entry
+}
+
+func TestTheWordOfAGoneProjectIsALossForAnyOther(t *testing.T) {
+	t.Parallel()
+	p := newPage(t)
+	p.lists(replacer, recordAt(5), rowOn(5, 6), ofReplica(removedFrom(replacer, 6, 5)))
+	page := p.reads()
+	require.Equal(t, []string{"ses_a 6"}, numbersOf(page))
+	require.Equal(t, "ALPHA", page.Copies[0].OriginProject)
+	require.Empty(t, page.Gaps)
+
+	p = newPage(t)
+	box := p.lists(sleeper, recordAt(5), rowOn(5, 6, 7), ofReplica(removedFrom(sleeper, 6, 5), directTo(sleeper, 7, 6)))
+	p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica())
+	page = p.reads()
+	require.Equal(t, []string{"ses_p 7"}, numbersOf(page))
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, native.SessionMailPageGap{
+		GapID: page.Gaps[0].GapID, Kind: native.SessionMailGapKindLost, Session: sleeper, MailboxID: lossMailbox, LastLost: 6, Since: uint64(hoursAgo(5)),
+	}, page.Gaps[0])
+	require.NotContains(t, fmt.Sprintf("%+v", page), "ALPHA", "the reader's rights may never have named it")
+	require.Equal(t, uint64(7), page.Through[sleeper].Seq)
+	require.Empty(t, box.numbers.Withheld, "it is no hidden copy")
+	require.Equal(t, []mailrules.NumberRange{{From: 6, To: 6}}, box.numbers.NotedLost)
+}
+
+func TestTheWordOfAGoneProjectLiesInNoRangeOfHiddenCopies(t *testing.T) {
+	t.Parallel()
+	const secret = "notifications.dispatch.issue.SECRET-1.comment.created"
+	p := newPage(t)
+	p.private.Projects = []string{"SECRET"}
+	run := ofReplica(linkedOn(sleeper, secret, 6, 5), removedFrom(sleeper, 7, 6), linkedOn(sleeper, secret, 8, 7), directTo(sleeper, 9, 8))
+	box := p.lists(sleeper, recordAt(5), rowOn(5, 6, 7, 8, 9), run)
+	p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica())
+	page := p.reads()
+	require.Equal(t, []string{"ses_p 9"}, numbersOf(page))
+	require.Len(t, page.Gaps, 1)
+	require.EqualValues(t, 7, page.Gaps[0].LastLost)
+	require.Equal(t, []mailrules.NumberRange{{From: 6, To: 6}, {From: 8, To: 8}}, box.numbers.Withheld)
+	moved := mailrules.MovePlace(box.numbers, mailrules.Position{Seq: 7, LogID: pageLog, LogSeq: 70}, replacer)
+	require.Equal(t, &mailrules.UnseenCopy{Seq: 6, By: replacer}, moved.OthersPassedUnseen, "a place at the word has passed the hidden copy below it alone")
 }

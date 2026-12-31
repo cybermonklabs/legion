@@ -21,9 +21,9 @@ const readingsAtMost = 3
 
 const placeCheckWithin = 2 * time.Second
 
-// ErrPlaceTooHigh is why a receipt above the newest number of fan-out's row has to come again. An honest one can come a
-// moment before that row.
-var ErrPlaceTooHigh = errors.New("calls: fan-out's row does not name the place of the receipt yet")
+// ErrPlaceTooHigh is why a receipt or a refusal above the newest number of fan-out's row has to come again. An honest one
+// can come a moment before that row.
+var ErrPlaceTooHigh = errors.New("calls: fan-out's row does not name that number yet")
 
 func readAnew[T any](try func() (T, error)) (T, error) {
 	for range readingsAtMost {
@@ -36,15 +36,22 @@ func readAnew[T any](try func() (T, error)) (T, error) {
 }
 
 // Receipt notes how far a session has handled its mailbox and those of the sessions that it replaced, and answers with
-// the places that stand then. It goes by the last finished list, so it waits for none. For a replaced session's mailbox
-// whose place it does not name, it begins no place of others: that place says that somebody has heard of what the
-// session itself passed unseen.
+// the places that stand then. It first ends the gaps that it names, each where it stands and by a write that needs no
+// list. So a full record gets room also where the rest of the receipt has to come again.
+//
+// The rest goes by the last finished list, so it waits for none. A replaced session's mailbox whose place it does not
+// name keeps the places that stand.
 func (c *Calls) Receipt(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.Receipt)
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}
 	call := &receiptCall{Calls: c, store: store, session: caller.Session, said: saidBy(caller, request)}
+	if len(call.said.Gaps) != 0 {
+		if _, err := readAnew(func() (struct{}, error) { return struct{}{}, call.endGaps(ctx) }); err != nil {
+			return native.SessionPlaces{}, err
+		}
+	}
 	return readAnew(func() (native.SessionPlaces, error) { return call.try(ctx) })
 }
 
@@ -69,13 +76,39 @@ type receiptCall struct {
 	said    mailrules.Receipt
 }
 
+func (c *receiptCall) endGaps(ctx context.Context) error {
+	mailboxes, err := c.store.ReadMailboxIdentity(ctx)
+	if err != nil {
+		return c.settings.Keeper.Failed(c.session, "the mailboxes' identity was not read", err)
+	}
+	if err := c.checkMailbox(mailboxes); err != nil {
+		return err
+	}
+	own, err := c.settings.Keeper.EndGaps(ctx, c.store, c.session, c.said.Gaps)
+	if err != nil {
+		return err
+	}
+	failed, _ := gather(ctx, own.Unfinished, func(ctx context.Context, name string) (failed, _ error) {
+		_, failed = c.settings.Keeper.EndGaps(ctx, c.store, name, c.said.Gaps)
+		return failed, nil
+	})
+	return errors.Join(failed...)
+}
+
+func (c *receiptCall) checkMailbox(mailboxes stores.Identity) error {
+	if c.said.MailboxID != mailboxes.Name {
+		return &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: mailboxes.Name}
+	}
+	return nil
+}
+
 func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 	own, err := c.settings.Keeper.Finished(ctx, c.store, c.session, nil)
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}
-	if c.said.MailboxID != own.Mailboxes.Name {
-		return native.SessionPlaces{}, &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
+	if err := c.checkMailbox(own.Mailboxes); err != nil {
+		return native.SessionPlaces{}, err
 	}
 	behind, err := gather(ctx, own.Record.Unfinished, func(ctx context.Context, name string) (replaced, error) {
 		return c.readReplaced(ctx, c.store, own.State, name)
@@ -84,7 +117,7 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 		return native.SessionPlaces{}, err
 	}
 	c.checkPlaces(ctx, own.State, behind)
-	facts := mailrules.ReceiptFacts{MailboxID: own.Mailboxes.Name, LogID: own.Log.Name, ContextID: own.Record.ContextID}
+	facts := mailrules.ReceiptFacts{MailboxID: own.Mailboxes.Name, ContextID: own.Record.ContextID}
 	facts.Mailboxes = []mailrules.ReceiptMailbox{{Session: c.session, Newest: newestIn(own.State), Read: readsItsOwn(own.State)}}
 	for _, each := range behind {
 		facts.Mailboxes = append(facts.Mailboxes, mailrules.ReceiptMailbox{
@@ -110,9 +143,10 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}
+	leaves := c.mayLeave(ctx, c.store, c.session, behind, look)
 	now := c.settings.Clock.Now().UnixMilli()
 	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
-		forms.LeaveUnfinished(record, look, now)
+		forms.LeaveUnfinished(record, leaves, now)
 	})
 	if err != nil {
 		return native.SessionPlaces{}, err
@@ -141,10 +175,7 @@ func (c *receiptCall) checkPlaces(ctx context.Context, own lists.State, behind [
 	var wrong []string
 	for i, each := range at {
 		numbers, err := forms.Numbers(each.Session, each.Record)
-		place := numbers.Place.Seq
-		if i != 0 {
-			place = max(place, numbers.OthersPlace.Seq)
-		}
+		place := numbers.PlaceFor(i != 0).Seq
 		if err != nil || numbers.MailboxID != own.Mailboxes.Name || place <= newestIn(each) || place < own.Mailboxes.Info.State.FirstSeq {
 			continue
 		}
@@ -166,10 +197,6 @@ func (c *receiptCall) checkPlaces(ctx context.Context, own lists.State, behind [
 func (c *receiptCall) write(ctx context.Context, at lists.State, mailbox mailrules.ReceiptMailbox, contextID string, beside func(*stores.Session)) (lists.State, native.SessionPlace, error) {
 	var confirmed int
 	written, err := c.settings.Keeper.Cut(ctx, c.store, at, func(record *stores.Session) error {
-		return changeNumbers(at.Session, record, func(numbers *mailrules.MailboxNumbers) {
-			numbers.Gaps = mailrules.ConfirmGaps(numbers.Gaps, c.said.Gaps)
-		})
-	}, func(record *stores.Session) error {
 		if !mailbox.Replaced {
 			contextID = record.ContextID
 			handled, err := forms.Handled(*record)
@@ -197,10 +224,7 @@ func (c *receiptCall) write(ctx context.Context, at lists.State, mailbox mailrul
 	if err != nil {
 		return at, native.SessionPlace{}, err
 	}
-	place := native.SessionPlace(numbers.Place)
-	if others := numbers.OthersPlace; mailbox.Replaced && others.Seq > place.Seq {
-		place = native.SessionPlace(others)
-	}
+	place := native.SessionPlace(numbers.PlaceFor(mailbox.Replaced))
 	place.LogID = cmp.Or(place.LogID, at.Log.Name)
 	return written, place, nil
 }
@@ -208,7 +232,7 @@ func (c *receiptCall) write(ctx context.Context, at lists.State, mailbox mailrul
 func (c *receiptCall) confirm(numbers *mailrules.MailboxNumbers, at lists.State, mailbox mailrules.ReceiptMailbox, contextID string) int {
 	mailbox.Place, mailbox.OthersPlace = numbers.Place, numbers.OthersPlace
 	facts := mailrules.ReceiptFacts{
-		MailboxID: at.Mailboxes.Name, LogID: at.Log.Name, ContextID: contextID, Mailboxes: []mailrules.ReceiptMailbox{mailbox}, GivenAgain: numbers.GivenAgain,
+		MailboxID: at.Mailboxes.Name, ContextID: contextID, Mailboxes: []mailrules.ReceiptMailbox{mailbox}, GivenAgain: numbers.GivenAgain,
 	}
 	shown := func(late mailrules.LateCopy) mailrules.ReplayReceipt {
 		return mailrules.ReplayReceipt{GivenAt: late.GivenAt, Session: at.Session, Seq: late.Position.Seq}
@@ -224,9 +248,12 @@ func (c *receiptCall) confirm(numbers *mailrules.MailboxNumbers, at lists.State,
 	if !named || !mailbox.Read || c.said.ContextID != contextID {
 		return 0
 	}
-	before, now := max(numbers.Place.Seq, numbers.OthersPlace.Seq), decision.Places[0].Position
-	refused := numbers.Refused
-	*numbers = mailrules.MovePlace(*numbers, now, mailbox.Replaced)
+	before, now := numbers.PlaceFor(true).Seq, decision.Places[0].Position
+	refused, by := numbers.Refused, ""
+	if mailbox.Replaced {
+		by = c.session
+	}
+	*numbers = mailrules.MovePlace(*numbers, now, by)
 	passed := 0
 	for _, seq := range chains.Index(at.Row, at.Mailboxes).Numbers {
 		told := slices.ContainsFunc(refused, func(number mailrules.RefusalReservation) bool { return number.Seq == seq && number.Told })

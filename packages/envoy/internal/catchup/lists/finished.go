@@ -119,28 +119,20 @@ func (k *Keeper) fromCopy(ctx context.Context, c *call, r *reading) error {
 	return k.derive(c, r)
 }
 
-// Cut is Note for a record that may still name an older identity of the mailboxes. Between first and then it cuts the
-// numbers of the old identity and notes that loss. A record of the present identity it leaves as first and then make it.
-//
-// All three are one write, and either edit may be nil.
-func (k *Keeper) Cut(ctx context.Context, store *stores.Store, at State, first, then func(*stores.Session) error) (State, error) {
+// Cut is Note for a record that may still name an older identity of the mailboxes. Before edit it cuts the numbers of
+// the old identity and notes that loss, in the same write. edit may be nil.
+func (k *Keeper) Cut(ctx context.Context, store *stores.Store, at State, edit func(*stores.Session) error) (State, error) {
 	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
 	r := &reading{State: at}
-	next := r.begun()
-	if first != nil {
-		if err := first(&next); err != nil {
-			return State{}, k.failed(r.Session, "the session's record was not changed", err)
-		}
-	}
-	gap := c.gap
+	next, gap := r.begun(), c.gap
 	if next.MailboxID != r.Mailboxes.Name {
 		var err error
 		if next, gap, err = k.present(c, r, next); err != nil {
 			return State{}, err
 		}
 	}
-	if then != nil {
-		if err := then(&next); err != nil {
+	if edit != nil {
+		if err := edit(&next); err != nil {
 			return State{}, k.failed(r.Session, "the session's record was not changed", err)
 		}
 	}

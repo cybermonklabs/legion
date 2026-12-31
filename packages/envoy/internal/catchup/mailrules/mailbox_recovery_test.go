@@ -37,16 +37,16 @@ func TestAMailboxRecoveryCutsEveryCopyField(t *testing.T) {
 	for _, through := range []uint64{0, 8} {
 		record := MailboxNumbers{
 			MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100},
-			NotedLost:      []NumberRange{{2, 4}, {7, 10}, {12, 13}},
-			MustAsk:        []CopyQuestion{{4, 10}, {8, 20}, {9, 30}},
-			WithheldNewest: &Position{9, "l", 90}, PassedUnseen: &Position{8, "l", 80}, OthersPassedUnseen: &Position{7, "l", 70},
+			NotedLost: []NumberRange{{2, 4}, {7, 10}, {12, 13}},
+			MustAsk:   []CopyQuestion{{4, 10}, {8, 20}, {9, 30}},
+			Withheld:  []NumberRange{{3, 3}, {6, 9}, {11, 11}}, PassedUnseen: &UnseenCopy{Seq: 8, Told: true}, OthersPassedUnseen: &UnseenCopy{Seq: 7, By: "n"},
 		}
 		got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"loss-old", "loss-old", through}}, Gap: Gap{Kind: "lost", Session: "a", MailboxID: "new", Since: 100}})
 		if !got.Write {
 			t.Fatalf("through %d did not recover: %+v", through, got)
 		}
 		if through == 0 {
-			if got.Record.Place.Seq != 0 || got.Record.Place.LogSeq != 0 || got.Record.OthersPlace.Seq != 0 || got.Record.OthersPlace.LogSeq != 0 || len(got.Record.NotedLost) != 0 || len(got.Record.MustAsk) != 0 || got.Record.WithheldNewest != nil || got.Record.PassedUnseen != nil || got.Record.OthersPassedUnseen != nil {
+			if got.Record.Place.Seq != 0 || got.Record.Place.LogSeq != 0 || got.Record.OthersPlace.Seq != 0 || got.Record.OthersPlace.LogSeq != 0 || len(got.Record.NotedLost) != 0 || len(got.Record.MustAsk) != 0 || len(got.Record.Withheld) != 0 || got.Record.PassedUnseen != nil || got.Record.OthersPassedUnseen != nil {
 				t.Fatalf("zero boundary retained copy evidence: %+v", got.Record)
 			}
 			continue
@@ -61,22 +61,22 @@ func TestAMailboxRecoveryCutsEveryCopyField(t *testing.T) {
 				t.Fatalf("copy questions survived above recovery: %v", got.Record.MustAsk)
 			}
 		})
-		t.Run("withheld_newest", func(t *testing.T) {
-			if got.Record.WithheldNewest != nil {
-				t.Fatalf("withheld copy survived above recovery: %+v", got.Record.WithheldNewest)
+		t.Run("withheld", func(t *testing.T) {
+			if !reflect.DeepEqual(got.Record.Withheld, []NumberRange{{3, 3}, {6, 8}}) {
+				t.Fatalf("hidden ranges survived above recovery: %v", got.Record.Withheld)
 			}
 		})
 		t.Run("passed_unseen", func(t *testing.T) {
-			if got.Record.PassedUnseen == nil || *got.Record.PassedUnseen != (Position{8, "l", 80}) {
+			if got.Record.PassedUnseen == nil || *got.Record.PassedUnseen != (UnseenCopy{Seq: 8, Told: true}) {
 				t.Fatalf("unseen copy at recovery was lost: %+v", got.Record.PassedUnseen)
 			}
 		})
 		t.Run("others_passed_unseen", func(t *testing.T) {
-			if got.Record.OthersPassedUnseen == nil || *got.Record.OthersPassedUnseen != (Position{7, "l", 70}) {
+			if got.Record.OthersPassedUnseen == nil || *got.Record.OthersPassedUnseen != (UnseenCopy{Seq: 7, By: "n"}) {
 				t.Fatalf("other reader's unseen copy below recovery was lost: %+v", got.Record.OthersPassedUnseen)
 			}
 		})
-		if record.NotedLost[1].To != 10 || len(record.MustAsk) != 3 || record.WithheldNewest.Seq != 9 {
+		if record.NotedLost[1].To != 10 || len(record.MustAsk) != 3 || record.Withheld[1].To != 9 {
 			t.Fatal("clipping changed its input")
 		}
 	}
@@ -88,10 +88,10 @@ func TestAnUnrelatedMailboxRecoveryOwesEveryRetainedCopy(t *testing.T) {
 			MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100},
 			Refused: []RefusalReservation{{Seq: 4, Notice: "old"}}, Late: []LateCopy{{Position: Position{4, "l", 70}, GivenAt: 1}}, GivenAgain: &ReplayStretch{MailboxID: "old", Next: 1, To: 10},
 			NotedLost: []NumberRange{{2, 4}}, MustAsk: []CopyQuestion{{4, 10}},
-			WithheldNewest: &Position{4, "l", 40}, PassedUnseen: &Position{3, "l", 30}, OthersPassedUnseen: &Position{2, "l", 20},
+			Withheld: []NumberRange{{4, 4}}, PassedUnseen: &UnseenCopy{Seq: 3}, OthersPassedUnseen: &UnseenCopy{Seq: 2, By: "n"},
 		}
 		got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{recovery.previousPart, recovery.before, 8}}, Gap: Gap{Kind: "lost", Session: "a", MailboxID: "new", Since: 100}})
-		if !got.Write || got.Record.MailboxID != "new" || got.Record.Place.Seq != 0 || got.Record.OthersPlace.Seq != 0 || len(got.Record.Refused) != 0 || len(got.Record.Late) != 0 || got.Record.GivenAgain != nil || len(got.Record.NotedLost) != 0 || len(got.Record.MustAsk) != 0 || got.Record.WithheldNewest != nil || got.Record.PassedUnseen != nil || got.Record.OthersPassedUnseen != nil {
+		if !got.Write || got.Record.MailboxID != "new" || got.Record.Place.Seq != 0 || got.Record.OthersPlace.Seq != 0 || len(got.Record.Refused) != 0 || len(got.Record.Late) != 0 || got.Record.GivenAgain != nil || len(got.Record.NotedLost) != 0 || len(got.Record.MustAsk) != 0 || len(got.Record.Withheld) != 0 || got.Record.PassedUnseen != nil || got.Record.OthersPassedUnseen != nil {
 			t.Fatalf("recovery %+v passed retained copies unread: %+v", recovery, got)
 		}
 		if got.Record.Place.LogSeq != 0 || got.Record.OthersPlace.LogSeq != 0 {
@@ -133,7 +133,7 @@ func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 }
 
 func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
-	record := MailboxNumbers{MailboxID: "m", Place: Position{4, "l", 40}, OthersPlace: Position{6, "l", 60}, MaybeUpTo: MailboxSeq{"m", 3}, Refused: []RefusalReservation{{Seq: 5, Notice: "notice"}}, NotedLost: []NumberRange{{7, 8}}, WithheldNewest: &Position{9, "l", 90}}
+	record := MailboxNumbers{MailboxID: "m", Place: Position{4, "l", 40}, OthersPlace: Position{6, "l", 60}, MaybeUpTo: MailboxSeq{"m", 3}, Refused: []RefusalReservation{{Seq: 5, Notice: "notice"}}, NotedLost: []NumberRange{{7, 8}}, Withheld: []NumberRange{{9, 9}}}
 	facts := MailboxRecoveryFacts{MailboxID: "m", RecordsRestored: true, Gap: Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}, Newest: 11}
 	got := RecoverMailbox(record, facts)
 	want := record

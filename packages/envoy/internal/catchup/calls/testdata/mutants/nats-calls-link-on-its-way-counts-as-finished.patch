@@ -5,10 +5,10 @@
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
 @@ -163,7 +163,7 @@
  	}
- 	r.Here = r.End.End == own.Session
+ 	r.Here = way.End == own.Session
  	facts := r.arrival()
 -	if place := r.At.Place; place.LogID == own.Log.Name && !lost && !ofAnotherLog(r.At.State) {
 +	if place := r.At.Place; place.LogID == own.Log.Name && !ofAnotherLog(r.At.State) {
  		facts.FanoutPassed = place.LogSeq
  	}
- 	facts.Required = r.End.Places
+ 	facts.Required = way.Places

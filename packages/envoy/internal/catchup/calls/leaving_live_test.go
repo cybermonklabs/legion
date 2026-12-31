@@ -224,3 +224,34 @@ func TestANameLeftOutEndsTheFirstLookOfAll(t *testing.T) {
 	r.stands(session)
 	require.Equal(t, names, r.record(session).Unfinished, "the next look goes by no place from before")
 }
+
+func TestANameLeavesOnlyOnceItsWayIsNoted(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	for _, way := range []struct {
+		session, replaced string
+		looks             func(p *replica, session string)
+	}{
+		{"ses_beats", "ses_b", func(p *replica, session string) { p.stands(session) }},
+		{"ses_confirms", "ses_c", func(p *replica, session string) {
+			_, err := s.receiptOf(p, session, fullScope, native.SessionReceiptRequest{})
+			require.NoError(t, err)
+		}},
+	} {
+		list := s.signIn(way.session, ownTopic)
+		s.ask(way.session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Replaces: []string{way.replaced}})
+		s.plant(way.replaced, s.handover(way.replaced, way.session, 0))
+		s.fanoutPasses(s.lastNumber())
+
+		way.looks(s.losing(recordsBucket+"replaced."+way.session), way.session)
+		require.Empty(t, s.led(way.session))
+		s.namesStand(way.session, nil, way.replaced)
+		way.looks(s.replica, way.session)
+		require.Equal(t, []string{way.replaced}, s.led(way.session), "no page has come before")
+		s.namesStand(way.session, []int{0}, way.replaced)
+		s.advance(time.Minute)
+		way.looks(s.replica, way.session)
+		s.namesStand(way.session, nil)
+		require.Equal(t, []string{way.replaced}, s.led(way.session))
+	}
+}

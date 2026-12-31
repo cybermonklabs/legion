@@ -5,10 +5,10 @@
 # must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -150,7 +150,7 @@
+@@ -155,7 +155,7 @@
  // caller that hands it out has no step left.
  func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
- 	if copied.isInputTo(reader.Replaced) {
+ 	if copied.isInputTo(reader.Addressed) {
 -		return Verdict{Answer: AnotherSession}
 +		return Verdict{Answer: Whole, Data: copied.Text.Data}
  	}

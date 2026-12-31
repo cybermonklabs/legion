@@ -703,59 +703,42 @@ func TestTheFirstReplacedReceiptKeepsTheHighestOfThreePlaces(t *testing.T) {
 	for _, places := range [][3]uint64{{9, 4, 6}, {4, 9, 6}, {4, 6, 9}} {
 		facts := ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "old", Read: true, Replaced: true, Newest: 10, Place: Position{Seq: places[0]}, OthersPlace: Position{Seq: places[1]}}}}
 		got := ApplyReceipt(facts, Receipt{MailboxID: "m", ContextID: "c", Places: []MailboxPlace{{Session: "old", Position: Position{Seq: places[2]}}}})
-		if got.Status != "stored" || got.Mailboxes[0].OthersPlace.Seq != 9 || got.Mailboxes[0].Place.Seq != places[0] {
+		if got.Status != "stored" || len(got.Places) != 1 || got.Places[0].Position.Seq != 9 {
 			t.Fatalf("places %v: %+v", places, got)
 		}
 	}
 }
 
-func TestAReceiptDoesNotWriteOrEndGapsAboveTheFanoutRow(t *testing.T) {
-	facts := ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: []Gap{{ID: gapOne}}, Mailboxes: []ReceiptMailbox{{Session: "a", Newest: 3, Read: true}}}
-	got := ApplyReceipt(facts, Receipt{MailboxID: "m", ContextID: "c", Places: []MailboxPlace{{Session: "a", Position: Position{Seq: 4}}}, Gaps: []GapReceipt{{ID: gapOne}}, Handled: &Handled{LogSeq: 4}})
-	if got.Status != "unavailable" || got.Gaps != nil || got.Mailboxes != nil || got.Handled != nil {
+func TestAReceiptAboveTheFanoutRowMovesNoPlace(t *testing.T) {
+	facts := ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "a", Newest: 3, Read: true}}}
+	got := ApplyReceipt(facts, Receipt{MailboxID: "m", ContextID: "c", Places: []MailboxPlace{{Session: "a", Position: Position{Seq: 4}}}, Handled: &Handled{LogSeq: 4}})
+	if !reflect.DeepEqual(got, ReceiptDecision{Status: "unavailable"}) {
 		t.Fatalf("the refused receipt made a partial update: %+v", got)
 	}
 }
 
 func TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand(t *testing.T) {
 	gaps := fullGapRecord()
-	for _, reason := range []string{"no_list", "sign_in", "lost_base", "write_back", "backup", "new_log"} {
-		t.Run(reason, func(t *testing.T) {
-			facts := PageFacts{RecordedGaps: gaps, RetryAfterMS: 5000}
-			switch reason {
-			case "no_list":
-				facts.NoList = true
-			case "sign_in":
-				facts.SignInFirst = true
-			default:
-				facts.GapNoRoom = true
-				facts.WritingList = reason != "lost_base"
-			}
-			page, err := BuildPage(facts, []Stretch{{}})
-			if err != nil || !page.GapsFull || !slices.Equal(page.Gaps, gaps) || len(page.Copies) != 0 || len(page.Through) != 0 || page.More || page.RetryAfterMS != 5000 {
-				t.Fatalf("full record did not supply its gaps alone: %+v, %v", page, err)
-			}
-			if replay, err := AddReplayCopies(page, []ReplayPageCopy{{AnswerBytes: 1}}); err != nil || len(replay) != 0 {
-				t.Fatalf("a full-gap page acquired replay copies: %+v, %v", replay, err)
-			}
-			if facts.WritingList {
-				facts.WriteGapNoted = true
-				if page, err := BuildPage(facts, nil); err == nil || page.GapsFull || len(page.Gaps) != 0 {
-					t.Fatalf("a noted write-back gap exposed mail before the list: %+v, %v", page, err)
-				}
-			}
-		})
+	facts := PageFacts{RecordedGaps: gaps, GapNoRoom: true, RetryAfterMS: 5000}
+	page, err := BuildPage(facts, []Stretch{{}})
+	if err != nil || !page.GapsFull || !slices.Equal(page.Gaps, gaps) || len(page.Copies) != 0 || len(page.Through) != 0 || page.More || page.RetryAfterMS != 5000 {
+		t.Fatalf("full record did not supply its gaps alone: %+v, %v", page, err)
 	}
-	for _, reason := range []string{"ordinary", "unrelated_unavailable", "only_31"} {
-		facts := PageFacts{RecordedGaps: gaps, RetryAfterMS: 5000, NoList: reason == "only_31"}
-		if reason == "only_31" {
-			facts.RecordedGaps = gaps[:31]
-		}
-		if page, err := BuildPage(facts, nil); (err != nil) != (reason == "only_31") || page.GapsFull || len(page.Gaps) != 0 {
-			t.Fatalf("%s incorrectly supplied a full-gap page: %+v, %v", reason, page, err)
+	if replay, err := AddReplayCopies(page, []ReplayPageCopy{{AnswerBytes: 1}}); err != nil || len(replay) != 0 {
+		t.Fatalf("a full-gap page acquired replay copies: %+v, %v", replay, err)
+	}
+	for name, change := range map[string]func(*PageFacts){
+		"room for its gaps": func(f *PageFacts) { f.GapNoRoom = false },
+		"31 gaps":           func(f *PageFacts) { f.RecordedGaps = gaps[:31] },
+	} {
+		other := facts
+		change(&other)
+		if page, err := BuildPage(other, nil); err != nil || page.GapsFull || len(page.Gaps) != 0 {
+			t.Fatalf("%s incorrectly supplied a full-gap page: %+v, %v", name, page, err)
 		}
 	}
-	if page, err := BuildPage(PageFacts{RecordedGaps: gaps, NoList: true}, nil); err == nil || page.GapsFull {
+	facts.RetryAfterMS = 0
+	if page, err := BuildPage(facts, nil); err == nil || page.GapsFull {
 		t.Fatalf("a full-gap page without a retry time was accepted: %+v, %v", page, err)
 	}
 	failed := AddListBaseGap(gaps, Gap{ID: gapOne, Kind: "lost", MailboxID: "m"}, gapTwo)
@@ -847,19 +830,20 @@ func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing
 		t.Fatalf("the first loss was not noted with its range: %+v", first)
 	}
 	record = first.Record
-	stretch, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "lost", Gap: &record.Gaps[0]}}, StretchComplete, nil, nil)
+	stretch, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "noted_lost"}}, StretchComplete, record.NotedLost, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m"}, []Stretch{stretch})
+	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: record.Gaps[0]}}}}, []Stretch{stretch})
 	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
 		t.Fatalf("the first gap was not delivered: %+v, %v", page, err)
 	}
-	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 1}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
-	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place.Seq != 0 {
-		t.Fatalf("confirming the gap advanced place or forgot its range: %+v", receipt)
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 1}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	left := ConfirmGaps(record.Gaps, gapReceipts(page.Gaps...))
+	if receipt.Status != "stored" || len(left) != 0 || receipt.Places[0].Position.Seq != 0 {
+		t.Fatalf("confirming the gap advanced place or forgot its range: %+v, %+v", receipt, left)
 	}
-	record.Gaps, record.Place = receipt.Gaps, receipt.Mailboxes[0].Place
+	record.Gaps, record.Place = left, receipt.Places[0].Position
 	found, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1, LogID: "l", LogSeq: 1}, []PageStep{{Position: Position{Seq: 1, LogID: "l", LogSeq: 1}, Disposition: "copy"}}, StretchComplete, nil, nil)
 	if err != nil {
 		t.Fatal(err)

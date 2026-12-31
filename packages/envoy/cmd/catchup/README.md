@@ -18,7 +18,7 @@ The mail needs six more stores, and each has to carry its `envoy_stream_id`:
 
 | Store | What the service does there |
 | --- | --- |
-| The log, `ENVOY_NOTIFICATIONS` | Reads and writes the lists of the sessions |
+| The log, `ENVOY_NOTIFICATIONS` | Reads and writes the lists of the sessions. Writes the record of each refusal and the notice to the sender, and reads the refused message for these |
 | The mailboxes, `ENVOY_MAILBOXES` | Reads where they begin and end, and the copies of the sessions' mail |
 | `envoy_session_records` | Reads and writes the record of each session, the copy of its list, and who does the [duties](#what-one-replica-does-for-all-sessions) |
 | `envoy_fanout` | Reads how far fan-out is, and each session's newest copy |
@@ -175,7 +175,7 @@ Its texts are judged on two connections, the one that reads the stores and the o
 If either of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
 Nothing is lost by that, since only a receipt moves a place.
 
-Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
+Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt` and `refuse` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
 It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
 
 ## What one replica does for all sessions
@@ -187,7 +187,7 @@ Two duties have one holder at a time among the replicas. Its word stands in the 
   The sessions whose list has no copy in `envoy_session_records` come first.
   Until they are through, a session without a copy can be one that a backup lacks: each of its calls is `unavailable`, and so are `mail`, `receipt` and `refuse` of a session that replaced it, whose own mail is `unknown`.
   From then on a session without a copy counts as a new one.
-  One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it. A `receipt` or a `refuse` that comes before one of these is `unavailable`.
+  One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it. A `receipt` or a `refuse` that comes before one of these is `unavailable`, but the losses that such a receipt names are ended all the same.
 
 ## The service's own record
 
@@ -304,11 +304,11 @@ The cases are:
 | `no_list` | `list`, `mail` | No list counts, and the session has to sign in first |
 | `page` | `mail` | A page that is whole, or that says `more` |
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
-| `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies or for anything else that cannot be read or judged yet |
-| `gaps_full` | `mail`, `receipt`, `refuse` | The record holds 32 losses that no receipt has named. `mail` gives these alone, and a receipt or refusal that has to note one more is `unavailable` |
+| `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies, which does not exist yet, or for anything else that cannot be read or judged now |
+| `gaps_full` | `mail`, `receipt`, `refuse` | The record holds 32 losses that no receipt has named. `mail` gives these alone. A receipt first ends those that it names, and one that then has to note one more in a full record is `unavailable`, as such a refusal is |
 | `other_mailbox` | `mail`, `receipt`, `refuse` | The mailboxes have another identity than the call names |
 | `no_known_end` | `mail` | `unavailable`, since the replica does not know [when its connection ends](#the-two-logins) |
-| `too_high` | `receipt`, `refuse` | `unavailable`, since the call names a number above the newest one that fan-out has noted. Today only a receipt is counted so, and such a refusal as `unavailable` |
+| `too_high` | `receipt`, `refuse` | `unavailable`, since the call names a number above the newest one that fan-out has noted |
 | `refused`, `not_here` | `refuse` | The copy is refused, or no such copy is there to refuse |
 | `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |

@@ -26,6 +26,8 @@ func TestACallThatIsOvertakenReadsAnewThreeTimesAtMost(t *testing.T) {
 		{"after two others", []error{changed, changed}, 3, nil},
 		{"never", []error{changed, changed, changed}, 3, lists.ErrChanged},
 		{"another failure", []error{stores.ErrNoPlace}, 1, stores.ErrNoPlace},
+		{"others were first at two records", []error{errors.Join(changed, changed)}, 2, nil},
+		{"another was first at one record, and one was not read", []error{errors.Join(changed, &lists.TryAgain{Err: stores.ErrNoPlace, Crowded: true})}, 1, stores.ErrNoPlace},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,6 +68,7 @@ func TestAReceiptChangesTheNumbersOfOneMailbox(t *testing.T) {
 		return []mailrules.MailboxPlace{{Session: "ses_a", Position: place(seq)}}
 	}
 	stretch := &mailrules.ReplayStretch{Session: "ses_a", MailboxID: mailbox, Next: 2, To: 5, GivenAt: 77}
+	four := []mailrules.NumberRange{{From: 4, To: 4}}
 
 	for _, row := range []struct {
 		name    string
@@ -79,10 +82,10 @@ func TestAReceiptChangesTheNumbersOfOneMailbox(t *testing.T) {
 			mailrules.MailboxNumbers{Place: place(2), Refused: []mailrules.RefusalReservation{{Seq: 5, Told: true}, {Seq: 7}, {Seq: 8}}}, mailrules.Receipt{Places: names(7)},
 			mailrules.MailboxNumbers{Place: place(7), Refused: []mailrules.RefusalReservation{{Seq: 8}}}, 2},
 		{"a lower place", own, mailrules.MailboxNumbers{Place: place(7)}, mailrules.Receipt{Places: names(4)}, mailrules.MailboxNumbers{Place: place(7)}, 0},
-		{"a withheld copy", own, mailrules.MailboxNumbers{WithheldNewest: new(place(4))}, mailrules.Receipt{Places: names(5)},
-			mailrules.MailboxNumbers{Place: place(5), PassedUnseen: new(place(4))}, 2},
-		{"a withheld copy of a replaced session", ofReplaced, mailrules.MailboxNumbers{WithheldNewest: new(place(4))}, mailrules.Receipt{Places: names(5)},
-			mailrules.MailboxNumbers{OthersPlace: place(5), OthersPassedUnseen: new(place(4))}, 2},
+		{"a withheld copy", own, mailrules.MailboxNumbers{Withheld: four}, mailrules.Receipt{Places: names(5)},
+			mailrules.MailboxNumbers{Place: place(5), PassedUnseen: &mailrules.UnseenCopy{Seq: 4}}, 2},
+		{"a withheld copy of a replaced session", ofReplaced, mailrules.MailboxNumbers{Withheld: four}, mailrules.Receipt{Places: names(5)},
+			mailrules.MailboxNumbers{OthersPlace: place(5), Withheld: four, OthersPassedUnseen: &mailrules.UnseenCopy{Seq: 4, By: "ses_n"}}, 2},
 		{"the first place of others is the highest of three", ofReplaced, mailrules.MailboxNumbers{Place: place(5)}, mailrules.Receipt{Places: names(4)},
 			mailrules.MailboxNumbers{Place: place(5), OthersPlace: place(5)}, 0},
 		{"no place for a replaced session", ofReplaced, mailrules.MailboxNumbers{Place: place(5)}, mailrules.Receipt{}, mailrules.MailboxNumbers{Place: place(5)}, 0},
@@ -100,7 +103,7 @@ func TestAReceiptChangesTheNumbersOfOneMailbox(t *testing.T) {
 			if said.ContextID == "" {
 				said.ContextID = rightsHash
 			}
-			call := &receiptCall{said: said}
+			call := &receiptCall{session: "ses_n", said: said}
 			got := row.before
 			require.Equal(t, row.passed, call.confirm(&got, state, row.mailbox, rightsHash))
 			if len(got.Late) == 0 {

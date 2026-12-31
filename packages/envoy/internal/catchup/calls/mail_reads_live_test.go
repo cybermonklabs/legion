@@ -83,6 +83,7 @@ func TestAPageAsksForEachValueAndEachCopyOnce(t *testing.T) {
 		s.changeRecord(session, func(*stores.Session) {})
 	}
 	s.changeRecord(successor, func(record *stores.Session) { record.Unfinished = replaced })
+	s.put(recordsBucket+"replaced."+successor, []byte(`{"v":1,"sessions":[{"session":"ses_e","since":1,"led":true},{"session":"ses_f","since":1,"led":true},{"session":"ses_g","since":1,"led":true}],"left_out":0}`))
 	s.mail(quiet, nil)
 
 	took := s.watch()
@@ -94,10 +95,10 @@ func TestAPageAsksForEachValueAndEachCopyOnce(t *testing.T) {
 		want          asked
 	}{
 		{"no_new_copy", quiet, 0, asked{7, map[string]int{}, 2}},
-		{"one_new_copy", one, 1, asked{7, map[string]int{native.MailboxStream: 1}, 2}},
-		{"twenty_new_copies", many, 20, asked{7, map[string]int{native.MailboxStream: 20}, 2}},
-		{"three_replaced_sessions", successor, 0, asked{23, map[string]int{bus.Stream: 3}, 2}},
-		{"three_replaced_sessions_again", successor, 0, asked{23, map[string]int{}, 2}},
+		{"one_new_copy", one, 1, asked{8, map[string]int{native.MailboxStream: 1}, 2}},
+		{"twenty_new_copies", many, 20, asked{8, map[string]int{native.MailboxStream: 20}, 2}},
+		{"three_replaced_sessions", successor, 0, asked{24, map[string]int{bus.Stream: 3}, 2}},
+		{"three_replaced_sessions_again", successor, 0, asked{24, map[string]int{}, 2}},
 	} {
 		page := s.mail(each.session, nil)
 		require.Equal(t, each.want, took(), each.name)

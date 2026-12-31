@@ -20,6 +20,8 @@ const (
 	groupSize  = 1000
 	groupFor   = time.Minute
 	groupReads = 4
+
+	groupTimeout = 3 * time.Second
 )
 
 type groups struct {
@@ -98,7 +100,7 @@ func (g *groups) load(ctx context.Context, c clock.Clock, group uint64, load fun
 }
 
 func within(ctx context.Context, c clock.Clock, seq uint64, load func(context.Context, uint64) error) error {
-	ctx, cancel := c.WithTimeout(ctx, storeTimeout)
+	ctx, cancel := c.WithTimeout(ctx, groupTimeout)
 	defer cancel()
 	return load(ctx, seq)
 }

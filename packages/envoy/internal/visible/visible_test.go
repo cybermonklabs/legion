@@ -138,7 +138,7 @@ func rightsUnread() Reader {
 
 func successor(projects ...string) Reader {
 	reader := full(projects...)
-	reader.Replaced = []string{replaced}
+	reader.Addressed, reader.Replaced = []string{replaced}, []string{replaced}
 	return reader
 }
 
@@ -188,7 +188,7 @@ func TestJudge(t *testing.T) {
 	scopeWithoutMail := full("INFRA")
 	scopeWithoutMail.ScopeOpensMail = false
 	limitedSuccessor := limited("INFRA")
-	limitedSuccessor.Replaced = []string{replaced}
+	limitedSuccessor.Addressed = []string{replaced}
 	limitedRightsUnread := limited("INFRA")
 	limitedRightsUnread.RightsKnown = false
 

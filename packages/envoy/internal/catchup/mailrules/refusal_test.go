@@ -2,6 +2,7 @@ package mailrules
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -55,6 +56,9 @@ func TestARefusalTellsTheSender(t *testing.T) {
 	if got := JudgeRefusal(base, "wrong", 8, "id"); got.Status != "other_mailbox" {
 		t.Fatalf("wrong identity: %+v", got)
 	}
+	if RoomForRefusal(base.Reservations) || !RoomForRefusal(base.Reservations[:255]) {
+		t.Fatal("a record has room for 256 numbers")
+	}
 	base.Reservations = append(base.Reservations[:255], RefusalReservation{Seq: 8, Notice: "saved"})
 	if got := JudgeRefusal(base, "m", 8, "id"); got.Notice != "saved" || got.Status != "reserved" {
 		t.Fatalf("full repeat: %+v", got)
@@ -78,5 +82,28 @@ func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
 	facts.Place = 7
 	if got := JudgeRefusal(facts, "m", 7, "another"); got.Status != "not_here" {
 		t.Fatalf("a copy at the place: %+v", got)
+	}
+}
+
+func TestASavedRefusalIsJudgedByItsCopyAgain(t *testing.T) {
+	saved := []RefusalReservation{{Seq: 7, Notice: "seven"}, {Seq: 8, Notice: "eight"}}
+	for _, tc := range []struct{ state, visibility, want string }{
+		{"unread", "", "reserved"},
+		{"present", "allow", "reserved"},
+		{"present", "deny", "not_here"},
+		{"present", "", "later"},
+		{"ended", "", "not_here"},
+		{"", "", "later"},
+	} {
+		got := JudgeRefusal(RefusalFacts{
+			MailboxID: "m", Session: "a", Read: true, Place: 3, Newest: 9, CopySession: "a", CopyState: tc.state, Visibility: tc.visibility, Reservations: saved,
+		}, "m", 7, "another")
+		if got.Status != tc.want || got.Status == "reserved" && (got.Notice != "seven" || !slices.Equal(got.Reservations, saved)) {
+			t.Errorf("a copy that is %q and %q: got %+v, want %s", tc.state, tc.visibility, got, tc.want)
+		}
+	}
+	told := TellRefusal(saved, 7)
+	if want := []RefusalReservation{{Seq: 7, Notice: "seven", Told: true}, {Seq: 8, Notice: "eight"}}; !slices.Equal(told, want) || saved[0].Told {
+		t.Fatalf("got %+v of %+v", told, saved)
 	}
 }

@@ -4,10 +4,11 @@ package mailrules
 import (
 	"cmp"
 	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
-	openGapsMax    = 32
 	notedRangesMax = 256
 	mailKeptMS     = 259200000
 )
@@ -128,7 +129,7 @@ func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 	out := make([]Gap, len(open)+1)
 	copy(out, open)
 	out[len(open)] = next
-	if len(out) <= openGapsMax {
+	if len(out) <= native.SessionMailPageMaxGaps {
 		return GapDecision{Gaps: out, Write: true}
 	}
 	for newer := len(out) - 1; newer > 0; newer-- {
@@ -195,12 +196,14 @@ func ConfirmGaps(open []Gap, saved []GapReceipt) []Gap {
 	return out
 }
 
-// MailboxLoss keeps one discovery's gap and exact copy-number evidence together.
+// MailboxLoss keeps one discovery's gap and exact copy-number evidence together. Unseen marks a number of UnseenLosses:
+// its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost.
 type MailboxLoss struct {
 	Gap         Gap
 	Previous    uint64
 	LostThrough uint64
 	Fanout      *Position
+	Unseen      bool
 }
 
 // MailboxLossFacts groups one call's discoveries for one mailbox.
@@ -215,22 +218,26 @@ type MailboxLossFacts struct {
 }
 
 // NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this
-// call has noted before. A gap of an earlier call stays by itself. after is where the page begins,
-// as NewStretch takes it; a loss at or below it is of that number alone. The same write drops each
-// older range that the place has passed, if the mailbox begins above the place. It keeps one on
-// which a loss of this call rests, since NewStretch needs it to pass that loss. Of more than 256
-// ranges those that the place has passed go or are joined first, and none is joined across the place.
+// call has noted before, and marks each unseen copy among them as told. A gap of an earlier call stays
+// by itself. after is where the page begins, as NewStretch takes it; a loss at or below it is of that
+// number alone. The same write drops each older range that the place has passed, if the mailbox begins
+// above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to pass
+// that loss. Of more than 256 ranges those that the place has passed go or are joined first, and none
+// is joined across the place.
 func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
 	place := record.Place.Seq
 	var discovery Gap
 	found := false
 	var noted, named []NumberRange
 	for _, loss := range f.Losses {
-		lost := mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
-		named = append(named, lost)
-		cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}
-		if GapAlreadyNoted(cause) {
-			continue
+		var lost NumberRange
+		if !loss.Unseen {
+			lost = mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
+			named = append(named, lost)
+			cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}
+			if GapAlreadyNoted(cause) {
+				continue
+			}
 		}
 		if !found {
 			discovery = loss.Gap
@@ -263,27 +270,24 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 			noted = append(noted, older)
 		}
 	}
-	slices.SortFunc(noted, func(a, b NumberRange) int {
-		if a.From < b.From {
-			return -1
-		}
-		if a.From > b.From {
-			return 1
-		}
-		return 0
-	})
+	out := record
+	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(joinTouchingRanges(noted), place, restsOn)
+	out.PassedUnseen, out.OthersPassedUnseen = record.PassedUnseen.toldBy(f.Losses), record.OthersPassedUnseen.toldBy(f.Losses)
+	return MailboxRecoveryDecision{Record: out, Write: true}
+}
+
+func joinTouchingRanges(ranges []NumberRange) []NumberRange {
+	slices.SortFunc(ranges, func(a, b NumberRange) int { return cmp.Compare(a.From, b.From) })
 	n := 0
-	for _, next := range noted {
-		if n != 0 && (next.From <= noted[n-1].To || next.From-1 == noted[n-1].To) {
-			noted[n-1].To = max(noted[n-1].To, next.To)
+	for _, next := range ranges {
+		if n != 0 && (next.From <= ranges[n-1].To || next.From-1 == ranges[n-1].To) {
+			ranges[n-1].To = max(ranges[n-1].To, next.To)
 		} else {
-			noted[n] = next
+			ranges[n] = next
 			n++
 		}
 	}
-	out := record
-	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(noted[:n], place, restsOn)
-	return MailboxRecoveryDecision{Record: out, Write: true}
+	return ranges[:n]
 }
 
 func mailboxLossRange(start, previous, last uint64, fanout *Position) NumberRange {
