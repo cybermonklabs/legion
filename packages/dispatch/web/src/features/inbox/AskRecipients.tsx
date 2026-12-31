@@ -222,7 +222,7 @@ export function AskRecipients({
   const readsSubscribers = subscription !== undefined && human;
   const stayedOn = useStayedOn(subscription?.id);
   const subscribersQuery = useQuery({
-    enabled: readsSubscribers && stayedOn,
+    enabled: readsSubscribers && (stayedOn || !disclosure),
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {

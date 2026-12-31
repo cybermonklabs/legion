@@ -2592,7 +2592,9 @@ test("below the split width an open row the reader's own Assign to me left in th
       await save.promise;
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBeforeLanding));
-    const landingRead = getInbox.mock.results[readsBeforeLanding]?.value;
+    const landingRead = getInbox.mock.results[readsBeforeLanding]?.value as
+      | Promise<InboxRow[]>
+      | undefined;
     await act(async () => {
       await landingRead;
     });
