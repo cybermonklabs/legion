@@ -552,6 +552,17 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
   }
 });
 
+function answerVersionReads() {
+  return spyOn(api, "getArtifactVersion").mockImplementation(async (_id, version) => ({
+    authors: [],
+    created_at: "2026-09-11T00:00:00Z",
+    markdown: "The spec.\n",
+    named: false,
+    number: version,
+    summary: null,
+  }));
+}
+
 test.each([PHONE_LAYOUT_WIDTH, 1280])(
   "at %i px Request changes on the last approval keeps focus through the empty reread",
   async (width) => {
@@ -588,6 +599,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       slug: "spec",
       versions: [],
     });
+    const getVersion = answerVersionReads();
     const written = Promise.withResolvers<InboxRow>();
     const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
     const reason = "Name the rollback step.";
@@ -646,6 +658,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       viewport.restore();
       answerAsk.mockRestore();
       getArtifact.mockRestore();
+      getVersion.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
       getIssue.mockRestore();
@@ -3781,6 +3794,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           slug: "spec",
           versions: [],
         });
+        const getVersion = answerVersionReads();
         const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
           const asked = id === first.id ? first : second;
           served = served.filter((row) => row.id !== id);
@@ -3857,6 +3871,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           setAnswerDraft(second.id, "");
           answerAsk.mockRestore();
           getArtifact.mockRestore();
+          getVersion.mockRestore();
           getAsk.mockRestore();
           getInbox.mockRestore();
           getIssue.mockRestore();
