@@ -7379,7 +7379,7 @@ function takeBackDialog(): HTMLElement {
 }
 
 function renderAConversationToTakeBack(
-  answer: () => Promise<{ outcome: "taken_back" | "refused"; reason?: string }>,
+  answer: () => Promise<{ outcome: "taken_back" | "refused"; reason?: string } | null>,
   messages: AgentConversationRead[] = [],
   replay: AgentStreamFrame[] = [
     acpUserFrame(1, "The first message"),
@@ -7391,7 +7391,7 @@ function renderAConversationToTakeBack(
   const asked: [string, RewindAsk][] = [];
   spies.push(
     answerRoute<
-      (session: string, input: RewindAsk) => Promise<{ outcome: string; reason?: string }>
+      (session: string, input: RewindAsk) => Promise<{ outcome: string; reason?: string } | null>
     >("POST", "/api/v2/agents/*/rewinds").mockImplementation((session, input) => {
       asked.push([session, input]);
       return answer();
@@ -7441,6 +7441,16 @@ test("Cancel leaves a message where it is", async () => {
   expect(asked).toEqual([]);
 });
 
+test("the question goes away with its message when the conversation starts anew", async () => {
+  const { asked, view } = renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await userEvent.setup().click(takeBackButtons()[0] as HTMLElement);
+  expect(takeBackDialog()).toBeInTheDocument();
+  view.frame({ kind: "conversation-cleared", seq: 90, v: 1 });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(asked).toEqual([]);
+});
+
 const NO_ANSWER_TO_TAKE_BACK = (cause: string) => async () => {
   throw new ApiError(409, { cause, code: "AGENT_NO_ANSWER", error: "no answer" });
 };
@@ -7460,6 +7470,11 @@ for (const [name, answer, words] of [
     "no session gets the request",
     NO_ANSWER_TO_TAKE_BACK("no_responder"),
     "The request reached no session. Nothing was taken back.",
+  ],
+  [
+    "Dispatch has made the request and lost its answer",
+    async () => null,
+    "The session did not answer. The message may still be taken back.",
   ],
 ] as const) {
   test(`the dialog says why a message is not taken back when ${name}`, async () => {

@@ -750,13 +750,15 @@ assistant
   text: One 
 user (message d2) (user ana@example.com)
   text: !git status`)
-	l.say(programSession, said("m1", "two."), ended, turnEnded("t1", "end_turn"))
+	l.say(programSession, said("m1", "two."), said("m2", "And more."), ended, turnEnded("t1", "end_turn"))
 	want := `
 assistant
   text: One two.
 user (message d2) (user ana@example.com)
-  text: ` + report
-	v.waitFor("the turn ended", page, func() bool { return !strings.Contains(page.text(), "(streaming)") })
+  text: ` + report + `
+assistant
+  text: And more.`
+	v.waitFor("the command ended", page, func() bool { return strings.Contains(page.text(), "exit status 1") })
 	page.want(want)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
 
