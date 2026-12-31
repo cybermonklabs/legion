@@ -270,6 +270,12 @@ func (f *composedOutside) deliveryListener() *statesListener {
 func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, branch, base string) composedPull {
 	f.t.Helper()
 	head := f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
+	return f.openDeliveryPullAt(listener, issue, branch, base, head)
+}
+
+// openDeliveryPullAt opens the pull request of branch, whose head the caller already made, into base.
+func (f *composedOutside) openDeliveryPullAt(listener *statesListener, issue, branch, base, head string) composedPull {
+	f.t.Helper()
 	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
 		"head": branch, "base": base, "title": issue + " " + branch, "body": issue,
 	}, func(*http.Request) {})
