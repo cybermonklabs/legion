@@ -280,7 +280,7 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 		}
 		rig.Github.Mu.Unlock()
 
-		requireTheStateWriteRefused(t, rig.Handler, rig.Database, issues, checks[1])
+		requireTheStateWriteRefused(t, rig.Handler, rig.Database, issues, checks[0])
 		rig.Github.Mu.Lock()
 		defer rig.Github.Mu.Unlock()
 		if asked != len(issues) {
