@@ -967,13 +967,17 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 <small className="work-coverage-note"> · {membershipReason}</small>
               )}
             </span>
-            {/* The compactions are those of the selection's sessions, so an unknown session count
-                leaves their count unknown too, never a recorded 0. */}
+            {/* The compactions are those of the selection's sessions, so a 0 beside an unknown
+                session count, or one no issue receipt proves, is unknown, never a recorded 0. The
+                reason stands beside the session count when that count is unknown. */}
             {first.recordedCompactions !== undefined && (
               <output>
-                {sessionCountUnknown && first.recordedCompactions === 0
+                {(sessionCountUnknown || issueGap !== undefined) && first.recordedCompactions === 0
                   ? "Compaction count unknown"
                   : countLabel(first.recordedCompactions, "recorded compaction")}
+                {!sessionCountUnknown && issueGap && (
+                  <small className="work-coverage-note"> · {issueGap}</small>
+                )}
               </output>
             )}
             {first.recordedCompactions !== undefined && compactionCoverageIncomplete && (

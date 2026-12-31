@@ -1000,13 +1000,13 @@ const summaryFigure = (container: HTMLElement, label: string) =>
 const partialSnapshotsReason = "Some selected issue snapshots could not be read.";
 
 test.each([
-  { receipt: "complete", zeroHours: false },
-  { receipt: "partial", zeroHours: false },
-  { receipt: "absent", zeroHours: false },
-  { receipt: "partial", zeroHours: true },
+  { receipt: "complete", zeroHours: false, compactions: 0 },
+  { receipt: "partial", zeroHours: false, compactions: 0 },
+  { receipt: "absent", zeroHours: false, compactions: 0 },
+  { receipt: "partial", zeroHours: true, compactions: 2 },
 ] as const)(
-  "a root with linked sessions under a $receipt receipt (no hours: $zeroHours) states its hours as recorded or unknown, with the reason",
-  async ({ receipt, zeroHours }) => {
+  "a root with linked sessions under a $receipt receipt (no hours: $zeroHours, $compactions compactions) states its hours and compactions as recorded or unknown, with the reason",
+  async ({ receipt, zeroHours, compactions }) => {
     const query = timelineQuery(recordedIssue, { to: issueHoursEnd });
     const { page: served } = await scopeFixture(query, {
       recordedWork: "own",
@@ -1032,7 +1032,12 @@ test.each([
           timeByState: zero(served.totals.timeByState ?? {}),
         }
       : served.totals;
-    const shown = { ...served, receipt: { ...served.receipt, coverage }, totals };
+    const shown = {
+      ...served,
+      receipt: { ...served.receipt, coverage },
+      totals,
+      recordedCompactions: compactions,
+    };
     const fetchMock = mockTimelineFetch({ [query]: () => Response.json(shown) });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
@@ -1041,11 +1046,14 @@ test.each([
       const effort = summaryFigure(container, "Active effort:");
       const waiting = summaryFigure(container, "Classified waiting:");
       const issues = container.querySelector(".scope-summary > span:first-child")?.textContent;
+      const compacted = container.querySelector(".scope-summary output")?.textContent ?? "";
       if (receipt === "complete") {
         for (const figure of [effort, waiting]) {
           expect(figure).not.toContain("recorded");
           expect(figure).not.toContain("Unknown");
         }
+        // A receipt that proves the tree proves its 0 compactions too.
+        expect(compacted).toBe("0 recorded compactions");
         return;
       }
       const reason =
@@ -1061,6 +1069,12 @@ test.each([
         label(parts.waiting)
       );
       expect(waiting).toContain(` · ${reason}`);
+      // The compactions are those of the same sessions: a 0 is unknown, a positive count a
+      // recorded lower bound, each with the reason.
+      expect(compacted.split(" · ")[0]).toBe(
+        compactions === 0 ? "Compaction count unknown" : `${compactions} recorded compactions`
+      );
+      expect(compacted).toContain(` · ${reason}`);
     } finally {
       client.clear();
       fetchMock.mockRestore();
@@ -1072,7 +1086,7 @@ test.each([
   { issueCoverage: "absent", unknown: true },
   { issueCoverage: "complete", unknown: false },
 ] as const)(
-  "an empty root with a $issueCoverage receipt shows its compactions as unknown only beside an unknown session count",
+  "an empty root with a $issueCoverage receipt shows its compactions as unknown beside an unknown session count, and a proved 0 as 0",
   async ({ issueCoverage, unknown }) => {
     const query = timelineQuery(emptyRoot);
     const served = await scopePage(query, {
