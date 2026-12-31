@@ -1262,7 +1262,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.
-  Both copies keep the message id that the three-token agent subject gives them, so the stream drops a copy that another release or another setting stores again on that subject.
+  Both copies keep the logical message id that the three-token agent subject gives them, so the stream drops a copy that another release or another setting stores again on that subject.
   The merge-state form has `_` where a GitHub subject has its owner and repository, and names them after the session, so that no follow of a repository covers a copy.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
   The relay withholds every session's list (`notifications.envoy.list.`) by its subject too, the session's own included, so no old filter brings a list to a session.
@@ -1713,7 +1713,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A test compares each record with the pull request's base (`natslevel/records_base_test.go`).
   A new deny or a new exemption is a new level, and an auth service offers a level only while its code still holds each deny of that level's record.
 
-- The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
+- The listener derives key-based message identities and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
   A program chooses its keys itself, so the base of a message under source `program` also holds its topic (`envoy.program.<topic> <key>`), and in the listener the program's message never counts as a repeat of a publisher's, a daemon's, a caller's or another program's.
   The listener refuses a message stored on a program's topic that names another topic or a role, as on every team subject (`copyrules.ReadStoredFrame`).
@@ -1722,8 +1722,56 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
   That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
   Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
-  A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
+  A takeover copy and its withdrawal mark instead share a logical identity containing the original frame's stream sequence; compatible readers retain those coordinates separately from the storage id.
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+
+- A message's logical identity and its storage id are two values.
+  The logical identity (`bus.ForwardMsgID`, `bus.KeptMsgID`, `bus.KeptAttemptMsgID`) is a protocol value: envelope ids and keys, mention keys, receipts, the role service's `publication_id` and the listener's records stay clear.
+  The storage id is the `Nats-Msg-Id` header alone, and `internal/bus` gives it a distinct Go type and makes it where it builds the header.
+  With `ENVOY_MESSAGE_ID_KEY_FILE` set, Go's established HMAC-SHA256 implementation takes JSON `[kind,logical]` under the deployment's shared key; the actual subject is no additional input.
+  The physical id has a fixed version prefix and lowercase digest, with no clear suffix.
+  Without the key, the storage id is the existing clear logical id.
+  The stream drops a second message under one id on any subject, so a session that could work out an id could make another program's message vanish.
+  Nothing appends to a keyed storage id or extracts logical coordinates from it.
+  A keyed kept copy carries compact versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role, its validated envelope supplies an ordinary keep's key, and a takeover copy or withdrawal mark retains the original key in unpadded base64url.
+  Writers supply the attempt, original frame sequence and after-mark lineage explicitly.
+  One builder makes the logical id from those coordinates, and a keyed kept publication without valid coordinates is refused before storage.
+  Metadata is validated against the trusted lane and envelope, and caller-supplied headers on ordinary lanes confer no authority.
+  Explicit original keys may be empty, and role validation uses the retained-frame reader's canonical claim interpretation.
+  Malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
+  Clear copies keep their existing headers and legacy identity parser, except that a withdrawal mark carries no receipt headers.
+  `StoredMessage.MsgID` remains the stored header, and readers get validated logical metadata separately.
+  A compatible reader without the key still recognizes a keyed withdrawal mark and direct-send record.
+  Sessions and programs that run beside them hold no key; independent random lane ids, independently keyed CI writers and nonce-backed publication protocols keep their own storage ids.
+  On the broker's wake lane and the notice lane, `internal/bus` stores an id that `native.LaneMessageIDAllowed` accepts as it is, because their readers apply no other.
+  The listener stores its own notice through `PublishOwnNotice`, which keeps the notice's random id on a session's agent subject too, so a repeat of a recorded notice after the notice lane starts storing is stored once across the two subjects.
+  From any other writer, an id of that form on another subject is keyed.
+  Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
+  Keep and receipt headers are authoritative only on listener-owned lanes, the listener's unqualified agent subjects and Dispatch's own form for a session.
+  Only the first two carry an origin header: a copy on Dispatch's form was first published there.
+  On other subjects, `KeepOf` returns only the stored subject as the origin.
+  The relay also requires an owed receipt's id to belong to the listener's `envoy.receipt.` namespace.
+
+- Only keyed listener admission reserves predictable future-copy room, while the original sender awaits acceptance, including when no session holds the role.
+  One listener-owned builder supplies the takeover copy for actual publication and admission; the bus checks that supplied copy's bytes.
+  Delivery of accepted mail checks the actual publication's bytes, not a hypothetical later copy.
+  Preflight and publication count complete headers and body against `max_payload` and headers against JetStream's 65,535-byte header-block limit.
+  Required metadata that alone exceeds either bound gets the typed metadata size refusal; a body already too large keeps its ordinary size refusal.
+  A definitive retained-copy identity refusal logs an invariant failure and completes the sender report or log-only terminal disposition before advancing.
+  A failed required terminal report retains the frame for retry.
+
+- Every reader supports keyed storage before the deployment mounts the shared message-id key, including machine listeners until their logins end.
+  A compatible reader reads both forms without a key, so removing the key permits clear writes but no downgrade below that reader-capable release.
+  The deployment owns the file and its mounts.
+  An empty path or a malformed key ends the start before anything is published, even when NATS is unavailable.
+  While the file cannot be read, the listener makes no connection to NATS and tries again, and Dispatch refuses to start.
+  Dispatch validates it at startup, `config check`, `migrate` and `migrate wait`, including with `DISPATCH_NATS_DISABLED=1`.
+  Each NATS client retains its loaded key and reports availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the contents or path.
+  During mixed modes and for 72 hours afterward, duplicate storage and duplicate HTTP delivery are possible.
+  A clear and keyed role keep can each use one of Dispatch's three tries, so exhaustion can take two hours rather than three, with a sender notice when those tries are used up.
+  While listeners with and without the key run together, a withdrawal mark and a takeover's copy of one late forward can get two storage ids, so both can stand: a role message stored 55 minutes or more after its holder was looked up, whose role changes hands at that moment, can be delivered although its sender was told that it was not.
+  The line `listener role send's forward was stored past its fence` names each such forward.
+  A copy with no sender produces no sender notice.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Outside tests, only the listener and `bus` import `internal/copyrules`.

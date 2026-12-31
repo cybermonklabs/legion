@@ -64,7 +64,7 @@ func TestACopyAtItsRoomNamesItsFirstSubjectAfterEachOfTwoReplacements(t *testing
 
 			messages, first := []contracts.Envelope{whole, small}, map[string]*natsgo.RawStreamMsg{}
 			for _, item := range messages {
-				answer := client.WindowUntil(nil).PublishStoredAsync(row.on, item, row.msgID(item))
+				answer := client.WindowUntil(nil).PublishStoredAsync(row.on, item, row.msgID(item), nil)
 				if err := testwait.Receive(t, "the stream's answer to Dispatch's send of "+item.EventID, answer); err != nil {
 					t.Fatalf("store %s on %s: %v", item.EventID, row.on, err)
 				}
@@ -186,10 +186,21 @@ func TestASendForARoleLeavesItsKeepRoomForTheOriginHeader(t *testing.T) {
 	}
 }
 
+func storedIDOf(client *bus.Client, logical string) string {
+	if client.UsesKeyedMessageIDs() {
+		return "envoy.storage.v1." + strings.Repeat("a", 64)
+	}
+	return logical
+}
+
 func TestAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader)
+}
+
+func testAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T, options ...bus.ConnectOption) {
 	const project, target, key, limit = "INFRA", "ses_room_project", "room-project-key", sizedCap + native.OriginHeaderRoomBytes
-	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(limit))
+	rig := newSenderLimitRig(t, append(options, bus.WithMaxPayloadCap(limit))...)
 	useDispatchPrincipal(rig.deps, sizedPrincipal)
 	rig.live(t, target, nil)
 	client := rig.harness.client
@@ -204,7 +215,7 @@ func TestAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T) {
 	sample := contracts.AgentSendEnvelope(target, key, listenerMessage(listenerwire.MessageBody{Source: "dispatch", Message: sizedPayload(calibration)}, contracts.ExpectsReplyUnset))
 	sample.Topic = contracts.AgentSubject(project, target)
 	data := len(marshalListenerEnvelope(t, sample))
-	header := inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(sample, agent)}}})
+	header := inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{storedIDOf(client, bus.KeyedMsgID(sample, agent))}}})
 	atRoom := calibration + limit - native.OriginHeaderRoomBytes - data - header
 
 	before := inventoryStoredCount(t, client, ">")
@@ -226,7 +237,7 @@ func TestAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T) {
 	if err := json.Unmarshal(stored.Data, &storedItem); err != nil || storedItem.Payload != sizedPayload(atRoom) {
 		t.Errorf("the send is stored with a payload of %d bytes (%v), want it whole at %d", len(storedItem.Payload), err, atRoom)
 	}
-	if got, want := stored.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(storedItem, agent); got != want {
+	if got, want := stored.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(storedItem, agent); client.UsesKeyedMessageIDs() != bus.KeyedMessageID(got) || !client.UsesKeyedMessageIDs() && got != want {
 		t.Errorf("the copy's message id is %q, want %q", got, want)
 	}
 	if taken := storedBytes(stored.Header, stored.Data); taken+native.OriginHeaderRoomBytes != limit {
@@ -243,6 +254,10 @@ func bytesBesideOrigin(stored *natsgo.RawStreamMsg) int {
 
 func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds)
+}
+
+func testARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T, options ...bus.ConnectOption) {
 	for _, row := range []struct {
 		name, route string
 		fields      map[string]any
@@ -255,7 +270,7 @@ func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const role, target, limit = "holder-room", "ses_holder_room", sizedCap + native.OriginHeaderRoomBytes
-			rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(limit))
+			rig := newSenderLimitRig(t, append([]bus.ConnectOption{bus.WithMaxPayloadCap(limit)}, options...)...)
 			useDispatchPrincipal(rig.deps, sizedPrincipal)
 			rig.deps.confirmed = newConfirmedRecord(t)
 			claimRoleFor(t, rig.deps.registry, rig.deps.sessions, target, role, nil)
