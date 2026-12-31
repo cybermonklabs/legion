@@ -9,7 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,8 +49,8 @@ func keptForwardDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("write the message to role %s: %v", keptForwardRole, err)
 			}
 			kept := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role."},
-				contracts.RoleTopicPrefix+keptForwardRole, bus.PublishDedupePrefix+"kept-forward-drive")
-			kept.SourceEventID = bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message})
+				contracts.RoleTopicPrefix+keptForwardRole, envoybustest.PublishDedupePrefix+"kept-forward-drive")
+			kept.SourceEventID = envoybustest.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message})
 			if _, err := database.Pool.Exec(ctx, `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
 				values ($1, 1, 'aside', '', $2, 'queued', '{"kind":"user","id":"dana"}')
@@ -58,9 +58,9 @@ func keptForwardDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("write the message's attempt the kept copy carries: %v", err)
 			}
 			keptAt := time.Now()
-			copied := storedAt(t, bus.KeptRoleSubject(keptForwardRole), 1, keptAt, kept)
-			lanes = forwardedLanes{copied, storedAt(t, bus.KeptForwardedSubject(keptForwardRole), 2, time.Now(), bus.KeptCopyForwarded{
-				NoticedCopy: bus.NoticedCopy{
+			copied := storedAt(t, envoybustest.KeptRoleSubject(keptForwardRole), 1, keptAt, kept)
+			lanes = forwardedLanes{copied, storedAt(t, envoybustest.KeptForwardedSubject(keptForwardRole), 2, time.Now(), envoybustest.KeptCopyForwarded{
+				NoticedCopy: envoybustest.NoticedCopy{
 					EventID: kept.EventID, SourceEventID: kept.SourceEventID, Role: keptForwardRole,
 					DedupeKey: kept.DedupeKey, Sequence: copied.Sequence, KeptAt: keptAt.UnixMilli(),
 				},
@@ -80,43 +80,43 @@ func keptForwardDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-func storedAt(t *testing.T, subject string, seq uint64, at time.Time, value any) bus.StoredMessage {
+func storedAt(t *testing.T, subject string, seq uint64, at time.Time, value any) envoybustest.StoredMessage {
 	t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {
 		t.Fatalf("encode the message stored on %s at %d: %v", subject, seq, err)
 	}
-	return bus.StoredMessage{Sequence: seq, Subject: subject, Time: at, Data: data}
+	return envoybustest.StoredMessage{Sequence: seq, Subject: subject, Time: at, Data: data}
 }
 
-type forwardedLanes []bus.StoredMessage
+type forwardedLanes []envoybustest.StoredMessage
 
-func (lanes forwardedLanes) NextStoredMessage(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (lanes forwardedLanes) NextStoredMessage(_ context.Context, subject string, seq uint64) (envoybustest.StoredMessage, error) {
 	under, wildcard := strings.CutSuffix(subject, ">")
 	for _, stored := range lanes {
 		if stored.Sequence >= seq && (stored.Subject == subject || wildcard && strings.HasPrefix(stored.Subject, under)) {
 			return stored, nil
 		}
 	}
-	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+	return envoybustest.StoredMessage{}, natsgo.ErrMsgNotFound
 }
 
-func (lanes forwardedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (lanes forwardedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	stored, err := lanes.NextStoredMessage(ctx, subject, after+1)
 	return stored, searched, err
 }
 
-func (lanes forwardedLanes) StoredMessageAt(_ context.Context, _ string, seq uint64) (bus.StoredMessage, error) {
+func (lanes forwardedLanes) StoredMessageAt(_ context.Context, _ string, seq uint64) (envoybustest.StoredMessage, error) {
 	for _, stored := range lanes {
 		if stored.Sequence == seq {
 			return stored, nil
 		}
 	}
-	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+	return envoybustest.StoredMessage{}, natsgo.ErrMsgNotFound
 }
 
-func (forwardedLanes) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
-	return bus.StoredKeptRoleCursor{}, nil
+func (forwardedLanes) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
+	return envoybustest.StoredKeptRoleCursor{}, nil
 }
 
 func (forwardedLanes) StreamID(context.Context) (string, error) {

@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func forward(t *testing.T, client *bus.Client, role, session string, stored bus.StoredMessage) bus.KeptCopyForwarded {
+func forward(t *testing.T, client *envoybustest.Client, role, session string, stored envoybustest.StoredMessage) envoybustest.KeptCopyForwarded {
 	t.Helper()
 	item := envelopeOf(t, stored)
-	notice := bus.KeptCopyForwarded{
-		NoticedCopy: bus.NoticedCopy{
+	notice := envoybustest.KeptCopyForwarded{
+		NoticedCopy: envoybustest.NoticedCopy{
 			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
 			DedupeKey: item.DedupeKey, Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(),
 		},
@@ -100,9 +100,9 @@ type unreadForwardNotices struct {
 	unread bool
 }
 
-func (r *unreadForwardNotices) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (r *unreadForwardNotices) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	if r.unread && subject == keptForwardNotices {
-		return bus.StoredMessage{}, searched, bus.ErrUnavailable
+		return envoybustest.StoredMessage{}, searched, envoybustest.ErrUnavailable
 	}
 	return r.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
 }
@@ -112,7 +112,7 @@ type forwardReads struct {
 	answered []uint64
 }
 
-func (r *forwardReads) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (r *forwardReads) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	stored, crossed, err := r.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
 	if subject == keptForwardNotices && err == nil {
 		r.answered = append(r.answered, stored.Sequence)
@@ -135,7 +135,7 @@ func TestTheForwardReadDoesNotGoOnFromTheExpiryReadsSearch(t *testing.T) {
 		rig.routedEvent(t, "T-"+strconv.Itoa(i+1), role, alice)
 	}
 	outbox.scan(ctx, unfenced{})
-	copies := map[string]bus.StoredMessage{}
+	copies := map[string]envoybustest.StoredMessage{}
 	for _, role := range routed {
 		lane := keptLane(t, lanes.client, role)
 		if len(lane) != 1 {
@@ -144,7 +144,7 @@ func TestTheForwardReadDoesNotGoOnFromTheExpiryReadsSearch(t *testing.T) {
 		copies[role] = lane[0]
 	}
 	forward(t, lanes.client, forwardedFirst, "ses_forward_search_first", copies[forwardedFirst])
-	first, err := lanes.client.LastStoredMessage(ctx, bus.KeptForwardedSubject(forwardedFirst))
+	first, err := lanes.client.LastStoredMessage(ctx, envoybustest.KeptForwardedSubject(forwardedFirst))
 	if err != nil {
 		t.Fatalf("read back role %s's forward notice: %v", forwardedFirst, err)
 	}
@@ -300,7 +300,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 				} else {
 					forward(t, rig.client, role, holder, kept)
 				}
-				notice := lastNotice(t, rig, bus.KeptForwardedSubject(role))
+				notice := lastNotice(t, rig, envoybustest.KeptForwardedSubject(role))
 
 				passExpiries(t, outbox)
 				if tc.expiryAfter {
@@ -370,7 +370,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 			const otherRole = "kept-delivery-other-role"
 			otherCopy := keepDelivery(t, rig, otherRole, post)
 			forward(t, rig.client, otherRole, holder, otherCopy)
-			otherNotice := lastNotice(t, rig, bus.KeptForwardedSubject(otherRole))
+			otherNotice := lastNotice(t, rig, envoybustest.KeptForwardedSubject(otherRole))
 			passExpiries(t, outbox)
 			if got := roleAttempts(t, rig.database, post); !slices.Equal(got, want) {
 				t.Fatalf("after another role's notice %s %s's attempts are %+v, want %+v", post.Kind, post.ID, got, want)
@@ -440,7 +440,7 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	forward(t, rig.client, laterRole, holder, laterKept)
 	forward(t, rig.client, directRole, holder, directKept)
 	forward(t, rig.client, ownRole, holder, ownKept)
-	last := lastNotice(t, rig, bus.KeptForwardedSubject(ownRole))
+	last := lastNotice(t, rig, envoybustest.KeptForwardedSubject(ownRole))
 	passExpiries(t, outbox)
 
 	if cursor := forwardCursor(t, rig.database); cursor != int64(last) {
@@ -521,7 +521,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			carried := roleAttempt{attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 			seedRoleAttempts(t, rig.database, post, role, carried)
 			forward(t, rig.client, role, holder, kept)
-			notice, err := rig.client.LastStoredMessage(ctx, bus.KeptForwardedSubject(role))
+			notice, err := rig.client.LastStoredMessage(ctx, envoybustest.KeptForwardedSubject(role))
 			if err != nil {
 				t.Fatalf("read the forward notice of role %s's copy back: %v", role, err)
 			}

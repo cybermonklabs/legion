@@ -21,7 +21,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -138,7 +137,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
 					t.Fatalf("the outbox recorded %d copy expiries, want none for a delivery's copy", expiries)
 				}
-				if copies := storedCopies(t, rig.client, envoybustest.KeptRoleSubject(role)) + storedCopies(t, rig.client, bus.KeptRoleForSubjects(role)); copies != 1 {
+				if copies := storedCopies(t, rig.client, envoybustest.KeptRoleSubject(role)) + storedCopies(t, rig.client, envoybustest.KeptRoleForSubjects(role)); copies != 1 {
 					t.Fatalf("role %s's kept lanes hold %d messages, want the delivery's one copy and nothing kept again", role, copies)
 				}
 				if want := map[string]string{envelopeOf(t, kept).EventID: tc.recorded}; !maps.Equal(keptDeliveryKeepTimes(t, rig.database), want) {
@@ -170,16 +169,16 @@ func TestATimedPostsExpirySettlesItsDeliveryFromATakeoversCopy(t *testing.T) {
 			seedRoleAttempts(t, rig.database, post, role, carried)
 			taken, keep, listener := envelopeOf(t, kept), kept.Keep, *rig
 			firstKey := taken.DedupeKey
-			taken.DedupeKey = bus.TakenFrameDedupeKey(firstKey, taken.Source, kept.Sequence)
+			taken.DedupeKey = envoybustest.TakenFrameDedupeKey(firstKey, taken.Source, kept.Sequence)
 			if row.keyed {
 				listener.client = keyedClient(t, rig.url)
-				keep.WriterCopy = &bus.KeptCopyIdentity{Key: firstKey, Role: role, Frame: kept.Sequence, Attempt: 1}
+				keep.WriterCopy = &envoybustest.KeptCopyIdentity{Key: firstKey, Role: role, Frame: kept.Sequence, Attempt: 1}
 			}
 			again := keepCopyFor(t, &listener, role, taken, keep)
-			if stored := bytes.Contains(again.HeaderBlock, []byte(bus.KeptKeepKeyHeader)); stored == row.keyed {
+			if stored := bytes.Contains(again.HeaderBlock, []byte(envoybustest.KeptKeepKeyHeader)); stored == row.keyed {
 				t.Fatalf("the takeover's copy is stored with the keep key's header: %t, want %t", stored, !row.keyed)
 			}
-			held, err := laneCopyAt(testwait.Context(t), rig.client, role, again.Sequence, bus.KeptCopyDispatchDelivery, taken.SourceEventID, firstKey)
+			held, err := laneCopyAt(testwait.Context(t), rig.client, role, again.Sequence, envoybustest.KeptCopyDispatchDelivery, taken.SourceEventID, firstKey)
 			if err != nil || held.state != laneCopyOfEvent {
 				t.Fatalf("the read of the takeover's copy answered state %d, %v; want the post's copy (%d)", held.state, err, laneCopyOfEvent)
 			}
@@ -378,7 +377,7 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 		}},
 		{"another role's keep-time lane holds the post's copy at the sequence it names", "kept-delivery-other-lane", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			copied := envelopeOf(t, kept)
-			expire(t, rig.client, role, keepCopyFor(t, rig, "kept-delivery-elsewhere", copied, bus.KeepFor(2*time.Hour, copied.DedupeKey)))
+			expire(t, rig.client, role, keepCopyFor(t, rig, "kept-delivery-elsewhere", copied, envoybustest.KeepFor(2*time.Hour, copied.DedupeKey)))
 			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
 	} {
@@ -758,7 +757,7 @@ func TestAKeptDeliverysForwardNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNo
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			forward(t, rig.client, role, "ses_\x00"+holder, kept)
 			forward(t, rig.client, role, holder, nextCopy)
-			last := lastNotice(t, rig, bus.KeptForwardedSubject(role))
+			last := lastNotice(t, rig, envoybustest.KeptForwardedSubject(role))
 
 			passExpiries(t, outbox)
 
@@ -833,7 +832,7 @@ func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefu
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored := bus.StoredMessage{Sequence: kept.Sequence + 1, Subject: bus.KeptExpiredSubject(notice.Role), Data: data}
+			stored := envoybustest.StoredMessage{Sequence: kept.Sequence + 1, Subject: envoybustest.KeptExpiredSubject(notice.Role), Data: data}
 			reason, err := ExpiryNoticeRefusal(context.Background(), rig.client, stored)
 			if err != nil || !strings.Contains(reason, tc.reason) {
 				t.Fatalf("the notice is refused with %q (%v), want a refusal that says %s", reason, err, tc.reason)
@@ -956,13 +955,13 @@ func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
 			name  string
-			forge func(notice *bus.KeptCopyForwarded)
+			forge func(notice *envoybustest.KeptCopyForwarded)
 		}{
-			{"its session holds a NUL", func(notice *bus.KeptCopyForwarded) { notice.Session = "ses_\x00" + notice.Session }},
-			{"its envelope id holds a NUL", func(notice *bus.KeptCopyForwarded) { notice.EventID = nulAtEnd(notice.EventID) }},
-			{"its session is longer than 6000 bytes", func(notice *bus.KeptCopyForwarded) { notice.Session += oversized }},
-			{"its envelope id is 6000 bytes", func(notice *bus.KeptCopyForwarded) { notice.EventID = oversized }},
-			{"its dedupe key is longer than 6000 bytes", func(notice *bus.KeptCopyForwarded) { notice.DedupeKey += oversized }},
+			{"its session holds a NUL", func(notice *envoybustest.KeptCopyForwarded) { notice.Session = "ses_\x00" + notice.Session }},
+			{"its envelope id holds a NUL", func(notice *envoybustest.KeptCopyForwarded) { notice.EventID = nulAtEnd(notice.EventID) }},
+			{"its session is longer than 6000 bytes", func(notice *envoybustest.KeptCopyForwarded) { notice.Session += oversized }},
+			{"its envelope id is 6000 bytes", func(notice *envoybustest.KeptCopyForwarded) { notice.EventID = oversized }},
+			{"its dedupe key is longer than 6000 bytes", func(notice *envoybustest.KeptCopyForwarded) { notice.DedupeKey += oversized }},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				role := "kept-delivery-forward-aged-identity-" + kind.post
@@ -986,8 +985,8 @@ func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				ageOutCopies(t, rig, nextCopy.Sequence)
 				item := envelopeOf(t, kept)
-				notice := bus.KeptCopyForwarded{
-					NoticedCopy: bus.NoticedCopy{
+				notice := envoybustest.KeptCopyForwarded{
+					NoticedCopy: envoybustest.NoticedCopy{
 						EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
 						DedupeKey: item.DedupeKey, Sequence: kept.Sequence, KeptAt: kept.Time.UnixMilli(),
 					},
@@ -998,7 +997,7 @@ func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 					t.Fatalf("store the forward notice: %v", err)
 				}
 				forward(t, rig.client, role, holder, nextCopy)
-				last := lastNotice(t, rig, bus.KeptForwardedSubject(role))
+				last := lastNotice(t, rig, envoybustest.KeptForwardedSubject(role))
 
 				passExpiries(t, outbox)
 
@@ -1093,7 +1092,7 @@ func TestAKeptDeliverysNoticeOfARoleOrSessionAsLongAsTheWireAllowsSettlesItsAtte
 					forward(t, rig.client, tc.role, tc.session, kept)
 					forward(t, rig.client, nextRole, holder, nextCopy)
 					want, wantNext = deliveredAttempt(queued, tc.session), deliveredAttempt(nextQueued, holder)
-					cursor, lastSubject = forwardCursor, bus.KeptForwardedSubject(nextRole)
+					cursor, lastSubject = forwardCursor, envoybustest.KeptForwardedSubject(nextRole)
 				}
 				last := lastNotice(t, rig, lastSubject)
 
@@ -1169,7 +1168,7 @@ func TestAKeptDeliverysNoticeWhoseRecordPostgreSQLRefusesForItsIndexEntryHoldsNo
 					forward(t, rig.client, role, holder, kept)
 					forward(t, rig.client, nextRole, holder, nextCopy)
 					wantNext = deliveredAttempt(queued, holder)
-					cursor, lastSubject = forwardCursor, bus.KeptForwardedSubject(nextRole)
+					cursor, lastSubject = forwardCursor, envoybustest.KeptForwardedSubject(nextRole)
 				} else {
 					expire(t, rig.client, role, kept)
 					expire(t, rig.client, nextRole, nextCopy)
@@ -1217,12 +1216,12 @@ func TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints(t *testing.T) 
 			t.Errorf("an outbox event's envelope id and dedupe key %q is %d bytes, past the bound, %d", outboxID, len(outboxID), keptEnvelopeIDMaxBytes)
 		}
 	}
-	longest := bus.PublishDedupePrefix + model.CommentMentionIdempotencyKey(uuid.NewString(), "role:"+strings.Repeat("r", native.RoleMaxBytes), "steer", math.MaxInt)
+	longest := envoybustest.PublishDedupePrefix + model.CommentMentionIdempotencyKey(uuid.NewString(), "role:"+strings.Repeat("r", native.RoleMaxBytes), "steer", math.MaxInt)
 	if len(longest) != keptDedupeKeyMaxBytes {
 		t.Errorf("the dedupe key of a comment's mention of the longest role is %d bytes, want the bound, %d", len(longest), keptDedupeKeyMaxBytes)
 	}
 	for _, mode := range []string{"btw", "aside", "steer"} {
-		if key := bus.PublishDedupePrefix + model.MessageIdempotencyKey(uuid.NewString(), mode); len(key) > keptDedupeKeyMaxBytes {
+		if key := envoybustest.PublishDedupePrefix + model.MessageIdempotencyKey(uuid.NewString(), mode); len(key) > keptDedupeKeyMaxBytes {
 			t.Errorf("a message's dedupe key %q is %d bytes, past the bound, %d", key, len(key), keptDedupeKeyMaxBytes)
 		}
 	}
@@ -1269,7 +1268,7 @@ func TestNoIndexHoldsAKeptNoticesDedupeKey(t *testing.T) {
 			t.Errorf("an index of table %s names its dedupe key: %s", table, definitions)
 		}
 	}
-	key := bus.PublishDedupePrefix + incompressible(t, keptDedupeKeyMaxBytes-len(bus.PublishDedupePrefix))
+	key := envoybustest.PublishDedupePrefix + incompressible(t, keptDedupeKeyMaxBytes-len(envoybustest.PublishDedupePrefix))
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
 		values (1, 'kept-delivery-longest-key', 1, 1, $1, now(), now())
@@ -1324,7 +1323,7 @@ func TestAnExpiryNoticeWhoseKeepForIsEmptyOrNullIsWordedWithNoKeepTime(t *testin
 				if tc.keepFor != "" {
 					data = append(data[:len(data)-1], `,"keep_for":`+tc.keepFor+`}`...)
 				}
-				if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), data, natsgo.MsgId(bus.KeptExpiryMsgID(role, kept.Sequence))); err != nil {
+				if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(role), data, natsgo.MsgId(envoybustest.KeptExpiryMsgID(role, kept.Sequence))); err != nil {
 					t.Fatalf("store the expiry notice %s: %v", data, err)
 				}
 

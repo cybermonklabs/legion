@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -204,7 +203,7 @@ func keepDeliveryFor(t *testing.T, rig *roleRig, role string, post listenerwire.
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
 		contracts.RoleTopicPrefix+role, envoybustest.PublishDedupePrefix+uuid.NewString())
 	item.SourceEventID = envoybustest.DispatchPostEventID(post)
-	return keepCopyFor(t, rig, role, item, bus.KeepFor(keepFor, item.DedupeKey))
+	return keepCopyFor(t, rig, role, item, envoybustest.KeepFor(keepFor, item.DedupeKey))
 }
 
 func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) envoybustest.StoredMessage {
@@ -216,7 +215,7 @@ func keepCopyFor(t *testing.T, rig *roleRig, role string, item contracts.Envelop
 	t.Helper()
 	subject := envoybustest.KeptRoleSubject(role)
 	if keep.For > 0 {
-		subject = bus.KeptRoleForSubject(keep.For, role)
+		subject = envoybustest.KeptRoleForSubject(keep.For, role)
 	}
 	msgID := envoybustest.KeptMsgID(item.DedupeKey, role)
 	if keep.WriterCopy != nil {
