@@ -517,9 +517,6 @@ func (s *Server) openWhileBranchesAreFresh(
 		if err := open(ctx, tx); err != nil {
 			return err
 		}
-		if fresh.Err() != nil {
-			return errCloseBranchesOld
-		}
 		return nil
 	})
 	if err != nil && ctx.Err() == nil && fresh.Err() != nil && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, store.ErrAcquireWait) {
