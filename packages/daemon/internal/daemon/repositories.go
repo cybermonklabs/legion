@@ -1626,6 +1626,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
+		if prepared, err = w.withCurrentAncestors(ctx, *recorded, prepared); err != nil {
+			return prepared, err
+		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
 	if !issue.AdmissionBound() {
