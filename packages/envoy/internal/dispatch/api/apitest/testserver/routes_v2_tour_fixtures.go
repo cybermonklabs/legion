@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type RouteTour struct {
@@ -56,6 +57,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	SettleIssuesSynchronously   bool
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -247,6 +249,15 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+	if tour.SettleIssuesSynchronously {
+		documents := api.ServerDepsForTest(tour.Served).Docs
+		if err := documents.SettleIssueDocuments(testwait.Context(t), issue.Key); err != nil {
+			t.Logf("settle the new issue %s synchronously: %v", issue.Key, err)
+			if apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
+				documents.ScheduleSettlement(issue.Document)
+			}
+		}
+	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
 }
