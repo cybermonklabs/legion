@@ -141,7 +141,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"issues/{key}", "issues/{key}/decisions":
 		return scopedReadGroupInboxAndPersonal, true
 	case "search", "search/results", "search-results",
-		"references", "issues/{key}/references", "reference-targets":
+		"references", "issues/{key}/references", "issues/{key}/reference-summary", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
 		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
@@ -679,7 +679,8 @@ func scopedReadInventory() []scopedRead {
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 		{route: "/api/v2/issues/{key}/reference-summary", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v2/issues/" + f.target + "/reference-summary" },
-			texts:  []scopedTextAt{{path: "linked_from.mentions.items[].node"}}, expect: mentioning, etag: true},
+			texts: []scopedTextAt{{path: "links.deliberate[].node"}, {path: "links.mentions.items[].node"},
+				{path: "linked_from.deliberate[].node"}, {path: "linked_from.mentions.items[].node"}}, expect: mentioning, etag: true},
 
 		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
@@ -782,6 +783,9 @@ var scopedTextParts = slices.Concat(
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
 		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "links.deliberate[]", Holders: []string{"links.deliberate[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "links.mentions.items[]", Holders: []string{"links.mentions.items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.deliberate[]", Holders: []string{"linked_from.deliberate[].node"}},
 		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.mentions.items[]", Holders: []string{"linked_from.mentions.items[].node"}},
 	},
 )

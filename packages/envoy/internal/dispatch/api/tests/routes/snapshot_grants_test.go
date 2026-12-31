@@ -142,6 +142,46 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 }
 
+// The summary of an issue's links and the pages of its mentions hold their rows to the grants of
+// their own snapshot: the reader loses PRIV between the sight gate's read of what it sees and that
+// snapshot, and the issue of PRIV that mentions the issue is written after. The owner, who still
+// reads PRIV, is answered it by the same request: the control that it is a row there.
+func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, read := range []string{"/reference-summary", "/references?relation=mentions_in"} {
+		t.Run(read, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			mentioned := rig.Issue(t, apitest.BrokerTestProject, "Mentioned after the revoke", nil)
+			var source string
+			hook.Act = func() {
+				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+				source = rig.Issue(t, apitest.PrivateTestProject, "Written after the revoke", map[string]any{"spec": "It mentions dispatch://" + mentioned + ".\n"})
+			}
+			path := "/api/v2/issues/" + mentioned + read
+			hook.Armed.Store(true)
+			answer := readAsTheReader(t, rig, path)
+			if !hook.Ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", path)
+			}
+			if strings.Contains(answer, source) || !strings.Contains(answer, `"total":0`) {
+				t.Errorf("%s as %s, who lost %s before its snapshot, answers %s, want no row and no count of %s, written after",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, answer, source)
+			}
+			owner := rig.AsPerson(t, http.MethodGet, path, nil)
+			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), source) {
+				t.Fatalf("control: %s as %s, who reads %s: %d %s, want %s in the answer",
+					path, apitest.BrokerTestPerson, apitest.PrivateTestProject, owner.Code, owner.Body.String(), source)
+			}
+			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
+				return rig.AsPerson(t, http.MethodGet, path, nil).Code
+			})
+		})
+	}
+}
+
 // TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
 // caller sees again, on the snapshot it is given, and answers that person's own read, which no
 // project the caller lost since the gate's read is in. A project-scoped credential's write keeps

@@ -204,6 +204,9 @@ const (
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
+	noNameTreeOfALinkSetOnPurpose = "the row is a document, whose name is its file's and has no tree: only a document " +
+		"writes a link of a kind other than mentions (docs/reference_excerpts.go, blockPointers), and only to a block of " +
+		"a document (pmdoc.CheckBlockPointers)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
 		"(suggestions.go, suggestionFromResult)"
@@ -318,6 +321,10 @@ var NoTextAtPath = map[string]map[string]string{
 		"items.[].artifact.markdown":         noTextOnACitedDocument,
 		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
 		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+	"GET /api/v2/issues/{key}/reference-summary": {
+		"links.deliberate.[].name":       noNameTreeOfALinkSetOnPurpose,
+		"linked_from.deliberate.[].name": noNameTreeOfALinkSetOnPurpose,
 	},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v2/artifacts/{id}/references": {

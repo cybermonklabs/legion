@@ -109,7 +109,11 @@ func (s *Server) issueReferenceMembers(
 }
 
 func (s *Server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (closure refs.References, err error) {
-	err = s.inClosureRead(ctx, who, pgx.TxOptions{}, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+	who, err = s.GraphReader(ctx, who)
+	if err != nil {
+		return refs.References{}, err
+	}
+	err = s.inClosureRead(ctx, pgx.TxOptions{}, func(ctx context.Context, q store.Queryer) error {
 		var err error
 		closure, err = refs.Closure(ctx, q, who, issueKey, s.Deps.Origins)
 		return err

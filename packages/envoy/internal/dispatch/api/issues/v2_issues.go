@@ -381,7 +381,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 	var ids []string
 	for index, link := range links {
 		rows[index].ReferenceLink, rows[index].AlsoReferences = link.ReferenceLink, link.AlsoReferences
-		if relation != "linked_from" && relation != "mentions_in" && link.Node.Kind == "artifact" {
+		if (relation == "links" || relation == "members") && link.Node.Kind == "artifact" {
 			documentRows = append(documentRows, index)
 			ids = append(ids, link.Node.ID)
 		}
@@ -603,10 +603,10 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, keep)
 }
 
-func issueReferencesV2ETag(relation string, answer any) (string, error) {
+func issueReferencesV2ETag(relation string, answer core.Page[referenceRowV2]) (string, error) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
-		return "", fmt.Errorf("hash the %s of an issue's references: %w", relation, err)
+		return "", fmt.Errorf("hash the %s page of an issue's references: %w", relation, err)
 	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nrelation=%s\n", relation)
@@ -649,11 +649,7 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
 	core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}})
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), key)
+	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), r.PathValue("key"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -666,14 +662,6 @@ func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	})
-	etag, err := issueReferencesV2ETag("summary", answer)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if core.AnswerNotModified(w, r, etag) {
-		return
-	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 

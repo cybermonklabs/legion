@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,7 +24,7 @@ type SummaryLink struct {
 
 // DirectionSummary is an issue's links in one direction: Deliberate every node a link other than a
 // mention joins to the issue, in either direction, in Closure's order; MentionCount how many other
-// nodes there are, and Mentions the newest of them, newest first.
+// nodes there are, and Mentions the newest of them, newest first by the node's links both ways.
 type DirectionSummary struct {
 	Deliberate, Mentions []SummaryLink
 	MentionCount         int
@@ -85,7 +86,7 @@ func (list summaryList) page(offset, limit int) []summaryLink {
 }
 
 func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool) (out, in summaryList, err error) {
-	outRows, inRows, err := readClosureLinks(ctx, q, who, issueKey)
+	outRows, inRows, err := readClosureLinks(ctx, q, who, issueKey, timedClosureLinks)
 	if err != nil {
 		return out, in, err
 	}
@@ -98,12 +99,18 @@ func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKe
 		return node, found && seen(node.project)
 	}
 	outgoing, incoming := mergeLinks(outRows, nodeOf), mergeLinks(inRows, nodeOf)
-	type directions struct{ out, in, deliberate bool }
+	type directions struct {
+		out, in, deliberate bool
+		newest              time.Time
+	}
 	joined := make(map[nodeIdentity]directions, len(outgoing)+len(incoming))
 	for index, links := range [...][]mergedLink{outgoing, incoming} {
 		for _, link := range links {
 			ways := joined[link.node]
 			ways.out, ways.in = ways.out || index == 0, ways.in || index == 1
+			if link.newest.After(ways.newest) {
+				ways.newest = link.newest
+			}
 			ways.deliberate = ways.deliberate || slices.ContainsFunc(link.kinds, func(kind string) bool { return kind != "mentions" })
 			joined[link.node] = ways
 		}
@@ -111,6 +118,7 @@ func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKe
 	split := func(links []mergedLink, incoming bool) (list summaryList) {
 		for _, link := range links {
 			ways := joined[link.node]
+			link.newest = ways.newest
 			switch {
 			case incoming && ways.out:
 			case ways.deliberate:

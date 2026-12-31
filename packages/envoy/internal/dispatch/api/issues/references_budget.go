@@ -23,17 +23,13 @@ func (s *Server) referencesClosureAllowance() time.Duration {
 	return cmp.Or(s.ReferencesBound, referencesClosureBound)
 }
 
-func (s *Server) inClosureRead(ctx context.Context, who model.Actor, options pgx.TxOptions, read func(context.Context, store.Queryer, model.Actor) error) error {
-	who, err := s.GraphReader(ctx, who)
-	if err != nil {
-		return err
-	}
+func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read func(context.Context, store.Queryer) error) error {
 	bound := s.referencesClosureAllowance()
 	started := s.Clock().Now()
 	bounded, cancel := s.Clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
-	err = s.InSettingsReadWith(bounded, options, closureSettings, func(tx pgx.Tx) error {
-		return read(bounded, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound}, who)
+	err := s.InSettingsReadWith(bounded, options, closureSettings, func(tx pgx.Tx) error {
+		return read(bounded, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound})
 	})
 	if err != nil && closureBoundHit(ctx, err) {
 		return core.Errorf(apicode.ReferencesTimeout,
@@ -42,8 +38,27 @@ func (s *Server) inClosureRead(ctx context.Context, who model.Actor, options pgx
 	return err
 }
 
+func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
+	ctx = core.WithRequestViewer(ctx, who)
+	return s.inClosureRead(ctx, closureSnapshot, func(ctx context.Context, q store.Queryer) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
+		if err != nil {
+			return err
+		}
+		held, err := core.IssueHeld(ctx, q, issueKey)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return core.IssueNotFoundV2(issueKey)
+		}
+		who.Viewer = &viewer
+		return read(ctx, q, who)
+	})
+}
+
 func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey string) (out, in refs.DirectionSummary, err error) {
-	err = s.inClosureRead(ctx, who, closureSnapshot, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
 		out, in, err = refs.ClosureSummary(ctx, q, who, issueKey, projectSeen(ctx), summaryMentions, s.Deps.Origins)
 		return err
@@ -52,7 +67,7 @@ func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey s
 }
 
 func (s *Server) closureMentions(ctx context.Context, who model.Actor, issueKey string, incoming bool, page core.PageQuery) (links []refs.SummaryLink, total int, err error) {
-	err = s.inClosureRead(ctx, who, closureSnapshot, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
 		links, total, err = refs.ClosureMentions(ctx, q, who, issueKey, projectSeen(ctx), incoming, page.Offset, page.Limit, s.Deps.Origins)
 		return err
