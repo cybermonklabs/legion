@@ -32,6 +32,7 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	cause := endDisplaced
 	if observation.PodEnd == runtime.FrozenPodEnd {
 		cause = endFrozen
+		m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
 	}
 	m.recordDisplaced(ctx, observation, cause, false)
 	m.markDisplaced()

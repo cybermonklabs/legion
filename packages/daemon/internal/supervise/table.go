@@ -2256,6 +2256,9 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
+	if request.Hold != "" {
+		m.claim.LastDeathCause, m.claim.LastDeathAt = request.Hold, m.deps.Clock.Now()
+	}
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
 			"by", string(by))

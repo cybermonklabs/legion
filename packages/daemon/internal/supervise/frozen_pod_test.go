@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -12,7 +13,7 @@ import (
 func (h *harness) observeFrozenPodEnd() {
 	h.t.Helper()
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-		Displaced: true, PodEnd: runtime.FrozenPodEnd}})
+		Displaced: true, PodEnd: runtime.FrozenPodEnd, Detail: "the daemon replaced the pod because its launcher no longer answered"}})
 }
 
 func TestAStartThatWaitsForTheEndOfAFrozenPodIsNotCharged(t *testing.T) {
@@ -51,6 +52,9 @@ func TestARelaunchRecordsThatItsPodWasFrozen(t *testing.T) {
 	h.wantCalls("Resume", 1)
 	h.wantEnded(EndedWork{At: at, Cause: endFrozen, Displaced: true, Generation: replaced, Turn: true, TaskTurn: true})
 	h.wantEndedLine(endFrozen)
+	if c := h.claim(); !strings.Contains(c.LastDeathCause, "its launcher no longer answered") || !c.LastDeathAt.Equal(at) {
+		t.Errorf("the claim's record says %q at %s, want why the pod was replaced", c.LastDeathCause, c.LastDeathAt)
+	}
 }
 
 func TestAStopOfTheDaemonHoldsAClaimOnlyWhenItSaysWhy(t *testing.T) {
@@ -68,6 +72,9 @@ func TestAStopOfTheDaemonHoldsAClaimOnlyWhenItSaysWhy(t *testing.T) {
 			wantEndCause(t, h, EndCause{Kind: EndRequested, Request: "stop", By: "daemon", Reason: hold, Generation: ended, At: h.claim().EndCause.At})
 			if got := h.claim().StopHolds(); got != (hold != "") {
 				t.Fatalf("after a stop of the daemon with the reason %q the stop holds the claim: %t", hold, got)
+			}
+			if got := h.claim().LastDeathCause; got != hold {
+				t.Fatalf("the claim's record says %q, want %q", got, hold)
 			}
 			if hold == "" {
 				return
