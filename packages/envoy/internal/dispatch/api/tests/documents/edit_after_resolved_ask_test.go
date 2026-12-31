@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,41 +121,53 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 }
 
 // After a decision block's ask is resolved, a read of the document prints its token and its count
-// of deletes, 0 for a document never deleted, and a delete of the resolved block guarded by that
-// read and naming that count is stored, under the document token and under the block's own token
-// alike. The same delete naming count 1, the number of deletes in the change, is refused 400
-// DELETE_COUNT_NOT_READ and stores nothing: no read of the document printed that count.
+// of deletes: 0 for a document never deleted, 1 after a delete and a restore. A delete of the
+// closed ask's block guarded by that read and naming that count is stored. Under the document
+// token and under the block's own token alike, the same delete is refused and stores nothing when
+// it names a count above the read's, 400 DELETE_COUNT_NOT_READ (at count 0 that is 1, the number
+// of deletes in the change), or one below it, 409 DOCUMENT_DELETED_SINCE_READ.
 func TestAnEditAfterAResolvedAskIsStoredAtTheCountItsReadPrinted(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, TestHooks: true, DocumentTestHooks: true})
 	spec := seedResolvedAsks(t, handler, deps)
 
-	read := readWithCount(t, handler, spec)
-	if read.deletes != 0 {
-		t.Fatalf("a document never deleted reads count %d, want 0", read.deletes)
-	}
-	deleteA1 := map[string]string{"op": "delete", "block": "a1"}
-	notRead := docs.DeleteCountNotReadError{Sent: 1, Document: 0}.Error()
-	for _, guard := range []struct {
-		name         string
-		precondition map[string]any
-	}{
-		{"the document token", documentGuard(read)},
-		{"the block's own token", blockGuard("a1", blockTokenOf(t, handler, spec, "a1"))},
-	} {
-		what := "a delete of the retracted ask's block under " + guard.name + " naming count 1, the deletes in the change"
-		if words := requireEditRefused(t, what, database, spec, http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func() *httptest.ResponseRecorder {
-			return sessionEdit(t, handler, spec, deleteA1, guard.precondition, 1)
-		}); words != notRead {
-			t.Errorf("%s: the refusal reads %q, want %q", what, words, notRead)
+	for deletes, block := range []string{"a1", "a2"} {
+		if deletes > 0 {
+			markDeletedAndRestored(t, handler, database, spec, int64(deletes))
 		}
+		read := readWithCount(t, handler, spec)
+		if read.deletes != int64(deletes) {
+			t.Fatalf("after %d deletes and restores the read prints count %d, want %d", deletes, read.deletes, deletes)
+		}
+		remove := map[string]string{"op": "delete", "block": block}
+		guards := []struct {
+			name         string
+			precondition map[string]any
+		}{
+			{"the document token", documentGuard(read)},
+			{"the block's own token", blockGuard(block, blockTokenOf(t, handler, spec, block))},
+		}
+		for _, guard := range guards {
+			for _, sent := range []int64{read.deletes - 1, read.deletes + 1} {
+				if sent < 0 {
+					continue
+				}
+				status, code, want := http.StatusConflict, "DOCUMENT_DELETED_SINCE_READ", docs.DocumentDeletedSinceReadMessage
+				if sent > read.deletes {
+					status, code, want = http.StatusBadRequest, "DELETE_COUNT_NOT_READ", docs.DeleteCountNotReadError{Sent: sent, Document: read.deletes}.Error()
+				}
+				what := fmt.Sprintf("a delete of %s under %s naming count %d at count %d", block, guard.name, sent, read.deletes)
+				if words := requireEditRefused(t, what, database, spec, status, code, func() *httptest.ResponseRecorder {
+					return sessionEdit(t, handler, spec, remove, guard.precondition, sent)
+				}); words != want {
+					t.Errorf("%s: the refusal reads %q, want %q", what, words, want)
+				}
+			}
+		}
+		guard := guards[deletes%len(guards)]
+		requireEditStored(t, fmt.Sprintf("a delete of %s under %s at the count the read printed, %d", block, guard.name, read.deletes),
+			sessionEdit(t, handler, spec, remove, guard.precondition, read.deletes))
 	}
-
-	requireEditStored(t, "a delete of the retracted ask's block under the document token, at the count the read printed",
-		sessionEdit(t, handler, spec, deleteA1, documentGuard(readWithCount(t, handler, spec)), read.deletes))
-	fresh := readWithCount(t, handler, spec)
-	requireEditStored(t, "a delete of the resolved ask's block under its own token, at the count the read printed",
-		sessionEdit(t, handler, spec, map[string]string{"op": "delete", "block": "a2"}, blockGuard("a2", blockTokenOf(t, handler, spec, "a2")), fresh.deletes))
 	if text := apitest.AgentText(t, handler, spec); strings.Contains(text, "#a1") || strings.Contains(text, "#a2") || !strings.Contains(text, "A paragraph that stays.") {
 		t.Fatalf("after both deletes the document reads:\n%s\nwant a1 and a2 gone and the paragraph kept", text)
 	}

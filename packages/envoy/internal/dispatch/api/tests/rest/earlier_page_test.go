@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -98,15 +99,18 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 // answer is not DOCUMENT_DELETED_SINCE_READ.
 func TestAWriteNamingACountAboveTheDocumentsIsAnswered400(t *testing.T) {
 	t.Parallel()
-	refusal := docs.DeleteCountNotReadError{Sent: 2, Document: 1}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
-	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal))
-	code, text := testserver.RefusalOf(t, response)
-	if response.Code != http.StatusBadRequest || code != "DELETE_COUNT_NOT_READ" || text != refusal.Error() {
-		t.Errorf("%+v answered %d %s, want 400 DELETE_COUNT_NOT_READ with the words %q", refusal, response.Code, response.Body.String(), refusal.Error())
-	}
-	if !strings.Contains(text, "delete_count 2") || !strings.Contains(text, "count of deletes is 1") {
-		t.Errorf("the refusal reads %q, want it to name the count sent (2) and the document's (1)", text)
+	for _, refusal := range []docs.DeleteCountNotReadError{{Sent: 1, Document: 0}, {Sent: 2, Document: 1}} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+		response := httptest.NewRecorder()
+		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal))
+		code, text := testserver.RefusalOf(t, response)
+		if response.Code != http.StatusBadRequest || code != "DELETE_COUNT_NOT_READ" || text != refusal.Error() {
+			t.Errorf("%+v answered %d %s, want 400 DELETE_COUNT_NOT_READ with the words %q", refusal, response.Code, response.Body.String(), refusal.Error())
+		}
+		sent := regexp.MustCompile(fmt.Sprintf(`\bdelete_count %d\b`, refusal.Sent))
+		document := regexp.MustCompile(fmt.Sprintf(`\bcount of deletes is %d\b`, refusal.Document))
+		if !sent.MatchString(text) || !document.MatchString(text) {
+			t.Errorf("the refusal reads %q, want it to name the count sent (%d) and the document's (%d)", text, refusal.Sent, refusal.Document)
+		}
 	}
 }
