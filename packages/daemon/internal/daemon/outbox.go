@@ -1430,7 +1430,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 var errOwnWriteFenced = errors.New("another status write held the reading, and was fenced")
 
 func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispatch.Issue, status, person string, unlanded func(error) bool, write func(record.OwnWriteAsker) error) error {
-	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d:%d", row.ID, read.LastSeq)}
+	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d", row.ID)}
 	if read.LastSeq < 1 {
 		return write(asker)
 	}
@@ -1528,7 +1528,7 @@ func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, stat
 	if r.pool == nil || below < 1 {
 		return nil, nil
 	}
-	operation := rowOperation(row)
+	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
 	var earlier []record.OwnWriteAsker
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -1538,12 +1538,8 @@ func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, stat
 		return nil, fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, below, err)
 	}
 	return slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool {
-		return (asker.Operation != operation && !strings.HasPrefix(asker.Operation, operation+":")) || asker.Status != status
+		return asker.Operation != operation || asker.Status != status
 	}), nil
-}
-
-func rowOperation(row record.OutboxRow) string {
-	return fmt.Sprintf("legion:outbox:%d", row.ID)
 }
 
 func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
