@@ -97,7 +97,7 @@ func nodesTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				lens := premortem(t, tour, issue.Key)
 				propose(t, tour, issue.Key, lens)
-				return TourRequest{Path: map[string]string{"key": issue.Key, "id": lens.Address}, Body: map[string]any{"state": "settled"}, As: alice}
+				return TourRequest{Path: map[string]string{"key": issue.Key, "id": "lens/" + lens.ID}, Body: map[string]any{"state": "settled"}, As: alice}
 			},
 			Missing: nodeMissing,
 		},
