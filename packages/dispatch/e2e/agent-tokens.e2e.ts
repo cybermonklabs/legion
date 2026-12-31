@@ -511,6 +511,25 @@ function colourOf(page: Page, className: string): Promise<string> {
   }, className);
 }
 
+async function expectPlainDate(
+  time: Locator,
+  at: string,
+  parts: Intl.DateTimeFormatOptions,
+  what: string
+): Promise<void> {
+  const page = time.page();
+  const date = await page.evaluate(
+    ({ at, parts }) => new Intl.DateTimeFormat(undefined, parts).format(new Date(at)),
+    { at, parts }
+  );
+  await expect(time, what).toHaveAttribute("datetime", at);
+  await expect(time, what).toHaveText(date);
+  expect(
+    await time.evaluate((drawn) => getComputedStyle(drawn).color),
+    `${what}, in a colour other than the warning's`
+  ).not.toBe(await colourOf(page, inlineWarningText));
+}
+
 function tokenRow(page: Page, name: string): Locator {
   return page
     .getByRole("table", { name: "Agent tokens" })
@@ -823,17 +842,12 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expect(sixExpires).toHaveText(/ · in 6 days$/);
   expect(await sixExpires.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
   const eightExpires = tokenRow(page, "Eight days left").locator("time").last();
-  const eightDate = await page.evaluate(
-    (at) =>
-      new Intl.DateTimeFormat(undefined, {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      }).format(new Date(at)),
-    tokens.eightDays.expires_at
+  await expectPlainDate(
+    eightExpires,
+    tokens.eightDays.expires_at,
+    { day: "numeric", month: "short", year: "numeric" },
+    "the expiry of a token with eight days left"
   );
-  await expect(eightExpires).toHaveText(eightDate);
-  expect(await eightExpires.evaluate((time) => getComputedStyle(time).color)).not.toBe(warning);
 
   await page.getByRole("button", { exact: true, name: "Edit Eight days left" }).click();
   const edit = page.getByRole("dialog", { name: "Edit Eight days left" });
@@ -1531,7 +1545,10 @@ test("a token that another person revoked is one line of a table the column hold
   page,
 }, testInfo) => {
   const by = "admin@example.com";
-  const revoked = await mintAsAlice({ name: NAME_40 });
+  const revoked = await mintAsAlice({
+    expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
+    name: NAME_40,
+  });
   await revokeAsAlice(revoked.id);
   await mintAsAlice({ name: "laptop" });
   await listTokensWith(page, new Map([[revoked.id, { revoked_by: by }]]));
@@ -1560,6 +1577,12 @@ test("a token that another person revoked is one line of a table the column hold
     listed.expires_at,
     listed.revoked_at,
   ]);
+  await expectPlainDate(
+    row.locator("time").nth(1),
+    listed.expires_at,
+    { day: "numeric", month: "short", year: "numeric" },
+    "the expiry on the revoked token's row, six days before it"
+  );
   expect(await drawnLinesOf(row), "the lines of the revoked token's row").toBe(1);
   expect((await nameDrawn(row, revoked)).whole, "the 40-character name stands whole").toBe(true);
   expect(
@@ -1583,6 +1606,12 @@ test("a token that another person revoked is one line of a table the column hold
     ).toEqual({ facts: true, mark: true, name: true });
     expect(mark.text).toMatch(/^Revoked \S+ \S+ by admin@example\.com$/);
     expect(facts.text).toMatch(/^Created .+ · Used never · Expires \S+ \S+$/);
+    await expectPlainDate(
+      card.locator(":scope > p time").last(),
+      listed.expires_at,
+      { day: "numeric", month: "short" },
+      `the expiry on the revoked token's card at ${width} px, six days before it`
+    );
     await assertPageFits(page);
     await section.screenshot({ path: testInfo.outputPath(`revoked-by-another-${width}.png`) });
   }
@@ -1629,6 +1658,14 @@ test("at 390 px the card of a token that another person revoked keeps three line
     expect(mark.whole, `the login on ${label}'s card stands whole`).toBe(wholeLogin);
     if (!wholeLogin) expect(mark.ellipsis, `the login cut on ${label}'s card`).toBe(true);
     expect(facts.text).toMatch(/^Created 12mo ago · Used 12mo ago · Expires \S+ \S+$/);
+    const token = listed.find((each) => each.name === label);
+    if (token === undefined) throw new Error(`${label} is not listed`);
+    await expectPlainDate(
+      card.locator(":scope > p time").last(),
+      token.expires_at,
+      { day: "numeric", month: "short" },
+      `the expiry on ${label}'s card, six days before it`
+    );
     expect(facts.whole, `the facts "${facts.text}" cut nowhere`).toBe(true);
   }
   await assertPageFits(page);
