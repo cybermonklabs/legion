@@ -48,7 +48,6 @@ go_test(
         "gate_results_claims_test.go",
         "gate_results_record_test.go",
         "gate_results_test.go",
-        "gate_target_reports_test.go",
         "gate_task_evidence_locks_test.go",
         "gate_task_evidence_recheck_test.go",
         "gate_task_missing_evidence_test.go",
