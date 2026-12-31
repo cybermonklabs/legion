@@ -895,3 +895,146 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_removal_ignores_names",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts", "tests/codex-new-thread.test.ts", "tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/removal-ignores-names/0.laid packages/envoy-client/src/host/followed-topics.ts",
+    bun_args = ["-t", "'(a topic that a session asked for by its own name stays when it removes the wide form|its wide form stays when that is removed, also through restarts|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA + glob(["c/removal-ignores-names/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_names_not_restored",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts", "tests/codex-new-thread.test.ts"],
+    before = "cp -f packages/claude-envoy/c/names-not-restored/0.laid packages/claude-envoy/src/envoy-channel-server.ts",
+    bun_args = ["-t", "'(a topic that a session asked for by its own name stays when it removes the wide form|its wide form stays when that is removed, also through restarts)'"],
+    data = _TEST_MAIN_DATA + glob(["c/names-not-restored/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_person_ends_more_than_the_agent",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts", "tests/codex-new-thread.test.ts"],
+    before = "cp -f packages/claude-envoy/c/person-ends-more-than-the-agent/0.laid packages/envoy-client/src/delivery-ledger.ts",
+    bun_args = ["-t", "'(also for the names after a restart|removal of a wide form alone leaves a topic that the session asked for)'"],
+    data = _TEST_MAIN_DATA + glob(["c/person-ends-more-than-the-agent/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_stopping_refuses_nothing",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts", "tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/stopping-refuses-nothing/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer a session that stops refuses both|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA + glob(["c/stopping-refuses-nothing/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_messages_off_refuse_nothing",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/messages-off-refuse-nothing/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer messages off refuse a subscribe alone)'"],
+    data = _TEST_MAIN_DATA + glob(["c/messages-off-refuse-nothing/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_refusal_not_told",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/refusal-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer each topic that the listener refuses, with its reason)'"],
+    data = _TEST_MAIN_DATA + glob(["c/refusal-not-told/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_already_counts_as_added",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts", "tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/already-counts-as-added/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer what is new, what was followed before|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA + glob(["c/already-counts-as-added/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_inbox_not_kept",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts", "tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/inbox-not-kept/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer what is new, what was followed before|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA + glob(["c/inbox-not-kept/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_role_topic_not_kept",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/role-topic-not-kept/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer a held role.s own topic stays)'"],
+    data = _TEST_MAIN_DATA + glob(["c/role-topic-not-kept/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_failed_registration_not_told",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/failed-registration-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer a warning, and a registration that fails)'"],
+    data = _TEST_MAIN_DATA + glob(["c/failed-registration-not-told/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_host_leaves_a_state_out",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/host-leaves-a-state-out/0.laid packages/claude-envoy/tests/envoy-channel-follow-answers.test.ts",
+    bun_args = ["-t", "'(a session that stops refuses both)'"],
+    data = _TEST_MAIN_DATA + glob(["c/host-leaves-a-state-out/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts", "tests/codex-new-thread.test.ts", "tests/fallback-server.test.ts", "tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    bun_args = ["-t", "'(a session that stops refuses both|a topic that a session asked for by its own name stays when it removes the wide form|also for the names after a restart|both subscription tools answer a held role.s own topic stays|both subscription tools answer a session that stops refuses both|both subscription tools answer a warning, and a registration that fails|both subscription tools answer each topic that the listener refuses, with its reason|both subscription tools answer messages off refuse a subscribe alone|both subscription tools answer what is new, what was followed before|its wide form stays when that is removed, also through restarts|removal of a wide form alone leaves a topic that the session asked for|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)

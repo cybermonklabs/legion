@@ -505,3 +505,158 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_removal_ignores_names",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/removal-ignores-names/0.laid packages/envoy-client/src/host/followed-topics.ts",
+    bun_args = _TIMEOUT + ["-t", "'(its wide form stays when that is removed, also through restarts)'"],
+    data = _TEST_DATA + glob(["c/removal-ignores-names/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_names_not_restored",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/names-not-restored/1.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(its wide form stays when that is removed, also through restarts)'"],
+    data = _TEST_DATA + glob(["c/names-not-restored/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_takeover_drops_names",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/takeover-drops-names/0.laid packages/envoy-client/src/host/legacy-takeover.ts",
+    bun_args = _TIMEOUT + ["-t", "'(stays in a fork too when its wide form is removed there)'"],
+    data = _TEST_DATA + glob(["c/takeover-drops-names/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_subagent_ignores_names",
+    size = "small",
+    srcs = ["extensions/envoy.test.ts"],
+    before = "cp -f packages/pi-envoy/c/subagent-ignores-names/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a topic the child asked for by its own name stays when the child removes its wildcard)'"],
+    data = _TEST_DATA + glob(["c/subagent-ignores-names/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_person_ends_more_than_the_agent",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/person-ends-more-than-the-agent/0.laid packages/envoy-client/src/delivery-ledger.ts",
+    bun_args = _TIMEOUT + ["-t", "'(also for the names after a restart)'"],
+    data = _TEST_DATA + glob(["c/person-ends-more-than-the-agent/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_stopping_refuses_nothing",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/stopping-refuses-nothing/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer a session that stops refuses both)'"],
+    data = _TEST_DATA + glob(["c/stopping-refuses-nothing/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_messages_off_refuse_nothing",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/messages-off-refuse-nothing/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer messages off refuse a subscribe alone)'"],
+    data = _TEST_DATA + glob(["c/messages-off-refuse-nothing/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_refusal_not_told",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/refusal-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer each topic that the listener refuses, with its reason)'"],
+    data = _TEST_DATA + glob(["c/refusal-not-told/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_already_counts_as_added",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/already-counts-as-added/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer what is new, what was followed before)'"],
+    data = _TEST_DATA + glob(["c/already-counts-as-added/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_inbox_not_kept",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/inbox-not-kept/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer what is new, what was followed before)'"],
+    data = _TEST_DATA + glob(["c/inbox-not-kept/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_role_topic_not_kept",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/role-topic-not-kept/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer a held role.s own topic stays)'"],
+    data = _TEST_DATA + glob(["c/role-topic-not-kept/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_failed_registration_not_told",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/failed-registration-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer a warning, and a registration that fails)'"],
+    data = _TEST_DATA + glob(["c/failed-registration-not-told/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts", "extensions/envoy.test.ts", "src/follow-answers.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'(a topic the child asked for by its own name stays when the child removes its wildcard|also for the names after a restart|both subscription tools answer a held role.s own topic stays|both subscription tools answer a session that stops refuses both|both subscription tools answer a warning, and a registration that fails|both subscription tools answer each topic that the listener refuses, with its reason|both subscription tools answer messages off refuse a subscribe alone|both subscription tools answer what is new, what was followed before|its wide form stays when that is removed, also through restarts|stays in a fork too when its wide form is removed there)'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
