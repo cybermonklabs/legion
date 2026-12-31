@@ -75,6 +75,7 @@ func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
 		"GET /api/v1/issues/{key}/handoffs/bodies": "ids",
 		"GET /api/v1/artifacts/{id}/changes":       "from",
 		"GET /api/v2/references":                   "to",
+		"GET /api/v1/reference-rows":               "to",
 	}
 	var routes []dispatchapi.MountedRoute
 	for _, mount := range sortedKeys(subjects) {

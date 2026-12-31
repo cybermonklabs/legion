@@ -51,6 +51,7 @@ var bootWorks = map[string]string{
 	"startStoreLoops: api.RunIndexRetirement":                      "index_retirement",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild": "meaning_vectors",
 	"prepareServer: textversions.Run":                              "search_text_versions_fill",
+	"agreedOnBuild: store.RequeueSlashNamedSearchItems":            "search_items_queue",
 	"serve: upkeep.Run":                                            "search_upkeep",
 }
 
@@ -93,7 +94,7 @@ var bootOut = map[string]string{
 		"(internal/dispatch/processes/processes.go)",
 	"deregisterAfterDrain: registration.Deregister": "removes the process's own row of server_processes once it drained at shutdown, which owes no work " +
 		"(internal/dispatch/processes/processes.go, cmd/dispatch/registry.go)",
-	"prepareServer: api.DeliveryRankCutover": "makes the delivery rank cutover the startup announcer runs once every live process runs this build: one transaction, which owes nothing after " +
+	"prepareServer: agreedOnBuild": "makes the delivery rank cutover the startup announcer runs once every live process runs this build: one transaction, which owes nothing after " +
 		"(internal/dispatch/api/delivery_rank_cutover.go, cmd/dispatch/startup_http.go)",
 	"prepareServer: startup.New": "builds the startup announcer and hands it the delivery rank cutover, which its announcing pass runs in the transaction that reads every live " +
 		"process serving this build: one transaction, which owes nothing after (internal/dispatch/startup/started.go, internal/dispatch/api/delivery_rank_cutover.go)",
@@ -108,9 +109,6 @@ var bootOut = map[string]string{
 		"(internal/dispatch/push/sender.go, internal/dispatch/push/deliveries.go, cmd/dispatch/startup_push.go)",
 	"pushMembership: membership.ConfirmUntilCanceled": "the push sender's check of a person's membership before it pushes to them, which confirms the person's sign-in again " +
 		"or ends it, writing the person's identity record, which owes nothing (internal/dispatch/identity/membership.go, cmd/dispatch/startup_push.go)",
-	"startStoreLoops: api.RunFileTextExtractor": "the file text extractor every process runs, which writes the file text of each version the uploads did not; file_text's " +
-		"reason in tablesOut gives why no Work waits on it: a version whose bytes the file store cannot serve stays owed (internal/dispatch/api/file_text.go, " +
-		"internal/dispatch/store/file_text.go)",
 	"startDelivery: legion.StartIntake":                 "the Legion state intake off NATS, which the events of the Legion daemon drive; tablesOut leaves its tables out (internal/dispatch/legion/intake.go)",
 	"buildAppContext: routes.BuildAppContext":           gitHubClient("the application context's GitHub App clients"),
 	"ciReconciler: githubapp.New":                       gitHubClient("the CI reconcile's GitHub App client"),
@@ -173,6 +171,12 @@ var bootOut = map[string]string{
 		"(cmd/dispatch/request_series.go, internal/dispatch/api/declared_routes.go)",
 	"prepareServer: background.PrepareOpenAPI": "renders the OpenAPI document from the route table and serves no request, so none of the handlers this reading follows runs " +
 		"(cmd/dispatch/startup_http.go)",
+	"poll: readiness.Check":          readinessRead,
+	"readyzHandler: readiness.Check": readinessRead,
+	"fillPause: textversions.NewPause": "reads the database's load before each batch of a fill and writes nothing; this reading follows the Read of its load signal into " +
+		"the API's request bodies, which are no load signal (internal/dispatch/textversions/pause.go, internal/dispatch/api/body_drain.go)",
+	"startLateBackgroundLoops: background.RunChangePlanner": "works each command-bar run a person asked for, where the process has a decider and a change writer, and gives back the " +
+		"runs it holds as it stops; tablesOut gives why going_runs holds no boot work (internal/dispatch/api/core/going_change_planner.go, internal/dispatch/goingrun/lease.go)",
 	"prepareServer: routes.New": "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
 }
 
@@ -199,6 +203,9 @@ const decisionStep = "the decisions step's ticks, kept for one release, which ca
 
 const mergeStateHold = "the hold the merge state reader takes while it reads GitHub, one row that names its live holder and owes no work " +
 	"(cmd/dispatch/merge_state.go, internal/dispatch/duty/hold.go)"
+
+const readinessRead = "reads the recorded migrations and release passes in one read-only transaction and writes nothing " +
+	"(internal/dispatch/readiness/readiness.go, cmd/dispatch/readyz.go)"
 
 const versionPass = "the version pass, which stores older document versions as deltas at a steady pace for as long as documents are written, so no wait ends it; " +
 	"tablesOut gives why its tables hold no boot work (cmd/dispatch/startup_version_pass.go, internal/dispatch/versions/pass.go)"
@@ -400,8 +407,8 @@ var tablesOut = map[string]string{
 	"going_run_events":    schemaState("a command-bar run's saved events, kept with their run", "20261222141900_going_run_tables.up.sql"),
 	"going_run_grants":    schemaState("the credential that authorized each command-bar run, kept with its run", "20261222141900_going_run_tables.up.sql"),
 	"going_run_steps":     schemaState("a command-bar run's saved steps, kept with their run", "20261222141900_going_run_tables.up.sql"),
-	"going_runs": "the command-bar runs people asked for, which no loop of this build claims; the maintenance sweep stops an abandoned one and deletes those past retention " +
-		"(internal/dispatch/api/maintenance.go)",
+	"going_runs": "the command-bar runs people asked for, which the change planner claims and works in minutes, and which then end or wait for their person, so no wait drains them; the maintenance sweep " +
+		"stops an abandoned one and deletes those past retention (internal/dispatch/api/core/going_change_planner.go, internal/dispatch/api/maintenance.go)",
 	"graph_backfill_horizon": "the event-log horizon an operator's backfill-graph-store command began at, from which the block index's cursor starts; no server loop writes it " +
 		"(internal/dispatch/graphcensus/backfill.go)",
 	"graph_nodes": "the graph store's nodes, which graphstore writes inside each write; the graph writes still owed are the block index cursor's and the decisions step's, not this " +
