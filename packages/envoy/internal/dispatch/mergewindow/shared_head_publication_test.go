@@ -221,9 +221,10 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, []edge, [2]stRole) {
 	return s, edges, roles
 }
 
-func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
 	s, edges, roles := stSnapshot(c)
-	a := answer(s, edges...)
+	w := mergewindow.NewPassWindow(s)
+	a := answerOf(s.BaseSHA, w.Needed(), edges...)
 	var lowers, peers [2]string
 	for k, r := range roles {
 		if r.lower != 0 {
@@ -262,7 +263,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 		}
 		a[key] = given
 	}
-	return s, a, realized
+	return w, s, a, realized
 }
 
 // stCopy is a copy of answers a that shares nothing a write through either can reach.
@@ -341,7 +342,7 @@ type stOutcome struct {
 // built again and a copy of the answers taken before either evaluation, not answers asked of
 // Needed a second time; the snapshot built again must be the one Needed was asked of.
 func stCheck(c stCase) stOutcome {
-	s, a, realized := stBuild(c)
+	w, s, a, realized := stBuild(c)
 	js, _, _ := stSnapshot(c)
 	ja := stCopy(a)
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
@@ -349,7 +350,7 @@ func stCheck(c stCase) stOutcome {
 		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
 		return o
 	}
-	published := mergewindow.Evaluate(s, a)
+	published := w.Evaluate(a)
 	judged := mergewindow.EvaluateJudged(js, ja)
 	if recordEvaluations {
 		recordEvaluation("st-answers", o.key, a)

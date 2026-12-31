@@ -79,13 +79,19 @@ type edge struct{ change, protected string }
 // otherwise. A question Needed does not ask gets no answer, so a verdict that needs one it
 // did not ask is Not judged.
 func answer(s mergewindow.Snapshot, edges ...edge) mergewindow.Answers {
+	return answerOf(s.BaseSHA, mergewindow.Needed(s), edges...)
+}
+
+// answerOf is answer of the questions needed, at base: a table that asks and evaluates one window
+// (mergewindow.PassWindow) answers what that window needs.
+func answerOf(base string, needed []conflicts.Question, edges ...edge) mergewindow.Answers {
 	a := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(s) {
+	for _, q := range needed {
 		verdict, files := conflicts.VerdictClean, []string{}
 		if slices.Contains(edges, edge{q.Head, q.Protected}) {
 			verdict, files = conflicts.VerdictConflict, []string{"s.txt"}
 		}
-		a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
+		a[mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
 	return a
 }
