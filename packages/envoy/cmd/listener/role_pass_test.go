@@ -1002,14 +1002,23 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
 		key := "shared-" + id.New()
+		released := make(chan struct{})
+		letTheRelayRead := sync.OnceFunc(func() { close(released) })
+		t.Cleanup(letTheRelayRead)
+		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+			<-released
+			return nil
+		}})
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
 			require(t, "the first sender's send", http.StatusOK)
 		rig.logsRead = rig.harness.logs.Len()
-		rig.holdDrains(t)
 		rig.released(t, passHolder, passRole)
+		letTheRelayRead()
+		testwait.Eventually(t, "the relay's copy of the first message in the role's kept lane", func() bool { return len(rig.keptCopies(t, passRole)) == 1 })
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")
+		testwait.Eventually(t, "the drain's forward of the first message to the next holder", func() bool { return len(rig.forwards(t, next)) == 1 })
 		stored, release := rig.loseAForwardsAck(t)
 		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
 		answered := rig.start(t, request)
