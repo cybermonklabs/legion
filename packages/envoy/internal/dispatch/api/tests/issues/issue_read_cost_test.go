@@ -105,7 +105,7 @@ func encodeRequirementDocUpdate(t *testing.T, markdown string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte) seededCostIssue {
+func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte, record func(string, string, time.Duration)) seededCostIssue {
 	t.Helper()
 	ctx := context.Background()
 	const actor = `{"kind":"user","id":"alice"}`
@@ -121,9 +121,11 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 
 	exec := func(what, sql string, args ...any) {
 		t.Helper()
+		started := time.Now()
 		if _, err := tx.Exec(ctx, sql, args...); err != nil {
 			t.Fatalf("seed %s (%s): %v", shape.name, what, err)
 		}
+		record(shape.name, what, time.Since(started))
 	}
 
 	exec("project", `
@@ -149,11 +151,13 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	`, issueKey, shape.project, actor, base, shape.docs)
 
 	var deepestID string
+	started := time.Now()
 	if err := tx.QueryRow(ctx, `
 		select id::text from artifacts where issue_key = $1 and is_primary
 	`, issueKey).Scan(&deepestID); err != nil {
 		t.Fatalf("seed %s: read deepest doc id: %v", shape.name, err)
 	}
+	record(shape.name, "deepest doc id", time.Since(started))
 
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
@@ -223,6 +227,7 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		select 'comment', id::text, 'issue', $3 from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
 	var citerID string
+	started = time.Now()
 	if err := tx.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		values ($1, $2, 'citer', 'citer.md', 'doc', false, $3::jsonb, $4)
@@ -230,6 +235,7 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	`, hostKey, shape.project, actor, base).Scan(&citerID); err != nil {
 		t.Fatalf("seed %s (citer document): %v", shape.name, err)
 	}
+	record(shape.name, "citer document", time.Since(started))
 	exec("citer version", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		values ($1::uuid, 1, $2, 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true, $4)
@@ -239,9 +245,11 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		values ('artifact', $1, 'artifact', $2)
 	`, citerID, issueKey+"/spec")
 
+	started = time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit seed %s: %v", shape.name, err)
 	}
+	record(shape.name, "commit", time.Since(started))
 
 	cut := base.Add(989*time.Second + 500*time.Millisecond)
 	return seededCostIssue{
@@ -279,11 +287,21 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	type seedTiming struct {
+		shape, operation string
+		elapsed          time.Duration
+	}
+	var seedTimings []seedTiming
+	recordSeedTiming := func(shape, operation string, elapsed time.Duration) {
+		seedTimings = append(seedTimings, seedTiming{shape, operation, elapsed})
+	}
 	seedStarted := time.Now()
 	ctx := context.Background()
+	started := time.Now()
 	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
 	}
+	recordSeedTiming("setup", "disable artifact_versions autovacuum", time.Since(started))
 
 	const specMarkdown = "# Spec\n\n:::requirement{#r1}\nThe issue read stays flat.\n:::\n"
 	specUpdate := encodeRequirementDocUpdate(t, specMarkdown)
@@ -303,15 +321,20 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	seeded := make([]seededCostIssue, len(shapes))
 	byName := map[string]seededCostIssue{}
 	for index, shape := range shapes {
-		seeded[index] = seedCostShape(t, single.Pool, shape, specMarkdown, specUpdate)
+		seeded[index] = seedCostShape(t, single.Pool, shape, specMarkdown, specUpdate, recordSeedTiming)
 		byName[shape.name] = seeded[index]
 	}
-	raceIssue := seedCostShape(t, single.Pool, raceShape, specMarkdown, specUpdate)
+	raceIssue := seedCostShape(t, single.Pool, raceShape, specMarkdown, specUpdate, recordSeedTiming)
 
+	started = time.Now()
 	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
+	recordSeedTiming("setup", "analyze", time.Since(started))
 	t.Logf("seeded and analyzed the six issue shapes in %s", time.Since(seedStarted))
+	for _, timing := range seedTimings {
+		t.Logf("issue-read-cost seed timing shape=%s operation=%q elapsed_ns=%d", timing.shape, timing.operation, timing.elapsed.Nanoseconds())
+	}
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:         single,
