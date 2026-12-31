@@ -14,10 +14,9 @@ The command finds the daemon as every operator command does (`--config`, `--port
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
 While the project is paused ([Pausing a project](pausing-a-project.md#pausing-a-project)), a daemon process that has run no release answers the release `409 PROJECT_PAUSED`, its dry run included, and records, stops and deletes nothing.
-The pause ended each role's session, and a release reads a pod in which no role process runs only through the pod's launcher, which does not use the issue's attribution trailers (step 2 below), and asks nobody in that pod to push.
 The refusal names the pause that stands under `pause`.
 The command prints the refusal and exits 1.
-Resume the project (`legion project resume`), which starts again each queued owner of an open step whose issue is still in the workflow, and run the release again.
+Resume the project (`legion project resume`) to release eligible work, then run the release again.
 The daemon reads the pause before the release sets its mark, and again in the transaction that records the release, which takes the same lock as the pause's own transaction, so of a pause and a release asked at the same moment one is refused.
 A daemon process that has run a release answers that release, its dry run included, before it reads the pause, as it does with no pause, since that answer starts nothing: a pause is refused while the release runs (below), so a pause that holds the project then was taken once the release had finished, and the command run again prints that release and exits as it does with no pause.
 

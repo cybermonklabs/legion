@@ -239,12 +239,13 @@ The first sweep after its agent is ready asks it.
 A ready session claims its role's topic inside its first turn or at the first-turn bound, so a message published inside that window finishes undelivered, and the next sweep asks that role again.
 The message can reach a role in the middle of a turn, and it tells the role to act at once.
 The round wakes and resumes no role to read the message.
-A claim whose session the daemon ended, a project pause's stop and a project release's stop ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) among them, runs no process and no turn in the pod, so the round passes it over: it neither asks that claim nor waits for it, whatever the workspace holds (dispatch://INFRA-4109 R1).
+The round passes over a claim whose process the daemon ended, including one a [project release](releasing-a-projects-pods.md#releasing-a-projects-pods) stopped.
+It neither asks that claim nor waits for it.
 An ask would reach no session, and a wake or a resume would override the reason the daemon stopped the claim.
 An ask whose role has answered the round by the time the outbox publishes it finishes without a publish (`UpdateAskAnswered`): the sweep read the role before it answered, and an answered role is not asked what it has done.
 A `failed` claim is left out the same way: it runs no turn on the pod, so the round neither asks it nor waits for it, and a retry brings it back into the round as any other claim.
 A claim whose launch waits on the round's pod is left out of the wait too: it runs no process there, so the round waits on no answer of it and never asks it ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), under the transition file).
-While the project is paused no round opens over a pod and none replaces one: a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
+While a [project is paused](pausing-a-project.md#pausing-a-project), a round already open waits for Resume and the daemon opens no new round or replacement (`roundClock.held`).
 No claim is left out of a round for the contract its plugin records:
 a role whose `legion` tool has no `ready_for_update` operation is told to do the first three steps and end its turn, since its round stops waiting for its roles at the bound whatever it does.
 The end of a turn is no answer at any contract: only the `ready_for_update` call answers the round.

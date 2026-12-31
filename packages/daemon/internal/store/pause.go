@@ -111,8 +111,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	if strings.TrimSpace(req.Reason) == "" {
 		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs a reason", req.Project)
 	}
-	if req.At.IsZero() || req.StopRow == nil {
-		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs its moment and the builder of its stop rows", req.Project)
+	if req.At.IsZero() {
+		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs its moment", req.Project)
 	}
 	token, err := claim.ProjectToken(req.Project)
 	if err != nil {
@@ -139,18 +139,20 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
-		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
-		if err != nil {
-			return err
-		}
-		for _, stop := range live {
-			if _, err := OpenPauseStopTx(ctx, tx, pause, stop, req.At); err != nil {
+		if req.StopRow != nil {
+			live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
+			if err != nil {
 				return err
 			}
-			if err := queuePauseStopRow(ctx, tx, pause, stop, req.StopRow, req.At); err != nil {
-				return err
+			for _, stop := range live {
+				if _, err := OpenPauseStopTx(ctx, tx, pause, stop, req.At); err != nil {
+					return err
+				}
+				if err := queuePauseStopRow(ctx, tx, pause, stop, req.StopRow, req.At); err != nil {
+					return err
+				}
+				stops = append(stops, stop)
 			}
-			stops = append(stops, stop)
 		}
 		return nil
 	})

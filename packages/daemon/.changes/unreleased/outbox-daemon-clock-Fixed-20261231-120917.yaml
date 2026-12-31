@@ -3,9 +3,10 @@ body: >-
   The daemon's outbox now reads due rows by the daemon's own clock, the clock that stamps each
   row's due time. Before, it read them by wall time, so with a clock set ahead (for example a test
   clock moved a day forward) rows such as an architect's start or a status write waited a day
-  before they ran. The rows a pause, a resume, an idle pod's release and the boot's retirement of
-  old work queue are now due at the daemon's moment too, not at the database's now(): a row stamped
-  by one clock and read by the other waited for the difference between them.
+  before they ran. The rows queued for a resume's owed starts, a late owed launch, an idle pod's
+  release and the boot's retirement of old work are now due at the daemon's moment too, not at the
+  database's now(): a row stamped by one clock and read by the other waited for the difference
+  between them.
 time: 2026-12-31T12:09:17Z
 custom:
     Issue: outbox-daemon-clock

@@ -30,8 +30,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	trace := r.traced()
 	r.bootTaskImplementers(issue)
 
-	r.pauseProject()
-	r.awaitState(worker, supervise.StateQueued, "the pause stops the idle implementer")
+	first := r.pauseProject()
+	r.runLegacyPauseStop(first.ID, worker)
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
@@ -98,8 +98,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	r.envoy.gone(worker)
 	r.bootTaskImplementers(issue)
 
-	r.pauseProject()
-	r.awaitState(worker, supervise.StateQueued, "the pause stops the idle implementer")
+	first := r.pauseProject()
+	r.runLegacyPauseStop(first.ID, worker)
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	attempts := heldRowAttempts(t, r, message)
@@ -138,7 +138,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	r.bootTaskImplementers(issue)
 
 	first := r.pauseProject()
-	r.awaitState(worker, supervise.StateQueued, "the first pause stops the idle implementer")
+	r.runLegacyPauseStop(first.ID, worker)
 	testwait.Eventually(t, "the first pause's stop to end stopped", func() bool {
 		return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'`,
 			first.ID, string(worker)) == 1
@@ -159,7 +159,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	})
 
 	second := r.pauseProject()
-	stopped := r.awaitState(worker, supervise.StateQueued, "the second pause ends the launch before the role is back")
+	r.runLegacyPauseStop(second.ID, worker)
+	stopped := r.claim(worker)
 	if stopped.Locator != nil {
 		t.Fatalf("the implementer retains its process %+v after the second pause, want it queued with no process", stopped.Locator)
 	}
@@ -209,8 +210,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	r.envoy.gone(worker)
 	r.bootTaskImplementers(issue)
 
-	r.pauseProject()
-	r.awaitState(worker, supervise.StateQueued, "the first pause stops the idle implementer")
+	first := r.pauseProject()
+	r.runLegacyPauseStop(first.ID, worker)
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	attempts := heldRowAttempts(t, r, message)
@@ -227,28 +228,30 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 		c := r.claim(worker)
 		return c.State == supervise.StateLaunching && c.Locator != nil
 	})
-	firstLaunches := len(r.rt.launches())
-	stopEntered, releaseStop := r.rt.gateStop(t, worker)
+	launchesBeforeSecond := len(r.rt.launchesOf(worker))
+	original := r.claim(worker)
+	stopsBeforeSecond := r.rt.suspendedOf(worker)
 
 	second := r.pauseProject()
+	r.openLegacyPauseStop(second.ID, worker)
 	stopsEnded := func(end string) int {
 		return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and coalesce(ended_as, '') = $3`,
 			second.ID, string(worker), end)
 	}
-	testwait.Eventually(t, "the second pause's stop of the launching implementer, open while its end's runtime call runs", func() bool { return stopsEnded("") == 1 })
-	testwait.Receive(t, "the second pause's end of the launch to reach the runtime's stop", stopEntered)
+	if pending := stopsEnded(""); pending != 1 {
+		t.Fatalf("the earlier daemon left %d pending stops under the second Pause, want one", pending)
+	}
 	if n := r.makeDue(record.OutboxKindRoleMessage, issue); n != 1 {
 		t.Fatalf("%d role message rows of %s made due while the second pause stands, want the held one", n, issue)
 	}
-	if c := r.claim(worker); c.State != supervise.StateLaunching {
-		t.Fatalf("the implementer is %s while the second pause stands, want its launch still shown while the end's runtime call runs", c.State)
+	if c := r.claim(worker); c.State != supervise.StateLaunching || c.Locator == nil || *c.Locator != *original.Locator {
+		t.Fatalf("the second Pause changed the original launching worker: before %+v, after %+v", original, c)
 	}
 	held := attempts()
 	r.resumeProject()
 	if cancelled := stopsEnded(string(store.PauseStopCancelled)); cancelled != 1 {
 		t.Fatalf("the second resume cancelled %d stops of the implementer, want the second pause's one open stop", cancelled)
 	}
-	releaseStop()
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's attempt after the second resume, the implementer not ready yet", func() bool {
 		n := attempts()
 		return n == -1 || n > held
@@ -257,12 +260,12 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 		t.Fatalf("the held role message's row ended at its attempt after the second resume, with %d publishes taken for the role; want it still owed to the role under the first pause's stop: the second pause's cancelled stop stopped nothing",
 			len(r.envoy.publishedTo(worker)))
 	}
-	r.runPacing(firstLaunches, 1, func(launch waveLaunch) {
-		if launch.claim == worker {
-			r.ready(worker)
-			r.envoy.hold(worker)
-		}
-	}, func(api.State) {})
+	r.ready(worker)
+	r.envoy.hold(worker)
+	if after := r.claim(worker); after.Generation != original.Generation || after.Locator == nil || *after.Locator != *original.Locator ||
+		len(r.rt.launchesOf(worker)) != launchesBeforeSecond || r.rt.suspendedOf(worker) != stopsBeforeSecond {
+		t.Fatalf("the cancelled stop changed the original worker: before %+v, after %+v", original, after)
+	}
 	passRowWait(t, r, message)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")

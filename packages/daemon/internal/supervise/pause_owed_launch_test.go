@@ -73,7 +73,7 @@ func (o *owedLaunches) want(t *testing.T, pause int64, owed bool) {
 	}
 }
 
-func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.T) {
+func TestALegacyPauseEndOfAHeldLaunchRecordsTheLaunchItOwes(t *testing.T) {
 	t.Parallel()
 	const pause = int64(7)
 	t.Run("a worker whose launch the pause's gate held", func(t *testing.T) {
@@ -82,6 +82,7 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 		h, flag := pauseHarness(t, queuedClaim(), owed.deps)
 		flag.set(pause)
 		h.must(RequestSpawn{Claim: h.token})
+		h.must(pauseEnd(h.token, pause))
 
 		h.advance(0)
 
@@ -99,7 +100,7 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 
 		h.advance(0)
 
-		h.wantState(StateQueued)
+		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 0)
 		owed.want(t, pause, false)
 	})
@@ -124,6 +125,9 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 			h.must(RequestSpawn{Claim: h.token})
 			before := h.generation()
 
+			if err := h.handle(pauseEnd(h.token, pause)); !errors.Is(err, ErrPauseEnded) {
+				t.Fatalf("legacy stop answered %v, want ErrPauseEnded", err)
+			}
 			h.advance(0)
 
 			if asked, after, starts := owed.askedTimes(), h.generation(), h.starts(h.token); asked != 1 || after != before || starts != 0 {
