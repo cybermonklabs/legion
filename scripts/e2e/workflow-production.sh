@@ -601,6 +601,31 @@ close_stop_merged() {
   printf '%s %s\n' "$(date -u +%FT%TZ)" "$why" >>"$evidence/capture/close-stop-github.log"
   return 1
 }
+close_stop_unrecorded() {
+  local dir=$work/close-stop-merges branch="legion/$issue_adopted" listed missing why
+  mkdir -p "$dir"
+  [ ! -e "$dir/list.wait" ] || (($(date +%s) - $(stat -c %Y "$dir/list.wait") >= close_stop_reread)) || return 1
+  if listed=$(gh_bounded api "repos/$repo/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" --jq '[.[] | {number, head: .head.ref, merged_at}]'); then
+    if missing=$(jq -ce --arg branch "$branch" --argjson recorded "$1" '
+      select(type == "array" and all(.[]; type == "object" and (.number | type) == "number"))
+      | [.[] | select(.merged_at != null and (.head | type) == "string"
+          and (.head == $branch or (.head | startswith($branch + "."))))
+        | .number | select(IN($recorded[].number) | not)]' <<<"$listed"); then
+      if [ "$missing" = '[]' ]; then
+        rm -f "$dir/list.wait"
+        return 0
+      fi
+      why="GitHub merged $repo pull request(s) $missing from $branch into main, and Dispatch's workflow read does not record them"
+    else
+      why="GitHub's list of $repo's closed pull requests into main is no list of pull requests: ${listed:0:400}"
+    fi
+  else
+    why="could not list $repo's closed pull requests into main: $(gh_said $?)"
+  fi
+  touch "$dir/list.wait"
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$why" >>"$evidence/capture/close-stop-github.log"
+  return 1
+}
 close_read_unavailable() {
   local close checks workflow recorded entry merged github='[]'
   close=$(issue_close_read "$issue_adopted") || { rest; return; }
@@ -633,7 +658,8 @@ close_read_unavailable() {
     | ($newest | length) == 1
       and all($ids[]; . as $id
         | any($checks.items[]; .block_id == $id and .issue_key == $issue
-          and any(.results[]?; .issue_key == $issue and .role == "tester" and .verdict == "pass" and .commit_sha == $newest[0])))' <<<"$checks" >/dev/null || rest
+          and any(.results[]?; .issue_key == $issue and .role == "tester" and .verdict == "pass" and .commit_sha == $newest[0])))' <<<"$checks" >/dev/null || { rest; return; }
+  close_stop_unrecorded "$recorded" || rest
 }
 close_stop_timed_out() { capture timeout || true; }
 await_close_stop() {

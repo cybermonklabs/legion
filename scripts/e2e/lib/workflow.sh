@@ -139,10 +139,12 @@ role_app() {
 gh_seconds=120
 gh_bounded() { timeout "$gh_seconds" gh "$@" 2>"$work/gh-bounded.err"; }
 gh_said() {
+  local said
   if [ "$1" = 124 ]; then
     printf 'gh gave no answer within %ss' "$gh_seconds"
   else
-    printf 'gh exited %s: %s' "$1" "$(tr '\n' ' ' <"$work/gh-bounded.err")"
+    said=$(tr '\n' ' ' <"$work/gh-bounded.err")
+    printf 'gh exited %s: %s' "$1" "${said%"${said##*[! ]}"}"
   fi
 }
 
@@ -219,12 +221,16 @@ close_run_pull_requests() {
     else
       said=$(gh_said $?)
     fi
-    if state=$(gh_bounded pr view "$pr" -R "$repo" --json state --jq .state) && [ "$state" = CLOSED ]; then
-      printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$said"
+    if state=$(gh_bounded pr view "$pr" -R "$repo" --json state --jq .state); then
+      if [ "$state" = CLOSED ]; then
+        printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$said"
+        continue
+      fi
+      printf 'could not close %s#%s: %s; GitHub shows it %s\n' "$repo" "$pr" "$said" "${state:-with no state}"
     else
-      printf 'could not close %s#%s: %s\n' "$repo" "$pr" "$said"
-      refused=1
+      printf 'could not close %s#%s: %s; its state could not be read: %s\n' "$repo" "$pr" "$said" "$(gh_said $?)"
     fi
+    refused=1
   done
   return "$refused"
 }
