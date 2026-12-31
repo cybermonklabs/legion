@@ -170,10 +170,14 @@ fn an_address_that_nobody_keeps_from_the_work_is_no_gap() {
 }
 
 /// Its own server can be the one who keeps an address from the work, and then the record needs nobody else. But it has to
-/// be reason enough: beside it there can be a stranger with another part of the address.
+/// be reason enough: beside it there can be a stranger with another part of the address. Where others come and go all the while,
+/// the recorder rightly says that somebody can be missing, so this has a network in which nobody else is.
 #[test]
 fn its_own_server_is_the_reason_only_where_nobody_else_can_be_one() {
-    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
+    if !is_in_its_own_network("its_own_server_is_the_reason_only_where_nobody_else_can_be_one") {
+        return;
+    }
+    Change::Up.happens();
     let scratch = Scratch::new("sockets-twice");
     let (tcp, silent, udp) =
         (TcpListener::bind("127.0.0.1:0").unwrap(), silent(false).1, UdpSocket::bind("127.0.0.1:0").unwrap());
@@ -207,10 +211,6 @@ fn is_kept(gaps: &[String], at: &str) -> bool {
     };
     !gaps.is_empty() && gaps.iter().all(is_that)
 }
-
-/// Held by the test that opens and closes thousands of sockets, and by those that need a list which stands still for a
-/// moment: beside the other one the recorder rightly says that somebody can be missing.
-static LISTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A TCP socket that has a port and does not listen, and the port. It stays until this program ends. One that shares lets
 /// others have the port too who say the same, as long as nobody listens.
@@ -253,7 +253,6 @@ fn whoever_listens_before_the_work_does_is_a_gap() {
 /// A process with a handler is traced already ([`observer`]'s `guard`), and only one can trace it.
 #[test]
 fn a_handler_for_a_signal_changes_nothing_of_that() {
-    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
     let scratch = Scratch::new("sockets-handled");
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let (_, silent) = silent(false);
@@ -357,9 +356,13 @@ fn where_the_work_traces_the_one_who_asks_the_record_says_so() {
     }
 }
 
+/// The others are there all the while. In the network of the machine some could come and go, and then somebody can be missing.
 #[test]
 fn its_own_server_among_many_others_is_no_gap() {
-    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
+    if !is_in_its_own_network("its_own_server_among_many_others_is_no_gap") {
+        return;
+    }
+    Change::Up.happens();
     let scratch = Scratch::new("sockets-many");
     // More than the kernel gives in one read.
     let _held: Vec<_> =

@@ -7,10 +7,10 @@ mod common;
 use common::*;
 use incremental::Error;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Claim, Ended, Given, Question, Ran, Use, Why};
+use incremental::message::{Answer, Asked, Claim, Ended, Given, Own, Question, Ran, Use, Why};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -224,6 +224,57 @@ fn a_unit_that_ran_is_let_go_after_its_record_is_written() {
     assert_eq!(plugin.claims.take(), ["a let go"]);
 }
 
+/// Records wait for others, to be written together. Another run that waits for what a unit made waits for its record too, so
+/// where one is at work each is written before the engine waits for the next end.
+#[test]
+fn what_a_unit_made_is_free_for_another_run_before_the_next_one_ends() {
+    let says: [fn(&str) -> Option<Ran>; 2] = [|_| None, |name| (name == "a").then(|| again(name))];
+    for (is_beside, says) in says.into_iter().enumerate() {
+        let scratch = project();
+        scratch.write("in.c", "c1");
+        let (mut is_first, mut written) = (true, None);
+        let units = vec![unit("a"), needs("b", &["a"]), needs("c", &["b"])];
+        let mut plugin = Closures::new(units, asks, |name| {
+            if std::mem::take(&mut is_first)
+                && let Some(said) = says(name)
+            {
+                return said;
+            }
+            if name == "c" {
+                written = Some(scratch.store().records("a").len());
+            }
+            makes(&scratch, name)
+        });
+        assert_eq!(ran(&scratch.drive(&mut plugin)), ["a", "b", "c"]);
+        drop(plugin);
+        assert_eq!(written, Some(is_beside));
+    }
+}
+
+/// The same where the engine heard of the other run when it asked for a unit that it would keep.
+#[test]
+fn a_claim_that_another_run_held_back_says_that_it_is_at_work() {
+    for (claim, records) in [(Claim::Mine, 0), (Claim::Again, 1), (Claim::Busy, 1)] {
+        let scratch = project();
+        for (name, content) in [("in.c", "c1"), ("in.d", "d1")] {
+            scratch.write(name, content);
+        }
+        assert_eq!(scratch.drive(&mut Closures::new(vec![unit("d")], asks, |name| makes(&scratch, name))).len(), 1);
+        let (mut is_first, mut written) = (true, None);
+        let units = vec![unit("d"), unit("a"), needs("b", &["a"]), needs("c", &["b"])];
+        let mut plugin = Closures::new(units, asks, |name| {
+            if name == "c" {
+                written = Some(scratch.store().records("a").len());
+            }
+            makes(&scratch, name)
+        });
+        plugin.claim = Some(Box::new(|_, _| if std::mem::take(&mut is_first) { claim } else { Claim::Mine }));
+        assert_eq!(ran(&scratch.drive(&mut plugin)), ["a", "b", "c"], "{claim:?}");
+        drop(plugin);
+        assert_eq!(written, Some(records), "{claim:?}");
+    }
+}
+
 /// To put an output back asks for more than to keep it. A unit that is kept under the less and then has to be put back gives
 /// that back first, so that two runs never wait for each other.
 #[test]
@@ -333,6 +384,172 @@ fn what_the_plug_in_said_before_is_asked_again() {
     }));
     assert!(ran_for(&scratch.drive(&mut plugin)["a"], &own("value", "")));
     assert_eq!(scratch.read("out.a"), "2");
+}
+
+/// Before units are decided again, everything is looked at anew. Those that came back together are decided together, so what
+/// all of them ask is asked once more, and not once more for each.
+#[test]
+fn units_that_come_back_together_are_decided_again_together() {
+    let times = |names: &[&str]| {
+        let scratch = project();
+        let (times, mut before_the_first_run) = (Cell::new(0), None);
+        let mut came_back = Vec::new();
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [own("value", "")], "complete": true})),
+            Question::Own(..) => {
+                times.set(times.get() + 1);
+                found("1")
+            }
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(names.iter().map(|name| unit(name)).collect(), answer, |name| {
+            if !came_back.contains(&name.to_owned()) {
+                came_back.push(name.to_owned());
+                return again(name);
+            }
+            before_the_first_run.get_or_insert(times.get());
+            scratch.write(&format!("out.{name}"), "1");
+            let got = Asked::Got(own("value", ""), Answer::Found("1".to_owned()));
+            with_path(done(name, vec![got]), "text", &format!("out.{name}"))
+        });
+        plugin.takes = names.len();
+        assert_eq!(ran(&scratch.drive(&mut plugin)), names);
+        drop(plugin);
+        before_the_first_run
+    };
+    assert_eq!(times(&["a"]), Some(2));
+    assert_eq!(times(&["a", "b", "c", "d"]), Some(2));
+}
+
+/// `b` runs while `a` and `d` are put back, one of them before `c` is given out. So what was seen of `c` before counts no more.
+/// Another run made `c` anew after it was claimed to be kept, so nothing is put there before it is claimed for that.
+#[test]
+fn nothing_is_put_over_a_unit_that_was_claimed_only_to_be_kept() {
+    let scratch = Scratch::new();
+    let names = ["a", "b", "c", "d", "x"];
+    names.iter().for_each(|name| scratch.write(&format!("in.{name}"), &format!("{name}1")));
+    let units = || vec![unit("x"), unit("b"), needs("a", &["x"]), needs("c", &["x"]), needs("d", &["x"])];
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(name) => value(json!({"asks": [file(&format!("in.{name}"))], "complete": true})),
+        _ => yes(asked),
+    };
+    let make = |name: &str| {
+        scratch.write(&format!("out.{name}"), &scratch.read(&format!("in.{name}")));
+        with_path(done(name, vec![Asked::Alone(file(&format!("in.{name}")))]), "text", &format!("out.{name}"))
+    };
+    scratch.drive(&mut Closures::new(units(), answer, make));
+    ["out.a", "out.d"].iter().for_each(|path| fs::remove_file(scratch.path(path)).unwrap());
+    ["b", "x"].iter().for_each(|name| scratch.write(&format!("in.{name}"), "2"));
+    let seen = RefCell::new(Vec::new());
+    let mut plugin = Closures::new(units(), answer, make);
+    plugin.takes = 2;
+    plugin.slowest = Some("b".to_owned());
+    plugin.claim = Some(Box::new(|name, what| {
+        if name == "c" {
+            if what == Use::Keep {
+                scratch.write("out.c", "of another run");
+            }
+            seen.borrow_mut().push((what, scratch.read("out.c")));
+        }
+        Claim::Mine
+    }));
+    let ends = scratch.drive(&mut plugin);
+    drop(plugin);
+    assert_eq!(seen.into_inner(), [Use::Keep, Use::PutBack].map(|what| (what, "of another run".to_owned())));
+    assert_eq!((ran(&ends), &ends["a"], &ends["c"]), (vec!["b", "x"], &RESTORED, &RESTORED));
+    assert_eq!(scratch.read("out.c"), "c1");
+}
+
+/// A unit comes back as it was about to run, and has a result now. The plug-in held it to run, and is asked before anything is
+/// put back: it may be a host that takes over what lies there, or it holds more for that.
+#[test]
+fn a_unit_that_came_back_as_it_was_about_to_run_is_claimed_before_it_is_put_back() {
+    let scratch = project();
+    other_run(&scratch);
+    scratch.write("in.a", "a2");
+    scratch.write("out.a", "by hand");
+    let seen = RefCell::new(Vec::new());
+    let mut plugin = Closures::new(vec![unit("a")], asks, |name| {
+        scratch.write("in.a", "a1");
+        again(name)
+    });
+    plugin.claim = Some(Box::new(|_, what| {
+        seen.borrow_mut().push((what, scratch.read("out.a")));
+        Claim::Mine
+    }));
+    let ends = scratch.drive(&mut plugin);
+    drop(plugin);
+    assert_eq!(seen.into_inner(), [(Use::PutBack, "by hand".to_owned())]);
+    assert_eq!((&ends["a"], scratch.read("out.a").as_str()), (&RESTORED, "a1"));
+}
+
+/// `a` and `b` disturbed each other in an earlier run, so they run one after the other. Another run has them the other way
+/// round. Whoever is claimed then starts next, or gives its claim back: else each run would wait for the other for ever.
+#[test]
+fn a_unit_that_is_claimed_waits_for_no_unit_that_can_wait_for_another_run() {
+    let scratch = Scratch::new();
+    let input = |name: &str| file(&format!("in.{name}"));
+    ["a", "b"].iter().for_each(|name| scratch.write(&format!("in.{name}"), "1"));
+    let make = |name: &str| {
+        let both = vec!["r/x".to_owned()];
+        let own = Own { changed: both.clone(), seen: both, ..Own::default() };
+        scratch.write(&format!("out.{name}"), &scratch.read(&format!("in.{name}")));
+        let ran = with_path(done(name, vec![Asked::Alone(input(name))]), "text", &format!("out.{name}"));
+        Ran { own: Some(Box::new(own)), ..ran }
+    };
+    let answer = |_: Option<&str>, asked: &Question| yes(asked);
+    let mut first = Closures::new(vec![unit("a"), unit("b")], answer, make);
+    first.takes = 2;
+    scratch.drive(&mut first);
+    let calls = RefCell::new(Vec::new());
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], answer, |name| {
+        let is_first = !calls.borrow().contains(&name.to_owned());
+        calls.borrow_mut().push(name.to_owned());
+        if is_first { again(name) } else { make(name) }
+    });
+    plugin.takes = 2;
+    scratch.drive(&mut plugin);
+    drop(plugin);
+    let calls = calls.into_inner();
+    assert!(!calls.is_empty(), "nothing raced");
+    assert!(calls.chunks(2).all(|two| two.len() == 2 && two[0] == two[1]), "one waited with its claim: {calls:?}");
+}
+
+/// `a` and `b` come back together, and the records that another run made meanwhile say that the two raced. So they run one after
+/// the other, and the second one is let go before the first one starts: a third run can wait for it.
+#[test]
+fn a_unit_that_is_claimed_waits_for_none_that_came_back_with_it() {
+    let scratch = Scratch::new();
+    ["a", "b"].iter().for_each(|name| scratch.write(&format!("in.{name}"), "1"));
+    let make = |name: &str| {
+        let both = vec!["r/x".to_owned()];
+        let own = Own { changed: both.clone(), seen: both, ..Own::default() };
+        scratch.write(&format!("out.{name}"), &scratch.read(&format!("in.{name}")));
+        let asked = vec![Asked::Alone(file(&format!("in.{name}")))];
+        Ran { own: Some(Box::new(own)), ..with_path(done(name, asked), "text", &format!("out.{name}")) }
+    };
+    let answer = |_: Option<&str>, asked: &Question| yes(asked);
+    let calls = RefCell::new(Vec::new());
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], answer, |name| {
+        let is_first = !calls.borrow().contains(&name.to_owned());
+        calls.borrow_mut().push(name.to_owned());
+        if calls.borrow().len() == 1 {
+            let mut other = Closures::new(vec![unit("a"), unit("b")], answer, make);
+            other.takes = 2;
+            scratch.drive(&mut other);
+        }
+        if is_first { again(name) } else { make(name) }
+    });
+    plugin.takes = 2;
+    plugin.claim = Some(Box::new(|_, _| Claim::Mine));
+    scratch.drive(&mut plugin);
+    let claims = plugin.claims.take();
+    drop(plugin);
+    let calls = calls.into_inner();
+    assert_eq!(calls[..2].iter().collect::<BTreeSet<_>>().len(), 2, "they did not come back together: {calls:?}");
+    let [first, second] = [&calls[2], &calls[3]];
+    assert_ne!(first, second);
+    assert_eq!(claims[..2], [format!("{second} let go"), format!("{first} let go")], "{claims:?}");
 }
 
 #[test]

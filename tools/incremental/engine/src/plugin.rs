@@ -254,6 +254,7 @@ impl Names {
                 files: part.files,
                 asked: self.asked(part.asked)?,
                 start: part.start,
+                after: self.asked(part.after)?,
                 by: part.by,
                 unless: part.unless,
             })
@@ -697,31 +698,42 @@ pub fn watched(
     events: &mut VecDeque<Event>,
     mut ran: Ran,
 ) -> Event {
-    // Where the unit looked at what says that its memory can have given the result of work that nobody saw, all of it counts.
+    let whole = |path: &String| root.join(path).components().collect::<PathBuf>();
+    let named: Vec<String> = ran.parts.iter().map(|part| part.files.join(", ")).collect();
+    // Where the unit looked at what says that its memory can have given the result of work that nobody saw, all counts that the
+    // memory had. For what it did not have, the unit did the work itself.
     for part in ran.parts.iter_mut().filter(|part| !part.unless.is_empty()) {
-        let files: Vec<PathBuf> = part.unless.iter().map(|path| root.join(path).components().collect()).collect();
-        if process.looked_at(&ran.unit, &files) {
-            part.files.clear();
+        let shown: Vec<PathBuf> = part.unless.iter().map(whole).collect();
+        if process.looked_at(&ran.unit, &shown) {
+            let files: Vec<PathBuf> = part.files.iter().map(whole).collect();
+            part.files = process.missed(&ran.unit, &files, &shown);
         }
     }
-    // Of a part of the start only those files go out that its program used for nothing else.
+    // Of a part of the start only those files go out that its program used for nothing else, or that the plug-in can say the
+    // bytes of.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
         part.files = process.at_start(&ran.unit, &files);
+        if !part.after.is_empty() {
+            let mut used_again = process.unchanged(&ran.unit, &files);
+            used_again.retain(|path| !part.files.contains(path));
+            if !used_again.is_empty() {
+                part.files.extend(used_again);
+                part.asked.append(&mut part.after);
+            }
+        }
     }
     // The memory of some programs goes out only where no other one used it. What the record then does not have can't say
     // which program it was.
-    let whole = |path: &String| root.join(path).components().collect::<PathBuf>();
     let left_out: Vec<PathBuf> = ran.parts.iter().flat_map(|part| &part.files).map(whole).collect();
     let has_bytes = |program: &PathBuf| {
         let real = program.canonicalize().unwrap_or_else(|_| program.clone());
         !left_out.iter().any(|at| program.starts_with(at) || real.starts_with(at))
     };
     let mut answers_for: Vec<String> = Vec::new();
-    for part in ran.parts.iter_mut().filter(|part| !part.by.is_empty()) {
+    for (part, named) in ran.parts.iter_mut().zip(named).filter(|(part, _)| !part.by.is_empty()) {
         let files: Vec<PathBuf> = part.files.iter().map(whole).collect();
         let programs: Vec<PathBuf> = part.by.iter().map(whole).filter(has_bytes).collect();
-        let named = part.files.join(", ");
         part.files = process.used_by(&ran.unit, &files, &programs);
         if !part.files.is_empty() {
             answers_for.push(format!("what {} used of {named}", part.by.join(", ")));

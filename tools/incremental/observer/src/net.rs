@@ -3,6 +3,8 @@
 //! Not over netlink (sock_diag): a kernel without that module says "no such socket" for every
 //! question, in the same words as for a port that nobody has. The Kata kernel is one.
 
+use crate::answer::open;
+use crate::mem;
 use libc::{
     AF_INET, AF_INET6, EADDRNOTAVAIL, EAGAIN, EIO, ENOENT, IP_BIND_ADDRESS_NO_PORT, IPPROTO_IP, IPPROTO_TCP,
     IPPROTO_UDP, SOCK_CLOEXEC, SOCK_DGRAM, bind, c_int, in_addr, in6_addr, setsockopt, sockaddr_in, sockaddr_in6,
@@ -66,8 +68,7 @@ pub fn is_here(at: SocketAddr) -> bool {
     }
     // A machine can be set so that a socket may have any address there is.
     let any = format!("/proc/sys/net/ipv{}/ip_nonlocal_bind", if ip.is_ipv4() { 4 } else { 6 });
-    let is_missing = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    has_address(at) == Ok(true) && std::fs::read_to_string(any).map_or_else(is_missing, |set| set.trim() == "0")
+    has_address(at) == Ok(true) && mem::text_of(any).map_or_else(|error| error == ENOENT, |set| set.trim() == "0")
 }
 
 /// Where a connection to this address goes: one to the empty address goes to this machine.
@@ -130,9 +131,9 @@ pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>,
 /// closed connections that keep one for a while. A kernel that has no such counts passes for one with a port left. `tables`
 /// as for [`listeners`].
 pub fn has_ports(tables: &Path) -> Result<bool, i32> {
-    let read = |path: &Path| match std::fs::read_to_string(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        text => text.map(Some).map_err(|error| error.raw_os_error().unwrap_or(EIO)),
+    let read = |path: &Path| match mem::text_of(path) {
+        Err(ENOENT) => Ok(None),
+        text => text.map(Some),
     };
     let Some(text) = read(&tables.join("sockstat"))? else { return Ok(true) };
     let count = |row: &str, name: &str| {
@@ -296,7 +297,7 @@ struct Rows<F> {
 
 impl Rows<File> {
     fn open(at: &Path, piece: usize) -> Result<Self, i32> {
-        File::open(at).map(|file| Rows::of(file, piece)).map_err(|error| error.raw_os_error().unwrap_or(EIO))
+        open(at.as_os_str().as_encoded_bytes()).map(|file| Rows::of(file, piece))
     }
 }
 

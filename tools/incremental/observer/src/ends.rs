@@ -157,7 +157,16 @@ impl Three {
         let mut top = command.spawn().expect("a shell starts");
         let said = BufReader::new(top.stdout.take().unwrap()).lines().take(3);
         let pids: Vec<i32> = said.map(|line| line.unwrap().parse().unwrap()).collect();
-        Self { top, pids: pids.try_into().unwrap() }
+        let pids: [i32; 3] = pids.try_into().unwrap();
+        // The last one says its number before it becomes another program, and until that has a stack nothing said of it lasts.
+        let is_sleep = |pid| {
+            std::fs::read(format!("/proc/{pid}/comm")).is_ok_and(|name| name == b"sleep\n")
+                && mem::program(pid).is_some_and(|(_, stack)| stack != 0)
+        };
+        while mem::process(pids[2]).is_some() && !is_sleep(pids[2]) {
+            std::thread::yield_now();
+        }
+        Self { top, pids }
     }
 
     /// Ends the one in the middle, and waits until the last one has another parent.

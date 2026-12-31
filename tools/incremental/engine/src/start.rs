@@ -134,6 +134,11 @@ pub trait Started {
     fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
+    /// Which of these files the program of a unit used as it started, and were one and the same file at each later use too. Each is
+    /// named as in the questions. There are none where nobody watched.
+    fn unchanged(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
     /// has to be asked before [`Started::seen`]. There is nothing where nobody watched.
     fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
@@ -143,6 +148,11 @@ pub trait Started {
     /// [`Started::seen`].
     fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
         true
+    }
+    /// Those of these files, with all below them, that were not there whenever a unit looked at them, without those in `but`. Each
+    /// is named as in the questions. It has to be asked before [`Started::seen`]. There are none where nobody watched.
+    fn missed(&mut self, _unit: &str, _files: &[PathBuf], _but: &[PathBuf]) -> Vec<String> {
+        Vec::new()
     }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
@@ -441,12 +451,20 @@ mod watched {
             self.process.at_start(unit, files)
         }
 
+        fn unchanged(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.unchanged(unit, files)
+        }
+
         fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
             self.process.used_by(unit, files, programs)
         }
 
         fn looked_at(&mut self, unit: &str, files: &[PathBuf]) -> bool {
             self.process.looked_at(unit, files)
+        }
+
+        fn missed(&mut self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+            self.process.missed(unit, files, but)
         }
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
