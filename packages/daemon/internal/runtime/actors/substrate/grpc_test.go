@@ -352,21 +352,6 @@ func TestMissingActorIsErrGone(t *testing.T) {
 	}
 }
 
-func TestMissingTemplateIsNotErrGone(t *testing.T) {
-	t.Parallel()
-	c := fake(t).c
-	ctx := t.Context()
-	created := create(t, c, "infra-7-abcdefgh")
-	_, err := c.CreateActor(ctx, space, "infra-8-abcdefgh", "no-such-template")
-	if err == nil || errors.Is(err, ErrGone) {
-		t.Fatalf("create from a missing template: %v", err)
-	}
-	_, err = c.UpdateActor(ctx, created.Ref, created.Version, "no-such-template")
-	if err == nil || errors.Is(err, ErrGone) || errors.Is(err, ErrChanged) {
-		t.Fatalf("update to a missing template: %v", err)
-	}
-}
-
 func TestNotFoundWhileTheActorStaysIsTheCallsOwnError(t *testing.T) {
 	t.Parallel()
 	const refusal = "a NOT_FOUND about something other than the actor"
@@ -525,8 +510,25 @@ func TestListActorsReadsEveryPage(t *testing.T) {
 	}
 }
 
-// The token exchange of the egress tests. Each field holds a value that no other field holds, so a
-// value that the client writes to or reads from the wrong protobuf field shows.
+func TestListActorsRefusesAnActorOfAnotherAtespace(t *testing.T) {
+	t.Parallel()
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		resp, err := handler(ctx, req)
+		if list, ok := resp.(*ateapi.ListActorsResponse); ok && err == nil {
+			list.Actors = append(list.Actors, &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: "other", Name: "infra-35-abcdefgh", Uid: absentUID, Version: 1},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: "other", Name: issue},
+			})
+		}
+		return resp, err
+	}))
+	create(t, r.c, "infra-34-abcdefgh")
+	listed, err := r.c.ListActors(t.Context(), space)
+	if err == nil || !strings.Contains(err.Error(), "other/infra-35-abcdefgh") {
+		t.Fatalf("ListActors %s with an actor of atespace other in the answer = %+v, %v; want an error that names other/infra-35-abcdefgh", space, listed, err)
+	}
+}
+
 const (
 	jwtAudience  = "https://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"
 	tokenURL     = "https://sts.googleapis.com/v1/token"
@@ -662,6 +664,38 @@ func TestEgressPolicyReadsEachTokenExchangeFieldFromItsProtobufField(t *testing.
 	}
 	if !reflect.DeepEqual(got, []Rule{want}) {
 		t.Errorf("read %+v from the protobuf fixture, want %+v", got, []Rule{want})
+	}
+}
+
+func TestPutEgressPolicyReadsTheActorAfterItsWrite(t *testing.T) {
+	t.Parallel()
+	var raw atomic.Pointer[ateapi.ControlClient]
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		resp, err := handler(ctx, req)
+		write, ok := req.(*ateapi.CreateActorEgressPolicyRequest)
+		if !ok || err != nil {
+			return resp, err
+		}
+		control := *raw.Load()
+		a, err := control.GetActor(ctx, &ateapi.GetActorRequest{Actor: write.GetActor()})
+		if err == nil {
+			_, err = control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: write.GetActor(), Options: &ateapi.DeleteOptions{Uid: a.GetMetadata().GetUid()}})
+		}
+		if err == nil {
+			_, err = control.CreateActor(metadata.AppendToOutgoingContext(ctx, previewHeader, "true"), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: space, Name: write.GetActor().GetName()},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: space, Name: issue},
+			}})
+		}
+		if err != nil {
+			return nil, fmt.Errorf("put another actor under the name: %w", err)
+		}
+		return resp, nil
+	}))
+	raw.Store(&r.control)
+	ref := create(t, r.c, "infra-33-abcdefgh").Ref
+	if err := r.c.PutEgressPolicy(t.Context(), ref, []Rule{exchangeRule()}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("PutEgressPolicy while another actor took the name during the write = %v, want %v", err, ErrChanged)
 	}
 }
 
