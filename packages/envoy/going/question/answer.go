@@ -1002,15 +1002,32 @@ func (a *answer) readComments(ctx context.Context, issue issueRead, path string)
 	if err != nil {
 		return err
 	}
-	for _, comment := range comments {
-		if comment.DeletedAt != nil {
-			continue
+	comments = slices.DeleteFunc(comments, func(comment commentRead) bool { return comment.DeletedAt != nil })
+	newest := -1
+	for at, comment := range comments {
+		if len(comments) > 1 && (newest < 0 || madeAt(comment.CreatedAt).After(madeAt(comments[newest].CreatedAt))) {
+			newest = at
+		}
+	}
+	for at, comment := range comments {
+		text := comment.whole(issue.Key, a.request.Now)
+		switch {
+		case newest < 0:
+		case at == newest:
+			text = strings.Replace(text, ":\n", " · the newest comment on "+issue.Key+" that Dispatch read:\n", 1)
+		default:
+			text = strings.Replace(text, ":\n", " · older than the newest comment on "+issue.Key+", of "+when(comments[newest].CreatedAt, a.request.Now)+":\n", 1)
 		}
 		a.heard(comment.Author, spoken{kind: "comment", owner: issue.Key, at: comment.CreatedAt, body: comment.Body})
 		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(comment.whole(issue.Key, a.request.Now), itemChars))
+			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(text, itemChars))
 	}
 	return nil
+}
+
+func madeAt(stamp string) time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, stamp)
+	return at
 }
 
 func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) error {
