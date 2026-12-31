@@ -1,14 +1,14 @@
 import type { CommentWithTrees } from "./types";
 
 const COMMENT_PAGE_ROWS = 200;
+const ROWS_SHARED_WITH_PAGE_BEFORE = 1;
+const COMMENT_PAGE_STEP = COMMENT_PAGE_ROWS - ROWS_SHARED_WITH_PAGE_BEFORE;
 
 interface CommentRows {
   readonly items: readonly CommentWithTrees[] | null;
   readonly total: number;
 }
 
-// Each page starts with the last row of the page before it, so a row that a write moved across a
-// page's edge between two reads shows as two pages that do not meet.
 export async function everyComment(
   readPage: (page: { limit: number; offset: number }) => Promise<CommentRows>
 ): Promise<CommentWithTrees[]> {
@@ -16,9 +16,9 @@ export async function everyComment(
     const first = await readPage({ limit: COMMENT_PAGE_ROWS, offset: 0 });
     const offsets: number[] = [];
     for (
-      let offset = COMMENT_PAGE_ROWS - 1;
-      offset + 1 < first.total;
-      offset += COMMENT_PAGE_ROWS - 1
+      let offset = COMMENT_PAGE_STEP;
+      offset + ROWS_SHARED_WITH_PAGE_BEFORE < first.total;
+      offset += COMMENT_PAGE_STEP
     ) {
       offsets.push(offset);
     }
@@ -27,8 +27,8 @@ export async function everyComment(
     );
     const pages = [first, ...later].map((page) => page.items ?? []);
     const meet = later.every((_, index) => {
-      const before = pages[index]?.at(-1);
-      return before !== undefined && before.id === pages[index + 1]?.[0]?.id;
+      const shared = pages[index]?.at(-1);
+      return shared !== undefined && shared.id === pages[index + 1]?.[0]?.id;
     });
     if (meet) return [...new Map(pages.flat().map((comment) => [comment.id, comment])).values()];
   }
