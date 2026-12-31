@@ -495,7 +495,7 @@ func TestTheEndsOfAStartAndItsMessageWaitForAPassBeforeTheirFirstRow(t *testing.
 		"a start that names a kept approval": {func(r *commandArchitect) record.SuperviseRequest {
 			r.owe(1)
 			r.keepTheApproval()
-			return record.SuperviseRequest{Entry: 1, Kept: &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: r.step,
+			return record.SuperviseRequest{Entry: 1, Task: "Start the tree.", Kept: &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: r.step,
 				Artifact: "artifact-" + string(r.step), Approved: keptApprovedVersion, Latest: keptLatestVersion}}}
 		}, false, slices.Collect(maps.Keys(longPasses))},
 	} {
