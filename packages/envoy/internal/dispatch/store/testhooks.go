@@ -24,6 +24,10 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
 }
 
+func WithPoolConfigForTest(configure func(*pgxpool.Config)) OpenOption {
+	return func(options *openOptions) { options.configurePoolForTest = configure }
+}
+
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted

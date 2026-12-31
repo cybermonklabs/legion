@@ -5,8 +5,11 @@ package search_test
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -176,6 +180,7 @@ type r3World struct {
 	stop                          func()
 	keys, specs                   []string
 	firstComments, messages, asks []string
+	specTimings                   []string
 }
 
 func newR3World(t *testing.T) *r3World {
@@ -285,7 +290,10 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
+	began := time.Now()
 	apitest.AwaitOwingNothingOn(t, w.database, w.specs[n])
+	waited := time.Since(began)
+	began = time.Now()
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
@@ -294,11 +302,13 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 		}
 		textversionstest.AppendEvents(t, tx, w.deps.Events, event)
 	})
+	w.specTimings = append(w.specTimings, fmt.Sprintf("issue=%d version=%d owing=%s commit=%s", n+1, version, waited.Round(time.Microsecond), time.Since(began).Round(time.Microsecond)))
 }
 
 type r3Database struct {
 	name  string
 	world *searchAtCutWorld
+	wire  *storetest.SentStatements
 }
 
 type r3Cut struct {
@@ -393,28 +403,46 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
+	previous := began
+	mark := func(stage string) {
+		now := time.Now()
+		t.Logf("R3FIXTURE %s %.3f", stage, float64(now.Sub(previous))/float64(time.Millisecond))
+		previous = now
+	}
+	wireA, wireB, wireC, wireD := r3WireRecorder(), r3WireRecorder(), r3WireRecorder(), r3WireRecorder()
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
+	mark("initialize-world")
 	clients := storetest.RequireClients(t, w.database)
+	mark("find-restore-clients")
 
 	for round := range r3Half {
 		w.writeRound(t, round)
+		mark(fmt.Sprintf("round-%d", round))
 	}
 	w.Settle(t)
+	mark("settle-before-first-fill")
 	apitest.FillTextVersions(t, w.database)
+	mark("fill-C-first")
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
+	mark("sweep-C-first")
 	if err != nil {
 		t.Fatalf("C's first sweep: %v", err)
 	}
 	for round := r3Half; round < r3Rounds; round++ {
 		w.writeRound(t, round)
+		mark(fmt.Sprintf("round-%d", round))
 	}
 	w.Settle(t)
+	mark("settle-before-last-cut")
 	last := r3LastCut(t, w.database)
+	mark("read-last-cut")
 	written := time.Since(began)
 	apitest.FillTextVersionsPast(t, w.database, last.cut)
+	mark("fill-C-last")
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
+	mark("sweep-C-last")
 	if err != nil {
 		t.Fatalf("C's second sweep: %v", err)
 	}
@@ -423,12 +451,20 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 
 	wURL := w.release(t)
+	mark("stop-and-close-C")
 	aURL := storetest.CopyOf(t, wURL)
-	w.serve(t, storetest.SecondProcess(t, w.database))
+	mark("copy-C-to-A")
+	w.serve(t, storetest.SentStore(t, w.database, wireC))
+	mark("reopen-and-serve-C")
 	r3FillFromNoRow(t, aURL, last.cut)
+	mark("truncate-refill-close-A")
 	bURL := storetest.CopyOf(t, aURL)
-	a, b := r3Open(t, aURL, "A"), r3Open(t, bURL, "B")
+	mark("copy-A-to-B")
+	a := r3Open(t, aURL, "A", store.WithPoolConfigForTest(wireA.Observe))
+	b := r3Open(t, bURL, "B", store.WithPoolConfigForTest(wireB.Observe))
+	mark("open-A-and-B")
 	swept, err := textversions.SweepToEnd(ctx, b)
+	mark("sweep-B")
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
 	}
@@ -436,19 +472,26 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("B's sweep did %+v; want rows narrowed and rows kept whole, and none left", swept)
 	}
 	requireR3Specials(t, w, b)
+	mark("read-fixture-specials")
 	cuts := r3Cuts(t, a, last)
+	mark("choose-cuts")
 	if stripped {
 		r3Strip(t, b)
 		r3Strip(t, w.database)
 	}
-	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
+	dump := clients.Dump(t, b)
+	mark("dump-B")
+	dURL := clients.Restore(t, dump)
+	mark("restore-D")
+	d := r3Open(t, dURL, "D", store.WithPoolConfigForTest(wireD.Observe))
+	mark("open-D")
 	built := time.Since(began)
 
 	databases := []r3Database{
-		{"A (filled, no sweep)", r3Served(t, a)},
-		{"B (filled and swept)", r3Served(t, b)},
-		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
-		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
+		{"A (filled, no sweep)", r3Served(t, a), wireA},
+		{"B (filled and swept)", r3Served(t, b), wireB},
+		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld, wireC},
+		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d), wireD},
 	}
 	for _, database := range databases {
 		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
@@ -538,26 +581,247 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
 
+	r3CheckWire(t, databases[0].world.database, databases[0].wire, last.cut)
+	wireSQL := map[string]int{}
+	for _, timing := range w.specTimings {
+		t.Logf("R3SPEC %s", timing)
+	}
+	requestID := 1
+	readRoute := func(db, index int, query string, cut asof.Cut) map[string]string {
+		requestID++
+		database := databases[db]
+		return r3ReadWire(t, began, database.world, database.wire, wireSQL, requestID, db, index, query, cut)
+	}
 	routed := 0
 	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
 		at := cuts[index]
 		for _, query := range r3RouteQueries {
-			want := r3RouteAnswer(t, databases[0].world, query, at.cut)
-			for _, database := range databases[1:] {
+			want := readRoute(0, index, query, at.cut)
+			for i, database := range databases[1:] {
 				routed++
-				if got := r3RouteAnswer(t, database.world, query, at.cut); !maps.Equal(got, want) {
+				if got := readRoute(i+1, index, query, at.cut); !maps.Equal(got, want) {
 					t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
 						at.cut, at.event, query, database.name, got, want)
 				}
 			}
 		}
 	}
-	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
+	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route comparisons with A; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
 	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, copy, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
 		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
 		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
 		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
+}
+
+type r3WireRequestKey struct{}
+
+func r3WireRecorder() *storetest.SentStatements {
+	return &storetest.SentStatements{RecordSteps: true, RequestOf: r3WireRequestOf}
+}
+
+func r3WireRequestOf(ctx context.Context) int {
+	if accesslog.TimingOf(ctx) == nil {
+		return 0
+	}
+	id, _ := ctx.Value(r3WireRequestKey{}).(int)
+	return id
+}
+
+func r3CheckWire(t *testing.T, database *store.Store, sent *storetest.SentStatements, cut asof.Cut) {
+	t.Helper()
+	ctx := t.Context()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	const sql = `select $1::int /* R3 wire control */`
+	before := sent.RoundTripCount()
+	for _, want := range []int{1, 2} {
+		var got int
+		if err := connection.QueryRow(ctx, sql, pgx.QueryExecModeCacheStatement, want).Scan(&got); err != nil || got != want {
+			t.Fatalf("R3WIRE control: want %d, got %d, error %v", want, got, err)
+		}
+	}
+	const simple = `select 3 /* R3 simple query control */`
+	var third int
+	if err := connection.QueryRow(ctx, simple, pgx.QueryExecModeSimpleProtocol).Scan(&third); err != nil || third != 3 {
+		t.Fatalf("R3WIRE simple control: want 3, got %d, error %v", third, err)
+	}
+	var queryTrips [][]string
+	for _, trip := range sent.RoundTripsSince(before) {
+		var kinds []string
+		for _, step := range trip.Steps {
+			if step.SQL == sql || step.SQL == simple {
+				kinds = append(kinds, step.Kind)
+			}
+		}
+		if len(kinds) != 0 {
+			queryTrips = append(queryTrips, kinds)
+		}
+	}
+	queryWant := [][]string{{"parse", "describe-statement"}, {"bind", "execute"}, {"bind", "execute"}, {"simple"}}
+	if !slices.EqualFunc(queryTrips, queryWant, slices.Equal[[]string]) {
+		t.Fatalf("R3WIRE query control: protocol %v, want %v", queryTrips, queryWant)
+	}
+	connection.Release()
+
+	const first = "select $1::int /* R3 one-trip first */"
+	const second = "select $1::int /* R3 one-trip second */"
+	var batch pgx.Batch
+	batch.Queue(first, 11)
+	batch.Queue(second, 12)
+	before = sent.RoundTripCount()
+	if err := database.Pool.SendBatchInOneTrip(asof.WithCut(ctx, cut), &batch).Close(); err != nil {
+		t.Fatalf("R3WIRE direct batch control: %v", err)
+	}
+	var batches [][]storetest.ProtocolStep
+	for _, trip := range sent.RoundTripsSince(before) {
+		var steps []storetest.ProtocolStep
+		for _, step := range trip.Steps {
+			if step.SQL == first || step.SQL == second {
+				steps = append(steps, step)
+			}
+		}
+		if len(steps) > 0 {
+			batches = append(batches, steps)
+		}
+	}
+	var wantedBatch []storetest.ProtocolStep
+	for _, sql := range []string{first, second} {
+		for _, kind := range []string{"parse", "bind", "describe-portal", "execute"} {
+			wantedBatch = append(wantedBatch, storetest.ProtocolStep{Kind: kind, SQL: sql})
+		}
+	}
+	if len(batches) != 1 || !slices.Equal(batches[0], wantedBatch) {
+		t.Fatalf("R3WIRE direct batch control: protocol %+v, want one exchange with %+v", batches, wantedBatch)
+	}
+
+	const ownerSQL = "select 4 /* R3 attributed control */"
+	const detachedSQL = "select 5 /* R3 detached control */"
+	const requestID = 1
+	before = sent.RoundTripCount()
+	handler := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		ctx := context.WithValue(request.Context(), r3WireRequestKey{}, requestID)
+		for _, sample := range []struct {
+			scope context.Context
+			sql   string
+		}{{ctx, ownerSQL}, {accesslog.Detached(ctx), detachedSQL}} {
+			if _, err := database.Pool.Exec(sample.scope, sample.sql); err != nil {
+				t.Fatalf("R3WIRE request attribution control: %v", err)
+			}
+		}
+	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	accesslog.HandlerOn("/_r3-wire", handler, nil, logger, nil).ServeHTTP(
+		httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/_r3-wire", nil))
+	var owner, detached []int
+	for _, trip := range sent.RoundTripsSince(before) {
+		for _, statement := range trip.Statements {
+			switch statement.SQL {
+			case ownerSQL:
+				owner = append(owner, trip.Request)
+			case detachedSQL:
+				detached = append(detached, trip.Request)
+			}
+		}
+	}
+	if !slices.Equal(owner, []int{requestID}) || !slices.Equal(detached, []int{0}) {
+		t.Fatalf("R3WIRE request attribution control: owner %v, detached %v", owner, detached)
+	}
+	t.Logf("R3WIRE controls query=%v direct-batch=%d/%d owner=%v detached=%v", queryTrips, len(batches), len(batches[0]), owner, detached)
+}
+
+func r3ReadWire(t *testing.T, began time.Time, world *searchAtCutWorld, sent *storetest.SentStatements, ids map[string]int, request, database, index int, query string, cut asof.Cut) map[string]string {
+	t.Helper()
+	before := sent.RoundTripCount()
+	observed := *world
+	observed.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), r3WireRequestKey{}, request)
+		world.handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	start := time.Now()
+	answer := r3RouteAnswer(t, &observed, query, cut)
+	elapsed := time.Since(start)
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Errorf("R3WIRE unknown on database %d: %v", database, blind)
+		return answer
+	}
+	perSQL := map[int]map[string]int{}
+	seen := map[string][]storetest.SentStatement{}
+	repeated := map[int]int{}
+	var exchanges, statements, closes int
+	pageObserved := false
+	var attempted pgx.Batch
+	for _, trip := range sent.RoundTripsSince(before) {
+		if trip.Request != request {
+			continue
+		}
+		if trip.Kind == storetest.RoundTripStartup ||
+			len(trip.Statements) == 1 && (trip.Statements[0].SQL == storetest.PoolPing || trip.Statements[0].ConnectHook()) {
+			t.Errorf("R3WIRE unknown on database %d: request %d owns a pool exchange on connection %d", database, request, trip.Connection)
+			return answer
+		}
+		if len(trip.Refused) != 0 || slices.ContainsFunc(trip.Statements, func(statement storetest.SentStatement) bool { return statement.Failed }) {
+			t.Errorf("R3WIRE unknown on database %d: a refused protocol step on connection %d", database, trip.Connection)
+			return answer
+		}
+		exchanges++
+		statements += len(trip.Statements)
+		closes += trip.Closes
+		executed := map[string]int{}
+		for _, step := range trip.Steps {
+			if step.SQL == "" {
+				t.Errorf("R3WIRE unknown SQL for %s on connection %d", step.Kind, trip.Connection)
+				return answer
+			}
+			id := ids[step.SQL]
+			if id == 0 {
+				id = len(ids) + 1
+				ids[step.SQL] = id
+				t.Logf("R3WIRE sql=%d text=%q", id, step.SQL)
+			}
+			if perSQL[id] == nil {
+				perSQL[id] = map[string]int{}
+			}
+			perSQL[id][step.Kind]++
+			if step.Kind == "execute" || step.Kind == "simple" {
+				attempted.Queue(step.SQL)
+				executed[step.SQL]++
+				pageObserved = pageObserved || strings.Contains(step.SQL, "public.search_text_versions") && strings.Contains(step.SQL, "@@")
+			}
+		}
+		for _, statement := range trip.Statements {
+			if trip.Kind == storetest.RoundTripSimple {
+				continue
+			}
+			if executed[statement.SQL] == 0 {
+				t.Errorf("R3WIRE unknown on database %d: execution without a protocol step on connection %d", database, trip.Connection)
+				return answer
+			}
+			executed[statement.SQL]--
+			id := ids[statement.SQL]
+			if slices.ContainsFunc(seen[statement.SQL], statement.SameWireArguments) {
+				repeated[id]++
+			}
+			seen[statement.SQL] = append(seen[statement.SQL], statement)
+		}
+	}
+	if !pageObserved {
+		t.Errorf("R3WIRE unknown on database %d cut %d query %q: no completed keyword page", database, index, query)
+		return answer
+	}
+	callers, _ := store.CallersStatements(&attempted)
+	t.Logf("R3WIRE request db=%d cut=%d query=%q exchanges=%d statements=%d caller-messages=%d closes=%d start=%.3f elapsed=%.3f",
+		database, index, query, exchanges, statements, len(callers), closes,
+		float64(start.Sub(began))/float64(time.Millisecond), float64(elapsed)/float64(time.Millisecond))
+	for _, id := range slices.Sorted(maps.Keys(perSQL)) {
+		row := perSQL[id]
+		t.Logf("R3WIRE steps sql=%d parse=%d describe-statement=%d describe-portal=%d bind=%d execute=%d simple=%d repeated-arguments=%d",
+			id, row["parse"], row["describe-statement"], row["describe-portal"], row["bind"], row["execute"], row["simple"], repeated[id])
+	}
+	return answer
 }
 
 func r3CountSent(queries []r3Query) int {
@@ -834,9 +1098,9 @@ func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof
 	return members
 }
 
-func r3Open(t *testing.T, databaseURL, what string) *store.Store {
+func r3Open(t *testing.T, databaseURL, what string, options ...store.OpenOption) *store.Store {
 	t.Helper()
-	database, err := store.Open(t.Context(), databaseURL, store.WithDecorator(asof.Decorate))
+	database, err := store.Open(t.Context(), databaseURL, append(options, store.WithDecorator(asof.Decorate))...)
 	if err != nil {
 		t.Fatalf("open the database %s: %v", what, err)
 	}

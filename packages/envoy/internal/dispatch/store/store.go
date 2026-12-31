@@ -135,6 +135,8 @@ type openOptions struct {
 	hasIndexBuildBudget bool
 	retired             []string
 	decorators          []Decorator
+
+	configurePoolForTest func(*pgxpool.Config)
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -260,6 +262,9 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
+	if options.configurePoolForTest != nil {
+		options.configurePoolForTest(config)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

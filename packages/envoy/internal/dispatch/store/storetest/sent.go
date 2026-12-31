@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,6 +25,9 @@ import (
 const PoolPing = "-- ping"
 
 type SentStatements struct {
+	RecordSteps bool
+	RequestOf   func(context.Context) int
+
 	mu             sync.Mutex
 	sent           []SentStatement
 	trips          []RoundTrip
@@ -42,11 +47,18 @@ const (
 type RoundTrip struct {
 	Kind            RoundTripKind
 	Connection      int
+	Request         int `json:",omitempty"`
 	ApplicationName string
 	Statements      []SentStatement
 	Prepared        []string
 	Closes          int
 	Refused         []RefusedStatement
+	Steps           []ProtocolStep `json:",omitempty"`
+}
+
+type ProtocolStep struct {
+	Kind string
+	SQL  string
 }
 
 type RefusalPhase string
@@ -94,6 +106,14 @@ func (s SentStatement) ArgumentBytes() int {
 		size += len(value)
 	}
 	return size
+}
+
+// SameWireArguments compares encoded parameters without exposing their values.
+func (s SentStatement) SameWireArguments(other SentStatement) bool {
+	return slices.Equal(s.oids, other.oids) && slices.Equal(s.formats, other.formats) &&
+		slices.EqualFunc(s.values, other.values, func(a, b []byte) bool {
+			return (a == nil) == (b == nil) && bytes.Equal(a, b)
+		})
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -227,6 +247,7 @@ func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
 		trip.Statements = slices.Clone(trip.Statements)
 		trip.Prepared = slices.Clone(trip.Prepared)
 		trip.Refused = slices.Clone(trip.Refused)
+		trip.Steps = slices.Clone(trip.Steps)
 	}
 	return trips
 }
@@ -265,15 +286,60 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 		for _, option := range options {
 			option(config)
 		}
-		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
-		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dial(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			return newSendingConn(conn, sent), nil
-		}
+		sent.Observe(config)
 	})
+}
+
+func (sent *SentStatements) Observe(config *pgxpool.Config) {
+	if sent.RequestOf != nil {
+		wire := wireRequestTracer{sent}
+		if previous := config.ConnConfig.Tracer; previous != nil {
+			// End request ownership before the store's release hooks send cleanup traffic.
+			config.ConnConfig.Tracer = multitracer.New(wire, previous)
+		} else {
+			config.ConnConfig.Tracer = multitracer.New(wire)
+		}
+	}
+	dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return newSendingConn(conn, sent), nil
+	}
+}
+
+type wireRequestTracer struct {
+	sent *SentStatements
+}
+
+func (wireRequestTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (wireRequestTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (wireRequestTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return ctx
+}
+
+func (r wireRequestTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if data.Conn == nil {
+		return
+	}
+	id := r.sent.RequestOf(ctx)
+	if conn, ok := data.Conn.PgConn().Conn().(*sendingConn); ok {
+		conn.setRequest(id)
+	} else if id != 0 {
+		r.sent.blindTo("a request connection without the wire recorder")
+	}
+}
+
+func (wireRequestTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+	if conn, ok := data.Conn.PgConn().Conn().(*sendingConn); ok {
+		conn.setRequest(0)
+	}
 }
 
 const (
@@ -324,6 +390,7 @@ type sendingConn struct {
 	copying        bool
 	prepared       map[string]sentPrepared
 	portals        map[string]sentPortal
+	request        int
 	trip           RoundTrip
 	rows           int
 	maxColumn      int
@@ -342,6 +409,17 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 		Conn: conn, recorder: recorder, prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
 		trip: RoundTrip{Connection: number},
 	}
+}
+
+func (c *sendingConn) NetConn() net.Conn { return c.Conn }
+
+func (c *sendingConn) setRequest(id int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.lost && c.request != 0 && (len(c.waiting) != 0 || len(c.written) != 0 || len(c.answered) != 0) {
+		c.lose("a request released a connection with an unfinished exchange")
+	}
+	c.request = id
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -567,6 +645,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	case kind == 'Z':
 		c.readyForQuery(body)
 	case kind == '1' && head.kind == 'P':
+		c.recordStep("parse", head.query)
 		c.nextPreparedID++
 		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, id: c.nextPreparedID}
 		c.listPrepared(head.query, c.nextPreparedID)
@@ -577,6 +656,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a BindComplete for the statement %q, which the server never acknowledged preparing", head.statement))
 			return
 		}
+		c.recordStep("bind", statement.query)
 		c.portals[head.name] = sentPortal{
 			SentStatement: SentStatement{SQL: statement.query, oids: statement.oids, formats: head.formats, values: head.values},
 			preparedID:    statement.id,
@@ -601,7 +681,13 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.prepared[head.name] = statement
 		}
 	case (kind == 'T' || kind == 'n') && head.kind == 'D':
-		if query, id := c.described(head); id != 0 && !slices.Contains(c.listedPrepared, id) {
+		query, id := c.described(head)
+		if head.object == 'S' {
+			c.recordStep("describe-statement", query)
+		} else {
+			c.recordStep("describe-portal", query)
+		}
+		if id != 0 && !slices.Contains(c.listedPrepared, id) {
 			c.listPrepared(query, id)
 		}
 		c.done()
@@ -611,6 +697,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("the server ran the portal %q, which it never acknowledged binding", head.name))
 			return
 		}
+		c.recordStep("execute", portal.SQL)
 		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
@@ -644,6 +731,12 @@ func (c *sendingConn) described(message *sent) (string, uint64) {
 func (c *sendingConn) listPrepared(sql string, id uint64) {
 	c.trip.Prepared = append(c.trip.Prepared, sql)
 	c.listedPrepared = append(c.listedPrepared, id)
+}
+
+func (c *sendingConn) recordStep(kind, sql string) {
+	if c.recorder.RecordSteps {
+		c.trip.Steps = append(c.trip.Steps, ProtocolStep{Kind: kind, SQL: sql})
+	}
 }
 
 func (c *sendingConn) dataRow(body []byte) {
@@ -684,6 +777,7 @@ func (c *sendingConn) record(statement SentStatement) {
 
 func (c *sendingConn) endTrip(kind RoundTripKind) {
 	c.trip.Kind = kind
+	c.trip.Request = c.request
 	c.recorder.mu.Lock()
 	c.recorder.trips = append(c.recorder.trips, c.trip)
 	c.recorder.mu.Unlock()
@@ -775,6 +869,10 @@ func (c *sendingConn) refused(body []byte) {
 		}
 	}
 	if ends {
+		if c.request != 0 {
+			c.lose("a fatal PostgreSQL response ended a request exchange")
+			return
+		}
 		c.lost = true
 		c.written, c.answered, c.waiting = nil, nil, nil
 		return
@@ -804,6 +902,7 @@ func (c *sendingConn) readyForQuery(body []byte) {
 	case 'S':
 		c.endTrip(RoundTripSync)
 	case 'Q':
+		c.recordStep("simple", head.query)
 		c.endTrip(RoundTripSimple)
 	case 'F':
 		c.endTrip(RoundTripFunction)
