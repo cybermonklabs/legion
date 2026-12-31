@@ -71,7 +71,6 @@ import {
   itemsOf,
   LINKED_STEPS,
   literal,
-  mainOfThisRun,
   namedByR8,
   newestOf,
   nextFive,
@@ -141,10 +140,8 @@ const TOOLBAR_FROM = 1280;
 
 const COLD_LOAD_AT_MOST = 40;
 
-const thisMain = mainOfThisRun();
-
 function seeded(): Promise<DashboardSeed> {
-  return seedDashboard(thisMain());
+  return seedDashboard();
 }
 
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
@@ -1345,7 +1342,7 @@ test("Cancel of a decision's Change pressed by key gives the focus back to Chang
 }) => {
   await phase(
     browser,
-    () => seedDashboard(thisMain()),
+    () => seedDashboard(),
     async (page, seed) => {
       await gotoIssue(page, presetPath(seed.key, "dashboard"));
       const waiting = waitingOf(issuePage(page));
