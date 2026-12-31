@@ -15,10 +15,15 @@ tool_harness_test(
     src = "live.test.sh",
     data = [
         "live.sh",
+        "load.sh",
+        "//bazel/sh:load-function.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
     ],
     services = ["postgres"],
-    tools = ["postgresql"],
+    tools = [
+        "jq",
+        "postgresql",
+    ],
 )
 
 all_files()

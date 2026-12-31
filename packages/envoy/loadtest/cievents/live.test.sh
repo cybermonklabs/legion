@@ -64,4 +64,40 @@ for data in "$tilde/x" "$tmp/work/$tilde/x" "it's"; do
     fail "live_snapshot with DATA=$data answered [${got//$'\n'/ }], want count 3 and pending 2: the rows of $data/live.tsv, which the script checked and wrote, and not the 1 row of \$HOME/x/live.tsv"
   fi
 done
+
+repo_root=$(cd -- "$here/../../../.." && pwd)
+# shellcheck source=bazel/sh/load-function.sh
+source "$repo_root/bazel/sh/load-function.sh"
+load_function "$here/load.sh" sample
+# shellcheck disable=SC2034 # read by load.sh's sample
+DISPATCH_URL=http://dispatch.invalid DATABASE=$url
+curl() { printf 'dispatch_metric 1\n'; }
+nats() {
+  case "$1 $2" in
+    "consumer info") printf '{"num_pending":0}\n' ;;
+    "stream info") printf '{"state":{"messages":0,"bytes":0,"first_seq":0,"last_seq":0,"consumer_count":1}}\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+mkdir -p "$tmp/sample"
+cd "$tmp/sample"
+n=0
+for data in "$tilde/x" "$tmp/sample/plain"; do
+  n=$((n + 1))
+  # shellcheck disable=SC2034 # read by load.sh's sample
+  OUT=$tmp/out.$n DATA=$data
+  mkdir -p -- "$OUT" "$data"
+  for ((i = 1; i <= 3; i++)); do
+    printf '{"guid":"00000000-0000-4000-8000-%012d","event":"workflow_job","status":202,"time":"2026-12-31T00:00:0%dZ"}\n' "$i" "$i"
+  done >"$OUT/live-sent.jsonl"
+  rc=0
+  HOME=$tmp/home sample live >"$tmp/said" 2>&1 || rc=$?
+  got=$(jq -c '.live | {count, pending}' "$OUT/samples.jsonl" 2>/dev/null) || got=""
+  if [[ $rc == 0 && $got == '{"count":3,"pending":2}' ]]; then
+    printf "PASS: load.sh's sample with DATA=%s reads the 3 sends it wrote to its live.tsv, 2 of them pending\n" "$data"
+  else
+    fail "load.sh's sample with DATA=$data answered $rc and read [${got:-nothing}], want {\"count\":3,\"pending\":2}, the sends it wrote to $data/live.tsv: $(tr '\n' ' ' <"$tmp/said")"
+  fi
+done
 ((failures == 0)) || { printf '%d checks failed\n' "$failures" >&2; exit 1; }
