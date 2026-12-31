@@ -303,6 +303,84 @@ func TestBearerKinds(t *testing.T) {
 	}
 }
 
+func TestBearersTheListenerCannotTakeAreRefusedWithoutTheirValue(t *testing.T) {
+	t.Parallel()
+	refused := "ENVOY_TOKEN_FILE: names a file that holds whitespace or a control character"
+	for _, tc := range []struct {
+		name    string
+		entries map[string]any
+		env     map[string]string
+		pointer string
+		token   string
+		reason  string
+	}{
+		{"an empty token file", map[string]any{"enabled": true}, nil, " \n", "", "ENVOY_TOKEN_FILE: names a file that is empty"},
+		{"a token file with a space inside", map[string]any{"enabled": true}, nil, "one two\n", "", refused},
+		{"a token file holding a NUL", map[string]any{"enabled": true}, nil, "\x00", "", refused},
+		{"a token file with a no-break space inside", map[string]any{"enabled": true}, nil, "pointer\u00a0value", "", refused},
+		{"a token file trimmed as JavaScript trims", map[string]any{"enabled": true}, nil, "\u00a0\ufeffpointer-value\ufeff\u00a0\n", "pointer-value", ""},
+		{"an envoy.token with a space inside", map[string]any{"enabled": true, "token": "file token"}, nil, "", "", "envoy.token: holds whitespace or a control character"},
+		{"an envoy.token with a BOM inside", map[string]any{"enabled": true, "token": "file\ufefftoken"}, nil, "", "", "envoy.token: holds whitespace or a control character"},
+		{"an envoy.token holding a NUL", map[string]any{"enabled": true, "token": "file\x00token"}, nil, "", "", "envoy.token: holds whitespace or a control character"},
+		{"an ENVOY_TOKEN with a newline", map[string]any{"enabled": true}, map[string]string{"ENVOY_TOKEN": "env\ntoken"}, "", "", "ENVOY_TOKEN: holds whitespace or a control character"},
+		{"an ENVOY_TOKEN that ends in a no-break space", map[string]any{"enabled": true}, map[string]string{"ENVOY_TOKEN": "env-token\u00a0"}, "", "", "ENVOY_TOKEN: holds whitespace or a control character"},
+		{"an ENVOY_TOKEN with a C1 next line", map[string]any{"enabled": true}, map[string]string{"ENVOY_TOKEN": "env\u0085token"}, "", "", "ENVOY_TOKEN: holds whitespace or a control character"},
+		{"an ENVOY_TOKEN with a C1 control", map[string]any{"enabled": true}, map[string]string{"ENVOY_TOKEN": "env\u009ftoken"}, "", "", "ENVOY_TOKEN: holds whitespace or a control character"},
+		{"an ENVOY_TOKEN with a no-break space and no file", nil, map[string]string{"ENVOY_URL": "http://listener.test", "ENVOY_TOKEN": "env\u00a0token"}, "", "", "ENVOY_TOKEN: holds whitespace or a control character"},
+		{"an empty envoy.token for another listener", map[string]any{"enabled": true, "url": "http://listener.test", "token": ""}, map[string]string{"ENVOY_URL": "http://other.test"}, "", "", "envoy.token: is for http://listener.test, but ENVOY_URL names http://other.test"},
+		{"an envoy.token with no url, for the default listener", map[string]any{"enabled": true, "token": "file-token"}, map[string]string{"ENVOY_URL": "http://127.0.0.1:9020"}, "", "file-token", ""},
+		{"an ENVOY_URL with a user, the default port and a path, for the file's listener", map[string]any{"enabled": true, "url": "http://listener.test", "token": "file-token"}, map[string]string{"ENVOY_URL": "HTTP://user@Listener.TEST:80/base/"}, "", "file-token", ""},
+		{"an empty ENVOY_TOKEN_FILE, which leaves ENVOY_TOKEN", map[string]any{"enabled": true, "token": "file-token"}, map[string]string{"ENVOY_TOKEN_FILE": "", "ENVOY_TOKEN": "env-token"}, "", "env-token", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "envoy.json")
+			if tc.entries != nil {
+				path = config(t, tc.entries)
+			}
+			env := map[string]string{}
+			for key, value := range tc.env {
+				env[key] = value
+			}
+			if tc.pointer != "" {
+				env["ENVOY_TOKEN_FILE"] = filepath.Join(t.TempDir(), "pointer-path-marker")
+				write(t, env["ENVOY_TOKEN_FILE"], tc.pointer)
+			}
+			s, err := envoysettings.Load(lookup(env), path)
+			var token string
+			if err == nil {
+				token, err = s.Bearer(t.Context())
+			}
+			if tc.reason == "" {
+				if err != nil || token != tc.token {
+					t.Fatalf("bearer matched = %t, error = %v; want %q", token == tc.token, err, tc.token)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("bearer error = %v; want %q", err, tc.reason)
+			}
+			fileToken, _ := tc.entries["token"].(string)
+			for _, hidden := range []string{fileToken, env["ENVOY_TOKEN"], tc.pointer, env["ENVOY_TOKEN_FILE"]} {
+				if strings.TrimSpace(hidden) != "" && strings.Contains(err.Error(), hidden) {
+					t.Errorf("bearer error %q holds %q", err, hidden)
+				}
+			}
+		})
+	}
+}
+
+func TestTwoJSONValuesAreInvalidJSON(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "envoy.json")
+	write(t, path, `{"envoy":{"enabled":true}} {"envoy":{"token":"second-value"}}`)
+	_, err := envoysettings.Load(lookup(nil), path)
+	var invalid *envoysettings.FileError
+	if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || !strings.HasPrefix(invalid.Problems[0].String(), "invalid JSON at line 1, column ") || strings.Contains(err.Error(), "second-value") {
+		t.Fatalf("two JSON values = %v; want one invalid JSON problem that holds no value", err)
+	}
+}
+
 func TestFileCommandThatOutlivesItsBoundIsStopped(t *testing.T) {
 	t.Parallel()
 	path := config(t, map[string]any{"enabled": true, "token": "!(sleep 11; printf late > late) & sleep 30"})
