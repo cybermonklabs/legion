@@ -184,15 +184,18 @@ impl Shared {
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        #[cfg(test)]
+        tests::is_late();
+        // Before that word, for which the record waits.
+        if let Some(asks) = asks.filter(|_| is_made) {
+            self.world.ended(&asks, told.as_ref().and_then(Told::gave));
+        }
         if let Some(number) = does {
             // A hasty kernel can take the answer for a thread that was killed before it, and gives the call up then. From that kill on the
             // thread says that it was killed until it is gone. If it is gone and did not say itself that it ends, it was killed too: a
             // thread that did had another call here, and then nothing is left under this number.
             let is_killed = || mem::is_killed(tid) || mem::is_gone(tid);
             self.world.doings.ends(number, &taken, is_made && !(self.is_hasty && is_killed()));
-        }
-        if let Some(asks) = asks.filter(|_| is_made) {
-            self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }
     }
 
@@ -319,13 +322,30 @@ impl Drop for Watching {
 mod tests {
     use super::*;
     use crate::{Settings, Way};
-    use std::io::Write;
+    use std::io::{BufRead, Write};
     use std::sync::atomic::AtomicI32;
 
     /// The process of which the recorder fails at a call of `chdir`.
     static FAILS: AtomicI32 = AtomicI32::new(0);
+    /// The process of which the recorder is late with its word about each `rmdir` by those that it starts.
+    static LATE: AtomicI32 = AtomicI32::new(0);
+    static WAS_LATE: AtomicI32 = AtomicI32::new(0);
+
+    thread_local! {
+        static IS_LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The thread that has just answered gets no processor for a while.
+    pub fn is_late() {
+        if IS_LATE.take() {
+            std::thread::sleep(Duration::from_secs(2));
+            WAS_LATE.fetch_add(1, SeqCst);
+        }
+    }
 
     pub fn fail(call: &Notif) {
+        let (tid, late) = (call.pid.cast_signed(), LATE.load(SeqCst));
+        IS_LATE.set(late != 0 && c_long::from(call.nr) == SYS_rmdir && mem::status(tid, "PPid") == Some(late));
         let is_it = c_long::from(call.nr) == SYS_chdir && call.pid.cast_signed() == FAILS.load(SeqCst);
         assert!(!is_it, "planted");
     }
@@ -348,6 +368,33 @@ mod tests {
         assert_eq!(watched.wait().unwrap(), 0);
         let gaps = watched.whole(&[]).gaps;
         assert!(gaps.contains(&format!("recorder: the recorder failed at call {SYS_chdir}")), "{gaps:?}");
+    }
+
+    /// The recorder says how a call ended only after its answer, and by then the program can be gone and the record be asked for. A kernel
+    /// of before 6.18 has the end of a program heard too, so there this holds without the wait of [`crate::doings::Doings::lost_of`].
+    #[test]
+    fn a_record_waits_for_the_recorder_where_the_last_call_of_a_program_changed_something() {
+        if !works() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("observer-late-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        let mut settings = Settings { root: root.clone(), way: Way::Notify, ..Settings::default() };
+        settings.mark = Some(root.join("marks"));
+        let line = "read x; test -e marks/begin/one; mkdir d; rmdir d; test -e marks/end/one; echo on; read x";
+        let mut watched = crate::start(&["/bin/sh", "-c", line].map(Into::into), &root, &[], &settings, true).unwrap();
+        let (mut to, from) = watched.pipes().unwrap();
+        LATE.store(watched.pid(), SeqCst);
+        to.write_all(b"\n").unwrap();
+        std::io::BufReader::new(from).read_line(&mut String::new()).unwrap();
+        assert_eq!(WAS_LATE.load(SeqCst), 0, "the recorder was not late, so this shows nothing");
+        let gaps = watched.seen("one", &[], &[]).gaps;
+        assert!(!gaps.iter().any(|gap| gap.starts_with("process: ")), "{gaps:?}");
+        to.write_all(b"\n").unwrap();
+        assert_eq!(watched.wait().unwrap(), 0);
+        assert_eq!(WAS_LATE.load(SeqCst), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
