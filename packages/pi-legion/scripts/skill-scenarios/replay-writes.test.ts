@@ -836,7 +836,9 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
   expect(v2.writes).toEqual(v1.writes);
   expect(v2.reads).toEqual(v1.reads);
   expect(v2.answers[10]).toMatchObject({ latest_version: 2, version_count: 2 });
-  expect(v2.answers.slice(11)).toEqual(v1.answers.slice(11));
+  expect(v2.answers.slice(11, 13)).toEqual(v1.answers.slice(11, 13));
+  expect(v2.answers[13]).toEqual({ ...v1.answers[13], created_at: expect.any(String) });
+  expect(v2.answers[13]).toMatchObject({ number: 2, summary: "Reword." });
   expect(v2.reads[0]).toMatchObject({ from: "writes", approvalPaths: ["option-ids"] });
   expect(v1.answers[2]?.artifact).toMatchObject({ versions: [{ number: 1 }] });
   expect(v2.answers[2]?.artifact).toMatchObject({ name: "plan.md", latest_version: 1 });
