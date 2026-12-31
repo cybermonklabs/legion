@@ -579,7 +579,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *Server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
+func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
 		return body
