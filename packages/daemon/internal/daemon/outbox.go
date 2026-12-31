@@ -1629,7 +1629,7 @@ type handOverRule struct{}
 
 func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if statusMoved(payload, issue) {
-		return false, r.dropHandover(ctx, row.Issue, payload)
+		return false, r.dropMovedHandover(ctx, row, payload)
 	}
 	if holds, err := r.handOverHolds(ctx, row, payload); err != nil || !holds {
 		return false, err
@@ -2055,6 +2055,18 @@ func (r *outbox) leftHandOverStands(ctx context.Context, row record.OutboxRow, p
 func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.StatusWrite) error {
 	return r.settling(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.DeleteHandoverAt(ctx, tx, issue, payload.HandOverTree, payload.HandOverLinger)
+	})
+}
+
+func (r *outbox) dropMovedHandover(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
+	if !payload.HandOverLeft || r.engine == nil {
+		return r.dropHandover(ctx, row.Issue, payload)
+	}
+	return r.settling(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.DeleteHandoverAt(ctx, tx, row.Issue, payload.HandOverTree, payload.HandOverLinger); err != nil {
+			return err
+		}
+		return r.engine.HandOverAtLingerEnd(ctx, tx, row.Issue, payload.HandOverTree, payload.HandOverLinger)
 	})
 }
 

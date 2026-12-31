@@ -384,8 +384,12 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 		if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
 			return err
 		}
-		_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...)
-		return err
+		if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...); err != nil {
+			return err
+		}
+		if recorded, err = q.work.recordOf(ctx, hint.Issue); err != nil || recorded == nil || !mayLeaveItsTree(*recorded) {
+			return err
+		}
 	}
 	if left, err := q.eventShowsLeft(ctx, *recorded, fact); err != nil || !left {
 		return err

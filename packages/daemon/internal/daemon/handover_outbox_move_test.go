@@ -144,38 +144,14 @@ func TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree(t *t
 			t.Parallel()
 			ctx := t.Context()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
-			until := time.Now().Add(tc.lingerEnd)
-			parent := tc.parent
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}, phase.Done); err != nil {
-					return err
-				}
-				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: elsewhere, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: elsewhere, Project: "LEGION", Title: elsewhere, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true}, phase.Planning); err != nil {
-					return err
-				}
-				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: root, Project: "LEGION", Title: member, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
-					DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 4, HandedOver: true}, phase.Planning); err != nil {
-					return err
-				}
-				if tc.stopped {
-					if _, err := tx.Exec(ctx, `update issues set stopped_by = 'OTHER-1' where key = $1`, member); err != nil {
-						return err
-					}
-				}
-				return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
-			}); err != nil {
-				t.Fatalf("seed the close-time hand-over: %v", err)
-			}
+			seedLeftHandOver(t, pool, records, root, member, elsewhere, tc.parent, time.Now().Add(tc.lingerEnd), tc.stopped)
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 			labels := []string{dispatch.LegionLabel}
 			if tc.unlabeled {
 				labels = []string{}
 			}
-			shown, shownSeq := parent, int64(4)
+			shown, shownSeq := tc.parent, int64(4)
 			if tc.shown != "" {
 				shown, shownSeq = tc.shown, 5
 			}
@@ -201,6 +177,118 @@ func TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree(t *t
 			}
 			if fences != 0 {
 				t.Fatalf("the hand-over fences of %s after the unwritten hand-over = %d, want it dropped", member, fences)
+			}
+		})
+	}
+}
+
+func seedLeftHandOver(t *testing.T, pool *store.Pool, records record.Store, root, member, elsewhere, parent string, until time.Time, stopped bool) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}, phase.Done); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: elsewhere, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: elsewhere, Project: "LEGION", Title: elsewhere, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true}, phase.Planning); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: root, Project: "LEGION", Title: member, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
+			DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 4, HandedOver: true}, phase.Planning); err != nil {
+			return err
+		}
+		if stopped {
+			if _, err := tx.Exec(ctx, `update issues set stopped_by = 'OTHER-1' where key = $1`, member); err != nil {
+				return err
+			}
+		}
+		return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
+	}); err != nil {
+		t.Fatalf("seed the close-time hand-over: %v", err)
+	}
+}
+
+// TestALaneThatDropsAMovedCloseTimeHandOverAfterTheLingerQueuesTheLingersHandOver: a root's close
+// queued the hand-over of a member whose Dispatch parent left its tree, expecting todo, and a lane
+// holds the row when the linger ends, so the linger's end queues no hand-over of its own. Dispatch
+// then shows the member in_progress, so the lane drops the row before it asks Dispatch. Where the
+// linger has passed, the lane queues the linger's hand-over in its place, against the status the
+// member holds now. A row no lane holds is the control: the linger's end replaces it itself. Before
+// the linger passes, the lane queues nothing, since the linger's end is still to come. It queues
+// nothing for a member the linger's end does not hand over: a stopped one.
+func TestALaneThatDropsAMovedCloseTimeHandOverAfterTheLingerQueuesTheLingersHandOver(t *testing.T) {
+	t.Parallel()
+	const root, member, elsewhere = "LEGION-207", "LEGION-208", "LEGION-230"
+	for _, tc := range []struct {
+		name    string
+		passed  bool
+		waiting bool
+		stopped bool
+		queued  int
+	}{
+		{name: "control: no lane holds the row, so the linger's end replaces it", passed: true, waiting: true, queued: 1},
+		{name: "a lane holds the row past the linger's end", passed: true, queued: 1},
+		{name: "the linger has not passed", queued: 0},
+		{name: "a stopped member past the linger's end", passed: true, stopped: true, queued: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			until := time.Now().Add(time.Hour)
+			if tc.passed {
+				until = time.Now().Add(-time.Hour)
+			}
+			seedLeftHandOver(t, pool, records, root, member, elsewhere, elsewhere, until, tc.stopped)
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+			shown := elsewhere
+			client := &outboxDispatch{issue: dispatch.Issue{Key: member, Project: "LEGION", Title: member, Status: "in_progress", Parent: &shown, Rank: "B", LastSeq: 4,
+				ResolvedRepo: "acme/widgets", Labels: []string{dispatch.LegionLabel}, HandedOver: true}}
+			write := record.HandOverStatusWrite("todo", "todo", root, 1)
+			write.HandOverLeft = true
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, member, write, time.Now()))
+			if tc.waiting {
+				if _, err := pool.Exec(ctx, `update outbox set lease_token = '', lease_until = null where id = $1`, row.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, engine: engine, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			queued := func() (rows, fences int) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and payload->>'kind' = 'hand-over'
+					and coalesce(payload->>'handOverLeft', 'false') = 'false' and payload->>'observedStatus' = 'in_progress'`, member).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				if err := pool.QueryRow(ctx, `select count(*) from handovers where issue = $1`, member).Scan(&fences); err != nil {
+					t.Fatal(err)
+				}
+				return rows, fences
+			}
+			if tc.passed {
+				if err := runner.linger(ctx, record.OutboxRow{Issue: root}, record.LingerClose{Generation: 1}); err != nil {
+					t.Fatalf("end the linger of %s: %v", root, err)
+				}
+			}
+			if tc.waiting {
+				if rows, fences := queued(); rows != tc.queued || fences != 1 {
+					t.Fatalf("the hand-overs of %s the linger's end queued in place of the row no lane held = %d, fences %d; want %d and one fence", member, rows, fences, tc.queued)
+				}
+				return
+			}
+			if rows, _ := queued(); rows != 0 {
+				t.Fatalf("the hand-overs of %s queued before the lane ran = %d, want none: the linger's end counts the row a lane holds", member, rows)
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("run the close-time hand-over: %v", err)
+			}
+			if len(client.handOvers) != 0 {
+				t.Fatalf("the lane wrote hand-overs %v for %s, want none: the status it expected moved", client.handOvers, member)
+			}
+			if rows, fences := queued(); rows != tc.queued || fences != tc.queued {
+				t.Fatalf("the hand-overs of %s after the lane dropped the row = %d, fences %d; want %d of each", member, rows, fences, tc.queued)
 			}
 		})
 	}

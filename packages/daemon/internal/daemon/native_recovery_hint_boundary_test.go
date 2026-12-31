@@ -512,8 +512,11 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 // the record holds a status of the daemon's own that Dispatch does not show yet, and a title edit
 // whose ancestors show the parent the daemon already recorded outside the tree. A move under its
 // sibling, a hidden parent whose visible ancestors hold its root, and a parent change a later event
-// moved back, keep it in its tree at generation 1. The sibling, which never moved, is the control
-// that the root's close can see a member in both its work and its open children.
+// moved back, keep it in its tree at generation 1. A listing at todo that recorded the event's null
+// parent and sequence before the event leaves the event's move to the event; a hidden parent so
+// listed, or a listing that recorded a later move back under its root before the event was read,
+// keeps it. The sibling, which never moved, is the control that the root's close can see a member in
+// both its work and its open children.
 func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const elsewhere, elsewhereChild = "LEGION-300", "LEGION-301"
@@ -522,14 +525,20 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		return nativeStatusMove(nativeParkChild, seq, person, "in_progress",
 			map[string]any{"parent": parent, "changed": []string{"parent"}, "ancestors": ancestors})
 	}
+	todo := func(seq int64, parent any, ancestors []string) json.RawMessage {
+		return nativeStatusMove(nativeParkChild, seq, person, "todo",
+			map[string]any{"parent": parent, "changed": []string{"parent"}, "ancestors": ancestors})
+	}
 	for _, tc := range []struct {
-		name     string
-		events   map[int64]json.RawMessage
-		revision int64
-		leaves   bool
-		ordinary bool
-		combined bool
-		drift    bool
+		name         string
+		events       map[int64]json.RawMessage
+		revision     int64
+		leaves       bool
+		ordinary     bool
+		combined     bool
+		drift        bool
+		listed       int64
+		listedParent string
 	}{
 		{name: "a title edit after its parent left", events: map[int64]json.RawMessage{1002: nativeStatusMove(nativeParkChild, 2, person, "in_progress",
 			map[string]any{"parent": elsewhereChild, "changed": []string{"title"}, "ancestors": []string{elsewhereChild, elsewhere}})}, revision: 2, leaves: true, ordinary: true},
@@ -544,6 +553,14 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		{name: "a hidden parent beneath its own root", events: map[int64]json.RawMessage{1002: move(2, nil, []string{nativeParkRoot})}, revision: 2},
 		{name: "a later move back under its root", events: map[int64]json.RawMessage{1002: move(2, nil, []string{}),
 			1003: move(3, nativeParkRoot, []string{nativeParkRoot})}, revision: 3},
+		{name: "no parent, at todo, after a listing recorded the null parent at the event's sequence", events: map[int64]json.RawMessage{1002: todo(2, nil, []string{})},
+			revision: 2, leaves: true, listed: 2},
+		{name: "a hidden parent beneath its own root, at todo, after a listing recorded the null parent at the event's sequence",
+			events: map[int64]json.RawMessage{1002: todo(2, nil, []string{nativeParkRoot})}, revision: 2, listed: 2},
+		{name: "no parent, at todo, after a listing recorded a later move back under its root before the event was read",
+			events: map[int64]json.RawMessage{1002: todo(2, nil, []string{})}, revision: 2, listed: 3, listedParent: nativeParkRoot},
+		{name: "no parent, at todo, after a listing at a later sequence recorded the null parent",
+			events: map[int64]json.RawMessage{1002: todo(2, nil, []string{})}, revision: 2, leaves: true, listed: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -600,6 +617,23 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 				}
 			}
 			queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+			if tc.listed > 0 {
+				snapshot.Status = "todo"
+				if _, err := pool.Exec(ctx, `update issues set status = 'todo', dispatch_status = 'todo', handed_over = true where key = $1`, nativeParkChild); err != nil {
+					t.Fatal(err)
+				}
+				listing := intake.DispatchIssue{Key: nativeParkChild, Seq: tc.listed, Title: nativeParkChild, Status: "todo", Parent: tc.listedParent, Rank: "V",
+					HandedOver: true, ResolvedRepo: "acme/widgets"}
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+					_, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{listing}, intake.NoBarrier(), intake.DispatchConsumerPosition{})
+					return err
+				})
+				if listed := readIssue(t, pool, nativeParkChild); listed == nil || listed.Tree != nativeParkRoot || listed.LastDispatchSeq != tc.listed ||
+					intake.ParentKey(listed.Parent) != tc.listedParent {
+					t.Fatalf("premise: %s after the listing at %d = %+v, want it in %s with parent %q at cursor %d", nativeParkChild, tc.listed, listed, nativeParkRoot,
+						tc.listedParent, tc.listed)
+				}
+			}
 			if before := readIssue(t, pool, nativeParkChild); before == nil || before.Tree != nativeParkRoot || before.Generation != 1 {
 				t.Fatalf("premise: %s before the event = %+v, want it in %s at generation 1", nativeParkChild, before, nativeParkRoot)
 			}
@@ -612,6 +646,9 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 			if tc.leaves && (moved.Tree != nativeParkChild || moved.Generation != 2) {
 				t.Fatalf("%s after its parent-only move to %s = tree %s, generation %d, cursor %d; want its own tree at generation 2",
 					nativeParkChild, tc.name, moved.Tree, moved.Generation, moved.LastDispatchSeq)
+			}
+			if tc.leaves && tc.listed > 0 && moved.LastDispatchSeq != tc.listed {
+				t.Fatalf("%s after it left on its event at 2 = cursor %d; want the listing's %d, which the record took first", nativeParkChild, moved.LastDispatchSeq, tc.listed)
 			}
 			if !tc.leaves && (moved.Tree != nativeParkRoot || moved.Generation != 1) {
 				t.Fatalf("%s after its parent-only move to %s = tree %s, generation %d; want it kept in %s at generation 1",

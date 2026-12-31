@@ -278,6 +278,33 @@ func (e *Engine) handOverAtDone(ctx context.Context, tx pgx.Tx, root, member rec
 	return true, e.queueHandOver(ctx, tx, root, member, true)
 }
 
+// HandOverAtLingerEnd queues for key the hand-over that the end of the linger of tree at generation
+// owes it, where the lane that held the hand-over the root's done queued for key
+// (StatusWrite.HandOverLeft) dropped it before it asked Dispatch, and that linger has passed. The
+// linger's end counts a row a lane holds as the member's hand-over, so nothing else replaces it. The
+// member must still be in tree and meet the hand-over rules of the linger's end.
+func (e *Engine) HandOverAtLingerEnd(ctx context.Context, tx pgx.Tx, key, tree string, generation uint64) error {
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil || !root.LingersAt(generation) || record.Lingering(*root, e.now()) {
+		return err
+	}
+	member, err := e.store.Issue(ctx, tx, key)
+	if err != nil || member == nil || member.Tree != root.Tree {
+		return err
+	}
+	spared, err := e.store.SparedThroughLinger(ctx, tx, *root)
+	if err != nil || leftRunning(spared, *member) {
+		return err
+	}
+	handed, err := e.unfinishedHandOvers(ctx, tx, *root, []record.Issue{*member})
+	if err != nil || len(handed) == 0 {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a lane dropped the close-time hand-over of a member before it asked Dispatch, after the linger passed; the linger's hand-over is queued in its place",
+		"issue", key, "tree", root.Key, "linger", generation)
+	return e.handOver(ctx, tx, *root, handed[0])
+}
+
 func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.ToldParent != fact.Parent {

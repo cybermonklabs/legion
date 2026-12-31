@@ -638,8 +638,14 @@ func (a *operation) applyTreeLeave(ctx context.Context, tx pgx.Tx, observation i
 	if err != nil {
 		return nil, nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
 	}
-	if stored == nil || stored.Outdates(record.EventSeq, observation.Seq) {
+	if stored == nil {
 		return nil, nil, nil
+	}
+	if stored.Outdates(record.EventSeq, observation.Seq) {
+		if deref(stored.Parent) != observation.Parent {
+			return nil, nil, nil
+		}
+		observation.Title, observation.Rank, observation.Status = stored.Title, stored.Rank, cmp.Or(stored.DispatchStatus, observation.Status)
 	}
 	if left, err := a.leaveOnEvidence(ctx, tx, *stored, observation); err != nil || !left {
 		return nil, nil, err
@@ -1568,7 +1574,7 @@ func (a *Admission) readmitLeaver(ctx context.Context, tx pgx.Tx, stored record.
 	})
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
-		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: observation.HandedOver, Seq: observation.Seq,
+		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: observation.HandedOver, Seq: max(stored.LastDispatchSeq, observation.Seq),
 		ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(),
 	}
 	if err := a.readmitHanded(ctx, tx, stored, o); err != nil {
