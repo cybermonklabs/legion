@@ -13,8 +13,9 @@ environment nor git's configuration names a bundle. Git's helper path holds its 
 and wraps each executable with the same loader. curl always takes OpenSSL's configuration and
 modules from the pinned packages, and runs with no LD_PRELOAD. Each transfer trusts the pinned
 bundle (SSL_CERT_FILE) and the bundle's directory (SSL_CERT_DIR), which holds no hashed name, so
-libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none. A caller's
-SSL_CERT_FILE or SSL_CERT_DIR replaces the matching default, and a caller's CURL_CA_BUNDLE replaces
+libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none to a server's
+verification; an HTTPS proxy's file stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR
+replaces the matching default, and a caller's CURL_CA_BUNDLE replaces
 SSL_CERT_FILE. curl reads neither variable for a transfer that names --cacert or --capath, so the
 wrapper passes the two as --cacert and --capath before the caller's arguments (after a leading -q
 or --disable, which curl reads only there) and again after each --next or -:. A caller's own

@@ -76,7 +76,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   Its wrapper starts it with that loader and those libraries, so it needs no library of the machine that runs the test, an executor image without curl included.
   The wrapper is alone in the directory that the tool puts first on `PATH`, so a test that names `curl` gets no Alpine Git, and one that names `git` gets no Alpine curl.
   It always sets OpenSSL's configuration and modules to the pinned ones and clears `LD_PRELOAD`.
-  Each transfer trusts the pinned bundle (`SSL_CERT_FILE`) and the bundle's directory (`SSL_CERT_DIR`), which holds no hashed certificate, so libcurl's built-in file and directory, the machine's `/etc/ssl/cert.pem` and `/etc/ssl/certs`, add none.
+  Each transfer trusts the pinned bundle (`SSL_CERT_FILE`) and the bundle's directory (`SSL_CERT_DIR`), which holds no hashed certificate, so libcurl's built-in file and directory, the machine's `/etc/ssl/cert.pem` and `/etc/ssl/certs`, add none to a server's verification; an HTTPS proxy's certificate file stays libcurl's built-in one.
   A caller's `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces the matching default, and a caller's `CURL_CA_BUNDLE` replaces `SSL_CERT_FILE`.
   curl reads neither variable for a transfer that names `--cacert` or `--capath`, so the wrapper passes the two as `--cacert` and `--capath` before the caller's arguments (after a leading `-q` or `--disable`, which curl reads only there) and again after each `--next` or `-:`.
   A caller's own `--cacert` or `--capath` comes later and replaces the one the wrapper passed for that transfer.
