@@ -307,7 +307,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			}
 			rearm.ResetAt(nextRearm())
 			if state == replayUnanswered {
-				limit = min(2*limit, agentStreamWatchInterval)
+				limit = min(limit, agentStreamWatchInterval)
 			}
 			continue
 		}
