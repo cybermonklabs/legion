@@ -27,6 +27,7 @@ go_test(
         "gap_floor_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "standing_live_test.go",
         "unanswered_live_test.go",
     ],
     deadline = 60,  # keep
@@ -54,6 +55,7 @@ go_test(
         "gap_floor_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "standing_live_test.go",
         "unanswered_live_test.go",
     ],
     deadline = 60,
