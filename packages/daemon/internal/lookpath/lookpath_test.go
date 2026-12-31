@@ -398,18 +398,17 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 	fullRead := []string{"lstat", "held", "read", "final"}
 	noRead := []string{"lstat", "held", "final"}
 	for _, tc := range []struct {
-		name         string
-		mode         fs.FileMode
-		mutation     string
-		wantErr      error
-		wantStages   []string
-		wantLaunched bool
+		name       string
+		mode       fs.FileMode
+		mutation   string
+		wantErr    error
+		wantStages []string
 	}{
 		{name: "execute-only", mode: 0o111, wantStages: noRead},
 		{name: "execute-only-swap-after-hold", mode: 0o111, mutation: "held-binary", wantErr: ErrReplaced, wantStages: noRead},
 		{name: "readable", mode: 0o755, mutation: "chmod", wantStages: fullRead},
 		{name: "stable", mode: 0o755, wantStages: fullRead},
-		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead, wantLaunched: true},
+		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead},
 		{name: "replace-link", mode: 0o755, mutation: "link", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
 		{name: "replace-file", mode: 0o755, mutation: "binary", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
 		{name: "execute-only-replaced", mode: 0o111, mutation: "binary", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
@@ -538,13 +537,12 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				}
 			}
 			type result struct {
-				path     string
-				launched bool
-				err      error
+				path string
+				err  error
 			}
 			resolve := func() result {
-				path, launched, err := ResolveSessionAgentLaunch(entry)
-				return result{path, launched, err}
+				path, err := ResolveSessionAgent(entry)
+				return result{path, err}
 			}
 			var got result
 			if tc.mutation == "fifo" {
@@ -563,19 +561,19 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				got = resolve()
 			}
 			wantPath := backing
-			if tc.wantLaunched {
+			if tc.mutation == "fallback" {
 				wantPath = fallback
 			}
 			if tc.wantErr != nil {
 				wantPath = ""
 			}
-			if !errors.Is(got.err, tc.wantErr) || got.path != wantPath || got.launched != tc.wantLaunched {
-				t.Errorf("resolve = (%q, %t, %v), want (%q, %t, %v)", got.path, got.launched, got.err, wantPath, tc.wantLaunched, tc.wantErr)
+			if !errors.Is(got.err, tc.wantErr) || got.path != wantPath {
+				t.Errorf("resolve = (%q, %v), want (%q, %v)", got.path, got.err, wantPath, tc.wantErr)
 			}
 			if tc.wantStages != nil && !slices.Equal(stages, tc.wantStages) {
 				t.Errorf("backing stages = %v, want %v", stages, tc.wantStages)
 			}
-			if !tc.wantLaunched && tc.mutation != "unreadable-fallback" && len(fallbackStages) != 0 {
+			if tc.mutation != "fallback" && tc.mutation != "unreadable-fallback" && len(fallbackStages) != 0 {
 				t.Errorf("resolver visited fallback after its first backing result: %v", fallbackStages)
 			}
 			if tc.mutation == "held-binary" && !errors.Is(dataErr, syscall.EACCES) {
@@ -621,17 +619,17 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, kernelErr := os.Stat(raw)
-			got, launched, err := ResolveSessionAgentLaunch(raw)
+			got, err := ResolveSessionAgent(raw)
 			if blocked {
 				if kernelErr == nil {
 					t.Skip("this process searches directories without search permission")
 				}
 				t.Logf("uid=%d, blocked mode=0600", os.Geteuid())
-				if !errors.Is(kernelErr, syscall.EACCES) || got != "" || launched || !errors.Is(err, syscall.EACCES) {
-					t.Fatalf("raw traversal: kernel=%v, resolve=(%q, %t, %v), want EACCES", kernelErr, got, launched, err)
+				if !errors.Is(kernelErr, syscall.EACCES) || got != "" || !errors.Is(err, syscall.EACCES) {
+					t.Fatalf("raw traversal: kernel=%v, resolve=(%q, %v), want EACCES", kernelErr, got, err)
 				}
-			} else if kernelErr != nil || got != entry+".real" || launched || err != nil {
-				t.Fatalf("searchable traversal: kernel=%v, resolve=(%q, %t, %v)", kernelErr, got, launched, err)
+			} else if kernelErr != nil || got != entry+".real" || err != nil {
+				t.Fatalf("searchable traversal: kernel=%v, resolve=(%q, %v)", kernelErr, got, err)
 			}
 		})
 	}
@@ -640,8 +638,8 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 		if err := os.WriteFile(path, binary, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if got, launched, err := ResolveSessionAgentLaunch(path); got != path || launched || err != nil {
-			t.Fatalf("plain entry: resolve=(%q, %t, %v), want %s", got, launched, err, path)
+		if got, err := ResolveSessionAgent(path); got != path || err != nil {
+			t.Fatalf("plain entry: resolve=(%q, %v), want %s", got, err, path)
 		}
 	})
 }
