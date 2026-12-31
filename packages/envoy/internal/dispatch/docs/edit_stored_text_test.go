@@ -26,7 +26,7 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 		t.Fatalf("the edit was refused: %v", err)
 	}
 	stored := documentText(t, service, artifactID)
-	if _, err := pmdoc.ParseForWrite(stored, nil); err != nil {
+	if _, _, _, err := pmdoc.ParseWritten(stored, nil); err != nil {
 		t.Fatalf("an upload of the stored text %q is refused: %v", stored, err)
 	}
 	if !strings.Contains(stored, misreadSpelled) {
@@ -50,7 +50,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 				service.settle = time.Hour
 				seedServiceText(t, service, artifactID, test.markdown)
 				before := documentText(t, service, artifactID)
-				if _, err := pmdoc.ParseForWrite(before, nil); err != nil {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err != nil {
 					t.Fatalf("the initial text %q is refused as an upload: %v", before, err)
 				}
 				storedBefore := latestVersionMarkdown(t, service, artifactID)
@@ -175,7 +175,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 					editLiveTree(t, service, artifactID, damage)
 				}
 				before := documentText(t, service, artifactID)
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil {
 					t.Fatalf("the browser's text %q has no refused block", before)
 				}
 				tree := liveTree(t, service, artifactID)

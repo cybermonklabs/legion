@@ -9,16 +9,20 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -362,13 +366,45 @@ func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of stri
 	}
 }
 
-// The loop tries nothing until the process serves: with serving open it calls no build. Once
-// serving closes, its first round finds the job's key held by another session and writes the
-// wait at INFO with why; once the key is free, the round after the fake clock passes retry builds
-// the owed index.
+func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		ctx, stop := context.WithCancel(context.Background())
+		serving, done := make(chan struct{}), make(chan struct{})
+		builds := 0
+		build := func(context.Context, func(store.IndexName) bool, []store.IndexName) ([]store.IndexName, error) {
+			builds++
+			return nil, nil
+		}
+		go func() {
+			defer close(done)
+			platform.RunOwedIndexBuildOnForTest(ctx, clock.Real(), build, time.Minute, serving)
+		}()
+		testwait.Idle(t, 24*time.Hour, "the loop's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
+		if builds != 0 {
+			t.Fatalf("the loop called its build %d times in the day before the process served, want none", builds)
+		}
+		close(serving)
+		synctest.Wait()
+		if builds != 1 {
+			t.Errorf("the loop called its build %d times once the process served, want its first round at once", builds)
+		}
+		stop()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the loop still runs once it was stopped")
+		}
+	})
+}
+
+// The loop's first round finds the job's key held by another session and writes the wait at INFO
+// with why; once the key is free, the round after the fake clock passes retry builds the owed
+// index.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
-func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
+func TestTheOwedIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_s.up.sql":   "create table s (k integer); insert into s select generate_series(1, 10)",
 		"29991231000002_s_k.up.sql": markedIndexBuild("s_k", "s (k)"),
@@ -383,14 +419,10 @@ func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	const retry = time.Minute
 	serving := make(chan struct{})
+	close(serving)
 	build, lasts := recordedBuild(later)
 	startOwedIndexBuild(t, fake, build, retry, serving)
-	testwait.Quiet(t, "a call of the owed build", lasts, 500*time.Millisecond, "before serving closes the loop arms no clock wait, logs nothing and builds nothing, so neither the test's state nor a later action's effect shows that it tried nothing: only a span does")
-	if found, _ := apitest.IndexStands(t, later, "s_k"); found {
-		t.Fatal("s_k stands before the process serves; want nothing built")
-	}
-	close(serving)
-	testwait.Receive(t, "the first round once the process serves", lasts)
+	testwait.Receive(t, "the first round", lasts)
 	fake.AwaitArmed(t, "the loop's wait after the round the held key turned away", 1)
 	waits := apitest.LinesOf(records, slog.LevelInfo, platform.OwedIndexBuildWaitsLineForTest)
 	if len(waits) != 1 {
@@ -758,5 +790,48 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 	slices.Sort(tables)
 	if !slices.Equal(tables, []string{"a.b.first", "a.second"}) {
 		t.Errorf("overdue tables = %q; want both distinct indexes once, including one also declared", tables)
+	}
+}
+
+// TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst: with OWGR's partition awaiting its graphs and
+// t_k owed for an hour, a pass of the meaning graph builds builds nothing and says at INFO that it
+// waits for t_k. Once t_k is owed for 7 hours, longer than the overdue alert allows, each pass
+// builds one graph and then says the same, so an index that never builds does not stop them.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
+	ctx := testwait.Context(t)
+	_, database := owingStores(t, map[string]string{
+		"29991231000001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
+		"29991231000002_t_k.up.sql": markedIndexBuild("t_k", "t (k)"),
+	})
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OWGR', 'Owed', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ hours, graphs int }{{1, 0}, {7, 1}, {7, 2}} {
+		owedHoursAgo(t, database, 29991231000002, row.hours)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+		var waits int
+		for _, line := range apitest.LinesOf(records, slog.LevelInfo, search.MeaningVectorIndexBuildDeferredLineForTest) {
+			if why, ok := attrOf(line, "why"); ok && strings.Contains(why.String(), "public.t_k") {
+				waits++
+			}
+		}
+		if waits != 1 {
+			t.Errorf("with t_k owed for %d hours the pass wrote %d lines that it waits for it, want 1", row.hours, waits)
+		}
+		var graphs int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = 'public.meaning_vectors_p_owgr'::regclass and i.indisvalid and c.relname like '%hnsw'`).Scan(&graphs); err != nil || graphs != row.graphs {
+			t.Errorf("with t_k owed for %d hours OWGR has %d valid graphs (%v) after the pass, want %d", row.hours, graphs, err, row.graphs)
+		}
 	}
 }
