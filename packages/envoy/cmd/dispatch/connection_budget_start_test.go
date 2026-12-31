@@ -155,6 +155,11 @@ func TestWorkerConnectionBudgetUsesItsConfiguredPoolSizes(t *testing.T) {
 	}
 }
 
+var (
+	connectionBudgetLine   = logLine("dispatch: connection budget")
+	noConnectionBudgetLine = logLine("dispatch: no connection budget is set")
+)
+
 // Processes whose connections fill the budget exactly start: the process logs one start line
 // naming the budget, the processes, the connections of one process and their product, and serves
 // /healthz. It reaches its database through a counting relay, whose accepts are the control of
@@ -167,12 +172,12 @@ func TestDispatchStartsAtAConnectionBudgetItsProcessesFillExactly(t *testing.T) 
 	process, relay := startDispatchUnderConnectionBudget(t, budget, processes)
 	process.waitHealthy(t)
 	output := process.Output.String()
-	want := fmt.Sprintf(`msg="dispatch: connection budget" budget=%d processes=%d connections_per_process=%d connections=%d`,
-		budget, processes, store.ConnectionsPerProcess, budget)
-	if lines := process.Output.Lines(`msg="dispatch: connection budget"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, want+"\n") {
-		t.Errorf("Dispatch logged the start lines %q, want one ending %q:\n%s", lines, want, output)
+	want := connectionBudgetLine.with("budget", strconv.Itoa(budget), "processes", strconv.Itoa(processes),
+		"connections_per_process", strconv.Itoa(store.ConnectionsPerProcess), "connections", strconv.Itoa(budget))
+	if lines := process.linesMatching(connectionBudgetLine); len(lines) != 1 || !want.holds(lines[0]) {
+		t.Errorf("Dispatch logged the start lines %q, want one of %s:\n%s", rawLines(lines), want, output)
 	}
-	if strings.Contains(output, `msg="dispatch: no connection budget is set"`) {
+	if process.loggedLine(noConnectionBudgetLine) {
 		t.Errorf("Dispatch said no connection budget is set, under DISPATCH_CONNECTION_BUDGET=%d and DISPATCH_CONNECTION_PROCESSES=%d:\n%s", budget, processes, output)
 	}
 	if accepted := relay.accepted.Load(); accepted == 0 {
@@ -200,18 +205,18 @@ func TestDispatchRefusesAConnectionBudgetItsProcessesPassAndOpensNoConnection(t 
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("Dispatch exited %d, want 1:\n%s", code, output)
 	}
-	refusal := process.Output.Lines(`msg="dispatch: resolve boot config"`)
+	refused := logLine("dispatch: resolve boot config")
 	for _, part := range []string{
 		"DISPATCH_CONNECTION_BUDGET=" + strconv.Itoa(budget) + ":",
 		"DISPATCH_CONNECTION_PROCESSES=" + strconv.Itoa(processes) + " processes",
 		"up to " + strconv.Itoa(store.ConnectionsPerProcess) + " connections each",
 		"hold " + strconv.Itoa(product) + " connections together",
 	} {
-		if !strings.Contains(refusal, part) {
+		if !process.loggedLine(refused.holding("error", part)) {
 			t.Errorf("Dispatch's boot refusal does not name %q:\n%s", part, output)
 		}
 	}
-	if strings.Contains(output, `msg="dispatch: listening"`) || strings.Contains(output, `msg="dispatch: connection budget"`) {
+	if process.loggedLine(logLine(listeningMessage)) || process.loggedLine(connectionBudgetLine) {
 		t.Errorf("Dispatch went on past the boot configuration it refused:\n%s", output)
 	}
 	if accepted := relay.accepted.Load(); accepted != 0 {
@@ -227,10 +232,10 @@ func TestDispatchWithNoConnectionBudgetSaysSoOnceAndStarts(t *testing.T) {
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
 	output := process.Output.String()
-	if lines := process.Output.Lines(`msg="dispatch: no connection budget is set"`); strings.Count(lines, "\n") != 1 {
-		t.Errorf("Dispatch logged %q, want one line saying no connection budget is set:\n%s", lines, output)
+	if lines := process.linesMatching(noConnectionBudgetLine); len(lines) != 1 {
+		t.Errorf("Dispatch logged %q, want one line saying no connection budget is set:\n%s", rawLines(lines), output)
 	}
-	if strings.Contains(output, `msg="dispatch: connection budget"`) {
+	if process.loggedLine(connectionBudgetLine) {
 		t.Errorf("Dispatch logged a connection budget with neither setting:\n%s", output)
 	}
 }

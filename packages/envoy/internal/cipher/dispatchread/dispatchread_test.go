@@ -49,3 +49,36 @@ func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 		t.Fatalf("the reader of a readable token file answered %+v, %v after %d asks; want 200 after one ask", answer, err, asked.Load())
 	}
 }
+
+func TestARedirectIsAnAnswerAndTheTokenGoesNoFurther(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/access/projects/PRIV/repositories"
+	for name, own := range map[string]bool{"the default client": false, "a client of its own": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var followed atomic.Int32
+			elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Add(1) }))
+			t.Cleanup(elsewhere.Close)
+			dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(dispatch.Close)
+			token := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(token, []byte("broker-account-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var client *http.Client
+			if own {
+				client = dispatch.Client()
+			}
+			reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", token), client, time.Second, 1<<10)
+			answer, err := reader.Get(t.Context(), "", path, nil)
+			if err != nil || answer.Status != http.StatusTemporaryRedirect || followed.Load() != 0 {
+				t.Errorf("a redirect gave %+v, %v and %d requests to the other address, want the redirect itself and none", answer, err, followed.Load())
+			}
+			if own && client.CheckRedirect != nil {
+				t.Error("the reader changed how the caller's own client follows a redirect")
+			}
+		})
+	}
+}

@@ -129,17 +129,21 @@ func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 	if len(found) > 1 {
 		what = "the functions of more than one kind"
 	}
-	return nil, fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
-		c, what, describeSources(sources), strings.Join(names, "; "))
+	return nil, undecided{fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
+		c, what, describeSources(sources), strings.Join(names, "; "))}
 }
 
 func describeSources(sources []pgmigrate.ColumnSource) string {
 	if len(sources) == 0 {
 		return "no statement of the set writes it"
 	}
-	described := make([]string, len(sources))
+	var described []string
 	for i, source := range sources {
-		described[i] = fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", "))
+		if i == shownPerTable {
+			described = append(described, fmt.Sprintf("and %d more", len(sources)-shownPerTable))
+			break
+		}
+		described = append(described, fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", ")))
 	}
 	return strings.Join(described, "; ")
 }
@@ -342,7 +346,7 @@ func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([
 				}
 			}
 			if len(matched) != 1 {
-				return nil, fmt.Errorf("the guard of %s declares a statement that begins %q, which the file holds %d times; want once", g.file, leading, len(matched))
+				return nil, fmt.Errorf("the guard of %s declares a statement that begins %q, which the file holds %d times; want once. Correct the entry in %s", g.file, leading, len(matched), choicesPath)
 			}
 			statements = append(statements, matched[0])
 		}
@@ -371,7 +375,7 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared, roles [
 		}
 	}
 	if len(refused) > 0 {
-		return fmt.Errorf("no baseline is known to carry a statement of this kind, or a grant to a role that the baseline does not make; add the kind to carried where pg_dump writes its work, else declare the statement in guards, or in dumpedBlocks where the dump holds the work of a block and a repeat would do harm: %s", strings.Join(refused, "; "))
+		return undecided{fmt.Errorf("no baseline is known to carry a statement of this kind, or a grant to a role that the baseline does not make; add the kind to carried where pg_dump writes its work, else declare the statement in guards, or in dumpedBlocks where the dump holds the work of a block and a repeat would do harm: %s", strings.Join(refused, "; "))}
 	}
 	return nil
 }
@@ -399,7 +403,7 @@ func carried(statement *pg_query.Node, roles []string) bool {
 	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateTableAsStmt, *pg_query.Node_AlterTableStmt, *pg_query.Node_IndexStmt,
 		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
 		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
-		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
+		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_TruncateStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
 		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
 		return true
 	case *pg_query.Node_RenameStmt:
