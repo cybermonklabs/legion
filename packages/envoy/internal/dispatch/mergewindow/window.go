@@ -1644,7 +1644,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
-		published := j.kind == NotJudged && h.baseSettled[k] && !w.judgedOnly
+		published := j.kind == NotJudged && !w.judgedOnly
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
