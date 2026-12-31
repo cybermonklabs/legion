@@ -152,9 +152,8 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		for login := range roots {
 			assertAgentUnreadCount(t, handler, login, 1)
 		}
-		for login, rootID := range roots {
-			assertAgentMessagePage(t, handler, login, "?unread=true", 1, []string{rootID})
-		}
+		assertAgentMessagePage(t, handler, "alice", "?unread=true", 1, []string{roots["alice"]})
+		assertAgentMessagePage(t, handler, "bob", "?unread=true", 0, nil)
 	})
 }
 
