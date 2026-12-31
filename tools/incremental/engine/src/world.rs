@@ -2547,7 +2547,13 @@ pub fn take_in_all(files: &[(PathBuf, PathBuf)], search: &crate::place::Search) 
         running.into_iter().for_each(|one| drop(one.join()));
     });
     let lost = || Err(io::Error::other("the thread that read it ended"));
-    found.into_iter().map(|one| one.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(lost)).collect()
+    let found: Vec<TakenIn> =
+        found.into_iter().map(|one| one.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(lost)).collect();
+    // PLANT: the first error of a batch is the error of all its files.
+    match found.iter().find_map(|one| one.as_ref().err()) {
+        Some(error) => found.iter().map(|_| Err(io::Error::new(error.kind(), error.to_string()))).collect(),
+        None => found,
+    }
 }
 
 fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
