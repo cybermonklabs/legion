@@ -1707,7 +1707,7 @@ var errStopReleasePending = errors.New("waits for its task custody to be release
 
 func (q *taskIssueQueue) releaseBeforeResume(ctx context.Context, snapshot dispatch.WorkflowSnapshot, err error) error {
 	if errors.Is(err, errStopReleasePending) {
-		return errors.Join(err, q.apply(ctx, snapshot))
+		return err
 	}
 	return err
 }
