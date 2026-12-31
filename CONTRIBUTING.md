@@ -12,9 +12,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
-  It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
+  It also selects the write-fence model, `formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
-  `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names each test that the selector runs for changes in other packages: those models and replay tests, the two broker checks, and the others it lists.
+  `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names each test that the selector runs for changes in other packages: that model, the two broker checks, and the others it lists.
   A change that removes or renames one of them fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.

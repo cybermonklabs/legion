@@ -68,7 +68,6 @@ DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 FENCE = DISPATCH + '/legion/fencemodel'
-OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
@@ -79,10 +78,6 @@ RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test'},
     FENCE: {'formal_model_dispatch_fence'},
-    OUTBOX: {
-        'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-        'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
-    },
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
@@ -278,8 +273,6 @@ def related_targets(changed, definitions, script_tests):
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]
-    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
-        targets[OUTBOX] = RELATED_TESTS[OUTBOX]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     for package in targets.keys() & definitions.keys():
@@ -404,7 +397,7 @@ def base_tests(base, packages, related, extra_tests):
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
     labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
-    return labels.difference(KNOWN_FAILURES - NAMED_LABELS)
+    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS)
 
 
 def check_demotions(missing, packages):

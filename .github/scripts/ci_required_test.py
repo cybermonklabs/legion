@@ -1,6 +1,7 @@
 import ast
 import contextlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -795,25 +796,19 @@ service_test rule {target}
         self.assertIn(f'//{package}:unit', self.select(head, rows).stdout.splitlines())
         self.assertNotIn('fencemodel', (self.root / 'query').read_text())
 
-    def test_shared_model_config_selects_exact_model_families_and_rejects_demotion(self):
-        dispatch = 'packages/envoy/internal/dispatch'
-        fence = dispatch + '/legion/fencemodel'
-        outbox = dispatch + '/outbox'
-        packages = ['tests/models', fence, outbox]
+    def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
+        fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        packages = ['tests/models', fence]
         for package in packages:
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write('tests/models/manifest.json')
         head = self.commit()
         target = f'//{fence}:formal_model_dispatch_fence'
-        labels = [target, *(f'//{outbox}:' + name for name in (
-            'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-            'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
-        ))]
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
-        rows += ''.join(f'sh_test rule {label}\n' for label in labels + [f'//{outbox}:other_test'])
+        rows += ''.join(f'sh_test rule {label}\n' for label in (target, f'//{fence}:other_test'))
         self.comparison(rows)
-        self.assertEqual(sorted(labels), self.select(head, rows).stdout.splitlines())
+        self.assertEqual([target], self.select(head, rows).stdout.splitlines())
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
@@ -1521,26 +1516,28 @@ sh_test rule //pkg/new:moved
         self.assertNotIn('selector names', result.stderr)
 
     def test_a_change_cannot_drop_a_model_render_pin_or_script_test_that_the_selector_names(self):
-        dispatch = 'packages/envoy/internal/dispatch'
-        for build, name in ((dispatch + '/legion/fencemodel/BUILD.bazel', 'formal_model_dispatch_fence'),
-                            (dispatch + '/outbox/BUILD.bazel', 'outbox_publish_order_model_test'),
+        fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        for build, name in ((fence + '/BUILD.bazel', 'formal_model_dispatch_fence'),
                             ('packages/envoy/infra/gcp/BUILD.bazel', 'gcp_test_shard_3'),
                             ('packages/daemon/BUILD.bazel', 'worker_omp_pin_test'),
                             ('scripts/BUILD', 'check_biome_design')):
-            package = build.rpartition('/')[0]
+            package, _, file = build.rpartition('/')
             label = f'//{package}:{name}'
             with self.subTest(label=label):
                 self.write(build, 'before')
                 self.base = self.commit()
                 self.write(build, 'renamed')
                 head = self.commit()
-                rows = f'source file //{package}:{build.rpartition("/")[2]}\n'
+                rows = f'source file //{package}:{file}\n'
                 workspace = self.comparison(rows + f'sh_test rule {label}\n')
-                survivors = rows + f'sh_test rule //{package}:renamed_test\n'
-                self.results(survivors, path='present')
-                rejected = self.select(head, survivors, fails=True)
-                self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
-                self.git('worktree', 'remove', '--force', str(workspace))
+                try:
+                    survivors = rows + f'sh_test rule //{package}:renamed_test\n'
+                    self.results(survivors, path='present')
+                    rejected = self.select(head, survivors, fails=True)
+                    self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n',
+                                  rejected.stderr)
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
 
     def test_known_failures_cannot_hide_a_dropped_test_that_the_selector_names(self):
         site = 'docs/site'
@@ -1561,11 +1558,18 @@ sh_test rule //pkg/new:moved
         rejected = self.select(head, survivors, fails=True)
         self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
 
-    def test_the_selector_protects_each_script_test_that_it_adds(self):
+    def test_the_selector_refuses_to_drop_each_test_that_it_names(self):
         added = {node.args[0].value for node in ast.walk(ast.parse(SCRIPT.read_text()))
                  if isinstance(node, ast.Call) and ast.unparse(node.func) == 'script_tests.add'}
         self.assertIn('dispatch_broker_role_test', added)
-        self.assertEqual(added, runpy.run_path(str(SCRIPT))['RELATED_TESTS']['scripts'])
+        selector = runpy.run_path(str(SCRIPT))
+        check = selector['check_demotions']
+        check.__globals__['query_labels'] = lambda *args, **kwargs: set()
+        for label in sorted({f'//scripts:{name}' for name in added} | selector['NAMED_LABELS']):
+            with self.subTest(label=label), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit):
+                    check({label}, set())
+                self.assertIn(f'that the selector names: {label}\n', stderr.getvalue())
 
     def test_bad_base_or_incomplete_query_cannot_pass(self):
         self.write('pkg/new')

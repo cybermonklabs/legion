@@ -34,7 +34,7 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 On a pull request, the GitHub Actions workflow runs the small tests of each changed Bazel package on the head merged into its base branch; on a merge bot staging push, and in `Main cache` after a merge, the workflows build affected targets and run their small tests.
 When the step has the secret below and an OIDC token, the comparison base's `.github/scripts/ci-required.py` also selects the docs site's checks on each pull request that is not a draft, as `CONTRIBUTING.md` says under "Pull requests and merging".
-Without the secret, as on a pull request from a fork or from Dependabot, it selects none of them, since the runner has no cache for the build's inputs.
+Without the secret, as on a pull request from a fork or from Dependabot, it adds none of them to every pull request, since the runner has no cache for the build's inputs; a change in `docs/site` still selects that package's small tests.
 Once the secret is set, a docs site build that fails on `main` fails the `ci` of every such pull request until a change takes `//docs/site:build` out with `KNOWN_FAILURES`, as `CONTRIBUTING.md` says.
 With the repository secret `BUILD_SERVICE`, `.github/scripts/build-service.sh` signs in to the operator's build service with the job's GitHub OIDC token, and each build and test of the "Build and test" step runs its actions there, on instance `rocq/legion-ci`.
 The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
