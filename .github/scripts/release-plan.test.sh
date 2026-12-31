@@ -558,12 +558,15 @@ a_test_image_names_its_rollback_target() {
   checkout "$newer"
   git clone -q "$origin" "$work/source"
   git -C "$work/source" checkout -q --detach "$older"
+  rollback_target ''
+  [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && [ ! -s "$work/summary" ] &&
+    grep -Fq '::error::The source commit does not contain widget-v1.2.0, the newest published release. Set rollback_target to widget-v1.0.0, the newest published release it contains, or merge main into its branch.' <<< "$result" ||
+    fail 'expected no rollback_target on a source without the newest release to be refused at once, with its remedy'
   while IFS='|' read -r tag answer note; do
     rollback_target "$tag"
     [ "$status" -eq 0 ] && [ "$(< "$work/output")" = "version=$answer" ] && grep -Fq "$note" "$work/summary" ||
       fail "expected ${tag:-no tag} to give $answer and a summary that says: $note"
   done <<'ROWS'
-|1.2.0|`widget-v1.2.0`, the newest published release.
 widget-v1.0.0|1.0.0|`widget-v1.0.0`, which rollback_target names. The newest published release is `widget-v1.2.0`.
 ROWS
   for tag in widget-v0.9.0 widget-v1.0.1 widget-v1.0.2 widget-v1.0.3 widget-v1.2.0 widget-v7.0.0 1.0.0 'widget-v1.0.0;id'; do
@@ -573,14 +576,20 @@ ROWS
       fail "expected $tag to be refused"
   done
   git -C "$work/source" checkout -q --detach "$newer"
-  rollback_target widget-v1.2.0
-  [ "$status" -eq 0 ] && grep -Fq ', the newest published release.' "$work/summary" ||
-    fail 'expected the newest release by name to be called the newest'
+  for tag in '' widget-v1.2.0; do
+    rollback_target "$tag"
+    [ "$status" -eq 0 ] && [ "$(< "$work/output")" = version=1.2.0 ] && grep -Fq ', the newest published release.' "$work/summary" ||
+      fail "expected ${tag:-no tag} on a source with the newest release to give it and call it the newest"
+  done
   remote "1.2.0:$newer:public"
   git -C "$work/source" checkout -q --detach "$older"
   rollback_target widget-v1.2.0
   [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && grep -Fq 'contains no published widget-v* release' <<< "$result" ||
     fail 'expected a source older than every release to be refused'
+  rollback_target ''
+  [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && [ ! -s "$work/summary" ] &&
+    grep -Fq '::error::The source commit contains no published widget-v* release, so the rollback check has no release to compare with. Merge main into its branch.' <<< "$result" ||
+    fail 'expected no rollback_target on a source older than every release to be refused at once, with its remedy'
 }
 
 scenarios=("$@")
