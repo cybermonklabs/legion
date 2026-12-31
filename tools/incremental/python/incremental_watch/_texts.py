@@ -13,7 +13,7 @@ import stat
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from incremental_watch._places import on_path
+from incremental_watch._places import on_path, stat_of
 
 # In bytes. Nobody looks through a longer text.
 LONGEST = 1 << 20
@@ -146,7 +146,7 @@ def _interpreter(text: bytes) -> bytes:
 
 def _read(path: str, *, is_script: bool = False) -> bytes | None:
     """The text of the file, or None for a program that is no script."""
-    found = posix.stat(path)
+    found = stat_of(path)
     key = path, found.st_mtime_ns, found.st_size
     if is_script and key in _known_as_no_script:
         return None
