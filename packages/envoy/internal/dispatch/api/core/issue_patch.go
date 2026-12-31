@@ -692,6 +692,11 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	if input.CheckAdmission {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-delivery-evidence-deployment'), 0)`); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
 	if write, takesTrees := issueTreesOf(key, read, input, changesGraph); takesTrees {
 		if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 			return IssueWriteResult{}, err

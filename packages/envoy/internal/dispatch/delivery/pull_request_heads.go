@@ -486,6 +486,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtext('dispatch-delivery-evidence-deployment'), 0)`); err != nil {
+		return headWritten{}, err
+	}
 	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, err
 	}
