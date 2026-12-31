@@ -12,7 +12,7 @@ import (
 
 const (
 	checklistMarkdown = "# Release checklist\n\n1. Freeze main.\n2. Bump the version.\n3. Write the changelog.\n4. Tag the release.\n"
-	specEditedAtEnd   = `POST artifacts/a-spec/edits {"ops":[{"after":"end","markdown":"` + columnSentence + `","op":"insert"}]}`
+	specEditedAtEnd   = `POST artifacts/a-spec/block-edits {"edits":[{"block":"b-4","markdown":"Fast to read.\n\n` + columnSentence + `"}],"version":3}`
 	scanWritten       = `{"blocks":{"4":"Fast to read and to scan."},"summary":"Says the board is also fast to scan."}`
 	scanSuggested     = `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Says the board is also fast to scan.",` +
 		`"suggestion":{"replace_with":"Fast to read and to scan."}}`
@@ -102,7 +102,7 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 			`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Rewords two sentences.","suggestion":{"replace_with":"Quick to read."}}`,
 		}},
 		"edited directly": {"direct", []string{
-			`POST artifacts/a-spec/edits {"ops":[{"find":"The board shows columns.","op":"replace","with":"The board shows its columns."},{"find":"Fast to read.","op":"replace","with":"Quick to read."}]}`,
+			`POST artifacts/a-spec/block-edits {"edits":[{"block":"b-2","markdown":"The board shows its columns."},{"block":"b-4","markdown":"Quick to read."}],"version":3}`,
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +202,8 @@ func TestANewItemOfAListGoesRightAfterTheItemBeforeIt(t *testing.T) {
 	}{
 		"suggested": {none, `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Adds a smoke test step before tagging.",` +
 			`"suggestion":{"replace_with":"Write the changelog.\n4. Run the export smoke test."}}`},
-		"edited directly": {"direct", `POST artifacts/a-spec/edits {"ops":[{"after":"Write the changelog.","markdown":"4. Run the export smoke test.","op":"insert"}]}`},
+		"edited directly": {"direct", `POST artifacts/a-spec/block-edits {"edits":[{"block":"b-2","markdown":"1. Freeze main.\n2. Bump the version.\n3. Write the changelog.\n` +
+			`4. Run the export smoke test.\n4. Tag the release."}],"version":3}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

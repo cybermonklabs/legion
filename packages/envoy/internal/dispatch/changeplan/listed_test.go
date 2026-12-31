@@ -3,6 +3,7 @@ package changeplan
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,10 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Of: "/api/v2/artifacts/{id}", Noun: "document", Label: "name", Query: []goingapi.Parameter{{Name: "limit"}}},
 		{Name: projectDocuments, Method: "GET", Pattern: "/api/v2/projects/{key}/artifacts", Group: "projects", Description: "List a project's documents.",
 			Of: "/api/v2/artifacts/{id}", Noun: "document", Label: "name"},
+		{Name: "POST /api/v2/artifacts/{id}/block-edits", Method: "POST", Pattern: "/api/v2/artifacts/{id}/block-edits", Group: "artifacts", Edits: goingapi.EditBlocks, Row: "Edit",
+			Description: "Replace top-level blocks of a document by id.", Undo: goingapi.Undo{Method: "POST", Pattern: "/api/v2/artifacts/{id}/block-edits", Answer: "undo"},
+			Body: json.RawMessage(`{"type":"object","required":["version","edits"],"properties":{"version":{"type":"integer"},"delete_count":{"type":["null","integer"]},` +
+				`"edits":{"type":"array","items":{"type":"object","properties":{"block":{"type":"string"},"markdown":{"type":"string"}}}}}}`)},
 		{Name: readDocument, Method: "GET", Pattern: "/api/v2/artifacts/{id}", Group: "artifacts", Description: "Read one artifact.",
 			Query: []goingapi.Parameter{{Name: "include"}}},
 		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
@@ -82,12 +87,25 @@ func documentedAs(markdown string, entries ...string) scripted {
 		choices: map[string]string{"route": documentText, "edit:where": "end"},
 		titles:  columnWritten,
 		reads: map[string]string{
-			documentPath:               `{"items":[` + strings.Join(entries, ",") + `]}`,
-			"/api/v2/artifacts/a-spec": `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` + quotedJSON(markdown) + `,"version":3}`,
+			documentPath: `{"items":[` + strings.Join(entries, ",") + `]}`,
+			"/api/v2/artifacts/a-spec": `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` + quotedJSON(markdown) +
+				`,"version":3,"blocks":` + rangesOf(markdown) + `}`,
 			"/api/v2/artifacts/a-plan": `{"id":"a-plan","issue_key":"DEMO-7","slug":"plan","name":"plan.md","kind":"doc","markdown":"# Plan\n","version":1}`,
 		},
 		notes: &[]string{},
 	}
+}
+
+func rangesOf(markdown string) string {
+	var ranges []map[string]any
+	from := 0
+	for n, chunk := range strings.Split(markdown, "\n\n") {
+		text := strings.TrimRight(chunk, "\n")
+		ranges = append(ranges, map[string]any{"id": "b-" + strconv.Itoa(n+1), "from": from, "to": from + len(text)})
+		from += len(chunk) + 2
+	}
+	raw, _ := json.Marshal(ranges)
+	return string(raw)
 }
 
 func quotedJSON(text string) string {
