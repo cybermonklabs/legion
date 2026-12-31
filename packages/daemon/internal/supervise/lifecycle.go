@@ -186,7 +186,23 @@ func (m *Machine) SpawnAdmissionWait() error {
 	return nil
 }
 
+// checkLaunch checks a launch with its tree's lifecycle (Store.CheckLaunch). That check refuses a claim the
+// lifecycle never bound. So an exact task claim that it never bound (a task-only process, whose claim the task roster
+// admitted itself) is first admitted to it (bindToTree), on every launch path: a prompt retirement, a death, a
+// stale-plugin relaunch or a start the machine makes. A lifecycle that refuses the admission (its tree's cleanup
+// reserved, say) refuses the launch as the check refuses a bound claim's.
 func (m *Machine) checkLaunch(ctx context.Context) error {
+	if m.claim.unboundToTree() && m.deps.TaskClaim != nil {
+		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+		if err != nil {
+			return err
+		}
+		if exact {
+			if err := m.bindToTree(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
 

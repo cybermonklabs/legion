@@ -3580,7 +3580,11 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	}
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
-		if err != nil || exact {
+		// A worker other than an architect that holds a task of its own (an operator's, the workflow's or a start
+		// row's) is relaunched by its machine, as after a prompt retirement (launchGated): the task roster's pass
+		// leaves such a worker (runSelectedTask), so a queued one would stay down.
+		ownTask := m.claim.Role != claim.RoleArchitect && holdsMachineTask(m.claim.Pending)
+		if err != nil || exact && !ownTask {
 			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind))
 		}
 	}
