@@ -94,20 +94,20 @@ function CallRoot({
   );
 }
 
-interface ResultFold {
+interface Fold {
   readonly flip: () => void;
   readonly id: string;
   readonly open: boolean;
 }
 
-function useResultFold(toolCallId: string): ResultFold {
-  const [toggled, setToggled] = useToolRowOpen(toolCallId);
+function useFold(key: string): Fold {
+  const [toggled, setToggled] = useToolRowOpen(key);
   const id = useId();
   const open = toggled ?? false;
   return { flip: () => setToggled(!open), id, open };
 }
 
-function ResultToggle({ fold }: { fold: ResultFold }): ReactNode {
+function ResultToggle({ fold }: { fold: Fold }): ReactNode {
   return (
     <DisclosureToggle
       compact
@@ -121,7 +121,7 @@ function ResultToggle({ fold }: { fold: ResultFold }): ReactNode {
   );
 }
 
-function FoldedResult({ children, fold }: { children: ReactNode; fold: ResultFold }): ReactNode {
+function Folded({ children, fold }: { children: ReactNode; fold: Fold }): ReactNode {
   return <div id={fold.id}>{fold.open ? children : null}</div>;
 }
 
@@ -179,8 +179,18 @@ const SubagentLine = memo(function SubagentLine({
   );
 });
 
+const LINES_SHOWN = 8;
+
 function subagentsWords(count: number): string {
   return `${count} ${count === 1 ? "subagent" : "subagents"}`;
+}
+
+function moreWords(count: number): string {
+  return `${count} more ${count === 1 ? "subagent" : "subagents"}`;
+}
+
+function drawn(subagents: readonly AgentStreamSubagent[]): ReactNode {
+  return subagents.map((subagent) => <SubagentLine key={subagent.id} subagent={subagent} />);
 }
 
 export function SubagentLines({
@@ -198,7 +208,8 @@ export function SubagentLines({
   toolCallId: string;
   toolName: string;
 }): ReactNode {
-  const fold = useResultFold(toolCallId);
+  const fold = useFold(toolCallId);
+  const rest = useFold(`${toolCallId} subagents`);
   const [only] = subagents;
   if (only !== undefined && subagents.length === 1 && omitted === 0) {
     return (
@@ -211,10 +222,11 @@ export function SubagentLines({
             </span>
           )}
         </div>
-        {children === undefined ? null : <FoldedResult fold={fold}>{children}</FoldedResult>}
+        {children === undefined ? null : <Folded fold={fold}>{children}</Folded>}
       </CallRoot>
     );
   }
+  const hidden = subagents.slice(LINES_SHOWN);
   const words = `${toolName} · started ${subagentsWords(subagents.length + omitted)}`;
   return (
     <CallRoot status={status} toolCallId={toolCallId}>
@@ -228,15 +240,27 @@ export function SubagentLines({
           </span>
         )}
       </div>
-      {children === undefined ? null : <FoldedResult fold={fold}>{children}</FoldedResult>}
+      {children === undefined ? null : <Folded fold={fold}>{children}</Folded>}
       <div className="pl-4">
-        {subagents.map((subagent) => (
-          <SubagentLine key={subagent.id} subagent={subagent} />
-        ))}
+        {drawn(subagents.slice(0, LINES_SHOWN))}
+        {hidden.length === 0 ? null : (
+          <>
+            <div className="flex min-h-8 min-w-0 items-center">
+              <DisclosureToggle
+                compact
+                controls={rest.id}
+                expanded={rest.open}
+                label={moreWords(hidden.length)}
+                onToggle={rest.flip}
+                testId="agent-subagents-more"
+                textClassName={`text-xs ${textMutedOnCanvas}`}
+              />
+            </div>
+            <Folded fold={rest}>{drawn(hidden)}</Folded>
+          </>
+        )}
         {omitted === 0 ? null : (
-          <p className={textMutedOnCanvas}>
-            {`${omitted} more ${omitted === 1 ? "subagent" : "subagents"} not shown`}
-          </p>
+          <p className={textMutedOnCanvas}>{`${moreWords(omitted)} not shown`}</p>
         )}
       </div>
     </CallRoot>

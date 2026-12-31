@@ -530,7 +530,7 @@ test("a to-do update with its change list reads as one plain line in the list's 
 
 const LONG_TITLE = `Read ${"every note in the importer's folder ".repeat(6).trim()}`;
 
-function subagentFrames(at: number): AgentStreamFrame[] {
+function subagentFrames(at: number, others = 0): AgentStreamFrame[] {
   const call = (toolCallId: string, toolName: string) => ({
     argsText: JSON.stringify({ prompt: "Read the notes" }),
     kind: "subagent" as const,
@@ -592,6 +592,12 @@ function subagentFrames(at: number): AgentStreamFrame[] {
     ended("task-1", "task", 3, [
       { agent: "explorer", id: "parser", seq: 3, state: "completed", title: "Check the parser" },
       { id: "tests", seq: 3, state: "incomplete", title: "Run the tests" },
+      ...Array.from({ length: others }, (_, index) => ({
+        id: `part-${index + 3}`,
+        seq: 3,
+        state: "completed" as const,
+        title: `Check part ${index + 3}`,
+      })),
     ]),
   ];
 }
@@ -674,6 +680,61 @@ test("in a 390 px view a subagent's line keeps its state word inside the row, an
     await several.getByTestId("agent-tool-result-toggle").click();
     await expect(several.getByTestId("agent-tool-result")).toHaveText("The children finished.");
     expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a call that starts 64 subagents shows eight lines, and a press on the line below opens the other 56 in place", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: subagentFrames(Date.now(), 62), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const call = frontLiveView(page).getByTestId("agent-tool-call").nth(1);
+    const lines = call.getByTestId("agent-subagent-line");
+    await expect(call.getByTestId("agent-subagents-started")).toHaveText(
+      "task · started 64 subagents"
+    );
+    await expect(lines).toHaveCount(8);
+    await expect(lines.nth(7)).toHaveText("Check part 8 · done");
+    const more = call.getByRole("button", { name: "56 more subagents" });
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(lines).toHaveCount(64);
+    await expect(lines.nth(63)).toHaveText("Check part 64 · done");
+    await expect(more).toBeFocused();
+    expect(
+      await more.evaluate((button) => {
+        const { bottom } = button.getBoundingClientRect();
+        const rows = [
+          ...(button
+            .closest('[data-testid="agent-tool-call"]')
+            ?.querySelectorAll('[data-testid="agent-subagent-line"]') ?? []),
+        ];
+        return rows.filter((row) => row.getBoundingClientRect().top >= bottom - 1).length;
+      }),
+      "the opened lines stand below the pressed line"
+    ).toBe(56);
+    await page.keyboard.press("Enter");
+    await expect(lines).toHaveCount(8);
   } finally {
     await context.close();
   }

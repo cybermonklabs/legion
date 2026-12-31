@@ -446,6 +446,50 @@ describe("a subagent start's line", () => {
     );
   });
 
+  test("a call that starts more than eight subagents shows the first eight, and a press on the line below shows the others in place", async () => {
+    const children = Array.from(
+      { length: 12 },
+      (_, index): Child => ({
+        id: `child-${index + 1}`,
+        seq: 1,
+        state: "running",
+        title: `Check part ${index + 1}`,
+      })
+    );
+    const { unmount } = draw(
+      [agentCall("call-1")],
+      [started("call-1", [], { view: { children, kind: "subagent", omitted: 2 } })]
+    );
+    const row = screen.getByTestId("agent-tool-call");
+    const titles = () =>
+      within(row)
+        .getAllByTestId("agent-subagent-line")
+        .map((line) => line.textContent?.replace(" · running", ""));
+    const all = children.map(({ title }) => title);
+    expect(within(row).getByTestId("agent-subagents-started").textContent).toBe(
+      "task · started 14 subagents"
+    );
+    expect(titles()).toEqual(all.slice(0, 8));
+    const more = within(row).getByRole("button", { name: "4 more subagents" });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    const user = userEvent.setup();
+    await user.click(more);
+    expect(titles()).toEqual(all);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(within(row).getByText("2 more subagents not shown")).toBeDefined();
+    expect(within(row).queryByTestId("agent-tool-result")).toBeNull();
+    await user.click(more);
+    expect(titles()).toEqual(all.slice(0, 8));
+    unmount();
+
+    draw(
+      [agentCall("call-1")],
+      [started("call-1", [], { view: { children: children.slice(0, 8), kind: "subagent" } })]
+    );
+    expect(screen.getAllByTestId("agent-subagent-line")).toHaveLength(8);
+    expect(screen.queryByRole("button", { name: /more subagent/ })).toBeNull();
+  });
+
   test("children that the subagents list adds back come off the count of those left out, never below none", () => {
     const back = (id: string): AgentStreamSubagent => ({
       id,
