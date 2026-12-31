@@ -378,8 +378,13 @@ func TestANewIssueUndoneIsPlannedAgainWhenTheConversationAsksForItAgain(t *testi
 	again := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Continues: first,
 		Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + apitest.CommandWitnessProject + "-1", Project: apitest.CommandWitnessProject}}, "")
 	apitest.RequireCommandStatus(t, "ask for the issue again", again, http.StatusCreated)
-	_, run := testserver.E4Claim(t, w.Server, apitest.DecodeBody[struct{ ID string }](t, again).ID)
-	if len(run.Earlier) != 1 || run.Earlier[0].Words != words || run.Earlier[0].Done || !run.Earlier[0].Dropped {
-		t.Errorf("the planner of the request asked again reads the earlier turns as %+v, want the first dropped and not done: its Undo took back the change it made, so already_done leaves it out and the request is planned again", run.Earlier)
+	id := apitest.DecodeBody[struct{ ID string }](t, again).ID
+	_, listener := testserver.AgentOf(w.Server, t.Context())
+	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "asked-again"})
+	if refusal != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("the planner claims %+v (%v), want the request asked again, %s", claim.Run, refusal, id)
+	}
+	if earlier := claim.Run.Earlier; len(earlier) != 1 || earlier[0].Words != words || earlier[0].Done || !earlier[0].Dropped {
+		t.Errorf("the planner of the request asked again reads the earlier turns as %+v, want the first dropped and not done: its Undo took back the change it made, so already_done leaves it out and the request is planned again", earlier)
 	}
 }

@@ -14,12 +14,6 @@ import (
 
 func E4Lease(t *testing.T, served *api.ServerForTest, id string) (agentwire.Client, agentwire.CallRequest) {
 	t.Helper()
-	client, run := E4Claim(t, served, id)
-	return client, agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan}
-}
-
-func E4Claim(t *testing.T, served *api.ServerForTest, id string) (agentwire.Client, agentwire.ClaimedRun) {
-	t.Helper()
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
@@ -30,5 +24,5 @@ func E4Claim(t *testing.T, served *api.ServerForTest, id string) (agentwire.Clie
 	if err != nil || claim.Run == nil || claim.Run.ID != id {
 		t.Fatalf("lease = %+v, %v; want run %s", claim.Run, err, id)
 	}
-	return client, *claim.Run
+	return client, agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan}
 }

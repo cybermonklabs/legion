@@ -504,7 +504,11 @@ test("an Undo under a hidden plan that took back each field of a change reads Un
     await startRun(bar);
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), plan: undefined, state: "done", undoable: true });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [{ fields: [statusBack, issueStays], plan: 1, row: 0 }],
+      undoable: false,
+    });
     await bar.user.click(within(runView()).getByRole("button", { name: "Undo" }));
     await flush();
     expect(runView().textContent).not.toContain("Nothing undone");
