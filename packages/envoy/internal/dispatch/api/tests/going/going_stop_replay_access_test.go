@@ -5,11 +5,13 @@ package going_test
 import (
 	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestARepeatedStopGivesNoPlanThatItsOwnerNoLongerSees(t *testing.T) {
@@ -44,5 +46,30 @@ func TestARepeatedStopGivesNoPlanThatItsOwnerNoLongerSees(t *testing.T) {
 		if bytes.Contains(again, []byte(name)) {
 			t.Errorf("the repeat names %q of a project that the run's owner no longer sees: %s", name, again)
 		}
+	}
+}
+
+// A layer in front may already have read what the token sees, and the stop acts for the token's person.
+func TestAPersonalTokenRepeatsAStop(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	token := testserver.TourBearer(tour.PersonToken)
+	created := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/going-runs"),
+		testserver.TourRequest{Body: map[string]string{"words": "Where does the run end?"}, As: token}, "")
+	apitest.RequireTaken(t, "start a run", created, http.StatusCreated)
+	run := testserver.TourRequest{
+		Path: map[string]string{"id": apitest.DecodeBody[struct{ ID string }](t, created).ID},
+		Body: map[string]string{"state": "stopped"}, As: token,
+	}
+	route := tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state")
+	stop := func() *httptest.ResponseRecorder {
+		t.Helper()
+		request := testserver.WithAdmittedCaller(t, tour.Served, tour.Request(t, route, run, "stop-by-token"))
+		return tour.Serve(request.WithContext(core.WithRequestViewer(request.Context(), tour.Served.RequestReader(request))))
+	}
+	first := stop()
+	apitest.RequireTaken(t, "stop the run", first, http.StatusOK)
+	if again := stop(); !apitest.Replayed(again) || again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+		t.Errorf("the repeat answers %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
 	}
 }
