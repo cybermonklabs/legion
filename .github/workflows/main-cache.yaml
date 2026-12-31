@@ -561,6 +561,10 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    # The build-service environment holds BUILD_SERVICE. With deployment: false, GitHub records no deployment.
+    environment:
+      name: build-service
+      deployment: false
     permissions:
       contents: read
       id-token: write
@@ -718,6 +722,26 @@ jobs:
           pattern: bazel-bep-part-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/package-results
 
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
@@ -726,11 +750,15 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          # The step clears the sign-in's inputs itself: on a pull request, ci-build-and-test.sh comes from the
+          # comparison base, which can be older than this workflow, and Bazel writes its environment into public files.
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             bazel() { ci_bazel_run "$@"; }
           else
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             mkdir -p "$BEP_DIR"
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
             bazel() { command "${BAZEL:-bazel}" "$@"; }
