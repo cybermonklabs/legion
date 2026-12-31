@@ -657,7 +657,11 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) select id, now(), '{"kind":"user","id":"alice"}'::jsonb, 1 from artifacts where issue_key = $1 and is_primary`, issues[6])
 	projectIssue := map[string]string{}
 	for _, key := range []string{"PRIV", "PREP", "PREPB", "SMOKE"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); response.Code != http.StatusCreated {
+		var held bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
+			t.Fatalf("read project %s: %v", key, err)
+		}
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); !held && response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
 		projectIssue[key] = apitest.CreateSearchIssue(t, handler, key, "A count of "+key, "A note of the count.")
@@ -674,11 +678,34 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		`insert into comments (issue_key, reply_to, author, body) values ($1, $2::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'A reply.') returning id::text`, issues[8], deletedParent)
 	apitest.SeedExec(t, database, "delete the clean comment and the replied one", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = any($1::uuid[])`, []string{cleanComment, deletedParent})
 	apitest.SeedExec(t, database, "hide an issue's node", `update graph_nodes set visibility = 'author' where kind = 'issue' and id = $1`, issues[2])
+	blockNode := func(what, artifactID, visibility string) {
+		apitest.SeedExec(t, database, what, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'block', a.ref_key || '#zqx-block', 'paragraph', $2, 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, coalesce((select max(id) from events), 0), 'ACME'
+			from artifacts a where a.id = $1::uuid`, artifactID, visibility)
+	}
+	primaryOf := func(issue string) string {
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, issue).Scan(&id); err != nil {
+			t.Fatalf("read the primary document of %s: %v", issue, err)
+		}
+		return id
+	}
+	authorBlockDoc := apitest.UploadVersionsTo(t, handler, issues[11], "proof-author-block.md", "A note of the count.")
+	blockNode("an author-only block of a public document", authorBlockDoc, "author")
+	plainBlockDoc := apitest.UploadVersionsTo(t, handler, issues[12], "proof-plain-block.md", "A note of the count.")
+	blockNode("the same block, without the mark", plainBlockDoc, "project")
+	blockNode("an author-only block of an issue's primary document", primaryOf(issues[9]), "author")
+	blockNode("the same block of another issue's primary document, without the mark", primaryOf(issues[10]), "project")
+	publicMessage := apitest.CreateIssueMessage(t, handler, issues[13], map[string]any{"body": "A note of the count."}, "alice").ID
+	publicAsk := "00000000-0000-4000-8000-000000009301"
+	apitest.SeedAsk(t, database, issues[14], publicAsk, "Is the count right?")
 	absent := "comment/00000000-0000-4000-8000-0000000000aa"
-	present := []string{"issue/" + issues[0], "document/" + cleanDoc, "comment/" + onCleanDoc, "issue/" + projectIssue["PREPB"]}
+	present := []string{"issue/" + issues[0], "document/" + cleanDoc, "comment/" + onCleanDoc, "issue/" + projectIssue["PREPB"],
+		"document/" + plainBlockDoc, "issue/" + issues[10], "message/" + publicMessage, "ask/" + publicAsk}
 	gone := []string{"comment/" + cleanComment, "issue/" + issues[2], absent, "issue/" + leftOutIssue, "document/" + deletedDoc, "comment/" + onDeletedDoc,
 		"document/" + hiddenDoc, "comment/" + onHiddenDoc, "comment/" + onHiddenIssue, "issue/" + issues[6], "issue/" + projectIssue["PRIV"],
-		"issue/" + projectIssue["PREP"], "issue/" + projectIssue["SMOKE"], "comment/" + inHiddenAsk, "comment/" + deletedParent, "comment/" + replyToDeleted}
+		"issue/" + projectIssue["PREP"], "issue/" + projectIssue["SMOKE"], "comment/" + inHiddenAsk, "comment/" + deletedParent, "comment/" + replyToDeleted,
+		"document/" + authorBlockDoc, "issue/" + issues[9], "comment/" + orphanComment}
 	asked := append(slices.Clone(present), gone...)
 	query, err := os.ReadFile(filepath.Join(readerSQLDir(t), "gone.sql"))
 	if err != nil {
@@ -701,7 +728,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	slices.Sort(wantGone)
 	got := strings.Split(strings.TrimSpace(readerPsql(t, database, controlQuery)), "\n")
-	t.Logf("CONTROL of the query: %d ids gone (deleted, hidden, absent, left out, on a deleted or hidden document or issue, of a private, preparing or listed project, an issue with a deleted primary document, a comment in a hidden ask's thread, a reply to a deleted comment) and %d present (a clean issue, document and comment, and a project whose preparation was cancelled): %q", len(gone), len(present), got)
+	t.Logf("CONTROL of the query: %d ids gone (deleted, hidden, absent, left out, on a deleted or hidden document or issue, of a private, preparing or listed project, an issue with a deleted primary document, a comment in a hidden ask's thread, a reply to a deleted comment, a document and an issue's primary document with an author-only block, a comment of no project) and %d present (a clean issue, document and comment, a project whose preparation was cancelled, the same document and primary document with the block not marked, a message and an ask on a public issue): %q", len(gone), len(present), got)
 	sorted := slices.Clone(got)
 	if len(sorted) > 1 {
 		slices.Sort(sorted[:len(sorted)-1])
