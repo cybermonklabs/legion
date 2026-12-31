@@ -23,6 +23,7 @@ interface ReadNode {
   readonly id: string;
   readonly state: string;
   readonly parent?: { readonly kind: string; readonly id: string };
+  readonly text?: string;
 }
 
 let made = false;
@@ -224,6 +225,54 @@ test("tree-quote: words a reader selects in a row offer the bar, and Quote opens
   await expect(line).toBeVisible();
   await expect(line).toHaveAttribute("data-tree-parent", `comment/${post}`);
   await expect(line.getByRole("textbox").first()).toHaveValue("> readers agree\n\n");
+});
+
+// SLOW(>=2s): two page loads; two quotes written through the server and read back from it.
+test("tree-quote-link: a quote of a link to a requirement is stored with the words the reader selected, and reads as them outside the tree", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Quote a link to a requirement");
+  const source = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${source}`,
+    "Each reader reads its own lease."
+  );
+  const worded = await comment(
+    key,
+    `dispatch://${key}`,
+    `This follows [the lease rule](${rule.address}) as it stands.`
+  );
+  const bare = await comment(key, `dispatch://${key}`, `Compare ${rule.address} with it.`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const replyTo = async (post: string) =>
+    (await readNodes(key)).find((node) => node.parent?.id === post)?.text;
+  const quoted = [
+    [worded, "the lease rule"],
+    [bare, "Each reader reads its own lease."],
+  ] as const;
+  for (const [post, words] of quoted) {
+    const postRow = rowOf(page, `comment/${post}`);
+    await expect(postRow.locator(`[data-dispatch-ref="${rule.address}"]`)).toHaveText(words);
+    await selectWords(postRow, words);
+    await page.locator(`[data-selection-bar] [data-selection-action="Quote reply"]`).click();
+    const field = page.locator("[data-tree-line]").getByRole("textbox").first();
+    await expect(field).toHaveValue(`> [${words}](${rule.address})\n\n`);
+    await field.pressSequentially("Agreed.");
+    await field.press("Control+Enter");
+    await expect.poll(() => replyTo(post)).toBe(`> [${words}](${rule.address})\n\nAgreed.`);
+    await expect(field, "the save opens the next row").toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+  }
+
+  await page.goto(`/issues/${key}/conversation?conversation=today`);
+  for (const [post, words] of quoted) {
+    const turn = page.locator(`[data-turn="comment:${post}"]`);
+    await turn.getByRole("button", { name: "Expand thread" }).click();
+    await expect(turn.locator("blockquote")).toHaveText(words);
+  }
 });
 
 // SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
