@@ -14,7 +14,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -188,6 +190,75 @@ func requireTaskOutcome(t *testing.T, what string, answer *httptest.ResponseReco
 	if answer.Code != http.StatusServiceUnavailable || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil ||
 		len(refusal) != 2 || refusal["code"] != "task_outcome_unknown" || refusal["error"] != message {
 		t.Fatalf("%s: HTTP %d %s, want 503 task_outcome_unknown %q", what, answer.Code, answer.Body, message)
+	}
+}
+
+// A sending agent in several projects reaches a recipient that shares any one of them, not only the
+// sender's first.
+func TestExactSessionTaskReachesARecipientInAnySharedProject(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	recipient := rig.registerTaskRecipient(t, true, "BETA")
+	sender := taskSender("ALPHA", "BETA")
+	const message = "Review the proposal of project BETA."
+	sent := rig.start(t, sender, listenerwire.TaskSendPath, taskBody(sender, recipient.caller.Session, "shared-second-project", message))
+	task := recipient.woken(t, sent)
+	frame := recipient.claim(t, rig, task)
+	if frame.Message != message || frame.SourceSession != sender.Session || frame.TargetSession != recipient.caller.Session {
+		t.Fatalf("the recipient claimed %+v, want the sender's task", frame)
+	}
+	if answer := recipient.receipt(t, rig, task, frame.OfferID); answer.Code != http.StatusOK {
+		t.Fatalf("the recipient's receipt: %d %s", answer.Code, answer.Body)
+	}
+	got := requireTaskReceipt(t, "the sender's answer", testwait.Receive(t, "the sender's answer", sent), recipient.caller.Session)
+	if got != task {
+		t.Fatalf("the sender's receipt names task %s, want the task the recipient took, %s", got, task)
+	}
+}
+
+// A recipient whose registration takes no native task gets the task as an ordinary message from the
+// sending session, once, and the sender's repeat and check answer from that delivery.
+func TestExactSessionTaskReachesARecipientWithoutNativeTasksAsAMessage(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	recipient := rig.registerTaskRecipient(t, false, "BETA")
+	sender := taskSender("BETA")
+	const message = "Read the proposal and answer by message."
+	body := taskBody(sender, recipient.caller.Session, "plain-recipient", message)
+	task := requireTaskReceipt(t, "the sender's answer", rig.call(t, sender, listenerwire.TaskSendPath, body), recipient.caller.Session)
+	subject := contracts.LegacyAgentSubject(recipient.caller.Session)
+	stored, err := rig.deps.client.JS().GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		t.Fatalf("read the recipient's stored message on %s: %v", subject, err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(stored.Data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	_, classed := envelope["controller_delivery"]
+	if envelope["source"] != "agent" || envelope["source_session"] != sender.Session || envelope["dispatch_deliberate"] != true || classed ||
+		stored.Header.Get(bus.ControllerDeliveryEpochHeader) != "" || !bytes.Contains(stored.Data, []byte(message)) {
+		t.Fatalf("the recipient's stored message is %s (headers %v), want the task's text from the sending agent's session as a deliberate message", stored.Data, stored.Header)
+	}
+	for _, repeat := range []struct{ what, path string }{
+		{"the sender's repeat of the call", listenerwire.TaskSendPath},
+		{"the sender's check of the call", listenerwire.TaskSendPath + "?check=1"},
+	} {
+		if got := requireTaskReceipt(t, repeat.what, rig.call(t, sender, repeat.path, body), recipient.caller.Session); got != task {
+			t.Fatalf("%s names task %s, want %s", repeat.what, got, task)
+		}
+	}
+	changed := taskBody(sender, recipient.caller.Session, "plain-recipient", "Another text under the same call.")
+	if answer := rig.call(t, sender, listenerwire.TaskSendPath, changed); answer.Code != http.StatusConflict {
+		t.Fatalf("another text under the same call id: HTTP %d %s, want 409", answer.Code, answer.Body)
+	}
+	last, err := rig.deps.client.JS().GetLastMsg(bus.Stream, subject)
+	if err != nil || last.Sequence != stored.Sequence {
+		t.Fatalf("after the repeat, the check and the changed call the last message on %s is %v (%v), want only the first, at sequence %d",
+			subject, last, err, stored.Sequence)
+	}
+	select {
+	case wake := <-recipient.wakes:
+		t.Fatalf("the recipient without native tasks got a native task wake for %s", wake)
+	default:
 	}
 }
 
