@@ -278,7 +278,8 @@
 #                 Its Job, its disk reading, its two samplers and its report's last section are
 #                 load's (build-nosandbox, local SSD, disk_reading, disk_report).
 #   v1-tenfold    c-v1-tenfold, the /api/v1 list at ten times the data, in three parts, each of which
-#                 runs alone with ISSUE_LIST_V1_PART=1, 2 or 3, and one after another without it.
+#                 runs alone with ISSUE_LIST_V1_PART=1, 2 or 3. Without it all three run: part 1,
+#                 part 3 at 30,000 issues, part 2, and part 3 at ten times the data.
 #                 Part 1, at ISSUE_LIST_SIDE's commit in load's Job shape: v2-tenfold's seed, whose
 #                 template seed-finish vacuums and analyzes, DISPATCH_POOL_SIZE_SHARED set to
 #                 51 (six of them the background index builds'), and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
@@ -447,7 +448,7 @@
 #   ISSUE_LIST_V2_START_STATE  v2-tenfold alone: skip, at ISSUE_LIST_SIDE=base alone, makes the start
 #                           state a reading of issues with no update and no refusal (v2-start-state);
 #                           else empty
-#   ISSUE_LIST_V1_PART      v1-tenfold alone: 1, 2 or 3, the one part to run; else empty, for the three
+#   ISSUE_LIST_V1_PART      v1-tenfold alone: 1, 2 or 3, the one part to run; else empty, for all three;
 #                           in turn; the base side takes 1 alone
 #   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, tenfold where empty; tenth seeds a tenth of
 #                           production's issues, to try the harness
@@ -866,6 +867,9 @@ raise_test_pg_locks() {
   LOCPATH=$work/locale "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -o "$test_pg_options -c max_locks_per_transaction=256" \
     -l "$work/testpg/postgres.log" -w -t 120 restart >/dev/null ||
     fail "the Job's Postgres did not restart with room for the locks of the tenfold corpus (testpg/postgres.log)"
+  "$pg_bin/psql" -X -At -d "$test_db" -c "select 'restarted with: max_locks_per_transaction=' || current_setting('max_locks_per_transaction')" >>"$out/testpg.txt" ||
+    fail "the restarted Postgres of the Job does not name its max_locks_per_transaction"
+  upload "$out/testpg.txt"
 }
 
 stop_test_pg() {
@@ -1812,6 +1816,17 @@ load_setup() {
 
 v1_pool=51
 step_set_aside=""
+keep_step() {
+  if [ -f "$step/dispatch.log" ]; then
+    gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
+    upload "$out/dispatch.log.gz"
+  fi
+  if [ -d "$step" ]; then
+    tar -C "$LOADTEST_ROOT/runs" --exclude=issue-lists/dispatch.log -czf "$out/step.tgz" issue-lists
+    upload "$out/step.tgz"
+  fi
+}
+
 load_step() {
   local f
   local -a flags=()
@@ -1828,6 +1843,7 @@ load_step() {
       disk_watch_stop
       [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"
       upload "$out/step.log"
+      keep_step
       fail "run-step.sh failed (step.log)"
     }
   disk_watch_stop
@@ -1836,13 +1852,11 @@ load_step() {
   grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
   step_set_aside=$(sed -nE 's/.*(IS SET ASIDE.*)/The step \1/p' "$out/step.log" | tail -n 1)
   grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
-  gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
-
-  tar -C "$LOADTEST_ROOT/runs" --exclude=issue-lists/dispatch.log -czf "$out/step.tgz" issue-lists
+  keep_step
   for f in TABLES.md summary.json meta.json run.log; do
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
   done
-  upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
+  upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log"
   [ -z "$step_set_aside" ] || [ "$mode:${side:-}" = v1-tenfold:base ] ||
     fail "the step was set aside: its generator did not keep its schedule (step.log)"
 }

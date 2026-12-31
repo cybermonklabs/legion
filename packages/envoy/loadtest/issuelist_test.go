@@ -2621,10 +2621,9 @@ func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string
 		status       int
-		kept         []string
 	}{
-		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0, []string{"dispatch.log.gz", "step.tgz"}},
-		{"step command failed", "probe: PASS\nruntime failed", 1, nil},
+		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0},
+		{"step command failed", "probe: PASS\nruntime failed", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2675,7 +2674,7 @@ load_step
 			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
 				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
 			}
-			for _, name := range tc.kept {
+			for _, name := range []string{"dispatch.log.gz", "step.tgz"} {
 				if _, err := os.Stat(filepath.Join(work, "upload", name)); err != nil {
 					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
 				}

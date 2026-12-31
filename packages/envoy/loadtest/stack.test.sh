@@ -51,6 +51,7 @@ BASH
   chmod +x -- "$BIN/envoy-dispatch"
 
   check_port() { :; }
+  postgres_locks_check() { :; }
   pid_of() { printf '123\n'; }
   running() { [ "$1" != dispatch ] || [ -f "$ROOT/launch.env" ]; }
   stop_one() { [ "$1" != dispatch ] || rm -f -- "$ROOT/launch.env"; }
@@ -732,7 +733,10 @@ case_start_dispatch() (
 
 case_postgres_locks() (
   rig postgres-locks
-  local limit=64
+  # shellcheck source=loadtest/stack.sh
+  source "$here/stack.sh"
+  running() { [ "$1" = postgres ]; }
+  local limit=64 command
   sql() {
     case "$2" in
       'show shared_preload_libraries') echo pg_textsearch ;;
@@ -747,6 +751,18 @@ case_postgres_locks() (
   if (start_postgres 0) 2>"$ROOT/notes"; then fail 'start took a Postgres that still ran with the lock limit of a seed'; fi
   grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail 'the refusal did not name both lock limits'
   start_postgres 0 256
+  printf '{"schema":1,"seed":{"migration":1}}\n' >"$ROOT/replay.json"
+  printf '#!/usr/bin/env bash\n' >"$BIN/loadgen"
+  chmod +x -- "$BIN/loadgen"
+  stack_set ".dispatch_log = \"$LOGS/dispatch.log\""
+  pid_of() { echo 123; }
+  export LOADTEST_REPLAY_ISSUE=LT-1
+  for command in cmd_seed cmd_reset 'cmd_reset --replay' cmd_start_dispatch 'cmd_restart_dispatch cold-restart' \
+    'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json"; do
+    # shellcheck disable=SC2086 # One word for each argument of the command.
+    if ($command) 2>"$ROOT/notes"; then fail "$command took a Postgres that still ran with the lock limit of a seed"; fi
+    grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail "$command did not refuse a Postgres at 256 locks: $(<"$ROOT/notes")"
+  done
 )
 
 case_pg_statements() (

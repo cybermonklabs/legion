@@ -558,7 +558,7 @@ func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
 	const (
 		load       = "load at 51;"
 		pairs      = "part-3 head base loadgen;"
-		raised     = "256 locks;"
+		raised     = "locks raised;"
 		statistics = "part-2 head;"
 		tenfold    = "part-3-tenfold head base loadgen;"
 	)
@@ -597,7 +597,7 @@ run_tests() {
   printf '%s\t%s\t%s\n' "$3" "$4" "$TEST_VERDICT" >>"$verdicts"
 }
 for stub in fills_done v1_counts report_head disk_report upload start_test_pg build_test_binary build_v1_program fetch_commit export_base copy_logs; do eval "$stub() { :; }"; done
-raise_test_pg_locks() { ran="${ran}256 locks;"; }
+raise_test_pg_locks() { ran="${ran}locks raised;"; }
 stop_test_pg() { echo "ran: $ran"; }
 run_v1_tenfold
 `
