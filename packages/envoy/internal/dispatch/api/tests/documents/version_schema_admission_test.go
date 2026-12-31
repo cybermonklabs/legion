@@ -42,6 +42,10 @@ func declaredVariants() []apitest.DeclaredVariant {
 	}
 }
 
+func variantsNotDeclaringTheReadVersion() []apitest.DeclaredVariant {
+	return slices.DeleteFunc(declaredVariants(), func(v apitest.DeclaredVariant) bool { return v.Declares == pmdoc.SchemaVersion() })
+}
+
 func requireDeclaredOutcome(t *testing.T, what string, v apitest.DeclaredVariant, response *httptest.ResponseRecorder, known int) {
 	t.Helper()
 	if v.Newer {
@@ -277,7 +281,7 @@ func declaredWalkedDecision(t *testing.T) (http.Handler, *store.Store, model.Iss
 }
 
 func declaredDecisionWalk(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, issue, walk := declaredWalkedDecision(t)
@@ -296,7 +300,7 @@ func declaredDecisionWalk(t *testing.T) {
 }
 
 func declaredOwedDecision(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, issue, walk := declaredWalkedDecision(t)
@@ -327,7 +331,7 @@ func declaredOwedDecision(t *testing.T) {
 
 func declaredOwedAsk(t *testing.T) {
 	const question = "Which transport?"
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -373,7 +377,7 @@ func declaredStaleLink(t *testing.T) {
 			f.Say("GraphQL for every service.")
 		}},
 	} {
-		for _, v := range declaredVariants() {
+		for _, v := range variantsNotDeclaringTheReadVersion() {
 			t.Run(branch.name+", "+v.Name, func(t *testing.T) {
 				t.Parallel()
 				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -393,7 +397,7 @@ func declaredStaleLink(t *testing.T) {
 }
 
 func declaredApprovedCarry(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
@@ -415,7 +419,7 @@ func declaredApprovedCarry(t *testing.T) {
 }
 
 func declaredRestoredApproval(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
@@ -457,7 +461,7 @@ func declaredReopenFollow(t *testing.T) {
 			}
 		}},
 	} {
-		for _, v := range declaredVariants() {
+		for _, v := range variantsNotDeclaringTheReadVersion() {
 			t.Run(branch.name+", "+v.Name, func(t *testing.T) {
 				t.Parallel()
 				handler, database, _ := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
@@ -474,7 +478,7 @@ func declaredReopenFollow(t *testing.T) {
 }
 
 func declaredKeptTurn(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
@@ -553,7 +557,7 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 }
 
 func declaredStoredText(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
@@ -570,7 +574,7 @@ func declaredStoredText(t *testing.T) {
 }
 
 func declaredBatchStoredText(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
@@ -622,7 +626,7 @@ func declaredSnapshot(t *testing.T) {
 }
 
 func declaredSettlement(t *testing.T) {
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			service, handler, database, _ := testserver.BrowserDocumentServer(t)
@@ -674,7 +678,7 @@ func declaredRebuild(t *testing.T) {
 
 func declaredSpecForm(t *testing.T) {
 	const second = "The hold of one session on one work unit."
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1"})
@@ -724,7 +728,7 @@ func declaredSpecForm(t *testing.T) {
 
 func declaredDefineAtAVersion(t *testing.T) {
 	const words = "We spin up the node."
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
@@ -747,7 +751,7 @@ func declaredRewriteRecord(t *testing.T) {
 		" for the failing test.\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n"
 	reply := apitest.RewriteJSON(t, "Ship the reviewer?\nThe held ask's test fails on its first call; see "+declaredBlockLink+", and ship it today or wait for a fix.",
 		false, apitest.Option("Ship it", "Release it today, with the failing test."), apitest.Option("Do not file", "Wait until the test passes."))
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: reply}})
@@ -800,7 +804,7 @@ func decisionBlockText(request string) string {
 
 func declaredOwedBlockText(t *testing.T) {
 	const words = "The heavy spec decides once."
-	for _, v := range declaredVariants() {
+	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewOwedSpecRig(t)

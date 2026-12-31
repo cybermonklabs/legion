@@ -142,7 +142,7 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 	elsewhere := tour.Project(t)
 	steps := map[string]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
-		if _, toured := steps[step.Route()]; !toured {
+		if _, held := steps[step.Route()]; !held {
 			steps[step.Route()] = step
 		}
 	}
