@@ -1037,7 +1037,11 @@ phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and diagnoses the failure.
 The architect opens a Dispatch ask if a person needs to retry the claim.
-The daemon recovers a failed root architect and logs a failure it cannot recover.
+When a root's architect runs out, the daemon logs the failure and addresses the failure notice to
+that architect.
+The daemon starts it again only while the root waits in `accepting` for that architect.
+Otherwise, while the tree runs and does not linger, its claim stays failed until the operator
+retries it with `legion claims retry` once the cause is fixed.
 A child's architect that runs out holds nothing. The architect above it is told and takes
 the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
 child's next phase start.
