@@ -1127,11 +1127,10 @@ func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (K
 	if err != nil {
 		return KnownSession{}, fmt.Errorf("read it whole: %w", err)
 	}
-	var record KnownSession
-	if _, err := store.DecodeKeeping(value, &record, knownSessionKeys); err != nil {
-		return KnownSession{}, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+	record, _, err := decodeKnown(value, head)
+	if err != nil {
+		return KnownSession{}, err
 	}
-	record.keepUnknownHolder(head)
 	if record.SessionID != sessionID {
 		return KnownSession{}, fmt.Errorf("%w: it names another session", errKnownUndecodable)
 	}

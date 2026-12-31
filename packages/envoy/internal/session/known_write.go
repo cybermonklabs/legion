@@ -227,8 +227,7 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 		return held, fmt.Errorf("read it whole: %w", err)
 	}
 	held.revision = revision
-	var record KnownSession
-	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+	record, unknown, err := decodeKnown(value, head)
 	if err != nil {
 		held.damaged, held.unreadAt = true, revision
 		if layout.Chunked() && held.decodeHead(knownHeld{}, head) == nil {
@@ -236,13 +235,22 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 		} else {
 			held.record = KnownSession{}
 		}
-		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+		return held, err
 	}
-	record.keepUnknownHolder(head)
 	record.SessionID = sessionID
 	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, layout, revision
 	held.origin = knownSourceOrigin(stored, unknown, revision)
 	return held, nil
+}
+
+func decodeKnown(value, head []byte) (KnownSession, map[string]json.RawMessage, error) {
+	var record KnownSession
+	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+	if err != nil {
+		return KnownSession{}, nil, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+	}
+	record.keepUnknownHolder(head)
+	return record, unknown, nil
 }
 
 func (held *knownHeld) decodeHead(copied knownHeld, head []byte) error {
