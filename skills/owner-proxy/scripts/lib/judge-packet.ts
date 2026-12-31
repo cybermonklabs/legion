@@ -1,14 +1,14 @@
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
-import { readDispatchEvidence, UnreadableDispatchFact } from "./dispatch-item-evidence.ts";
+import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
 import {
   type DispatchItem,
   decisionEvidenceCut,
   readDispatchAskAtArrival,
 } from "./dispatch-request.ts";
 import { stringField } from "./json.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
-export { UnreadableDispatchFact } from "./dispatch-item-evidence.ts";
 export {
   type DispatchItem,
   decisionEvidenceCut,
@@ -17,6 +17,7 @@ export {
   readDispatchAskAtArrival,
   sameDispatchRevision,
 } from "./dispatch-request.ts";
+export { UnreadableJudgeFact } from "./judge-read-failures.ts";
 
 export const DISPATCH_QUESTION_SUBJECT = "Answer the Dispatch question.";
 
@@ -54,7 +55,7 @@ export async function dispatchFacts(
     await readDispatchEvidence({ ...work, evidence_at: evidenceAt }, owner, read, evidence, ask);
     return { subject, evidence };
   } catch (error) {
-    if (!(error instanceof UnreadableDispatchFact)) throw error;
+    if (!(error instanceof UnreadableJudgeFact)) throw error;
     return { subject, evidence: [], cannotRead: error.message };
   }
 }

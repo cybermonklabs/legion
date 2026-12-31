@@ -5,6 +5,8 @@ _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
+    "//packages/dispatch-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
     "//skills:owner_proxy_files",
     "//skills:owner_proxy_reader_skills",

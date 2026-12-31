@@ -2,10 +2,9 @@ import { withoutAskBlocks } from "./decision-read-evidence.ts";
 import { dispatchItemRoot } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 
 type Read = (path: string, cut?: string) => Promise<unknown>;
-
-export class UnreadableDispatchFact extends Error {}
 
 async function readDocument(
   document: DispatchItem["documents"][number],
@@ -20,7 +19,7 @@ async function readDocument(
   if (version !== undefined && version !== document.version)
     throw new Error(`Dispatch returned a different version of ${document.name}`);
   if (version === undefined || typeof text !== "string" || !text.trim()) {
-    throw new UnreadableDispatchFact(`Cannot read ${document.name} at version ${document.version}`);
+    throw new UnreadableJudgeFact(`Cannot read ${document.name} at version ${document.version}`);
   }
   const link = `dispatch://${owner}/artifact/${document.artifact_id}@v${document.version}`;
   return { link, text: withoutAskBlocks(text) };
@@ -42,7 +41,7 @@ export async function readDispatchEvidence(
     ).map((key) => [key, field(parent, key)])
   );
   if (Object.values(fields).every((value) => value == null))
-    throw new UnreadableDispatchFact(`Dispatch returned no readable facts for ${root.link}`);
+    throw new UnreadableJudgeFact(`Dispatch returned no readable facts for ${root.link}`);
   evidence.push({ link: root.link, text: JSON.stringify(fields) });
   const documents = [...work.documents];
   if (!work.issue && work.artifact && documents.length === 0) {
@@ -61,7 +60,7 @@ export async function readDispatchEvidence(
       : 0;
     const version = typeof anchor === "number" ? anchor : latest;
     if (!Number.isSafeInteger(version) || version < 1)
-      throw new UnreadableDispatchFact("The project document has no readable version");
+      throw new UnreadableJudgeFact("The project document has no readable version");
     documents.push({ artifact_id: work.artifact, name: stringField(parent, "name"), version });
   }
   const documentCut = work.kind === "approvals" ? work.arrived : work.evidence_at;

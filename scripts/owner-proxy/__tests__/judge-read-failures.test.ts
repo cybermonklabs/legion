@@ -10,9 +10,10 @@ const modulePath = new URL(
 
 const driver = `
 import {
+  JudgeReadHttpAnswer,
   PersistentJudgeReadFailure,
   requireDispatchReadAnswer,
-  UnreadableDispatchFact,
+  UnreadableJudgeFact,
   withJudgeRead,
 } from ${JSON.stringify(modulePath)};
 const [path, outcomes] = Bun.argv.slice(1);
@@ -31,7 +32,7 @@ async function runAttempt({ minute, read, sequence, fail, local, status, missing
       entered();
       if (local) throw localLimit;
       if (status) requireDispatchReadAnswer(read, { status, body: {} });
-      if (missing) throw new UnreadableDispatchFact("Synthetic answered read without a fact");
+      if (missing) throw new UnreadableJudgeFact("Synthetic answered read without a fact");
       if (fail) throw new Error("Synthetic read failure");
       return [];
     },
@@ -40,8 +41,15 @@ async function runAttempt({ minute, read, sequence, fail, local, status, missing
   ).then(
     (value) => ({ outcome: "answered", value }),
     (error) => error instanceof PersistentJudgeReadFailure
-      ? { outcome: "persistent", read: error.read, first: error.firstFailureAt, last: error.lastFailureAt }
-      : { outcome: error instanceof UnreadableDispatchFact ? "missing" : "failed", message: error.message }
+      ? {
+          outcome: "persistent", read: error.read, first: error.firstFailureAt, last: error.lastFailureAt,
+          ...(error.status === undefined ? {} : { status: error.status, message: error.message }),
+        }
+      : {
+          outcome: error instanceof UnreadableJudgeFact ? "missing" : "failed",
+          message: error.message,
+          ...(error instanceof JudgeReadHttpAnswer && { read: error.read, status: error.status }),
+        }
   );
 }
 for (const step of JSON.parse(outcomes)) {
@@ -150,8 +158,18 @@ test("measures persistent failed reads across processes and clears only the answ
       )
     ).toEqual([
       failed,
-      { outcome: "missing", message: `Dispatch answered 404 for ${unavailable}` },
-      { outcome: "missing", message: `Dispatch answered 410 for ${unavailable}` },
+      {
+        outcome: "missing",
+        read: unavailable,
+        status: 404,
+        message: `Dispatch answered 404 for ${unavailable}`,
+      },
+      {
+        outcome: "missing",
+        read: unavailable,
+        status: 410,
+        message: `Dispatch answered 410 for ${unavailable}`,
+      },
       failed,
       failed,
       { outcome: "missing", message: "Synthetic answered read without a fact" },
@@ -164,15 +182,22 @@ test("measures persistent failed reads across processes and clears only the answ
     });
     expect(
       await run(
-        ...[401, 403, 408, 429, 502].map((status, index) => ({
+        ...[400, 401, 403, 408, 409, 422, 429, 502].map((status, index) => ({
           ...attempt(1 + index, denied),
           status,
         })),
-        { ...attempt(31, denied), status: 503 }
+        { ...attempt(31, denied), status: 422 }
       )
     ).toEqual([
-      ...[401, 403, 408, 429, 502].map(rejected),
-      { outcome: "persistent", read: denied, first: at(1), last: at(31) },
+      ...[400, 401, 403, 408, 409, 422, 429, 502].map(rejected),
+      {
+        outcome: "persistent",
+        read: denied,
+        first: at(1),
+        last: at(31),
+        status: 422,
+        message: `The required read ${denied} has failed since ${at(1)}, most recently at ${at(31)}. Dispatch answered 422.`,
+      },
     ]);
   } finally {
     await rm(directory, { recursive: true, force: true });

@@ -22,10 +22,11 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$1" = -- ] && [ "$2" = dispatch ] || exit 92
 shift 2
 unset AGENT_SECRETS_MACHINE_IDENTITY
+if [ -n "$FIXTURE_CLI_WARNING" ]; then printf '%s\\n' "$FIXTURE_CLI_WARNING" >&2; fi
 DISPATCH_TOKEN="$FIXTURE_RELEASED_BEARER" exec "$FIXTURE_BUN" "$FIXTURE_DISPATCH" "$@"
 `;
 
-async function verifyOwnerRead(fileSelectors: boolean, unavailable?: number) {
+async function verifyOwnerRead(fileSelectors: boolean, unavailable?: number, warning?: string) {
   const directory = mkdtempSync(join(tmpdir(), "owner-proxy-dispatch-"));
   const verified: string[] = [];
   const server = Bun.serve({
@@ -48,7 +49,7 @@ async function verifyOwnerRead(fileSelectors: boolean, unavailable?: number) {
     writeFileSync(
       driver,
       `import { readAsDispatchOwner } from ${JSON.stringify(transport)};
-import { UnreadableDispatchFact } from ${JSON.stringify(requiredRead)};
+import { UnreadableJudgeFact } from ${JSON.stringify(requiredRead)};
 const config = {
   owner: { email: "owner@example.com", github: "example-owner" },
   credentials: { dispatch: { read: "READER" }, grant_ttl: 60000 },
@@ -57,7 +58,7 @@ try {
   const value = await readAsDispatchOwner(config, ${JSON.stringify(unavailable ? "/api/v1/whoami" : "/auth/whoami")});
   console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BROKER }));
 } catch (error) {
-  console.log(JSON.stringify({ answeredWithoutFact: error instanceof UnreadableDispatchFact }));
+  console.log(JSON.stringify({ answeredWithoutFact: error instanceof UnreadableJudgeFact }));
 }
 `
     );
@@ -69,6 +70,7 @@ try {
         FIXTURE_RELEASED_BEARER: fixtureBearer,
         DISPATCH_URL: server.url.href,
         DISPATCH_TOKEN_BROKER: "1",
+        ...(warning && { FIXTURE_CLI_WARNING: warning }),
         ...(fileSelectors && {
           DISPATCH_TOKEN_BROKER_READ: "1",
           DISPATCH_TOKEN_BROKER_AS_OF: "2000-01-01T00:00:00Z",
@@ -122,6 +124,12 @@ test(
 test.each([{ status: 404 }, { status: 410 }, { status: 503 }])(
   "the attested owner read preserves the outcome of HTTP $status",
   ({ status }) => verifyOwnerRead(false, status),
+  25_000
+);
+
+test(
+  "the attested owner read preserves HTTP 410 after a CLI warning",
+  () => verifyOwnerRead(false, 410, "dispatch: warning: synthetic credential is near expiry"),
   25_000
 );
 

@@ -30,6 +30,7 @@ test("keeps the asked-for recommendation and the asker's later comment out of th
       id: "ask-id",
       question: "Which launch setting?\nRecommendation: control-argument",
       author: { id: "asker" },
+      multiple: true,
       options: [
         { id: "option-id", label: "Apply exactly", description: "control-recommendation" },
         { id: "option-without-description", label: "Keep the current setting" },
@@ -82,12 +83,14 @@ test("keeps the asked-for recommendation and the asker's later comment out of th
   }
   expect(JSON.parse(argumentText)).toMatchObject({
     option_labels: ["Apply exactly", "Keep the current setting"],
+    multiple: true,
     allowedActions: ["answer"],
     argument: expect.stringContaining("Apply exactly: control-recommendation"),
   });
   expect(argumentText).toContain("Keep the current setting");
   expect(factsText).not.toContain("Apply exactly");
   expect(factsText).not.toContain("Keep the current setting");
+  expect(facts).not.toHaveProperty("multiple");
   expect(argumentText).not.toContain("other-item");
   expect(argumentText).not.toContain("At the same instant.");
   expect(argumentText).not.toContain("Before arrival.");
@@ -211,6 +214,7 @@ test("prepares a project-document question from the scoped row and its document 
   expect(argument).toContain("A later asker argument.");
   expect(JSON.parse(argument)).toMatchObject({
     option_labels: ["Publish the dated notes"],
+    multiple: false,
     allowedActions: ["answer"],
     argument: expect.stringContaining("Publish the dated notes: Use the preserved original."),
   });
@@ -377,6 +381,7 @@ test.each([
         ...(approval && { request_seq: 42 }),
       },
       option_labels: [],
+      ...(!approval && { multiple: false }),
       allowedActions: approval ? ["approve", "request_changes"] : ["answer"],
       argument: "",
       entries: [],

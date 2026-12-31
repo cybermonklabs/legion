@@ -29,6 +29,10 @@ export async function listOk(get: DispatchGet, path: string, key: string): Promi
 }
 
 const STATUS_OF_CODE: Record<string, number> = {
+  ARTIFACT_DELETED: 410,
+  ARTIFACT_NOT_FOUND: 404,
+  HTTP_404: 404,
+  HTTP_410: 410,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,
   NOT_FOUND: 404,
@@ -70,13 +74,14 @@ export function dispatchApiAnswer(code: number | null, stdout: string, stderr: s
     }
   }
   const text = (stderr || stdout).trim();
-  const native = /^dispatch: status: ([45]\d\d)(?:\r?\n|$)/.exec(text);
-  if (native && code === 1) {
-    const body = (stderr.trim() ? stdout.trim() : "") || text.slice(native[0].length);
-    return { status: Number(native[1]), body: { error: body || text } };
+  if (code === 1) {
+    const native = [...stderr.matchAll(/^dispatch: status: ([45]\d\d)\r?$/gm)].at(-1);
+    if (native) return { status: Number(native[1]), body: { error: stdout.trim() || text } };
+    for (const line of `${stdout}\n${stderr}`.split(/\r?\n/)) {
+      const tag = /^([A-Z][A-Z_0-9]+):/.exec(line)?.[1];
+      if (tag && Object.hasOwn(STATUS_OF_CODE, tag))
+        return { status: STATUS_OF_CODE[tag], body: { error: line } };
+    }
   }
-  return {
-    status: STATUS_OF_CODE[/^([A-Z_]+):/.exec(text)?.[1] ?? ""] ?? 500,
-    body: { error: text },
-  };
+  return { status: 500, body: { error: text } };
 }

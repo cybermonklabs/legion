@@ -107,8 +107,9 @@ export async function writeDispatchPackets(
   ];
   const choices = {
     option_labels: optionLabels,
+    ...(item.kind === "questions" && { multiple: ask.multiple === true }),
     allowedActions: JUDGE_ACTIONS[item.kind],
-  } satisfies Required<JudgeArgumentChoices>;
+  } satisfies JudgeArgumentChoices;
   const packet = {
     binding: requestBinding(item),
     ...choices,

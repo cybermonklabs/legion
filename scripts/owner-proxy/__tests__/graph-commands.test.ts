@@ -30,6 +30,26 @@ test("dispatch api answers 200 with its body, and its error code names the statu
   expect(dispatchApiAnswer(1, "", "connection refused").status).toBe(500);
 });
 
+test("Dispatch read status uses the last native status and recognizes known fallback tags", () => {
+  expect(
+    dispatchApiAnswer(
+      1,
+      "ARTIFACT_DELETED: deleted",
+      "dispatch: status: 404\nwarning\n dispatch: status: 500\ndispatch: status: 410\n"
+    ).status
+  ).toBe(410);
+  expect(dispatchApiAnswer(130, "ARTIFACT_DELETED: partial output", "").status).toBe(500);
+  const statuses = {
+    ARTIFACT_NOT_FOUND: 404,
+    ARTIFACT_DELETED: 410,
+    HTTP_404: 404,
+    HTTP_410: 410,
+  };
+  for (const [tag, status] of Object.entries(statuses)) {
+    expect(dispatchApiAnswer(1, "", `warning\n${tag}: source response\n`).status).toBe(status);
+  }
+});
+
 test("dispatch api output that is not JSON is a failure, never a crash", () => {
   expect(dispatchApiAnswer(0, "<html>", "").status).toBe(500);
 });

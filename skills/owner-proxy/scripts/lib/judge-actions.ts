@@ -9,5 +9,6 @@ export type JudgeActionKind = keyof typeof JUDGE_ACTIONS;
 
 export interface JudgeArgumentChoices {
   option_labels?: readonly string[];
+  multiple?: boolean;
   allowedActions?: readonly string[];
 }

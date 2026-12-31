@@ -13,16 +13,34 @@ type ReadConfig = Pick<ProxyConfig, "path" | "owner">;
 type ReadRequest = RequestBinding & { revision_arrived?: string };
 type ReadFailure = { first_failure_at: string; last_failure_at: string };
 
-export class UnreadableDispatchFact extends Error {}
+export class UnreadableJudgeFact extends Error {}
+
+export class JudgeReadHttpAnswer extends UnreadableJudgeFact {
+  constructor(
+    readonly read: string,
+    readonly status: 404 | 410
+  ) {
+    super(`Dispatch answered ${status} for ${read}`);
+  }
+}
+
+class JudgeReadHttpFailure extends Error {
+  constructor(
+    read: string,
+    readonly status: number
+  ) {
+    super(`Dispatch answered ${status} for ${read}`);
+  }
+}
 
 export function requireDispatchReadAnswer(
   path: string,
   answer: { status: number; body: unknown }
 ): unknown {
   if (answer.status === 404 || answer.status === 410)
-    throw new UnreadableDispatchFact(`Dispatch answered ${answer.status} for ${path}`);
+    throw new JudgeReadHttpAnswer(path, answer.status);
   if (answer.status < 200 || answer.status >= 300)
-    throw new Error(`Dispatch answered ${answer.status} for ${path}`);
+    throw new JudgeReadHttpFailure(path, answer.status);
   return answer.body;
 }
 
@@ -30,10 +48,12 @@ export class PersistentJudgeReadFailure extends Error {
   constructor(
     readonly read: string,
     readonly firstFailureAt: string,
-    readonly lastFailureAt: string
+    readonly lastFailureAt: string,
+    readonly status?: number
   ) {
     super(
-      `The required read ${read} has failed since ${firstFailureAt}, most recently at ${lastFailureAt}.`
+      `The required read ${read} has failed since ${firstFailureAt}, most recently at ${lastFailureAt}.` +
+        (status === undefined ? "" : ` Dispatch answered ${status}.`)
     );
   }
 }
@@ -161,7 +181,7 @@ export async function withJudgeRead<T>(
     try {
       value = await run();
     } catch (error) {
-      if (error instanceof UnreadableDispatchFact) {
+      if (error instanceof UnreadableJudgeFact) {
         await clearFailure(path);
         throw error;
       }
@@ -173,7 +193,12 @@ export async function withJudgeRead<T>(
         last_failure_at: lastFailureAt,
       });
       if (Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs)
-        throw new PersistentJudgeReadFailure(read, firstFailureAt, lastFailureAt);
+        throw new PersistentJudgeReadFailure(
+          read,
+          firstFailureAt,
+          lastFailureAt,
+          error instanceof JudgeReadHttpFailure ? error.status : undefined
+        );
       throw error;
     }
     await clearFailure(path);

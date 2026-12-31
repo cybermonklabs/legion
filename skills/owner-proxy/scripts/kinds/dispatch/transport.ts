@@ -70,7 +70,7 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
       return undefined;
     }
     const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
-    if (answer.status === 404 || answer.status === 410) requireDispatchReadAnswer(path, answer);
+    if ([400, 404, 409, 410, 422].includes(answer.status)) requireDispatchReadAnswer(path, answer);
     throw new Error(
       `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
     );
