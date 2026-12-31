@@ -452,6 +452,8 @@ func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPre
 	return presence.ReadSession(testnats.Context(t), s.client, sid)
 }
 
+func atEachAsk(page string) []string { return slices.Repeat([]string{page}, 64) }
+
 type streamState struct {
 	Messages uint64
 	LastSeq  uint64
