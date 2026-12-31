@@ -1,0 +1,14 @@
+# nats-calls-nobody-asks-who-has-the-mail: mail of a replaced session is marked in a mailbox that another session reads.
+# package: ./internal/catchup/calls/
+# must fail: TestEachOtherWordOfGiveAgain
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -90,7 +90,7 @@
+ 		return facts, err
+ 	}
+ 	facts = mailrules.GiveAgainFacts{Known: true, NotKnownHere: !known, OldPath: endedByMove(move, own.NewestList) || move.leadsAway()}
+-	if !readsItsOwn(own) {
++	if false {
+ 		facts.ReplacedBy, err = c.chainEnd(ctx, store, own)
+ 	}
+ 	return facts, err

@@ -1,0 +1,14 @@
+# nats-calls-set-place-does-not-open-the-mailbox: the place of a replaced session is set, and the session that reads its mail does not look there.
+# package: ./internal/catchup/calls/
+# must fail: TestAFinishedMailboxIsOpenedAgain
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -57,7 +57,7 @@
+ 	default:
+ 		return PlaceSet{Status: ruled.Status}, nil
+ 	}
+-	if facts.Replaced {
++	if facts.Replaced && ruled.Status == placeSet {
+ 		reader, err := c.chainEnd(ctx, store, at.State)
+ 		if err != nil {
+ 			return PlaceSet{}, err

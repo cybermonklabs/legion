@@ -1,0 +1,14 @@
+# nats-calls-set-place-from-the-record-alone: the name goes into the reader's record without a look at that one's list, so its new record says that a restore was told, and nobody hears of the loss.
+# package: ./internal/catchup/calls/
+# must fail: TestAnOperatorsCallHidesNoLossOfTheRecords
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -58,7 +58,7 @@
+ 		return PlaceSet{Status: ruled.Status}, nil
+ 	}
+ 	if facts.Replaced {
+-		reader, err := c.chainEnd(ctx, store, at.State)
++		reader, err := at.NewestList.Handover.To, error(nil)
+ 		if err != nil {
+ 			return PlaceSet{}, err
+ 		}

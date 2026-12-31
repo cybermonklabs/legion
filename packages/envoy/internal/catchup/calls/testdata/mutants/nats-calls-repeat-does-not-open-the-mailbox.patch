@@ -1,0 +1,21 @@
+# nats-calls-repeat-does-not-open-the-mailbox: a repeat after a stop between the two writes answers, and nobody reads the mailbox.
+# package: ./internal/catchup/calls/
+# must fail: TestAFinishedMailboxIsOpenedAgain
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -63,12 +63,13 @@
+ 	if err != nil {
+ 		return Given{}, c.failed(at.Session, "the last request to give again is not readable", err)
+ 	}
+-	if last.RequestID != request.RequestID {
++	repeated := last.RequestID == request.RequestID
++	if !repeated {
+ 		if last.Result, err = c.marks(ctx, store, at, facts, request); err != nil || last.Result.GivenAt == 0 {
+ 			return last.Result, err
+ 		}
+ 	}
+-	if facts.ReplacedMailbox {
++	if facts.ReplacedMailbox && !repeated {
+ 		if _, err := c.settings.Keeper.Reopen(ctx, store, own, []string{at.Session}); err != nil {
+ 			return Given{}, err
+ 		}

@@ -1,0 +1,28 @@
+# nats-calls-give-again-from-the-record-alone: a session is read without settling it, so its new record says that a restore was told, and nobody hears of the loss.
+# package: ./internal/catchup/calls/
+# must fail: TestAnOperatorsCallHidesNoLossOfTheRecords
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -39,7 +39,21 @@
+ }
+ 
+ func (c *Calls) giveAgain(ctx context.Context, store *stores.Store, request GiveAgainRequest) (Given, error) {
+-	own, err := c.settings.Keeper.Settle(ctx, store, request.Session, lists.Ask{})
++	own := lists.State{Session: request.Session}
++	place, _, err := store.ReadFanoutPlace(ctx, 0)
++	own.FanoutID = place.Info.ID
++	if err == nil {
++		own.CopyAt, own.Copy, err = store.ReadListCopy(ctx, request.Session)
++	}
++	if err == nil {
++		own.RecordAt, own.Record, err = store.ReadSession(ctx, request.Session)
++	}
++	if err == nil {
++		own.Log, err = store.ReadLogIdentity(ctx)
++	}
++	if err == nil {
++		own.Mailboxes, err = store.ReadMailboxIdentity(ctx)
++	}
+ 	if err != nil {
+ 		return Given{}, err
+ 	}

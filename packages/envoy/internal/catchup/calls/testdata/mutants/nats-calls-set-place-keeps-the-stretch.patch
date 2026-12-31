@@ -1,0 +1,14 @@
+# nats-calls-set-place-keeps-the-stretch: a stretch up to the wrong place stays open, so a replaced session's mailbox never leaves and a working session gets its copies twice.
+# package: ./internal/catchup/calls/
+# must fail: TestAWrongPlaceIsSetBack
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -48,7 +48,7 @@
+ 		gap := mailrules.Gap{Kind: native.SessionMailGapKindLost, Session: session, MailboxID: at.Mailboxes.Name, Since: since, OpenStart: open}
+ 		if _, err := c.settings.Keeper.NoteGap(ctx, store, at.State, gap, func(record *stores.Session) error {
+ 			return changeNumbers(session, record, func(numbers *mailrules.MailboxNumbers) {
+-				numbers.Place, numbers.OthersPlace, numbers.GivenAgain = ruled.Place, ruled.OthersPlace, nil
++				numbers.Place, numbers.OthersPlace = ruled.Place, ruled.OthersPlace
+ 			})
+ 		}); err != nil {
+ 			return PlaceSet{}, err

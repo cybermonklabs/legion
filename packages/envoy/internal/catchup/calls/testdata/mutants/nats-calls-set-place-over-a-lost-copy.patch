@@ -1,0 +1,12 @@
+# nats-calls-set-place-over-a-lost-copy: a place is set although fan-out names a copy that the mailboxes have lost.
+# package: ./internal/catchup/calls/
+# must fail: TestSetPlaceLeavesWhatItCannotJudge
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -118,5 +118,5 @@
+ 	if found == chains.Below || ended && known {
+ 		return "expired", nil
+ 	}
+-	return "missing", nil
++	return "present", nil
+ }

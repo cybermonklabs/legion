@@ -10,6 +10,7 @@ go_library(
         "answer.go",
         "calls.go",
         "end.go",
+        "give_again.go",
         "inherited.go",
         "list.go",
         "looks.go",
@@ -28,6 +29,7 @@ go_library(
         "report.go",
         "report_mail.go",
         "request.go",
+        "set_place.go",
         "stands.go",
         "takeover.go",
         "waking.go",
@@ -94,12 +96,21 @@ HANDOVER_TESTS = [
 
 # keep
 OPERATOR_TESTS = [
+    "TestAFinishedMailboxIsOpenedAgain",
+    "TestALookAtARecordFromBeforeTheStretchTakesNothingOut",
     "TestAReportNamesWhatWaitsAndWhatAHostHas",
     "TestAReportWritesNothing",
     "TestAWorkingSessionNeverLooksWrong",
+    "TestAWrongPlaceIsSetBack",
+    "TestAnOldMailboxIsCutFirst",
+    "TestAnOperatorsCallHidesNoLossOfTheRecords",
     "TestAnUnknownSessionIsNotKnownHere",
     "TestAnUnreadFactIsAbsent",
+    "TestEachOtherWordOfGiveAgain",
     "TestEachReasonHasItsSession",
+    "TestMailIsMarkedWithoutBeingRead",
+    "TestSetPlaceLeavesWhatItCannotJudge",
+    "TestTheSameRequestBeginsNothing",
     "TestWhateverHoldsMailBackHasAReason",
 ]
 
@@ -111,6 +122,7 @@ go_test(
         "answer_test.go",
         "counted_live_test.go",
         "end_live_test.go",
+        "give_again_live_test.go",
         "handover_rig_test.go",
         "leaving_live_test.go",
         "list_live_test.go",
@@ -130,6 +142,7 @@ go_test(
         "report_live_test.go",
         "report_test.go",
         "rig_test.go",
+        "set_place_live_test.go",
         "stands_live_test.go",
         "takeover_live_test.go",
         "waking_live_test.go",

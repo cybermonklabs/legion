@@ -1,0 +1,16 @@
+# nats-calls-give-again-reads-what-it-marks: each copy is read before it is marked, so a long mailbox outlasts the operator's command.
+# package: ./internal/catchup/calls/
+# must fail: TestMailIsMarkedWithoutBeingRead
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -149,6 +149,10 @@
+ 			return nil
+ 		}
+ 		given.GivenAt, given.From, given.To, given.EndsOpen = ruled.Stretch.GivenAt, ruled.Stretch.Next, ruled.Stretch.To, &ruled.EndsOpen
++		page := store.OpenMailboxPage(at.Mailboxes)
++		for seq := ruled.Stretch.Next; seq <= ruled.Stretch.To; seq++ {
++			c.settings.Walker.One(ctx, page, at.Session, seq)
++		}
+ 		numbers.GivenAgain = ruled.Stretch
+ 		if err := forms.PutNumbers(record, numbers); err != nil {
+ 			return err

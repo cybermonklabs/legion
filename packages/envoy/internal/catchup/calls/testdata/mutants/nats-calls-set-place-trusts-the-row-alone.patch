@@ -1,0 +1,14 @@
+# nats-calls-set-place-trusts-the-row-alone: a place counts as wrong wherever it lies above fan-out's row, also one from another store.
+# package: ./internal/catchup/calls/
+# must fail: TestSetPlaceLeavesWhatItCannotJudge
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -98,7 +98,7 @@
+ 	if err != nil {
+ 		return facts, &lists.TryAgain{Why: "the mailboxes changed under the call", Err: err}
+ 	}
+-	if facts.MailboxNewest = facts.RowNewest; !wrong {
++	if facts.MailboxNewest = facts.RowNewest; false && !wrong {
+ 		facts.MailboxNewest = max(facts.RowNewest, facts.Place.Seq, facts.OthersPlace.Seq)
+ 	}
+ 	facts.RowCopy, err = c.copyAt(facts.RowNewest, found, at, closed)

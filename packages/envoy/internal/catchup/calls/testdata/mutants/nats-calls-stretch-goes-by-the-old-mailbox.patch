@@ -1,0 +1,14 @@
+# nats-calls-stretch-goes-by-the-old-mailbox: a stretch is measured by the numbers from before the cut, so it names copies that the mailboxes no longer have.
+# package: ./internal/catchup/calls/
+# must fail: TestAnOldMailboxIsCutFirst
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -131,7 +131,7 @@
+ 	}
+ 	facts.Now, facts.Session, facts.MailboxID = c.settings.Clock.Now().UnixMilli(), at.Session, at.Mailboxes.Name
+ 	_, err = c.settings.Keeper.Cut(ctx, store, at, nil, func(record *stores.Session) error {
+-		numbers, err := forms.Numbers(at.Session, *record)
++		numbers, err := forms.Numbers(at.Session, at.Record)
+ 		last, unread := lastGivenIn(*record)
+ 		if err := errors.Join(err, unread); err != nil {
+ 			return err

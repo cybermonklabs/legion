@@ -1,0 +1,16 @@
+# nats-calls-place-without-its-gap: a place is set back, and the agent does not hear that mail may be missing.
+# package: ./internal/catchup/calls/
+# must fail: TestAWrongPlaceIsSetBack
+--- a/packages/envoy/internal/catchup/calls/set_place.go
++++ b/packages/envoy/internal/catchup/calls/set_place.go
+@@ -45,8 +45,8 @@
+ 		return PlaceSet{}, &lists.TryAgain{Why: "the mailboxes or the log name no first message"}
+ 	case placeSet:
+ 		since, open := mailrules.LostGapStart(c.settings.Clock.Now().UnixMilli(), nil)
+-		gap := mailrules.Gap{Kind: native.SessionMailGapKindLost, Session: session, MailboxID: at.Mailboxes.Name, Since: since, OpenStart: open}
+-		if _, err := c.settings.Keeper.NoteGap(ctx, store, at.State, gap, func(record *stores.Session) error {
++		_ = mailrules.Gap{Kind: native.SessionMailGapKindLost, Session: session, MailboxID: at.Mailboxes.Name, Since: since, OpenStart: open}
++		if _, err := c.settings.Keeper.Note(ctx, store, at.State, func(record *stores.Session) error {
+ 			return changeNumbers(session, record, func(numbers *mailrules.MailboxNumbers) {
+ 				numbers.Place, numbers.OthersPlace, numbers.GivenAgain = ruled.Place, ruled.OthersPlace, nil
+ 			})

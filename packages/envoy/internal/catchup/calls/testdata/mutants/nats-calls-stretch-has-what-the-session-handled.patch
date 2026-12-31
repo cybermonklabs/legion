@@ -1,0 +1,14 @@
+# nats-calls-stretch-has-what-the-session-handled: the stretch of a replaced session's mailbox begins with the mail that this session handled itself.
+# package: ./internal/catchup/calls/
+# must fail: TestMailIsMarkedWithoutBeingRead
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -138,7 +138,7 @@
+ 		}
+ 		facts.Open, facts.Place, facts.LastGivenAt = numbers.GivenAgain, numbers.Place.Seq, last.Result.GivenAt
+ 		if facts.ReplacedMailbox {
+-			facts.Place, facts.OwnPlace = numbers.OthersPlace.Seq, numbers.Place.Seq
++			facts.Place = numbers.OthersPlace.Seq
+ 		}
+ 		for _, late := range numbers.Late {
+ 			facts.LastGivenAt = max(facts.LastGivenAt, late.GivenAt)

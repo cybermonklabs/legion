@@ -403,7 +403,7 @@ func (r *reporting) addsOwn(facts *mailrules.ReportFacts) {
 }
 
 func (r *reporting) addsMove(facts *mailrules.ReportFacts, last listentry.List) {
-	ended := last.Ended == "move" && !(r.move.state == moveClosed && r.move.onNewPath && r.move.change > valueOf(last.LeftBy))
+	ended := endedByMove(r.move, last)
 	facts.MoveKnown = ended || r.move.state != moveUnread
 	facts.Move, facts.MoveSince = r.move.change, r.move.since
 	if facts.OnOldPath = ended || r.move.leadsAway(); ended {
@@ -411,6 +411,10 @@ func (r *reporting) addsMove(facts *mailrules.ReportFacts, last listentry.List) 
 	}
 	facts.Moving = r.move.state == moveOpen
 	facts.MoveUnknown = moveAccess(r.move, last.CameBy, last).Alarm
+}
+
+func endedByMove(move moveRecord, last listentry.List) bool {
+	return last.Ended == "move" && !(move.state == moveClosed && move.onNewPath && move.change > valueOf(last.LeftBy))
 }
 
 func (r *reporting) addsWaiting(facts *mailrules.ReportFacts) {

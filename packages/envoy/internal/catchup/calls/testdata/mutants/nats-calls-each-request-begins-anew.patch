@@ -1,0 +1,14 @@
+# nats-calls-each-request-begins-anew: a request that comes again after a lost answer marks a second stretch.
+# package: ./internal/catchup/calls/
+# must fail: TestTheSameRequestBeginsNothing
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -63,7 +63,7 @@
+ 	if err != nil {
+ 		return Given{}, c.failed(at.Session, "the last request to give again is not readable", err)
+ 	}
+-	if last.RequestID != request.RequestID {
++	if last.RequestID != "" || request.RequestID != "" {
+ 		if last.Result, err = c.marks(ctx, store, at, facts, request); err != nil || last.Result.GivenAt == 0 {
+ 			return last.Result, err
+ 		}

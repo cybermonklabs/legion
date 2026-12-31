@@ -1,0 +1,25 @@
+# nats-calls-name-before-the-stretch: a replaced session's mailbox is opened before its stretch is marked, so a heartbeat between the two can close it again.
+# package: ./internal/catchup/calls/
+# must fail: TestAFinishedMailboxIsOpenedAgain
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -63,14 +63,14 @@
+ 	if err != nil {
+ 		return Given{}, c.failed(at.Session, "the last request to give again is not readable", err)
+ 	}
++	if facts.ReplacedMailbox {
++		if _, err := c.settings.Keeper.Reopen(ctx, store, own, []string{at.Session}); err != nil {
++			return Given{}, err
++		}
++	}
+ 	if last.RequestID != request.RequestID {
+ 		if last.Result, err = c.marks(ctx, store, at, facts, request); err != nil || last.Result.GivenAt == 0 {
+ 			return last.Result, err
+-		}
+-	}
+-	if facts.ReplacedMailbox {
+-		if _, err := c.settings.Keeper.Reopen(ctx, store, own, []string{at.Session}); err != nil {
+-			return Given{}, err
+ 		}
+ 	}
+ 	return last.Result, nil

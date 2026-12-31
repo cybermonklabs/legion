@@ -161,6 +161,7 @@ func (s *stocked) rowOf(session string) native.FanoutRow {
 	row := copied(numbers[last], 0)
 	row.Steps = append([]uint64{0}, numbers[:last]...)
 	slices.Reverse(row.Steps)
+	row.Steps = row.Steps[:min(len(row.Steps), native.FanoutStepsMax)]
 	return row
 }
 

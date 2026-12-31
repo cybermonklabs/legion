@@ -1,0 +1,14 @@
+# nats-calls-showing-is-older-than-the-last: a new stretch is dated by the clock alone, so a receipt for an earlier one can end it.
+# package: ./internal/catchup/calls/
+# must fail: TestMailIsMarkedWithoutBeingRead
+--- a/packages/envoy/internal/catchup/calls/give_again.go
++++ b/packages/envoy/internal/catchup/calls/give_again.go
+@@ -136,7 +136,7 @@
+ 		if err := errors.Join(err, unread); err != nil {
+ 			return err
+ 		}
+-		facts.Open, facts.Place, facts.LastGivenAt = numbers.GivenAgain, numbers.Place.Seq, last.Result.GivenAt
++		facts.Open, facts.Place, facts.LastGivenAt = numbers.GivenAgain, numbers.Place.Seq, 0*last.Result.GivenAt
+ 		if facts.ReplacedMailbox {
+ 			facts.Place, facts.OwnPlace = numbers.OthersPlace.Seq, numbers.Place.Seq
+ 		}

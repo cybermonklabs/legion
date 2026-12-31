@@ -503,16 +503,20 @@ func (b *reportBox) answer() ReportMailbox {
 	if b.view == nil {
 		return out
 	}
-	place := b.view.place()
-	out.Place = &ReportPlace{Seq: place.Seq, LogSeq: place.LogSeq}
-	if place.LogID != b.Log.Name {
-		out.Place.LogID = place.LogID
-	}
+	out.Place = reportPlace(b.view.place(), b.Log.Name)
 	withheld, unseen := heldBack(b.view.numbers, b.own)
 	out.WithheldNewest, out.PassedUnseen = Known[uint64]{Read: true, Value: withheld}, Known[uint64]{Read: true, Value: unseen}
 	if count := mailrules.ReportWaiting(b.waits.facts); count.Known && b.current {
 		out.Waiting, out.WaitingIsLeast = new(uint64(count.Count)), &count.IsLeast
 		out.Oldest = Known[ReportCopy]{Read: b.oldestRead || b.oldest != nil, Value: b.oldest}
+	}
+	return out
+}
+
+func reportPlace(place mailrules.Position, logID string) *ReportPlace {
+	out := &ReportPlace{Seq: place.Seq, LogSeq: place.LogSeq}
+	if place.LogID != logID {
+		out.LogID = place.LogID
 	}
 	return out
 }
