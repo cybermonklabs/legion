@@ -18,15 +18,26 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
 - `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
-  It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config`, as the kubelet writes it.
+  It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config` or `hub-file`, as the kubelet writes it.
+  The two forms of a hub's file have a name each, because the Kubernetes provider previews the first change after an object's creation under another field manager than the one that created it.
+  The API server then keeps the old source of a volume of the same name beside the new one, and refuses the preview.
   So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
   A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while such a server has a pod.
   The status cannot show it alone, because it does not count a pod that the controller has just made, so `hubfile` also gets the pods beside the range by name.
   The doc comment of `OfPods` names the two cases in which a server far above the range is still left out.
-  A StatefulSet that changes during the reads is an error too, and another call can pass.
+  A StatefulSet that changes while `OfPods` reads its pods is an error too, and another call can pass.
   It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
   Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
   The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
+
+- From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
+  A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
+  So nobody changes a file that a server may still start with: each text of `auth.conf` has an immutable ConfigMap of its own, and `nats.conf` stands in the pod template beside its name.
+  A roll that is held keeps each held server's file with no code of ours, because Kubernetes gives that server the template from before.
+  The name holds the text's hash and is not random, so the way back from the middle of a roll restarts no server that never left the file.
+  That name can exist already, and Pulumi's Kubernetes provider refuses to make an object that exists.
+  So this object alone has a provider that takes it over, since the same name means the same text.
+  The text does not stand in the pod template, because all annotations of a pod hold 256 KiB together and a hub's file is larger.
 
 ## Component contracts
 
@@ -44,6 +55,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - `aws:NatsService` checks the version of the consumer's explicit AWS provider before registering resources.
   The consumer selects the patched version and its download URL on that provider, and the children inherit it.
   Provider selection comes from that explicit registration, independent of component SDK pins and child resource versions.
+
+- A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
+  It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
+  `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
 
 - The calls a `seed` store mode makes determine the secret-store permissions an operator must grant.
 
