@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { observeDispatchAnswer } from "../../../skills/owner-proxy/scripts/lib/learning-corrections.ts";
+import { ownerWords } from "../../../skills/owner-proxy/scripts/lib/learning-daily-sources.ts";
 import { learningAnswer } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
 import {
   admitsLearningSample,
@@ -33,11 +34,82 @@ const times = {
   wake: "2026-01-01T00:00:02Z",
   fixed: "2026-01-01T00:00:03Z",
   opened: "2026-01-01T00:00:04Z",
-  answered: "2026-01-01T00:00:05Z",
+  answered: "2026-01-01T00:00:05.000387Z",
   later: "2026-01-01T00:00:06Z",
 };
 const judgeSession = "original-judge";
 const publisher = "sample-publisher";
+
+async function checkDailySampleCutoff(
+  directory: string,
+  config: ProxyConfig,
+  verdict: ProxyEntry,
+  recorded: readonly ProxyEntry[],
+  legacy: readonly ProxyEntry[]
+) {
+  const spawn = Bun.spawn;
+  Bun.spawn = ((options: { cmd?: string[] }, ...rest: unknown[]) => {
+    if (options.cmd?.[0] !== "tq") return Reflect.apply(spawn, Bun, [options, ...rest]);
+    expect(options.cmd.slice(1, 4)).toEqual(["sql", "--format", "JSONEachRow"]);
+    return {
+      stdout: new Response("").body,
+      stderr: new Response("").body,
+      exited: Promise.resolve(0),
+    };
+  }) as typeof Bun.spawn;
+  try {
+    const from = new Date(times.arrived);
+    const collect = (
+      records: readonly ProxyEntry[],
+      to: string,
+      seen: ReadonlySet<string> = new Set(),
+      input = config
+    ) =>
+      ownerWords(
+        input,
+        records,
+        from,
+        0,
+        0,
+        seen,
+        (_project, _ref, error) => {
+          throw error;
+        },
+        { ids: new Set(), unreadableRoots: [] },
+        { storeFrom: from, storeTo: new Date(to) }
+      );
+
+    const missing = join(directory, "without-sample-journal.yaml");
+    await Bun.write(missing, Bun.file(config.path));
+    const unproved = await collect(
+      legacy,
+      "2026-01-01T00:00:05.000Z",
+      new Set(),
+      loadConfig(missing)
+    );
+    expect(unproved.words).toEqual([]);
+
+    for (const records of [legacy, [verdict], recorded]) {
+      const deferred = await collect(records, "2026-01-01T00:00:05.000Z");
+      expect(deferred.words, `cutoff with ${records.length} rows`).toEqual([]);
+      expect(deferred.consumed.has(sampleAsk)).toBe(false);
+      const settled = await collect(records, "2026-01-01T00:00:05.001Z");
+      expect(settled.words.map(({ link, at }) => ({ link, at }))).toEqual([
+        { link: sampleAsk, at: times.answered },
+      ]);
+      expect(settled.consumed.get(sampleAsk)).toBe(project);
+      const replay = await collect(
+        records,
+        "2026-01-01T00:00:06.000Z",
+        new Set(settled.consumed.keys())
+      );
+      expect(replay.words).toEqual([]);
+      expect(replay.consumed.has(sampleAsk)).toBe(false);
+    }
+  } finally {
+    Bun.spawn = spawn;
+  }
+}
 
 test.each([
   ["earliest verified disagreement", "Hold", "Ship", judgeSession, "null", true],
@@ -220,6 +292,19 @@ test.each([
             ]
           : []
       );
+      if (name === "earliest verified disagreement") {
+        const persisted = sampled[0];
+        const rounded = { ...persisted, answered_at: "2026-01-01T00:00:05.000Z" };
+        const oldRecords = firstIntake.records.map((entry) =>
+          entry.id === persisted.id ? rounded : entry
+        );
+        await checkDailySampleCutoff(directory, config, verdict, firstIntake.records, oldRecords);
+        expect(persisted.answered_at).toBe(times.answered);
+        expect(admitsLearningSample(rounded, firstIntake.samples, oldRecords)).toBe(true);
+        await recordSampleLearning(config, ledger, firstIntake.samples, oldRecords);
+        expect(oldRecords).toContain(rounded);
+        expect(oldRecords).toHaveLength(firstIntake.records.length);
+      }
 
       const old = await ledger.append(
         newEntry({

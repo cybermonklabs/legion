@@ -79,6 +79,7 @@ export async function ownerWords(
   };
   for (const row of records) {
     if (
+      row.trigger === "sampled_disagreement" ||
       !learningAnswer(row, owner) ||
       !admitsDispatchRepairCorrection(row, records, owner) ||
       !admitsLearningSample(row, samples, records) ||
@@ -125,21 +126,21 @@ export async function ownerWords(
     words.set(key, decision);
   }
   for (const lesson of samples.lessons.values()) {
-    const sample = sampleLearningFields(lesson);
+    const { answered_at: at, ...sample } = sampleLearningFields(lesson);
     if (
       !sample.project ||
       !PROJECT_KEY.test(sample.project) ||
       seen.has(sample.link) ||
       consumed.has(sample.link) ||
-      Date.parse(sample.answered_at) < +lower ||
-      !withinDailyCut(sample.answered_at, storeTo)
+      Date.parse(at) < +lower ||
+      !withinDailyCut(at, storeTo)
     )
       continue;
     words.set(sample.link, {
       project: sample.project,
       link: sample.link,
       text: sample.answer,
-      at: sample.answered_at,
+      at,
       context: sample.item,
       selected: sample.selected,
     });

@@ -140,7 +140,7 @@ export function sampleLearningFields(lesson: SampleLesson) {
     project: verdict.project,
     revision: verdict.revision,
     actor: `person:${answer.user.toLowerCase()}`,
-    answered_at: new Date(Date.parse(answer.at)).toISOString(),
+    answered_at: answer.at,
     answer: dispatchAnswerText(answer.text) ?? answerText(answer.choice) ?? answer.choice,
     selected: answer.selected,
     link: answer.ask,
@@ -153,11 +153,12 @@ export function sampleLearningFields(lesson: SampleLesson) {
 }
 
 function matchesSample(entry: ProxyEntry, lesson: SampleLesson) {
+  const { answered_at, ...fields } = sampleLearningFields(lesson);
+  const recordedAt = entry.answered_at;
   return (
     entry.type === "owner_answer" &&
-    Object.entries(sampleLearningFields(lesson)).every(([field, value]) =>
-      isDeepStrictEqual(entry[field], value)
-    )
+    (recordedAt === answered_at || recordedAt === new Date(answered_at).toISOString()) &&
+    Object.entries(fields).every(([field, value]) => isDeepStrictEqual(entry[field], value))
   );
 }
 
