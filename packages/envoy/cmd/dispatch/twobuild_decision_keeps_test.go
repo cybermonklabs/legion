@@ -102,8 +102,8 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 	}
 	previousDocument := keepsUpload(t, previous, issue.Key, "previous.md", keepsDocument("p"))
 	currentDocument := keepsUpload(t, current, issue.Key, "current.md", keepsDocument("c"))
-	waitForNoSettlementOwed(t, ctx, builds, previousDocument)
-	waitForNoSettlementOwed(t, ctx, builds, currentDocument)
+	waitForSettlementOwed(t, builds.database, previousDocument, false)
+	waitForSettlementOwed(t, builds.database, currentDocument, false)
 
 	newest := func(document string) (string, *int) {
 		t.Helper()
