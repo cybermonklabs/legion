@@ -2178,6 +2178,20 @@ func TestFollows_ASteadyAnswerIsOneThatCanBeRead(t *testing.T) {
 
 func TestFollows_NoSteadyFaultBringsARoundWithoutAPause(t *testing.T) {
 	t.Parallel()
+	bringsNoRound(t, false, func(start int) bool { return start%2 == 0 })
+}
+
+func TestFollows_NoSteadyFaultBringsARoundWithoutAPauseFromTheLaterStarts(t *testing.T) {
+	t.Parallel()
+	bringsNoRound(t, false, func(start int) bool { return start%2 == 1 })
+}
+
+func TestFollows_NoTwoAnswersInTurnBringARoundWithoutAPause(t *testing.T) {
+	t.Parallel()
+	bringsNoRound(t, true, func(int) bool { return true })
+}
+
+func bringsNoRound(t *testing.T, isInTurn bool, playsFrom func(start int) bool) {
 	faults := steadyFaults()
 	limits := []string{"changed, and takes off another topic each time and stored, and another log each time, in turn"}
 	for _, which := range []string{"A and C in turn", "C", "C for two reasons in turn", "another topic each time"} {
@@ -2190,12 +2204,15 @@ func TestFollows_NoSteadyFaultBringsARoundWithoutAPause(t *testing.T) {
 		delete(faults, limit)
 	}
 	for name, fault := range faults {
+		if fault.isInTurn != isInTurn {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			played, wrong := 0, map[string][]string{}
 			starts := followStarts()
 			for i, start := range slices.Sorted(maps.Keys(starts)) {
-				if fault.isInTurn && !*everyFollowOrder && (i+len(name)+int(*slowFollowSeed))%len(starts) != 0 {
+				if !playsFrom(i) || fault.isInTurn && !*everyFollowOrder && (i+len(name)+int(*slowFollowSeed))%len(starts) != 0 {
 					continue
 				}
 				for _, between := range []string{"", "the connection breaks", "the rights change", "the agent follows A", "the agent ends C", "C is closed", "the names are wanted", "the mail says no list", "a live copy comes"} {

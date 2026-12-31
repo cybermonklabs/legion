@@ -68,6 +68,24 @@ EVENT_ORDERS = [
     "TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong",
 ]
 
+# keep
+MAIL_ORDERS = ["TestInbox_EveryOrderOfAFewEvents"]
+
+# keep
+MORE_MAIL_ORDERS = ["TestInbox_EveryOrderOfAFewEventsFromTheLaterStarts"]
+
+# keep
+TOPIC_ORDERS = [
+    "TestFollows_EveryOrderOfAFewEvents",
+    "TestFollows_NoTwoAnswersInTurnBringARoundWithoutAPause",
+]
+
+# keep
+TOPIC_ANSWERS = ["TestFollows_NoSteadyFaultBringsARoundWithoutAPause"]
+
+# keep
+MORE_TOPIC_ANSWERS = ["TestFollows_NoSteadyFaultBringsARoundWithoutAPauseFromTheLaterStarts"]
+
 go_test(
     name = "nativeclient_test",
     size = "small",
@@ -116,7 +134,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS),
+        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS + MAIL_ORDERS + MORE_MAIL_ORDERS + TOPIC_ORDERS + TOPIC_ANSWERS + MORE_TOPIC_ANSWERS),
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
@@ -188,6 +206,76 @@ go_test_part(
     args = [
         "-test.run",
         anchored(EVENT_ORDERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_mail_orders_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(MAIL_ORDERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_more_mail_orders_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(MORE_MAIL_ORDERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_topic_orders_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(TOPIC_ORDERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_topic_answers_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(TOPIC_ANSWERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_more_topic_answers_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(MORE_TOPIC_ANSWERS),
     ],
     deadline = 60,
     env = {"GOGC": "800"},

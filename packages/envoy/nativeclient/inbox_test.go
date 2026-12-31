@@ -2194,6 +2194,12 @@ func replay(start, events []string) (w *mailWorld, happened bool) {
 }
 
 func mailStarts() map[string][]string {
+	first, later := halvesOfMailStarts()
+	maps.Copy(first, later)
+	return first
+}
+
+func halvesOfMailStarts() (first, later map[string][]string) {
 	stores := func(n int) []string { return slices.Repeat([]string{"a copy is stored", "the live copy is lost"}, n) }
 	twoAreOpen := append([]string{"the page comes"}, slices.Repeat([]string{"a copy is stored", "the live copy arrives", "the host call succeeds"}, 2)...)
 	refusalIsOpen := slices.Concat(twoAreOpen, []string{"the connection changes", "the page comes", "the host refuses the oldest", "the host puts off the oldest", "time passes"})
@@ -2225,6 +2231,7 @@ func mailStarts() map[string][]string {
 		"a receipt's answer is late, and the records are restored": slices.Concat(twoAreOpen, []string{
 			"the host handles the oldest", "the receipt's answer is lost", "the records are restored", "the list gate shuts", "the list gate opens",
 		}),
+	}, map[string][]string{
 		"the row is full, and a live copy names another mailbox": slices.Concat(twoAreOpen, []string{
 			"the mailbox store is restored without a heartbeat", "a copy is stored", "the live copy arrives",
 		}),
@@ -2283,16 +2290,16 @@ func TestInbox_OrdersThatTheDeepSearchFound(t *testing.T) {
 	}
 }
 
-func TestInbox_EveryOrderOfAFewEvents(t *testing.T) {
-	t.Parallel()
+func searchMailFrom(t *testing.T, starts map[string][]string) (met map[string]bool) {
+	t.Helper()
 	most := 3
 	if *everyMailOrder {
 		most = 5
 	}
 	var mu sync.Mutex
-	met := map[string]bool{}
-	passed := t.Run("starts", func(t *testing.T) {
-		for name, start := range mailStarts() {
+	met = map[string]bool{}
+	t.Run("starts", func(t *testing.T) {
+		for name, start := range starts {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				reached := searchMail(t, start, most)
@@ -2302,7 +2309,14 @@ func TestInbox_EveryOrderOfAFewEvents(t *testing.T) {
 			})
 		}
 	})
-	if !passed {
+	return met
+}
+
+func TestInbox_EveryOrderOfAFewEvents(t *testing.T) {
+	t.Parallel()
+	first, _ := halvesOfMailStarts()
+	met := searchMailFrom(t, first)
+	if t.Failed() {
 		return
 	}
 	for _, what := range slices.Concat(searchEvents, []string{
@@ -2313,6 +2327,12 @@ func TestInbox_EveryOrderOfAFewEvents(t *testing.T) {
 			t.Errorf("no run of the search has met this: %s", what)
 		}
 	}
+}
+
+func TestInbox_EveryOrderOfAFewEventsFromTheLaterStarts(t *testing.T) {
+	t.Parallel()
+	_, later := halvesOfMailStarts()
+	searchMailFrom(t, later)
 }
 
 func searchMail(t *testing.T, start []string, most int) (met map[string]bool) {
