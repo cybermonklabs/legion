@@ -343,6 +343,24 @@ const server = Bun.serve({
       };
       return Response.json(body);
     }
+    const launcherRevoke = /^\/v1\/launcher-credentials\/([^/]+)\/revoke-by-approver$/.exec(
+      url.pathname
+    );
+    if (request.method === "POST" && launcherRevoke?.[1] !== undefined) {
+      const credentialID = decodeURIComponent(launcherRevoke[1]);
+      const { approver } = (await request.json()) as { approver?: string };
+      const found = state.launcherCredentials.find(
+        (row) => row.credential_id === credentialID && row.listedFor === approver
+      );
+      if (found === undefined) {
+        return brokerError(404, "NOT_FOUND", "no machine login of that approver has that id");
+      }
+      state = {
+        ...state,
+        launcherCredentials: state.launcherCredentials.filter((row) => row !== found),
+      };
+      return Response.json({ credential_id: credentialID, state: "revoked" });
+    }
     if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
       const issuer = url.origin;
       return Response.json({

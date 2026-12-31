@@ -86,5 +86,14 @@ test("the machine logins section shows a person's pod login as that person's own
 
     await expect(podRow).toHaveCount(1);
     await expect(daemonRow).toHaveCount(1);
+
+    page.once("dialog", (dialog) => void dialog.accept());
+    await podRow.getByRole("button", { name: "Revoke" }).click();
+    await expect(podRow).toHaveCount(0);
+    await expect(daemonRow).toHaveCount(1);
+
+    await page.reload();
+    await expect(daemonRow).toHaveCount(1);
+    await expect(podRow).toHaveCount(0);
   });
 });
