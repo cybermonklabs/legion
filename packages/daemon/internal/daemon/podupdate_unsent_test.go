@@ -50,12 +50,11 @@ func TestPodUpdateWaitsForTheReportsThatOnlyTheDiskHolds(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		held       runtime.UnsentReports
-		pastBound  bool
 		knownAgain bool
 		says       string
 	}{
-		"each launcher tells its reports":    {held: runtime.UnsentReports{Count: 2}, pastBound: true, says: "2 unsent reports"},
-		"one launcher tells its reports":     {held: runtime.UnsentReports{Count: 1, Unknown: unknown}, pastBound: true, says: "1 unsent reports"},
+		"each launcher tells its reports":    {held: runtime.UnsentReports{Count: 2}, says: "2 unsent reports"},
+		"one launcher tells its reports":     {held: runtime.UnsentReports{Count: 1, Unknown: unknown}, says: "1 unsent reports"},
 		"no launcher tells them":             {held: runtime.UnsentReports{Unknown: unknown}, says: unknown[0]},
 		"no launcher tells them for a while": {held: runtime.UnsentReports{Unknown: unknown}, knownAgain: true, says: unknown[0]},
 	} {
@@ -88,14 +87,8 @@ func TestPodUpdateWaitsForTheReportsThatOnlyTheDiskHolds(t *testing.T) {
 
 				rig.clockAt(podUpdateBound.Add(time.Minute))
 				rig.sweepsSettled(1)
-				if calls := round.replaced(rig); len(calls) != 0 == tc.pastBound {
-					t.Fatalf("past the bound the pod was replaced %d times; want it to stay: %t", len(calls), tc.pastBound)
-				}
-				if !tc.pastBound {
-					if warned := loggedLines(t, rig.logs.String(), "not known if the disk holds unsent reports"); len(warned) != 1 || warned[0]["unknown"] != tc.says {
-						t.Errorf("the pod went with a disk that nobody could read, and the lines about it are %v, want one with %q", warned, tc.says)
-					}
-					return
+				if calls := round.replaced(rig); len(calls) != 0 {
+					t.Fatalf("past the bound the pod was replaced %d times, and its disk held reports without an answer", len(calls))
 				}
 				if notices := rig.notices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, tc.says) {
 					t.Errorf("past the bound the controller heard %+v, want one notice that says %q", notices, tc.says)
@@ -103,7 +96,7 @@ func TestPodUpdateWaitsForTheReportsThatOnlyTheDiskHolds(t *testing.T) {
 				pods.held = runtime.UnsentReports{}
 				rig.sweepsSettled(1)
 				if calls := round.replaced(rig); len(calls) != 1 {
-					t.Fatalf("each report has its answer, and the pod was replaced %d times, want once", len(calls))
+					t.Fatalf("nothing holds the pod any more, and it was replaced %d times, want once", len(calls))
 				}
 			})
 		}
@@ -120,7 +113,7 @@ func TestALaunchStartsInThePodWhoseDiskHoldsReports(t *testing.T) {
 		"with a report, past the bound":           {held: runtime.UnsentReports{Count: 1}, at: podUpdateBound.Add(time.Minute)},
 		"with a report, before the bound":         {held: runtime.UnsentReports{Count: 1}, at: podUpdateStart},
 		"perhaps with a report, before the bound": {held: runtime.UnsentReports{Unknown: []string{"no answer"}}, at: podUpdateStart},
-		"perhaps with a report, past the bound":   {held: runtime.UnsentReports{Unknown: []string{"no answer"}}, at: podUpdateBound.Add(time.Minute), ends: true},
+		"perhaps with a report, past the bound":   {held: runtime.UnsentReports{Unknown: []string{"no answer"}}, at: podUpdateBound.Add(time.Minute)},
 		"without a report":                        {at: podUpdateStart, ends: true},
 	} {
 		t.Run(name, func(t *testing.T) {

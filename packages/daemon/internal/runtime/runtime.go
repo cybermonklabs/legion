@@ -291,10 +291,22 @@ type UnsentReportReader interface {
 }
 
 // UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
-// has one reason for each launcher whose reports are not in Count.
+// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
+// for five minutes, since a pod does not wait for ever for a launcher that is gone.
 type UnsentReports struct {
 	Count   int
 	Unknown []string
+}
+
+// Keeps says why the pod must stay for its reports, or nothing.
+func (u UnsentReports) Keeps(podUID string) string {
+	switch {
+	case u.Count > 0:
+		return fmt.Sprintf("the pod %s holds %d unsent reports", podUID, u.Count)
+	case len(u.Unknown) > 0:
+		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
+	}
+	return ""
 }
 
 type LaunchSessionNamer interface {

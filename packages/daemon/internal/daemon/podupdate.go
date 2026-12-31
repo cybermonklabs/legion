@@ -662,7 +662,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
-		if unsent = s.unsentReports(told, issue, round, pod); unsent != "" {
+		if unsent = s.unsentReports(issue, pod); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
 		return due(ctx)
@@ -702,24 +702,12 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	s.roundReplaced(ctx, replace, ended, told, recorded, !asked)
 }
 
-func (s *supervision) unsentReports(group []supervise.Claim, issue, round, pod string) string {
+func (s *supervision) unsentReports(issue, pod string) string {
 	reader, ok := s.runtime.(runtime.UnsentReportReader)
 	if !ok {
 		return ""
 	}
-	held := reader.UnsentReports(issue, pod)
-	unknown := strings.Join(held.Unknown, "; ")
-	switch {
-	case held.Count > 0:
-		return fmt.Sprintf("the pod %s holds %d unsent reports", pod, held.Count)
-	case unknown == "":
-		return ""
-	case !s.roundClockNow().pastBound(group, round):
-		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", pod, unknown)
-	}
-	s.log.Warn("supervise: the update round's bound has come, so its pod may be replaced although it is not known if the disk holds unsent reports",
-		"issue", issue, "round", round, "pod", pod, "unknown", unknown)
-	return ""
+	return reader.UnsentReports(issue, pod).Keeps(pod)
 }
 
 func cacheHeldReason(err error) stallReason {
@@ -1157,7 +1145,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
 		return s.keepAtLaunch(issue, round, token, held)
 	}
-	if unsent := s.unsentReports(group, issue, round, podUID); unsent != "" {
+	if unsent := s.unsentReports(issue, podUID); unsent != "" {
 		return s.keepAtLaunch(issue, round, token, unsent)
 	}
 	reasons := s.roundTerms(group, round)

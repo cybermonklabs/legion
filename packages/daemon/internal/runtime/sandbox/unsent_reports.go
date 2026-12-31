@@ -13,7 +13,34 @@ import (
 
 const unknownReportsBound = 5 * time.Minute
 
-func (r *Runtime) UnsentReports(issue, podUID string) (held runtime.UnsentReports) {
+type unknownReports struct{ since, asked time.Time }
+
+func (r *Runtime) UnsentReports(issue, podUID string) runtime.UnsentReports {
+	held := r.toldReports(issue, podUID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if held.Count > 0 || len(held.Unknown) == 0 {
+		delete(r.reportsUnknown, podUID)
+		return held
+	}
+	now, unknown := r.now(), r.reportsUnknown[podUID]
+	if now.Sub(unknown.asked) > unknownReportsBound {
+		unknown.since = now
+	}
+	unknown.asked = now
+	if r.reportsUnknown == nil {
+		r.reportsUnknown = map[string]unknownReports{}
+	}
+	r.reportsUnknown[podUID] = unknown
+	if now.Sub(unknown.since) >= unknownReportsBound {
+		r.log.Warn("sandbox runtime: a pod may be replaced although it is not known if its disk holds unsent reports",
+			"issue", issue, "pod", podUID, "unknown", strings.Join(held.Unknown, "; "))
+		held.Unknown = nil
+	}
+	return held
+}
+
+func (r *Runtime) toldReports(issue, podUID string) (held runtime.UnsentReports) {
 	if r.launchers.AgentRuns == nil {
 		return held
 	}
@@ -33,30 +60,6 @@ func (r *Runtime) UnsentReports(issue, podUID string) (held runtime.UnsentReport
 	}
 	slices.Sort(held.Unknown)
 	return held
-}
-
-func (r *Runtime) keepsForReports(issue, podUID string) string {
-	held := r.UnsentReports(issue, podUID)
-	unknown := strings.Join(held.Unknown, "; ")
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	since, asked := r.reportsUnknown[podUID]
-	switch {
-	case held.Count > 0:
-		return fmt.Sprintf("the pod %s holds %d unsent reports", podUID, held.Count)
-	case unknown == "":
-		return ""
-	case !asked:
-		if r.reportsUnknown == nil {
-			r.reportsUnknown = map[string]time.Time{}
-		}
-		r.reportsUnknown[podUID] = r.now()
-	case r.now().Sub(since) >= unknownReportsBound:
-		r.log.Warn("sandbox runtime: a launch replaces its pod although it is not known if the disk holds unsent reports",
-			"issue", issue, "pod", podUID, "unknown", unknown)
-		return ""
-	}
-	return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, unknown)
 }
 
 func (r *Runtime) rolesOnTheDisk(issue, podUID string) (map[claim.Role]claim.Token, error) {

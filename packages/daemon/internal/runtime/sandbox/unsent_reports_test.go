@@ -146,7 +146,7 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 			waits()
 			g.advance(unknownReportsBound - time.Second)
 			waits()
-			g.advance(time.Hour)
+			g.advance(time.Second)
 			if tc.stays {
 				waits()
 				tell(shimwire.LauncherState{})
@@ -157,4 +157,40 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} }))
+	pod := g.spawn(workerSpec(t)).Sandbox
+	roles := templateRoles(g.sandbox(pod.Name))
+	tell := func(tester shimwire.LauncherState) {
+		for _, role := range roles {
+			g.reportLauncher(mustToken(t, testProject, testTree, role), shimwire.LauncherState{})
+		}
+		g.reportLauncher(workerToken, tester)
+	}
+	keeps := func(after time.Duration, says string) {
+		t.Helper()
+		g.advance(after)
+		if why := g.r.UnsentReports(testTree, pod.PodUID).Keeps(pod.PodUID); (says == "") != (why == "") || !strings.Contains(why, says) {
+			t.Fatalf("the pod stays because of %q, want %q", why, says)
+		}
+	}
+	const away = "the launcher of the tester is not connected"
+	tell(shimwire.LauncherState{UnsentReports: 1})
+	dropLauncher(t, g, workerToken)
+	keeps(0, away)
+	tell(shimwire.LauncherState{UnsentReports: 1})
+	keeps(time.Minute, "1 unsent report")
+	dropLauncher(t, g, workerToken)
+	keeps(time.Hour, away)
+	keeps(unknownReportsBound-time.Second, away)
+	keeps(time.Second, "")
+	keeps(time.Hour, away)
+
+	tell(shimwire.LauncherState{})
+	keeps(time.Minute, "")
+	dropLauncher(t, g, workerToken)
+	keeps(time.Minute, away)
 }
