@@ -1077,15 +1077,15 @@ func readsAsks(r *http.Request) bool {
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (ArtifactText, error) {
-	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
+	return s.documentText(r.Context(), artifactID, "", withBlocks, !readsAsks(r))
 }
 
-func (s *Server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (ArtifactText, error) {
+func (s *Server) documentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, place, withBlocks, kept); err != nil {
 			return ArtifactText{}, err
 		}
 	} else {
@@ -1127,11 +1127,11 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 	}
 }
 
-func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]ArtifactText, error) {
+func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string, withBlocks, kept bool) ([]ArtifactText, error) {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
 		texts := make([]ArtifactText, len(artifactIDs))
 		for index, artifactID := range artifactIDs {
-			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			text, err := s.documentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
 				return nil, unreadDocument(artifactID, err)
 			}

@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:        core.SightPathForAPI,
-		Read:         core.AnswersAtACut(core.ArtifactIncludeRead, core.AsOfDocumentV2AtACut),
+		Read:         core.AnswersAtACut(core.ArtifactIncludeRead, documentAtACut),
 		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +
 			core.ArtifactRowText + " " + core.ArtifactIncludeText + " " + artifactRetiredText + " 404 ARTIFACT_NOT_FOUND.",
@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AbsentFields: slices.Concat(asof.DocumentFields(""), []asof.AbsentField{
 			{Pointer: "/token", Reason: asof.ReasonNoToken},
 		}, asof.BlockFields("/blocks/*")),
-		Refusals:    core.DocumentAtACutRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
+		Refusals:    documentAtACutRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

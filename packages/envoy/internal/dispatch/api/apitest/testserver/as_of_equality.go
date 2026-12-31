@@ -33,7 +33,7 @@ import (
 
 type AsOfWorld struct {
 	Parent, child, other                                      string
-	spec, notes, verification, Removed, handbook              string
+	spec, notes, verification, Removed, handbook, withdrawn   string
 	notesSlug, handbookSlug, uploadSlug                       string
 	threadRoot, longComment                                   string
 	delivered, editedMessage                                  string
@@ -157,6 +157,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"body": "The handbook's first remark."}, "alice")
 	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/asks",
 		map[string]any{"question": "Does the handbook name the cut?"})).ID
+	w.withdrawn = apitest.AsOfUpload(t, handler, "/api/v1/projects/"+apitest.AsOfProject, "withdrawn.md", "# Withdrawn\n\nA document withdrawn before the cut.\n").ID
+	apitest.MarkDeleted(t, database, w.withdrawn, 1)
 	upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as first sent."), "alice")
 	if upload.Code != http.StatusCreated {
@@ -261,6 +263,7 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.withdrawn+"/restores", nil, "alice")
 	if removed := apitest.RemoveDocument(t, handler, w.Removed); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
 	}
@@ -418,12 +421,15 @@ var AsOfEqualityRows = []AsOfRow{
 	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}}
-	}, Window: apitest.WholePageWindow},
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
+	}, Window: apitest.PageWindow},
 	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug}}
-	}, Window: apitest.WholePageWindow},
+		return []apitest.AsOfRead{
+			{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug},
+			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
+		}
+	}, Window: apitest.PageWindow},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
 

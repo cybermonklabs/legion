@@ -102,14 +102,14 @@ const (
 		contracts.DispatchAsOfAbsentHeader + "."
 )
 
-const asOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
+const AsOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
 	"a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood."
 
 const AsOfRemovedDocumentNotListed = "A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; " +
 	"a document that an earlier build removed kept no row and is not listed."
 
 const AsOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
-	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
+	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + AsOfRemovedDocumentAtACut
 
 const DocumentRetiredText = "A retired document answers as any other, with " + contracts.DispatchDocumentRetiredHeader + ": " +
 	contracts.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
@@ -117,17 +117,6 @@ const DocumentRetiredText = "A retired document answers as any other, with " + c
 
 const AsOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
 	"500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE where no file store is configured."
-
-const asOfTypelessVersionV2AtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
-	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
-
-const AsOfDocumentV2AtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
-	"and a document's approval at the cut. include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
-	asOfTypelessVersionV2AtACut + " " + asOfRemovedDocumentAtACut
-
-const AsOfDocumentListV2AtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
-	"and include=blocks gives each document the blocks of its newest version at the cut. " + asOfTypelessVersionV2AtACut + " " + AsOfRemovedDocumentNotListed +
-	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
 const AsOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut. " + AsOfTypelessVersionAtACut
 

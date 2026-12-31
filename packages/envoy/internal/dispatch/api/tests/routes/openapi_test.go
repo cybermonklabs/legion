@@ -949,7 +949,7 @@ func TestSignedRetroRatingOpenAPI(t *testing.T) {
 }
 
 // A member that a row's answer can leave out at a cut is one a client cannot count on, so the
-// /api/v2 document requires none of them.
+// /api/v2 document requires only those whose field names the client that needs it (StillRequired).
 func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
@@ -977,7 +977,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 	rows, members := 0, 0
 	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
-		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) || api.OpenAPIRequiresAtACutForTest[name] != "" {
+		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
 			continue
 		}
 		rows++
@@ -1005,8 +1005,9 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 					continue
 				}
 				declared = true
-				if slices.Contains(openAPIRequiredOf(t, name, holder), member) {
-					t.Errorf("%s leaves %s out at a cut, and the /api/v2 document requires %s", name, field.Pointer, member)
+				if required := slices.Contains(openAPIRequiredOf(t, name, holder), member); required != (field.StillRequired != "") {
+					t.Errorf("%s can leave %s out at a cut and says that it is still required because %q; the /api/v2 document requires %s: %t",
+						name, field.Pointer, field.StillRequired, member, required)
 				}
 			}
 			if !declared {

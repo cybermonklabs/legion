@@ -180,10 +180,11 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
 	rows := make([]ArtifactV2, len(artifacts))
 	var textRows []int
-	var ids []string
+	var ids, places []string
 	if include.text {
 		textRows = make([]int, 0, len(artifacts))
 		ids = make([]string, 0, len(artifacts))
+		places = make([]string, 0, len(artifacts))
 	}
 	for index := range artifacts {
 		row := &rows[index]
@@ -196,6 +197,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		case include.text:
 			textRows = append(textRows, index)
 			ids = append(ids, row.ID)
+			places = append(places, at(index))
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID, at(index)+"/blocks")
 			if err != nil {
@@ -206,7 +208,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	if len(textRows) > 0 {
 		// kept for one release: stored-ask-state
-		texts, err := s.documentTexts(ctx, ids, include.blocks, !readsAsks(r))
+		texts, err := s.documentTexts(ctx, ids, places, include.blocks, !readsAsks(r))
 		if err != nil {
 			return nil, err
 		}
