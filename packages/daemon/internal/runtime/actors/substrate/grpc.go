@@ -54,7 +54,7 @@ func DialControl(ctx context.Context, origin, audience string) (Client, *grpc.Cl
 	if err != nil {
 		return nil, nil, fmt.Errorf("prepare the daemon's Agent Substrate identity: %w", err)
 	}
-	return dialControl(target, serverName, nil, source)
+	return dialControl("dns:///"+target, serverName, nil, source)
 }
 
 func controlOrigin(origin, audience string) (target, serverName, tokenAudience string, err error) {
@@ -73,9 +73,11 @@ func controlOrigin(origin, audience string) (target, serverName, tokenAudience s
 }
 
 func dialControl(target, serverName string, roots *x509.CertPool, source oauth2.TokenSource) (Client, *grpc.ClientConn, error) {
-	conn, err := grpc.NewClient("dns:///"+target,
+	conn, err := grpc.NewClient(target,
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName, RootCAs: roots})),
-		grpc.WithPerRPCCredentials(oauth.TokenSource{TokenSource: source}))
+		grpc.WithPerRPCCredentials(oauth.TokenSource{TokenSource: source}),
+		grpc.WithDisableServiceConfig(),
+		grpc.WithDisableRetry())
 	if err != nil {
 		return nil, nil, err
 	}

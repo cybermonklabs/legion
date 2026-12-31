@@ -31,6 +31,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/resolver"
+	"google.golang.org/grpc/resolver/manual"
 	"google.golang.org/grpc/status"
 )
 
@@ -787,7 +789,7 @@ func TestTheControlConnectionSendsTheIDTokenOverTLS(t *testing.T) {
 			mu.Unlock()
 			return handler(ctx, req)
 		}))
-	c, conn, err := dialControl(addr, "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
+	c, conn, err := dialControl("dns:///"+addr, "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	create(t, c, "infra-13-abcdefgh")
@@ -795,6 +797,45 @@ func TestTheControlConnectionSendsTheIDTokenOverTLS(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(seen, []string{"Bearer an-id-token"}) {
 		t.Fatalf("Agent Substrate saw authorization %q, want the ID token once", seen)
+	}
+}
+
+var configResolver = func() *manual.Resolver {
+	r := manual.NewBuilderWithScheme("substrate-service-config")
+	resolver.Register(r)
+	return r
+}()
+
+func TestTheControlConnectionTakesNoServiceConfigFromTheResolver(t *testing.T) {
+	t.Parallel()
+	cert, roots := serverCertificate(t, "substrate.example")
+	var creates atomic.Int32
+	var left atomic.Int64
+	_, addr := serve(t, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
+		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			if method(info) != "CreateActor" {
+				return handler(ctx, req)
+			}
+			creates.Add(1)
+			if deadline, ok := ctx.Deadline(); ok {
+				left.Store(int64(time.Until(deadline)))
+			}
+			return nil, status.Error(codes.Unavailable, "the answer of a create that went through is lost")
+		}))
+	config := fmt.Sprintf(`{"methodConfig":[{"name":[{"service":%q}],"timeout":"5s","retryPolicy":{"maxAttempts":3,"initialBackoff":"0.01s","maxBackoff":"0.01s","backoffMultiplier":1,"retryableStatusCodes":["UNAVAILABLE"]}}]}`,
+		ateapi.Control_ServiceDesc.ServiceName)
+	configResolver.BuildCallback = func(_ resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) {
+		configResolver.InitialState(resolver.State{Addresses: []resolver.Address{{Addr: addr}}, ServiceConfig: cc.ParseServiceConfig(config)})
+	}
+	c, conn, err := dialControl(configResolver.Scheme()+":///substrate.example", "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = c.CreateActor(t.Context(), space, "infra-31-abcdefgh", issue)
+	if status.Code(err) != codes.Unavailable || creates.Load() != 1 {
+		t.Fatalf("CreateActor through a resolver that gives a retry policy = %v after %d creates, want one create and its Unavailable", err, creates.Load())
+	}
+	if got := time.Duration(left.Load()); got < lifecycleTimeout-time.Minute {
+		t.Fatalf("CreateActor reached Agent Substrate with %v left, want the client's own %v, not the resolver's 5s", got, lifecycleTimeout)
 	}
 }
 
