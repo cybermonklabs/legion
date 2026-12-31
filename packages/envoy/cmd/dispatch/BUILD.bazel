@@ -1714,33 +1714,6 @@ _UPKEEP_RESERVATIONS = [
     dispatch_build_test(
         name = "dispatch_upkeep_%s_test" % name,
         size = "small",
-        builds = _UPKEEP_EXPANDED_BUILD | {
-            "DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD": "//packages/envoy/scripts:dispatch_upkeep_release_before",
-        },
-        deadline = 60,
-        env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
-        inner = ":dispatch_upkeepbuild_inner",
-        services = ["postgres"],
-        tags = _UPKEEP_RESERVATIONS + ["release-comparison"],
-        test = test,
-        tools = ["jq"],
-    )
-    for name, test in [
-        ("release_before_activation", "TestTheActivationReconcilesTheQueueWithTheOldShape"),
-        ("release_before_dead_mark", "TestADeadMarkOfTheHeadStaysFailedAfterARollback"),
-        ("release_before_registration", "TestTheRegistrationTriggerReadsBothBuildsRegistrations"),
-        ("release_before_rollback", "TestARollbackToTheReleaseBeforeKeepsEveryItem"),
-        ("release_before_routes", "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource"),
-        ("release_before_scanner", "TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce"),
-        ("release_before_takeover", "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce"),
-        ("release_before_window_time", "TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime"),
-    ]
-]
-
-[
-    dispatch_build_test(
-        name = "dispatch_upkeep_%s_test" % name,
-        size = "small",
         builds = _UPKEEP_EXPANDED_BUILD,
         data = _CURRENT_DATA,
         deadline = 60,

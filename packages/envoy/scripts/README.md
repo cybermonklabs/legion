@@ -2525,10 +2525,10 @@ On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in p
 `PREVIOUS_RELEASE_COMMIT`. A build action fetches that release, before the offline build.
 
 Each `dispatch_upkeep_*_test` target of that package runs one test tagged `upkeepbuild`.
-The separate tag keeps these tests out of the two `twobuild` targets, which declare neither of the earlier builds below.
+The separate tag keeps these tests out of the two `twobuild` targets, which do not declare the earlier build below.
 Their inner, `dispatch_upkeepbuild_inner`, is compiled with `testhooks`, `twobuild` and `upkeepbuild`, because they use the helpers under `twobuild`.
-`MODULE.bazel` gives `//packages/envoy/scripts:dispatch_upkeep_release_before` and `:dispatch_upkeep_expanded` a `commit` in place of a `pin`, so neither `TWO_BUILDS_PREVIOUS` nor a new previous release changes them.
-`twobuild_upkeep_test.go` names the same two commits, and a test fails on a build of any other commit, so change both files together.
+`MODULE.bazel` gives `//packages/envoy/scripts:dispatch_upkeep_expanded` a `commit` in place of a `pin`, so neither `TWO_BUILDS_PREVIOUS` nor a new previous release changes it.
+`twobuild_upkeep_test.go` names the same commit, and a test fails on a build of any other commit, so change both files together.
 
 ## capture-stored-formats.sh
 
