@@ -33,8 +33,11 @@ func (q *taskIssueQueue) applyBasisCue(ctx context.Context, snapshot dispatch.Wo
 		return err
 	}
 	issue, ok := fact.(intake.DispatchIssue)
-	if !ok || !issue.StatusChanged || issue.Status != snapshot.Status || !workflow.AncestorLeaves(issue) {
+	if !ok || !workflow.AncestorLeaves(issue) {
 		return nil
+	}
+	if current, err := basisCueCurrent(ctx, w.dispatch.EventsPage, snapshot, issue); err != nil || !current {
+		return err
 	}
 	cue := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
 		cued, ok := settled.(intake.DispatchIssue)
@@ -45,4 +48,15 @@ func (q *taskIssueQueue) applyBasisCue(ctx context.Context, snapshot dispatch.Wo
 	})
 	_, err = intake.ApplyFact(ctx, w.pool, basisCueSource, intake.DispatchEventID(hint.Event), issue, cue)
 	return err
+}
+
+func basisCueCurrent(ctx context.Context, events func(context.Context, string, int64) (dispatch.EventPage, error), snapshot dispatch.WorkflowSnapshot, issue intake.DispatchIssue) (bool, error) {
+	if !issue.StatusChanged || issue.Status != snapshot.Status || issue.Seq > snapshot.Revision {
+		return false, nil
+	}
+	if issue.Seq == snapshot.Revision {
+		return true, nil
+	}
+	moved, err := intake.TaskStatusMovedAfter(ctx, events, issue.Key, issue.Seq, snapshot.Revision)
+	return err == nil && !moved, err
 }

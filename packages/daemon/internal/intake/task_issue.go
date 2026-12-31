@@ -823,6 +823,27 @@ func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, str
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, true)
 }
 
+// TaskStatusMovedAfter reports whether Dispatch's history of the issue holds a status change after
+// revision after, through revision through.
+func TaskStatusMovedAfter(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var moved bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch {
+		case moved:
+		case event.Type == "issue.closed":
+			moved = true
+		case event.Type == "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
+			}
+			moved = statusChanged(event.Type, payload.Changed)
+		}
+		return nil
+	})
+	return moved, err
+}
+
 func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, allowPromotion bool) (bool, error) {
 	var superseded bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {

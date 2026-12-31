@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -461,6 +462,55 @@ func TestTaskIssueHintMarksOnlyAMoveToAnAcceptedStatus(t *testing.T) {
 			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, Accepted: row.accepted, Lifecycle: row.lifecycle}
 			if !ours || err != nil || hint != want {
 				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)
+			}
+		})
+	}
+}
+
+func TestTaskStatusMovedAfterSeesOnlyAStatusChangePastTheMove(t *testing.T) {
+	t.Parallel()
+	const issue = "ACME-1"
+	event := func(seq int64, typ, payload string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"seq":%d,"type":%q,"issue_key":"ACME-1","actor":{"kind":"user","id":"smoke"},"payload":%s}`,
+			100+seq, seq, typ, payload))
+	}
+	title := event(6, "issue.updated", `{"key":"ACME-1","status":"retro","changed":["title"]}`)
+	back := event(6, "issue.updated", `{"key":"ACME-1","status":"in_progress","changed":["status"]}`)
+	again := event(7, "issue.updated", `{"key":"ACME-1","status":"retro","changed":["status"]}`)
+	closed := event(6, "issue.closed", `{"key":"ACME-1","status":"done","changed":["status","closed_at"]}`)
+	result := event(6, "result.recorded", `{"verdict":"pass","result_id":"r1","check_block_id":"k1"}`)
+	for _, row := range []struct {
+		name    string
+		events  []json.RawMessage
+		through int64
+		moved   bool
+		wantErr string
+	}{
+		{name: "nothing past the move", through: 5},
+		{name: "a title edit", events: []json.RawMessage{title}, through: 6},
+		{name: "a result", events: []json.RawMessage{result}, through: 6},
+		{name: "a move back", events: []json.RawMessage{back}, through: 6, moved: true},
+		{name: "a move back and a later move to the same status", events: []json.RawMessage{back, again}, through: 7, moved: true},
+		{name: "a close", events: []json.RawMessage{closed}, through: 6, moved: true},
+		{name: "a gap in the history", events: []json.RawMessage{again}, through: 7, wantErr: "unavailable at revision 6"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+				if key != issue || after != 5 {
+					t.Fatalf("read %s after %d, want %s after 5", key, after, issue)
+				}
+				return dispatch.EventPage{Events: row.events, Last: row.through}, nil
+			}
+			moved, err := TaskStatusMovedAfter(t.Context(), read, issue, 5, row.through)
+			if row.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), row.wantErr) {
+					t.Fatalf("TaskStatusMovedAfter = %t, %v; want an error with %q", moved, err, row.wantErr)
+				}
+				return
+			}
+			if err != nil || moved != row.moved {
+				t.Fatalf("TaskStatusMovedAfter = %t, %v; want %t, no error", moved, err, row.moved)
 			}
 		})
 	}
