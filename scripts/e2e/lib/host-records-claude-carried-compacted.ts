@@ -13,9 +13,10 @@ const TAKEN_MS = 1_500;
 /** Long enough for a turn that a wake starts by itself. */
 const IDLE_MS = 10_000;
 const LOOKS = process.env.HOST_RECORDS_LOOKS_AT_TURN_ENDS === "1";
-/** A compaction in a turn keeps the last eight messages as they are, so one that drops the card comes six calls later. */
+/** A compaction in a turn drops from the top what is over the limit, so one that drops the card is far over it and comes six calls later. */
 const CALLS_AFTER = { "no-compaction": 1, "a-compaction": 1, "a-compaction-far-below": 7 } as const;
 const PARTS = ["no-compaction", "a-compaction", "a-compaction-far-below"] as const;
+const FAR_OVER_TOKENS = 2_000_000;
 const ranAs = (mark: string): string => `HOST-RECORDS-SHELL-RAN ${mark}`;
 
 async function orRefuse(what: string, read: () => boolean): Promise<void> {
@@ -55,6 +56,7 @@ async function carried(
     await Bun.sleep(TAKEN_MS);
     if (ofTheAgent().some(names)) throw new Refusal("The agent had the card before the shell call ended");
     calls.forEach((call, i) => model.callsAgain.set(i === 0 ? words : ranAs(calls[i - 1]!), call));
+    if (part === "a-compaction-far-below") model.overflowTokens = FAR_OVER_TOKENS;
     if (isCompacted) model.overflowsAtResults.add(ranAs(calls.at(-1)!));
     model.release(first);
     await orRefuse("The turn did not make its calls after the card", () => model.ran(calls.at(-1)!) === 1);
@@ -88,6 +90,7 @@ async function carried(
   } finally {
     model.callsAgain.clear();
     model.overflowsAtResults.clear();
+    model.overflowTokens = 210_000;
     model.release(first);
     record(join(dir, "carried.jsonl"), { at: Date.now(), part, told: model.toldByThePlugin.slice(since) });
   }

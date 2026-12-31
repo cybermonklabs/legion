@@ -16,6 +16,8 @@ export class Model {
   readonly overflows = new Set<string>();
   /** A tool result that names one of these makes one request longer than the context window. */
   readonly overflowsAtResults = new Set<string>();
+  /** The size that a request longer than the context window is told. Claude Code drops as much as is over the limit of 200,000. */
+  overflowTokens = 210_000;
   /** A request that names a key gets one more shell call, with this mark, whatever its last message is. */
   readonly callsAgain = new Map<string, string>();
   /** Whether a request for the summary of a compaction is refused, while every other request is answered. */
@@ -130,7 +132,7 @@ export class Model {
               type: "error",
               error: {
                 type: "invalid_request_error",
-                message: "prompt is too long: 210000 tokens > 200000 maximum",
+                message: `prompt is too long: ${this.overflowTokens} tokens > 200000 maximum`,
               },
             },
             { status: 400 }
