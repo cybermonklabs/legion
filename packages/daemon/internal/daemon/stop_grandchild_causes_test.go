@@ -749,7 +749,6 @@ type gcBoard struct {
 	events map[gcEventKey]json.RawMessage
 	nextID int64
 	people map[string]*dispatch.WorkflowPeople
-	proofs map[string]gcProof
 
 	unnamed    bool
 	onEvents   func()
@@ -808,16 +807,9 @@ func (b *gcBoard) store(key, eventType string, actor dispatch.Actor, payload map
 	issue.seq++
 	b.nextID++
 	createdAt := time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC)
-	author := map[string]any{"kind": actor.Kind, "id": actor.ID}
-	switch b.proofs[actor.ID] {
-	case gcProven:
-		author["proven"] = true
-	case gcProofFalse:
-		author["proven"] = false
-	}
 	raw, err := json.Marshal(map[string]any{
 		"id": b.nextID, "issue_key": key, "seq": issue.seq, "type": eventType, "notify": true,
-		"actor": author, "created_at": createdAt,
+		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": createdAt,
 		"payload": payload,
 	})
 	if err != nil {

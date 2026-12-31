@@ -1078,9 +1078,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			}
 			took = false
 		case taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
-			named := namedParkWriter(snapshot, *local, life)
-			life.Change.ParentParked = life.Change.ParentParked && named
-			life.Issue.ManagingParentPark = life.Issue.ManagingParentPark && named
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
@@ -1536,38 +1533,19 @@ func (q *taskIssueQueue) applyReadAfterMissedStops(ctx context.Context, snapshot
 	return err
 }
 
-const managingParentWriter = "managing_parent"
-
-func namedParkWriter(snapshot dispatch.WorkflowSnapshot, local record.Issue, park intake.TaskStopEvent) bool {
-	status, source := statusSourceOfRead(snapshot, local)
-	if source == nil || source.EventID != park.Hint.Event && source.Sequence != park.Hint.Revision {
-		return true
-	}
-	return status.WriterRole != nil && *status.WriterRole == managingParentWriter && source.Actor.Kind == "session" &&
-		source.Actor.ID == park.Issue.ActorSession
-}
-
-func statusSourceOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) (dispatch.WorkflowStatus, *dispatch.WorkflowPeopleSource) {
-	if snapshot.People == nil {
-		return dispatch.WorkflowStatus{}, nil
-	}
-	status := snapshot.People.Status
-	source := status.Changed
-	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
-		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
-		return status, nil
-	}
-	return status, source
-}
-
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
 // status, a current fact (R53), when it names a move this record has not seen; the stop keeps that
 // actor, as the delivered event's stop would. Otherwise the read does not say who made the move, and
 // the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
 // weaken a person's or the controller's stop (R35, R36).
 func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
-	status, source := statusSourceOfRead(snapshot, local)
-	if source == nil {
+	if snapshot.People == nil {
+		return record.StopActorDispatch
+	}
+	status := snapshot.People.Status
+	source := status.Changed
+	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
+		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
 		return record.StopActorDispatch
 	}
 	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController

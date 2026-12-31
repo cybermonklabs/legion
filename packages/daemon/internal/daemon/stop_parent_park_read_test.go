@@ -11,23 +11,6 @@ import (
 
 var gcController = dispatch.Actor{Kind: "session", ID: "ses-gc-controller"}
 
-type gcProof int
-
-const (
-	gcProven gcProof = iota
-	gcProofMissing
-	gcProofFalse
-)
-
-func (b *gcBoard) setProof(actor dispatch.Actor, proof gcProof) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.proofs == nil {
-		b.proofs = map[string]gcProof{}
-	}
-	b.proofs[actor.ID] = proof
-}
-
 func (b *gcBoard) labelsOf(key string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -453,129 +436,64 @@ func TestAnExplicitBacklogAfterAManagingParentsParkLeavesWorkThatJoinedAfterItRu
 	}
 }
 
-func TestAParkWhoseNamedWriterIsAnotherSessionIsTakenAsAParkWithoutProof(t *testing.T) {
+func TestAManagingParentsParkHoldsTheChildHoweverItIsRead(t *testing.T) {
 	t.Parallel()
-	gcOther := dispatch.Actor{Kind: "session", ID: "ses-gc-other-architect"}
-	view := func(r *gcRig) string {
-		r.t.Helper()
-		child, grandchild := readIssue(r.t, r.pool, gcStopped), readIssue(r.t, r.pool, gcGrandchild)
-		if child == nil || grandchild == nil {
-			r.t.Fatalf("%s is %+v and %s is %+v, want both recorded", gcStopped, child, gcGrandchild, grandchild)
-		}
-		fences := map[string]int64{}
-		for by, seen := range r.stopsSeen(gcStopped) {
-			fences[by] = seen.BySeq
-		}
-		return fmt.Sprintf("%s stopped by %q at %d by %q, at %v/%s, fences %v; %s stopped by %q, at %v/%s, %d session ends",
-			gcStopped, child.StoppedBy, child.StopSeq, backlogStopActor(r.t, r.pool, gcStopped), child.Phase, child.Status, fences,
-			gcGrandchild, grandchild.StoppedBy, grandchild.Phase, grandchild.Status, r.sessionEnds(gcGrandchild, 0))
+	type gcParkWay struct {
+		name  string
+		named *dispatch.Actor
+		route string
 	}
+	ways := []gcParkWay{{name: "delivered"}, {name: "delivered after its notices"}}
 	for _, route := range []string{"the daemon's walk", "the listing", "a numbered reload", "a reload with no revision"} {
+		ways = append(ways, gcParkWay{name: "read with its own session named", named: &gcManager, route: route},
+			gcParkWay{name: "read with no writer named", route: route})
+	}
+	for _, way := range ways {
 		for _, admitted := range []bool{false, true} {
 			handlers := "the engine alone"
 			if admitted {
 				handlers = "production's handlers"
 			}
-			t.Run(route+"/"+handlers, func(t *testing.T) {
+			name := way.name
+			if way.route != "" {
+				name += "/" + way.route
+			}
+			name += "/" + handlers
+			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				read := func(proof gcProof, named dispatch.Actor) string {
-					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-					if admitted {
-						r.queue.lifecycleHandlers = r.admitted
-					}
-					r.board.setProof(gcManager, proof)
-					move, _ := r.localStop(gcLocalPark)
-					r.board.nameStatusWriter(gcStopped, move, named, "managing_parent")
-					r.readFirstBy(route)
-					r.requireStoppedBy("after "+route+" read the park", gcStopped, gcStopped)
-					return view(r)
+				r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+				if admitted {
+					r.queue.lifecycleHandlers = r.admitted
 				}
-				want := read(gcProofFalse, gcManager)
-				if got := read(gcProven, gcOther); got != want {
-					t.Errorf("after %s read a proven park whose named writer is another session: %s; want it as the park its proof denies leaves it: %s",
-						route, got, want)
+				move, notices := r.localStop(gcLocalPark)
+				first := "after " + name
+				switch {
+				case way.name == "delivered":
+					r.read(move)
+					stage := first + ", before its notices"
+					r.requireStoppedBy(stage, gcStopped, "")
+					r.requireGrandchildStopped(stage)
+					r.readAll(notices)
+				case way.route == "":
+					r.readAll(notices)
+					r.read(move)
+				default:
+					if way.named != nil {
+						r.board.nameStatusWriter(gcStopped, move, *way.named, "managing_parent")
+					} else {
+						r.board.nameNoStatusWriter()
+					}
+					r.readFirstBy(way.route)
+				}
+				for _, stage := range []string{first, first + ", then the daemon's walk"} {
+					if stage != first {
+						r.walk()
+					}
+					r.requireStoppedBy(stage, gcStopped, "")
+					r.requireGrandchildStopped(stage)
+					r.requireBystandersUntouched(stage)
 				}
 			})
-		}
-	}
-}
-
-func TestAManagingParentsParkCountsOnlyWithItsProofHoweverItIsRead(t *testing.T) {
-	t.Parallel()
-	gcOther := dispatch.Actor{Kind: "session", ID: "ses-gc-other-architect"}
-	type gcParkWay struct {
-		name  string
-		named *dispatch.Actor
-		route string
-		marks bool
-	}
-	ways := []gcParkWay{{name: "delivered"}, {name: "delivered after its notices"}}
-	for _, route := range []string{"the daemon's walk", "the listing", "a numbered reload", "a reload with no revision"} {
-		ways = append(ways, gcParkWay{name: "read with its own session named", named: &gcManager, route: route},
-			gcParkWay{name: "read with no writer named", route: route},
-			gcParkWay{name: "read with another session named", named: &gcOther, route: route, marks: true})
-	}
-	for _, proof := range []struct {
-		name  string
-		proof gcProof
-		marks bool
-	}{
-		{name: "the proven park", proof: gcProven},
-		{name: "the park without proof", proof: gcProofMissing, marks: true},
-		{name: "the park its proof denies", proof: gcProofFalse, marks: true},
-	} {
-		for _, way := range ways {
-			for _, admitted := range []bool{false, true} {
-				handlers := "the engine alone"
-				if admitted {
-					handlers = "production's handlers"
-				}
-				name := proof.name + "/" + way.name
-				if way.route != "" {
-					name += "/" + way.route
-				}
-				name += "/" + handlers
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-					if admitted {
-						r.queue.lifecycleHandlers = r.admitted
-					}
-					r.board.setProof(gcManager, proof.proof)
-					move, notices := r.localStop(gcLocalPark)
-					want := ""
-					if proof.marks || way.marks {
-						want = gcStopped
-					}
-					first := "after " + name
-					switch {
-					case way.name == "delivered":
-						r.read(move)
-						stage := first + ", before its notices"
-						r.requireStoppedBy(stage, gcStopped, want)
-						r.requireGrandchildStopped(stage)
-						r.readAll(notices)
-					case way.route == "":
-						r.readAll(notices)
-						r.read(move)
-					default:
-						if way.named != nil {
-							r.board.nameStatusWriter(gcStopped, move, *way.named, "managing_parent")
-						} else {
-							r.board.nameNoStatusWriter()
-						}
-						r.readFirstBy(way.route)
-					}
-					for _, stage := range []string{first, first + ", then the daemon's walk"} {
-						if stage != first {
-							r.walk()
-						}
-						r.requireStoppedBy(stage, gcStopped, want)
-						r.requireGrandchildStopped(stage)
-						r.requireBystandersUntouched(stage)
-					}
-				})
-			}
 		}
 	}
 }

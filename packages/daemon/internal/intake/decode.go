@@ -373,24 +373,17 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 }
 
 type dispatchEvent struct {
-	ID        int64           `json:"id"`
-	IssueKey  string          `json:"issue_key"`
-	Seq       int64           `json:"seq"`
-	Actor     eventActor      `json:"actor"`
+	ID       int64  `json:"id"`
+	IssueKey string `json:"issue_key"`
+	Seq      int64  `json:"seq"`
+	Actor    struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"actor"`
 	Notify    *bool           `json:"notify"`
 	Type      string          `json:"type"`
 	CreatedAt time.Time       `json:"created_at"`
 	Payload   json.RawMessage `json:"payload"`
-}
-
-type eventActor struct {
-	Kind   string `json:"kind"`
-	ID     string `json:"id"`
-	Proven bool   `json:"proven"`
-}
-
-func (a eventActor) actor() dispatch.Actor {
-	return dispatch.Actor{Kind: a.Kind, ID: a.ID}
 }
 
 func (e dispatchEvent) mark() record.EventMark {
@@ -553,7 +546,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if event.Actor.Kind == "session" && !daemonActor {
 			actorSession = event.Actor.ID
 		}
-		personActor := personOf(event.Actor.actor())
+		personActor := personOf(dispatch.Actor(event.Actor))
 		moved := statusChanged(event.Type, issue.Changed)
 		labelSetter := ""
 		if actorSession != "" && issue.StatusRole == string(claim.RoleController) &&
@@ -566,7 +559,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		controllerMove := actorSession != "" && moved && issue.StatusRole == string(claim.RoleController)
 		// Dispatch names the managing parent only on the park it verified for that parent's proven
 		// session, so that move carries the managing parent's authority over its child (R35).
-		managingPark := actorSession != "" && moved && issue.StatusRole == managingParentStatusRole && event.Actor.Proven
+		managingPark := actorSession != "" && moved && issue.StatusRole == managingParentStatusRole
 		statusRole := sessionStatusRole(actorSession, moved, issue.StatusRole)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
@@ -636,7 +629,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: event.Actor.actor(), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
+			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
 			CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		var artifact struct {
@@ -657,7 +650,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: event.Actor.actor(), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
+			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
 	case "artifact.digest":
 		var digest struct {
 			ArtifactID      string `json:"artifact_id"`
@@ -679,7 +672,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
-			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: event.Actor.actor(), ContentSHA256: digest.ContentSHA256,
+			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
 			ApprovedSHA256: digest.ApprovedSHA256}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
@@ -709,7 +702,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
-			Actor: event.Actor.actor(), Mark: event.mark()}
+			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
 		if ask.Resolution != nil && ask.Resolution.Kind == ResolutionDeclined {
 			closed.Decline = &record.AskDecline{Note: ask.Resolution.Reason, Words: ask.Resolution.DispatchWords}
 		}
@@ -720,7 +713,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, err
 		}
 		return DispatchAskReply{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), WaitingOn: "human",
-			Actor: event.Actor.actor(), Mark: event.mark()}, nil
+			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
 	case "ask.edited":
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
@@ -764,7 +757,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			*unread = append(*unread, fmt.Sprintf("ask_state %q disagrees with ask_waiting_on %q", comment.State, comment.WaitingOn))
 			return nil, nil
 		}
-		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: event.Actor.actor(),
+		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: dispatch.Actor(event.Actor),
 			Mark: event.mark(), Comment: comment.ID}, nil
 	case "issue.claimed", "issue.released":
 		var payload struct {
