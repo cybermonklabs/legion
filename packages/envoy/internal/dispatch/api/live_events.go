@@ -394,7 +394,7 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	case model.RoleUndeliveredEventType:
 		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
-		if caller.Credential.Holds(model.ScopePerson) && markOf(viewer.Person, event) {
+		if access.AtOwnSignIn(caller) && markOf(viewer.Person, event) {
 			return eventSeen
 		}
 		return eventAsked
