@@ -247,7 +247,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return err
 	}
 	if member.Status == "todo" {
-		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
+		return e.enterChild(ctx, tx, root, fact, &member, next, false, recordedResolution(member))
 	}
 	if err := e.store.EndFlowRun(ctx, tx, member, e.now(), "parked"); err != nil {
 		return err

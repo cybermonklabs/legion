@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,8 +17,10 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -770,16 +773,39 @@ func releaseOneSessionAnswer(session, body string, attempt int) map[string]any {
 	return map[string]any{"actor": releaseOneSessionActor(session), "attempt": attempt, "body": body}
 }
 
-func releaseOneErrorLines(p *dispatchProcess, ids ...string) []string {
-	var lines []string
-	for line := range strings.Lines(p.Output.String()) {
-		failed := strings.Contains(line, `msg="dispatch: delivery sweep failed"`)
-		if !failed && !strings.Contains(line, "level=ERROR") {
-			continue
+// releaseOneErrorLines is each ERROR line of p's log that names one of ids, or any where there are
+// none, and each line of a failed delivery sweep, in the forms of p's build.
+func releaseOneErrorLines(p *dispatchProcess, ids ...string) []dispatchlog.Line {
+	sweepFailed := logLine("dispatch: delivery sweep failed")
+	return slices.DeleteFunc(p.serverLines(), func(line dispatchlog.Line) bool {
+		named := len(ids) == 0 || slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(line.Raw, id) })
+		return !sweepFailed.holds(line) && (line.Level != "ERROR" || !named)
+	})
+}
+
+func TestTheErrorLinesOfARollAreFoundInTheFormsOfTheirBuild(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)
+	for _, form := range serverLogForms {
+		p := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, earlierBuild: !form.current}
+		sweep := form.line(t, at, slog.LevelWarn, "dispatch: delivery sweep failed")
+		failed := form.line(t, at, slog.LevelError, "dispatch: relay a comment", slog.String("comment_id", "c1"))
+		other := form.line(t, at, slog.LevelError, "dispatch: relay a comment", slog.String("comment_id", "c2"))
+		for _, line := range []string{form.info(t, "dispatch: listening"), sweep, failed, other} {
+			if _, err := p.Output.Write([]byte(line)); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if failed || len(ids) == 0 || slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(line, id) }) {
-			lines = append(lines, strings.TrimSpace(line))
+		for _, row := range []struct {
+			ids  []string
+			want string
+		}{
+			{nil, sweep + failed + other},
+			{[]string{"c1"}, sweep + failed},
+		} {
+			if got := rawLines(releaseOneErrorLines(p, row.ids...)) + "\n"; got != row.want {
+				t.Errorf("%s: the error lines naming %v are\n%swant\n%s", form.name, row.ids, got, row.want)
+			}
 		}
 	}
-	return lines
 }

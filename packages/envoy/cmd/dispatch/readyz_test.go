@@ -207,7 +207,7 @@ func TestNoRoleIsReadyBeforeTheMessagesAreCopied(t *testing.T) {
 			p := stepProcess(t, db, env)
 			waitReadyz(t, p, row.missing)
 			requireStartingRoutes(t, p)
-			if p.logged(`msg="dispatch: registered this server process"`) {
+			if p.loggedLine(logLine("dispatch: registered this server process")) {
 				t.Errorf("a process of role %s joined the registry before the messages were copied:\n%s", role, p.Output)
 			}
 			releaseResult(t, env, 0, "", "migrate")

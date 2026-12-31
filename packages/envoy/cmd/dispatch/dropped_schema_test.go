@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -557,10 +558,10 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	releaseOneAwaitPasses(t, dropped.database, "suggestion-outcomes", 2, "the head's maintenance sweeps on the dropped schema")
 	releaseOneAwaitPasses(t, dropped.database, releaseOneDeliverySweepLease, 2, "the head's delivery sweeps on the dropped schema")
 	owed := droppedSchemaOwedBuilds(t, dropped.database)
-	if lines := slices.DeleteFunc(releaseOneErrorLines(dropped.process), func(line string) bool {
-		return slices.ContainsFunc(owed, func(build string) bool { return strings.Contains(line, build) })
+	if lines := slices.DeleteFunc(releaseOneErrorLines(dropped.process), func(line dispatchlog.Line) bool {
+		return slices.ContainsFunc(owed, func(build lineWant) bool { return build.holds(line) })
 	}); len(lines) > 0 {
-		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))
+		t.Errorf("the head on the dropped schema logged errors:\n%s", rawLines(lines))
 	}
 	lines := droppedSchemaLogLines(t, logPath)
 	if logFrom > len(lines) {
@@ -580,18 +581,18 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	}
 }
 
-func droppedSchemaOwedBuilds(t *testing.T, database *store.Store) []string {
+func droppedSchemaOwedBuilds(t *testing.T, database *store.Store) []lineWant {
 	t.Helper()
 	owable, err := database.OwableIndexes()
 	if err != nil {
 		t.Fatalf("read the indexes that this tree's set owes: %v", err)
 	}
 	dropped := regexp.MustCompile(`^` + messageTable + `$`)
-	var builds []string
+	var builds []lineWant
 	for _, index := range owable {
 		if dropped.MatchString(index.Table) {
-			build := fmt.Sprintf("index=%s table=%s.%s ", index.Name(), index.Schema, index.Table)
-			builds = append(builds, fmt.Sprintf("msg=%q %ssqlstate=42P01 ", indexBuildFailedLine, build), fmt.Sprintf("msg=%q %sowed_since=", indexBuildOverdueLine, build))
+			build := []string{"index", index.Name(), "table", index.Schema + "." + index.Table}
+			builds = append(builds, logLine(indexBuildFailedLine, append(build, "sqlstate", "42P01")...), logLine(indexBuildOverdueLine, build...))
 		}
 	}
 	return builds

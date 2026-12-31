@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -278,14 +279,11 @@ func (r *releaseOneRoll) logOnFailure(t *testing.T, name string, p *dispatchProc
 		if !t.Failed() {
 			return
 		}
-		var lines []string
-		for line := range strings.Lines(p.Output.String()) {
-			if strings.Contains(line, "level=ERROR") || strings.Contains(line, "level=WARN") || strings.Contains(line, "embed") ||
-				strings.Contains(line, "block index") || strings.Contains(line, "lease=block-index") {
-				lines = append(lines, strings.TrimSpace(line))
-			}
-		}
-		t.Logf("%s's last WARN, ERROR, embedding and block index lines (%d in all):\n%s", name, len(lines), strings.Join(lines[max(0, len(lines)-40):], "\n"))
+		lines := slices.DeleteFunc(p.serverLines(), func(line dispatchlog.Line) bool {
+			return line.Level != "ERROR" && line.Level != "WARNING" && !strings.Contains(line.Raw, "embed") &&
+				!strings.Contains(line.Raw, "block index") && !strings.Contains(line.Raw, "block-index")
+		})
+		t.Logf("%s's last WARN, ERROR, embedding and block index lines (%d in all):\n%s", name, len(lines), rawLines(lines[max(0, len(lines)-40):]))
 	})
 	return p
 }

@@ -35,6 +35,7 @@ import {
   setNewIssueSettings,
   takeDirectPost,
 } from "./api";
+import { pickFromList } from "./filters";
 import { openIssue } from "./issue-page-g";
 import { replyFromRow } from "./issue-page-l";
 import { rowFacts } from "./issue-page-m";
@@ -117,7 +118,7 @@ async function mergeEpic(page: Page, source: string, target: string): Promise<vo
   await page
     .getByRole("row")
     .filter({ has: page.getByRole("button", { name: new RegExp(source) }) })
-    .getByRole("button", { name: "Epic actions ▾" })
+    .getByRole("button", { name: "Epic actions" })
     .click();
   await page.getByRole("button", { name: "Merge into another epic" }).click();
   await page.getByRole("option", { exact: true, name: target }).click();
@@ -475,10 +476,10 @@ test("the live view's switch to a running session is a direct post with connecte
     const path = `/api/v2/agents/${AGENT.session_id}/comments`;
     await page.goto(`/agents/${AGENT.session_id}/live`);
     const model = page.getByRole("combobox", { name: "Model" });
-    await expect(model).toHaveValue("anthropic/model-a");
+    await expect(model).toHaveText("anthropic/model-a");
 
     const first = posted(page, path);
-    await model.selectOption("anthropic/model-b");
+    await pickFromList(model, "anthropic/model-b");
     const response = await first;
     expect(response.request().postDataJSON()).toEqual({
       body: "/model anthropic/model-b",
@@ -510,7 +511,7 @@ test("the live view's switch to a running session is a direct post with connecte
 
     await setSessionStopped(AGENT.session_id, true);
     const second = posted(page, path);
-    await model.selectOption("openai/model-c");
+    await pickFromList(model, "openai/model-c");
     const stopped = await postedId(await second);
     await expect(page.getByRole("status").and(page.getByTestId("agent-switch-status"))).toHaveText(
       "No answer came from the session: the session is stopped"

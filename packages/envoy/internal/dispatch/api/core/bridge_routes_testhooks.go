@@ -166,6 +166,8 @@ func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { retur
 
 const KeyedBookkeepingForTest = KeyedBookkeeping
 
+const KindStreamForTest = KindStreamForAPI
+
 var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs

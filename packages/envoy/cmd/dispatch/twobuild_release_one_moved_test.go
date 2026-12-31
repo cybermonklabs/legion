@@ -68,7 +68,7 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher(t *testi
 	}
 	requireReleaseOneNoFailedAttempt(t, roll.database, "while the base held the publisher", every...)
 	if lines := releaseOneErrorLines(base, every...); len(lines) > 0 {
-		t.Errorf("the base's sweep logged errors over release 1's posts:\n%s", strings.Join(lines, "\n"))
+		t.Errorf("the base's sweep logged errors over release 1's posts:\n%s", rawLines(lines))
 	}
 	for _, post := range []string{held.direct, held.copies[s]} {
 		if copied := releaseOneOutboxCopies(t, roll, s, post); len(copied) > 0 {

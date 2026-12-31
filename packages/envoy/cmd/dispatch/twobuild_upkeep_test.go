@@ -104,7 +104,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		return readWith(windowed, older.Output), windowed
 	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
-		return older.logged(`msg="dispatch embedqueue: coverage counts filled"`) || older.loggedLine(coverageRecountedLine)
+		return older.loggedLine(logLine("dispatch embedqueue: coverage counts filled")) || older.loggedLine(coverageRecountedLine)
 	})
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	windows := upkeepWindows(t, db, releaseBeforeShape)
@@ -585,10 +585,10 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	upkeepWaitFor(t, db, "the second head process to store "+y.Key, storedSince, y.Key, at)
 	at = release(first.model, "the first head process's answer")
 	testwait.Until(t, "the first head process's late answer to meet its store's fence, or to be stored", func() (*cmdtest.LockedBuffer, bool) {
-		if first.process.logged("dispatch embedqueue: scan", "store embeddings: "+duty.ErrHoldLost.Error()) || upkeepSQLBool(t, db, storedSince, y.Key, at) {
+		if first.process.loggedLine(logLine("dispatch embedqueue: scan").holding("error", "store embeddings: "+duty.ErrHoldLost.Error())) || upkeepSQLBool(t, db, storedSince, y.Key, at) {
 			return nil, true
 		}
-		if first.process.logged("dispatch embedqueue: stopped holding the queue", "holder="+former) {
+		if first.process.loggedLine(logLine("dispatch embedqueue: stopped holding the queue", "holder", former)) {
 			t.Fatalf("the first head process saw its hold lost before its late answer reached its store, so no late store was tried:\n%s", first.process.Output.String())
 		}
 		return first.process.Output, false

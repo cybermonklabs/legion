@@ -75,7 +75,7 @@ func TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterAR
 	}
 	requireReleaseOneNoFailedAttempt(t, roll.database, "after the rollback", posts...)
 	if lines := releaseOneErrorLines(rolledBack, posts...); len(lines) > 0 {
-		t.Errorf("after the rollback the base logged errors over release 1's posts:\n%s", strings.Join(lines, "\n"))
+		t.Errorf("after the rollback the base logged errors over release 1's posts:\n%s", rawLines(lines))
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
