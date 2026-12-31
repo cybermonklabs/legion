@@ -197,6 +197,17 @@ interface HeldToken {
   readonly renewsAt: number;
 }
 
+let tradesBegun = 0;
+const tradeOf = new WeakMap<BrokerToken, number>();
+
+export function lastTradeBegun(): number {
+  return tradesBegun;
+}
+
+export function isOfTradeAfter(token: BrokerToken, trade: number): boolean {
+  return (tradeOf.get(token) ?? Number.POSITIVE_INFINITY) > trade;
+}
+
 export class BrokerTokenClient {
   readonly #brokerUrl: string;
   readonly #key: DpopKey;
@@ -410,9 +421,12 @@ export class BrokerTokenClient {
       const attempt = AbortSignal.timeout(this.#attemptMs);
       const progress: TradeProgress = { stage: "identity", startedAt: this.#now(), sentAt: 0 };
       this.#progress = progress;
+      tradesBegun += 1;
+      const trade = tradesBegun;
       let token: BrokerToken;
       try {
         token = await this.#trade(AbortSignal.any([closed, attempt]), progress);
+        tradeOf.set(token, trade);
       } catch (error) {
         if (closed.aborted) throw closed.reason;
         if (this.#retried(error, attempt.aborted ? progress : null)) continue;

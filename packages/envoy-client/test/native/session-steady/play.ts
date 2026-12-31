@@ -237,10 +237,11 @@ class Play {
     this.#beatAt = undefined;
     this.sent.heartbeat.push(rig.now);
     const fence = heartbeatFence(rig.state, rig.now);
+    if (regular) rig.event({ kind: "beat" });
     this.#after(TRIP_MS, () => {
       const { word, turn } = this.#named("heartbeat", BEATS);
       const mail = this.#withRemoval(word(this.#service, turn));
-      rig.event({ kind: "heartbeat", fence, ...(mail === undefined ? {} : { mail }), regular });
+      rig.event({ kind: "heartbeat", fence, ...(mail === undefined ? {} : { mail }) });
     });
   }
 

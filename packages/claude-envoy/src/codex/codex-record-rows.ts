@@ -433,16 +433,11 @@ export function createCodexRecordRows(options: {
       const rollout = held.get(journal.incarnation)
       if (
         location.kind !== "bytes" ||
-        rollout === undefined ||
+        rollout?.placed !== true ||
         from?.reference.journal.incarnation !== journal.incarnation ||
         from.reference.journal.journalId !== journal.journalId
       ) {
         return undefined
-      }
-      if (!rollout.placed) {
-        throw new Error(
-          `the Codex rollout ${rollout.path} is gone, so its rows cannot be confirmed`,
-        )
       }
       lines.push({ ...location, rollout })
     }

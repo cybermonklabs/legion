@@ -2864,7 +2864,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/priorities",
+          "path": "/api/v2/priorities?include=fault_issues&limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3872,6 +3872,23 @@
     },
     {
       "tool": "dispatch_review",
+      "call": "refusal: project with no artifact",
+      "args": {
+        "project": "CORE",
+        "verdict": "approved",
+        "version": 2
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch review was not called: 1 problem",
+        "- Use issue or a supported ref. For a document not attached to an issue, use project and artifact.",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --verdict, --verdict-file, --reason, --reason-file, --help, --dry-run",
+        "- Example: dispatch review --issue DSP-1 --version 2 --verdict approved"
+      ]
+    },
+    {
+      "tool": "dispatch_review",
       "call": "valid",
       "args": {
         "issue": "DSP-1",
@@ -4167,7 +4184,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/steps",
+          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
