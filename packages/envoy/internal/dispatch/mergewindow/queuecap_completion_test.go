@@ -708,7 +708,7 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 					break
 				}
 			}
-			t.Logf("%d heads: Evaluate took %s (limit %s)", count, best, limit)
+			t.Logf("%d heads: Evaluate took %s (limit %s), replays judged %d pull requests", count, best, limit, mergewindow.ReplayedPullRequests(s, answers))
 			if best >= limit {
 				t.Errorf("evaluating %d heads exceeds %s", count, limit)
 			}
@@ -785,7 +785,7 @@ func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 					break
 				}
 			}
-			t.Logf("%d pull requests: Evaluate took %s (limit %s), judged %d heads", row.count, best, row.limit, len(e.Heads))
+			t.Logf("%d pull requests: Evaluate took %s (limit %s), judged %d heads, replays judged %d pull requests", row.count, best, row.limit, len(e.Heads), mergewindow.ReplayedPullRequests(s, answers))
 			if best >= row.limit {
 				t.Errorf("evaluating %d pull requests exceeds %s", row.count, row.limit)
 			}

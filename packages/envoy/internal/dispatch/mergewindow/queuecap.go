@@ -161,9 +161,18 @@ func headKind(h headJudgement) VerdictKind {
 // to the merge bot, whose own run is not established.
 func (w *window) admit(heads []headJudgement) []Admission {
 	admissions := w.admitHeads(heads)
+	var owned []headJudgement
+	for _, h := range heads {
+		if h.ownRun != nil {
+			owned = append(owned, h)
+		}
+	}
+	if len(owned) == 0 {
+		return admissions
+	}
 	return slices.DeleteFunc(admissions, func(a Admission) bool {
-		for _, h := range heads {
-			if h.head != a.Head || h.ownRun == nil {
+		for _, h := range owned {
+			if h.head != a.Head {
 				continue
 			}
 			for m, i := range h.members {
