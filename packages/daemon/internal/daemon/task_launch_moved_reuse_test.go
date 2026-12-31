@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -303,6 +305,104 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	}
 }
 
+// Dispatch confirms a task launch in the kept worker's session, and the daemon does not record that session: the
+// answer is lost on its way back, or the write after it fails. The worker then ends and keeps its session (an end
+// lets its process go). Dispatch holds the session on the launch and the saved launch holds none, so each pass
+// returned at the check that the binding carries Dispatch's session, started nothing and wrote no line, while the
+// worker could resume that session. The pass now resumes it for the launch, as for a launch whose session the
+// daemon recorded, and records it (INFRA-9239, review 6579320973 smaller point 1).
+func TestALaunchWhoseConfirmedSessionTheDaemonDidNotRecordResumesThatSession(t *testing.T) {
+	t.Parallel()
+	const model, repo, agent, task = "test-provider/model", "acme/widgets", "same-worker", "next"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
+	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
+		Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := fake.NewConn()
+	r.conns.Register(worker, conn)
+	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+	prior := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
+	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: prior, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
+		t.Fatal(err)
+	}
+	r.sayReady(worker, m)
+	if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
+		t.Fatal(err)
+	}
+	held := m.Claim()
+	previous := recordReadyTaskLaunch(t, st, held, prior, &place)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next, previous}}
+	client := &movedTaskClient{st: st, team: take.TeamRun, revision: 6, sessions: map[uint64]string{}, retired: map[uint64]bool{}, loseAt: 1}
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+	ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob, log: quietLogger()}
+
+	prompts := len(conn.Prompts())
+	lost := w.launchSelectedTask(ctx, snapshot, slot)
+	testwait.Returns(t, "the launch whose answer was lost to settle", m.Wait)
+	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if !errors.Is(lost, io.ErrUnexpectedEOF) || err != nil || !found || saved.Launch != 1 || saved.Session != "" || saved.ProcessGeneration != 0 ||
+		client.launches(agent, nil)[0].Session != held.Session || len(conn.Prompts()) != prompts {
+		t.Fatalf("setup: the launch whose answer was lost answered %v; launch %d holds session %q at process generation %d (found %t, %v); Dispatch's launches %+v; the worker got %d prompts; want Dispatch alone to hold session %q",
+			lost, saved.Launch, saved.Session, saved.ProcessGeneration, found, err, client.launches(agent, nil), len(conn.Prompts())-prompts, held.Session)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if _, err := endClaim(ctx, m, supervise.RequestEnd{Claim: worker, Reason: "the worker ends after the lost answer"}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the end to settle", m.Wait)
+	if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil || c.Session != held.Session {
+		t.Fatalf("setup: after the end the worker is %s with locator %v and session %q, want it queued with no process and session %q", c.State, c.Locator, c.Session, held.Session)
+	}
+
+	before := movedTaskMark(r.rt)
+	for pass := 1; pass <= 4; pass++ {
+		snapshot.Attempts[0].Launches = client.launches(agent, &place)
+		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		err := w.launchSelectedTask(ctx, snapshot, slot)
+		testwait.Returns(t, "the pass to settle", m.Wait)
+		starts := movedTaskStarts(r.rt, before)
+		saved, _, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+		t.Logf("pass %d answered %v and started %d processes; the worker is %s; launch %d holds session %q at process generation %d (%v)",
+			pass, err, len(starts), m.Claim().State, saved.Launch, saved.Session, saved.ProcessGeneration, readErr)
+		if len(starts) == 0 {
+			continue
+		}
+		resumed := cmp.Or(starts[0].Spec.ResumeSessionID, starts[0].Spec.ResumeSession)
+		if err != nil || len(starts) != 1 || starts[0].Method != "Resume" || resumed != held.Session || readErr != nil || saved.Launch != 1 ||
+			saved.Session != held.Session || saved.ProcessGeneration != m.Claim().Generation {
+			t.Errorf("pass %d answered %v and started %d processes, the first a %s of session %q; launch %d holds session %q at process generation %d (%v); want one Resume of session %q, recorded on launch 1 with the new process",
+				pass, err, len(starts), starts[0].Method, resumed, saved.Launch, saved.Session, saved.ProcessGeneration, readErr, held.Session)
+		}
+		return
+	}
+	t.Errorf("four passes after the worker ended started nothing; want one Resume of session %q for launch 1, whose session Dispatch holds", held.Session)
+}
+
 // A crash between a task worker's start and its stored locator leaves its claim launching with no process
 // recorded and its launch bound to that generation, and a launcher away at the restart leaves it so. When the
 // child moves, after the restart or before it, the next launch pass ends the worker in the tree the child left.
@@ -444,6 +544,7 @@ type movedTaskClient struct {
 	during        func(context.Context)
 	mu            sync.Mutex
 	confirmations int
+	loseAt        int
 	numbers       []uint64
 	sessions      map[uint64]string
 	retired       map[uint64]bool
@@ -483,6 +584,10 @@ func (c *movedTaskClient) confirm(ctx context.Context, issue, attempt string, nu
 		c.sessions[number] = binding.Session
 	}
 	c.confirmations++
+	if c.confirmations == c.loseAt {
+		// Dispatch has bound the launch, and its answer is lost on the way back.
+		return report.Confirmation{}, false, io.ErrUnexpectedEOF
+	}
 	at := c.confirmations == c.moveAt
 	if at && c.moveTo != "" {
 		if _, err := c.st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, issue, c.moveTo); err != nil {
