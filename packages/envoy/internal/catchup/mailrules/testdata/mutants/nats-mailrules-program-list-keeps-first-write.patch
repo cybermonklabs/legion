@@ -1,0 +1,10 @@
+# nats-mailrules-program-list-keeps-first-write: a new program list keeps the service copy's first writing.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANewProgramListDoesNotKeepTheRenewalsFirstWriting
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -176,3 +176,3 @@
+ 	}
+-	next.WriteID, next.FirstWrite = "", ""
++	next.WriteID = ""
+ 	next.ContextID = f.ContextID

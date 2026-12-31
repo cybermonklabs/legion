@@ -68,6 +68,7 @@ type listenerDeliveryHandlerConfig struct {
 	mailList                   *mailList
 	edge                       *edgeGrant
 	private                    *privateProjects
+	besideDispatch             bool
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -108,6 +109,7 @@ type listenerDeliveryHandlerConfig struct {
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
+	privateProjects            func() (projects []string, readable bool)
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts
