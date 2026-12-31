@@ -130,7 +130,20 @@ func Hold(ctx context.Context) (context.Context, *Held) {
 	return context.WithValue(ctx, frameKey{}, frame{attempt: current.attempt, held: held}), held
 }
 
-func (h *Held) note(err error) { h.fail(failureOf(err)) }
+func (h *Held) note(err error) {
+	h.reached.Store(true)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case !h.settled:
+		if !h.failed {
+			h.failed = true
+			h.failure = failureOf(err)
+		}
+	case h.kept:
+		h.passOn(failureOf(err))
+	}
+}
 
 func (h *Held) fail(met Failure) {
 	h.reached.Store(true)
