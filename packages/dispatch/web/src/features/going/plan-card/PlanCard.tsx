@@ -1116,11 +1116,14 @@ export function TurnView({
   readonly model: RunModel;
   readonly turn: string;
 }): ReactNode {
+  const said = saidNow(model);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
       <RequestHeading corrections={model.corrections} words={model.words} />
+      <Steps model={model} />
       <RunBlocks blocks={model.blocks} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
+      {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
       {model.note === undefined ? null : (
@@ -1221,16 +1224,18 @@ function saidNow({ phase, reply, writing }: RunModel): string | undefined {
 export interface RunViewProps {
   readonly children?: ReactNode;
   readonly model: RunModel;
+  readonly onScroll?: () => void;
   readonly viewRef: Ref<HTMLDivElement>;
 }
 
-export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
+export function RunView({ children, model, onScroll, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
   const said = saidNow(model);
   return (
     <div
       className={`flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto border-t p-3 ${borderDefault}`}
       data-testid="plan-run"
+      onScroll={onScroll}
       ref={viewRef}
     >
       {children}

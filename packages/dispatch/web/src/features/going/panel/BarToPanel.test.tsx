@@ -6,6 +6,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
 import {
   ASKER,
+  answered,
   flush,
   give,
   openShell,
@@ -127,6 +128,28 @@ test("Keep at the side moves the bar's open conversation to the panel and stops 
     expect(bar()).toBeNull();
     expect(within(panel()).getByTestId("plan-run").textContent).toContain("set DEMO-15 to P1");
     expect(shell.sent.filter((one) => one.method === "PUT")).toEqual([]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Keep at the side brings every turn of the bar's conversation to the panel", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await answered(shell, "run-1", "DEMO-15 is P1 already.");
+    await shell.user.click(screen.getByRole("combobox", { name: /say what to change/u }));
+    await shell.user.paste("and DEMO-16");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(runsStarted(shell)).toHaveLength(2);
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    expect(bar()).toBeNull();
+    expect(panel().querySelector('[data-plan-earlier="run-1"] h2')?.textContent).toBe(
+      "set DEMO-15 to P1"
+    );
+    expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("and DEMO-16");
   } finally {
     shell.restore();
   }

@@ -2,6 +2,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -134,7 +135,13 @@ export interface PlanBar {
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly place: RunPlace | undefined;
   readonly stop: (() => void) | undefined;
+  readonly turns: PlanTurns | undefined;
   readonly view: RunViewProps | undefined;
+}
+
+export interface PlanTurns {
+  readonly earlier: readonly string[];
+  readonly id: string;
 }
 
 interface Card {
@@ -618,18 +625,24 @@ export function restingModel(
 function EarlierTurn({
   id,
   login,
+  onDrawn,
   onUndo,
   said,
   toBox,
 }: {
   readonly id: string;
   readonly login: string | undefined;
+  readonly onDrawn: () => void;
   readonly onUndo: () => void;
   readonly said: readonly string[];
   readonly toBox: () => void;
 }): ReactNode {
   const live = useRun(id, login);
   const view = useRunView();
+  const drawn = live.run !== undefined && view !== undefined;
+  useLayoutEffect(() => {
+    if (drawn) onDrawn();
+  });
   const undoOpen = undoOpenOf(live);
   const pressed = useRef(false);
   const undone = live.local.undo !== undefined;
@@ -675,6 +688,26 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const mine =
     input.login === undefined ? NO_RUNS : stored.filter((run) => run.login === input.login);
   const id = shown?.id;
+  const turnKey = shown?.ticket.key;
+  const following = useRef(false);
+  const placedAt = useRef<number | undefined>(undefined);
+  const followNewest = useCallback(() => {
+    const view = viewRef.current;
+    if (view === null || !following.current) return;
+    showNewest(view);
+    placedAt.current = view.scrollTop;
+  }, []);
+  const onViewScroll = useCallback(() => {
+    const view = viewRef.current;
+    if (view === null || placedAt.current === undefined) return;
+    if (Math.abs(view.scrollTop - placedAt.current) > 1) following.current = false;
+  }, []);
+  useLayoutEffect(() => {
+    if (turnKey === undefined) return;
+    following.current = true;
+    placedAt.current = undefined;
+    followNewest();
+  }, [followNewest, turnKey]);
   const live = useRun(id, input.login);
   const { approve, ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
   const controls: RunControlsModel = {
@@ -1050,8 +1083,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         onRefused();
         return;
       }
-      const keep = ended.undoable;
-      if (ending !== undefined && !keep) forgetRun(ending);
+      const keep = ended.undoable || was === "result" || was === "question";
+      if (ending !== undefined && !ended.undoable) forgetRun(ending);
       start({
         ...request,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
@@ -1268,6 +1301,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       onKeyDown,
       place: undefined,
       stop: undefined,
+      turns: undefined,
       view: undefined,
     };
   }
@@ -1476,6 +1510,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       id={one}
       key={one}
       login={input.login}
+      onDrawn={followNewest}
       onUndo={live.holdRead}
       said={
         heardOf(
@@ -1514,7 +1549,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             };
             setShown(undefined);
             setDraft("");
-            return { ...given, draft, facts: cardNow.current.facts };
+            return { ...given, draft, earlier: above, facts: cardNow.current.facts };
           },
     kept: undefined,
     controls,
@@ -1523,6 +1558,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     onKeyDown,
     place: shown.place,
     stop: working && startFailed === undefined ? stopWorking : undefined,
-    view: { children: earlier.length === 0 ? undefined : earlier, model, viewRef },
+    turns: shown.id === undefined ? undefined : { earlier: above, id: shown.id },
+    view: {
+      children: earlier.length === 0 ? undefined : earlier,
+      model,
+      onScroll: onViewScroll,
+      viewRef,
+    },
   };
 }
