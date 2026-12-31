@@ -26,6 +26,8 @@ body: |-
   where it may not `update` it while a key stands, and where the Pulumi CLI has no resource hooks. **A
   transform of your stack that returns options for the StatefulSet passes `args.Opts` on,** or it drops
   the hook.
+  A hub with `accountLayout` refuses `bucketProvisioning`, whose Job makes buckets inside
+  the hub component, before `AccountGate` can compare.
 time: 2026-12-30T16:30:00Z
 custom:
   Issue: INFRA-9582
