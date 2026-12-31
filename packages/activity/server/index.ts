@@ -78,10 +78,12 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
 
   const lifetime = new AbortController();
   const children = new Set<SurfaceChild>();
+  const access = accessOptions(dbPath, entry?.currentGrant);
   const main = routeRunner(
     registry.mainRoutes({
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
       currentGrant: entry?.currentGrant,
+      scopeHeld: access.scopeHeld,
       issueTimelineVisibility(projects, saved) {
         using metadata = new Database(dbPath, { readonly: true });
         metadata.run("PRAGMA busy_timeout = 0");
@@ -110,7 +112,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     revision: settings.ACTIVITY_REVISION,
     guide,
     asset: (_request: Request, path: string) => assets(path),
-    ...accessOptions(dbPath, entry?.currentGrant),
+    ...access,
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",

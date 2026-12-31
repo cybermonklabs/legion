@@ -138,14 +138,15 @@ const probe: SurfaceModule = {
           hasCurrentGrant: z.boolean(),
           otherDependencies: z.array(z.string()),
           held: z.boolean(),
+          scopeHeld: z.boolean().nullable(),
           witnessIssue: z.string().nullable(),
         }),
         handle({ url }) {
+          const project = url.searchParams.get("project") ?? "";
           const dispatchOrigin = readDependency("dispatchOrigin");
           readDependency("currentGrant");
-          const visibility = readDependency("issueTimelineVisibility")([
-            url.searchParams.get("project") ?? "",
-          ]);
+          const visibility = readDependency("issueTimelineVisibility")([project]);
+          const scopeHeld = readDependency("scopeHeld")?.({ kind: "project", project }) ?? null;
           return {
             pid: process.pid,
             hasDispatchOrigin: Object.hasOwn(deps, "dispatchOrigin"),
@@ -153,6 +154,7 @@ const probe: SurfaceModule = {
             hasCurrentGrant: Object.hasOwn(deps, "currentGrant"),
             otherDependencies: Object.keys(deps).filter((key) => !usedDependencies.has(key)),
             held: visibility.held,
+            scopeHeld,
             witnessIssue: visibility.witnesses?.[0]?.issueKey ?? null,
           };
         },

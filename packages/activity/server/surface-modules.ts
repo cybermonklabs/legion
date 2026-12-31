@@ -1,3 +1,4 @@
+import type { Scope } from "../shared/contract";
 import type { CurrentGrant } from "./access";
 import type { Route } from "./http";
 import type { Migration, ReadModel, RefreshStep } from "./model";
@@ -43,6 +44,9 @@ export type MainRouteDependencies = {
     projects: readonly string[],
     saved?: IssueTimelineReplayProof
   ): IssueTimelineReplayVisibility;
+  /** Whether a recorded hold withdraws a project of `scope`, as the handler checks a request. It
+   * throws when the holds cannot be read. */
+  scopeHeld?(scope: Scope): boolean;
   /** Requests a surface process from the service's entry file. The service stops it on shutdown,
    * including launches still in progress. */
   spawnSurface(name: string, receive: (message: unknown) => void): SurfaceChild;

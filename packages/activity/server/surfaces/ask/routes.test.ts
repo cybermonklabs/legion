@@ -128,6 +128,7 @@ async function service(
     return child;
   };
   let visibilityFails = false;
+  let held: boolean | "unreadable" = false;
   const handle = createHandler(
     mainRoutes({
       spawnSurface,
@@ -135,6 +136,10 @@ async function service(
       issueTimelineVisibility: (projects, saved) => {
         if (visibilityFails) throw new Error("Planted visibility read failure.");
         return issueTimelineReplayVisibility(model.db, projects, saved);
+      },
+      scopeHeld: () => {
+        if (held === "unreadable") throw new Error("Planted hold read failure.");
+        return held;
       },
     })
   );
@@ -144,6 +149,10 @@ async function service(
     model,
     failVisibilityRead(fails: boolean) {
       visibilityFails = fails;
+    },
+    /** Sets what a hold check of the question's scope answers. */
+    holdScope(next: boolean | "unreadable") {
+      held = next;
     },
   };
 }
@@ -2541,6 +2550,87 @@ test("a follow-up keeps the previous question's issue and refuses a changed sele
     sessionHost: null,
     followable: true,
   });
+});
+
+/** An answer that reads nothing, so it records no read proof, as an experiment-scope answer. */
+function unreadAnswer(run: Parameters<typeof runQuery>[0]) {
+  return {
+    kind: "verified" as const,
+    text: "Fixture answer from a withdrawn scope",
+    receipt: {
+      scope: run.selection.scope,
+      window,
+      label: "Fixture",
+      generation: "fixture",
+      publishedAt: new Date(time).toISOString(),
+      coverage: [
+        {
+          source: "read model",
+          host: null,
+          through: null,
+          state: "unknown" as const,
+          detail: null,
+        },
+      ],
+      refreshError: null,
+    },
+    focus: null,
+    queries: [],
+    links: [],
+  };
+}
+
+// Fails if status, cancel or a follow-up serves a saved answer that recorded no read proof, as an
+// experiment-scope answer does, after a hold covers its scope.
+test("a saved answer without a read proof is refused once a hold covers its scope", async () => {
+  const { handle, holdScope } = await service(async (run) => unreadAnswer(run));
+  const { id } = askJobSchema.parse(
+    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+  );
+  expect((await settle(handle, id)).status).toBe("complete");
+  holdScope(true);
+  const reads = [
+    await handle(request(`/status?id=${id}`, alice)),
+    await handle(request(`/cancel?id=${id}`, alice, {})),
+    await handle(request(`?${selection}`, alice, { question: "And then?", previous: id })),
+  ];
+  for (const response of reads) {
+    const text = await response.text();
+    expect({ status: response.status, code: JSON.parse(text).error?.code }).toEqual({
+      status: 403,
+      code: "access_denied",
+    });
+    expect(text).not.toContain("withdrawn scope");
+  }
+  // The wire value that the agent guide and the OpenAPI document name.
+  holdScope("unreadable");
+  const unread = await handle(request(`/status?id=${id}`, alice));
+  expect({ status: unread.status, code: (await unread.json()).error?.code }).toEqual({
+    status: 503,
+    code: "access_unverified",
+  });
+  holdScope(false);
+  expect((await status(handle, id)).status).toBe("complete");
+});
+
+// Fails if a question whose scope a hold covers while it runs still ends with its answer.
+test("a question that a hold covers while it runs ends with access_denied", async () => {
+  const release = Promise.withResolvers<void>();
+  const reading = Promise.withResolvers<void>();
+  const { handle, holdScope } = await service(async (run) => {
+    run.onReading();
+    reading.resolve();
+    await release.promise;
+    return unreadAnswer(run);
+  });
+  const { id } = askJobSchema.parse(
+    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+  );
+  await reading.promise;
+  holdScope(true);
+  release.resolve();
+  const ended = await settle(handle, id);
+  expect(ended).toMatchObject({ status: "failed", error: { code: "access_denied" } });
 });
 
 // Fails if "Show the transcript." after a scoped count carries the count's issue into a verified

@@ -285,6 +285,18 @@ export function mainRoutes(deps: MainRouteDependencies) {
     if (revision !== job.grantRevision) throw staleAnswer();
   }
 
+  /**
+   * The refusal of an answer in `scope` while a recorded hold withdraws one of its projects, as the
+   * handler refuses a request; an experiment scope covers the issues its sessions link to.
+   */
+  function scopeRefusal(scope: Scope): HttpError | undefined {
+    try {
+      return deps.scopeHeld?.(scope) ? accessDenied() : undefined;
+    } catch {
+      return accessUnavailable();
+    }
+  }
+
   async function withSavedJob<T>(
     id: string | null,
     caller: string,
@@ -293,6 +305,9 @@ export function mainRoutes(deps: MainRouteDependencies) {
   ): Promise<T> {
     const job = ownedJob(id, caller);
     if (deps.currentGrant) await checkJobGrant(job, caller, signal);
+    // Status, cancel and a follow-up read the saved answer, also one that recorded no read proof.
+    const refused = job.state.status === "complete" ? scopeRefusal(job.selection.scope) : undefined;
+    if (refused) throw refused;
     const proof = job.issueEventsProof;
     if (!proof) return use(job);
     const visibility = visibilityOf(proof);
@@ -405,7 +420,14 @@ export function mainRoutes(deps: MainRouteDependencies) {
       case "reading":
         job.state = { status: "reading" };
         return;
-      case "complete":
+      case "complete": {
+        // A hold recorded while the question ran ends it, as a refused read in the job does.
+        const refused = scopeRefusal(job.selection.scope);
+        if (refused) {
+          const code = refused.status === 403 ? "access_denied" : "access_unverified";
+          finish(job, { status: "failed", error: { code, message: refused.message } });
+          return;
+        }
         job.focus = update.answer.focus?.named ?? [];
         job.sessions = update.sessions;
         job.sessionHost = update.sessionHost;
@@ -413,6 +435,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         job.issueEventsProof = update.issueEventsProof;
         finish(job, { status: "complete", answer: update.answer });
         return;
+      }
       case "failed":
         finish(job, { status: "failed", error: update.error });
         return;

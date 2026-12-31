@@ -151,8 +151,11 @@ export async function holdService(dbPath: string): Promise<HoldService> {
   // The routes run as in a read worker, over their own read model of the file.
   const model = openReadModel(dbPath);
   const spawned: string[] = [];
+  // No current grant, as the production entry starts the service: holds alone refuse.
+  const access = accessOptions(dbPath);
   const main = routeRunner(
     registry.mainRoutes({
+      scopeHeld: access.scopeHeld,
       issueTimelineVisibility(projects, saved) {
         using metadata = new Database(dbPath, { readonly: true });
         return metadata.transaction(() =>
@@ -175,8 +178,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
   return {
     db: fixture.db,
     generation: fixture.generation,
-    // No current grant, as the production entry starts the service: holds alone refuse.
-    handle: createHandler([main, pool], accessOptions(dbPath)),
+    handle: createHandler([main, pool], access),
     spawned,
     close() {
       model.close();
