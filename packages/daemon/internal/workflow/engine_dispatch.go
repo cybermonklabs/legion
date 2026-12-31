@@ -373,7 +373,6 @@ func TodoPassedByRead(issue record.Issue, fact intake.DispatchIssue) (intake.Dis
 	passed := fact
 	passed.Seq = issue.LastDispatchSeq
 	passed.TodoMoveSeq = max(fact.TodoMove(), issue.TodoMoveSeq)
-	passed.Links, passed.LinksKnown = nil, false
 	return passed, true
 }
 
