@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Each row of the task workflow's tables now keeps the projects that it belongs to, as the rows of
+  repositories, pull requests and references do. These are a task's slots, attempts, inputs, waits,
+  launches' texts, reports' answers, pull requests, carried heads and imports, and the ids and
+  default branches of repositories. The database writes the projects with each row, and the server
+  fills them in for the rows that are already stored. Nothing reads them yet, and no answer changes.
+time: 2026-12-31T09:55:00Z
+custom:
+  Issue: INFRA-10020
