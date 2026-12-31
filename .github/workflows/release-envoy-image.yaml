@@ -41,7 +41,7 @@ jobs:
     env:
       RELEASE_SHA: ${{ inputs.commit }}
       OCI_ARCHIVE: envoy
-      OCI_ARTIFACT: envoy-image-oci
+      OCI_ARTIFACT: envoy-listener-oci
       ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ inputs.commit }}
       # The runner VM is discarded. Ryuk adds another image pull to the smoke test.
       TESTCONTAINERS_RYUK_DISABLED: "true"

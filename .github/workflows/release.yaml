@@ -681,6 +681,7 @@ jobs:
     with:
       commit: ${{ needs.image_source.outputs.commit }}
       name: Listener binary and image
+    secrets: inherit
 
   envoy_image_test:
     if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
@@ -689,6 +690,7 @@ jobs:
     cache-mode: read
     permissions:
       contents: read
+      packages: write
     with:
       commit: ${{ needs.image_source.outputs.commit }}
       name: Listener test image
