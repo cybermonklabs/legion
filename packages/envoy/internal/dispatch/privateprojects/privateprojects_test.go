@@ -183,6 +183,46 @@ func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r.awaitKeys(t, "PRIV", "PUB")
 }
 
+// A person's switch to private is awaited until the bucket holds the key of that very switch: not
+// while the key of an earlier one stands, and an error where no pass writes it in time.
+func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	wake := make(chan struct{}, 1)
+	writer := r.writer(time.Hour, wake)
+	writer.listenersRead = time.Millisecond
+	start(t, writer)
+	r.awaitKeys(t, "PRIV")
+
+	r.setVisibility(t, "PRIV", "private")
+	writer.listWait = 200 * time.Millisecond
+	require.ErrorIs(t, writer.AwaitListed(t.Context(), "PRIV"), context.DeadlineExceeded, "the key of the switch before stands")
+
+	writer.listWait = time.Minute
+	listed := make(chan error, 1)
+	go func() { listed <- writer.AwaitListed(t.Context(), "PRIV") }()
+	if err, ended := testwait.Within(listed, 200*time.Millisecond); ended {
+		t.Fatalf("the wait ended before a pass wrote the key: %v", err)
+	}
+	wake <- struct{}{}
+	require.NoError(t, testwait.Receive(t, "the wait to end once the key stands", listed))
+	require.Equal(t, r.newestRow(t, "PRIV"), r.value(t, "PRIV"))
+
+	r.setVisibility(t, "PRIV", "private")
+	go func() { listed <- writer.AwaitListed(t.Context(), "PRIV") }()
+	r.setVisibility(t, "PRIV", "public")
+	wake <- struct{}{}
+	require.NoError(t, testwait.Receive(t, "the wait to end once the project is public", listed))
+
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
+	r.setVisibility(t, "PUB", "private")
+	wake <- struct{}{}
+	writer.listWait = 200 * time.Millisecond
+	require.ErrorIs(t, writer.AwaitListed(t.Context(), "PUB"), context.DeadlineExceeded, "NATS has no bucket")
+	r.setVisibility(t, "PUB", "public")
+	require.NoError(t, writer.AwaitListed(t.Context(), "PUB"), "a public project is on no list")
+}
+
 // A deleted bucket stays missing until the provisioner creates it again.
 func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r := newRig(t, dispatchAnswer())

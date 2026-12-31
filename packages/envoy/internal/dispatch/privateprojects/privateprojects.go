@@ -11,11 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -39,6 +42,11 @@ const (
 	repairTimeout = 5 * time.Second
 	lockWait      = 2 * time.Second
 	tryWait       = 10 * time.Millisecond
+)
+
+const (
+	listWait      = 10 * time.Second
+	listenersRead = 3 * time.Second
 )
 
 var errLocked = errors.New("another transaction holds a lock that the repair needs")
@@ -75,6 +83,12 @@ type Writer struct {
 	unowned     map[string]bool
 	locked      bool
 	lockWait    time.Duration
+
+	mu            sync.Mutex
+	listed        map[string]int64
+	passed        chan struct{}
+	listWait      time.Duration
+	listenersRead time.Duration
 }
 
 type outcome int
@@ -141,24 +155,76 @@ func (w *Writer) pass(ctx context.Context) {
 func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error) {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
+	var listed map[string]int64
+	var projects map[string]envoybus.ProjectPrivacy
 	result, err := w.Bucket.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		read, err := access.ReadPrivacy(ctx, w.DB, named)
 		if err != nil {
 			return nil, err
 		}
-		projects := make(map[string]envoybus.ProjectPrivacy, len(read))
+		listed, projects = maps.Clone(named), make(map[string]envoybus.ProjectPrivacy, len(read))
 		for project, privacy := range read {
 			projects[project] = envoybus.ProjectPrivacy{Explained: privacy.Explained(), Newest: privacy.Newest, NewestState: privacy.NewestState}
 		}
 		return projects, nil
 	})
 	for _, key := range result.Put {
+		listed[key] = projects[key].Newest
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}
 	for _, key := range result.Deleted {
 		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
 	}
+	if err == nil {
+		w.tellListed(listed)
+	}
 	return result, err
+}
+
+// AwaitListed waits until the bucket holds the key of project's newest switch to private, for 10
+// seconds at most, and then 3 seconds more: each listener reads the bucket again every 2 seconds
+// (cmd/listener, privateProjectsRefresh). For a project that is public it waits for nothing.
+func (w *Writer) AwaitListed(ctx context.Context, project string) error {
+	limited, cancel := context.WithTimeout(ctx, cmp.Or(w.listWait, listWait))
+	defer cancel()
+	for {
+		listed, passed := w.lastListed()
+		read, err := access.ReadPrivacy(limited, w.DB, map[string]int64{project: 0})
+		if err != nil {
+			return err
+		}
+		says := read[project]
+		if !says.Private {
+			return nil
+		}
+		if revision, ok := listed[project]; ok && revision == says.Newest {
+			return clock.Real().Sleep(ctx, cmp.Or(w.listenersRead, listenersRead))
+		}
+		select {
+		case <-passed:
+		case <-limited.Done():
+			return fmt.Errorf("the private-projects bucket holds no key of project %s's newest switch: %w", project, limited.Err())
+		}
+	}
+}
+
+func (w *Writer) lastListed() (listed map[string]int64, passed <-chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.passed == nil {
+		w.passed = make(chan struct{})
+	}
+	return w.listed, w.passed
+}
+
+func (w *Writer) tellListed(listed map[string]int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.listed = listed
+	if w.passed != nil {
+		close(w.passed)
+		w.passed = nil
+	}
 }
 
 func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedProject) (bool, error) {
