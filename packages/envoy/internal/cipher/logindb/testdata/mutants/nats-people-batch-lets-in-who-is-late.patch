@@ -1,0 +1,15 @@
+# nats-people-batch-lets-in-who-is-late: a sign-in whose time is over is let in with no commit behind it.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheSignInsOfACopyThatEndsGetInAtAnotherOne
+# must fail: TestASignInWhoseTimeIsOverLeavesItsBatchToTheOthers
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -100,7 +100,7 @@
+ 		return err
+ 	case <-ctx.Done():
+ 		w.leave(mine)
+-		return ctx.Err()
++		return nil
+ 	}
+ }
+ 

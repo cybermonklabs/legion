@@ -20,6 +20,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/natscallout
 	internal/cipher/closer
 	internal/cipher/ends
+	internal/cipher/logindb
 	internal/cipher/sessionlist
 	internal/cipher/sessionpath
 	internal/cipher/api
@@ -71,7 +72,7 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/closer,
-internal/cipher/ends, internal/cipher/sessionlist,
+internal/cipher/ends, internal/cipher/logindb, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
 internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census or infra/hubfile.
