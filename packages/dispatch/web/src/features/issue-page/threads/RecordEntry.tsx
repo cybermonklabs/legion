@@ -63,6 +63,7 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 
 export function RecordEntry({
   author,
+  children,
   depth,
   edit,
   focusRef,
@@ -74,6 +75,7 @@ export function RecordEntry({
   post,
 }: {
   readonly author: string;
+  readonly children?: ReactNode;
   readonly depth: number;
   readonly edit?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
@@ -108,7 +110,13 @@ export function RecordEntry({
             <div className={`text-sm ${pageInkText}`}>
               <RowText
                 markdown={post.body}
-                source={textSourceOf(kind, post.id, post.issue_key, post.question_document)}
+                source={textSourceOf(
+                  kind,
+                  post.id,
+                  post.issue_key,
+                  post.question_document,
+                  post.author.kind
+                )}
                 tabStops
                 tree={post.body_tree}
               />
@@ -116,6 +124,7 @@ export function RecordEntry({
           </QuotableText>
         ))
       )}
+      {children}
       {deleted !== null || edit !== undefined ? null : (
         <EntryActs id={post.id} onEdit={onEdit} onReply={onReply} />
       )}

@@ -201,6 +201,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
 	"DISPATCH_TEST_ROOM_REREAD",
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL",
 	"DISPATCH_TEST_ROOM_DROP_LEGACY",
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
@@ -270,6 +271,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD",
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
 	"DISPATCH_TEST_OIDC_GIVE_UP",
+	"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP",
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
 	"DISPATCH_TEST_MODEL_URL",
 	"DISPATCH_TEST_MODELS",
@@ -435,7 +437,9 @@ func writeSettings(w io.Writer) error {
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(map[string]any{"settings": entries})
+	return encoder.Encode(struct {
+		Settings []settingEntry `json:"settings"`
+	}{entries})
 }
 
 func httpURLSetting(setting, what, raw string) (string, error) {

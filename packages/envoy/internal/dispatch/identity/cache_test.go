@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -751,6 +753,18 @@ func (s panickingSessionStore) CurrentSessionGeneration(ctx context.Context, log
 	panic(sessionPanic)
 }
 
+var errLateIssuer = fmt.Errorf("oidc: refresh: %w: %w", oidc.ErrIssuerUnavailable,
+	errors.New(`failed to parse Location header "https://id.example/%zz?token=told-by-the-issuer-not-a-secret"`))
+
+type lateIssuerSessionStore struct {
+	*heldSessionStore
+}
+
+func (s lateIssuerSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	_, _, _ = s.heldSessionStore.CurrentSessionGeneration(ctx, login)
+	return 0, false, errLateIssuer
+}
+
 func loggedCookies(sessions auth.SessionStore, logs *logtest.Buffer) CookieIdentity {
 	cache := NewCache(clocktest.New(cacheStart))
 	cache.log = slog.New(slog.NewJSONHandler(logs, nil))
@@ -803,29 +817,41 @@ func TestAJoinedReadThatPanicsIsLoggedOnce(t *testing.T) {
 
 func TestAJoinedReadPastItsBoundIsLoggedOnce(t *testing.T) {
 	const email = "a.b+c@d.example"
-	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
-	testwait.Bubble(t, func(t testing.TB) {
-		sessions := newHeldSessionStore(map[string]int64{email: 1})
-		logs := &logtest.Buffer{}
-		cookies := loggedCookies(sessions, logs)
-		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
-		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
-		answers = append(answers, loginOn(cookies, requests[1]))
-		synctest.Wait()
-		pastBound := fmt.Sprintf("identity read past its %s bound", identityReadTimeout)
-		for n, answer := range answers {
-			got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
-			if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), pastBound) {
-				t.Fatalf("request %d, whose read the store held past its bound, answered %q, %v, want %q", n+1, got.login, got.err, pastBound)
+	for _, late := range []struct {
+		name      string
+		store     func(*heldSessionStore) auth.SessionStore
+		err       error
+		sentinels any
+	}{
+		{"the store's own deadline", func(held *heldSessionStore) auth.SessionStore { return held }, context.DeadlineExceeded, []any{"context.DeadlineExceeded"}},
+		{"an issuer that fails late", func(held *heldSessionStore) auth.SessionStore { return lateIssuerSessionStore{held} }, errLateIssuer, nil},
+	} {
+		requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
+		testwait.Bubble(t, func(t testing.TB) {
+			sessions := newHeldSessionStore(map[string]int64{email: 1})
+			logs := &logtest.Buffer{}
+			cookies := loggedCookies(late.store(sessions), logs)
+			answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+			testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+			answers = append(answers, loginOn(cookies, requests[1]))
+			synctest.Wait()
+			pastBound := fmt.Sprintf("identity read past its %s bound", identityReadTimeout)
+			for n, answer := range answers {
+				got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
+				if !errors.Is(got.err, late.err) || !strings.Contains(got.err.Error(), pastBound) {
+					t.Fatalf("%s: request %d answered %q, %v, want %q", late.name, n+1, got.login, got.err, pastBound)
+				}
 			}
-		}
-		if ended := sessions.readsEnded(); len(ended) != 1 || !errors.Is(ended[0], context.DeadlineExceeded) {
-			t.Fatalf("the generation's reads returned with their contexts ended at %v, want one read, past its deadline", ended)
-		}
-		record := joinRecord(t, logs, readPastBoundLogged, email)
-		if record["bound"] != float64(identityReadTimeout) || record["error"] != context.DeadlineExceeded.Error() {
-			t.Fatalf("the bound's record carries the bound %v and the error %v, want %d and %q",
-				record["bound"], record["error"], identityReadTimeout, context.DeadlineExceeded.Error())
-		}
-	})
+			if ended := sessions.readsEnded(); len(ended) != 1 || !errors.Is(ended[0], context.DeadlineExceeded) {
+				t.Fatalf("%s: the generation's reads returned with their contexts ended at %v, want one read, past its deadline", late.name, ended)
+			}
+			record := joinRecord(t, logs, readPastBoundLogged, email)
+			if types, _ := record["error_types"].([]any); record["bound"] != float64(identityReadTimeout) || !reflect.DeepEqual(record["sentinels"], late.sentinels) || len(types) == 0 {
+				t.Fatalf("%s: the bound's record is %v, want the bound %d, the sentinels %v and the error's types", late.name, record, identityReadTimeout, late.sentinels)
+			}
+			if strings.Contains(logs.String(), "told-by-the-issuer") {
+				t.Fatalf("%s: the log holds the issuer's words:\n%s", late.name, logs)
+			}
+		})
+	}
 }

@@ -35,7 +35,9 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 		return w.endReleasedTaskLaunch(ctx, launch)
 	}
 	over := !a.Current || taskReportReceipted(a, launch)
-	w.custodyRefusals.settle(launch.TaskLaunch, over)
+	w.custodyRefusals.settle(launch.TaskLaunch, over, slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Attempt == launch.Attempt && !slot.LaunchReady
+	}))
 	if !over {
 		return nil
 	}

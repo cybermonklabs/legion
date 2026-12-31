@@ -13,6 +13,7 @@ import {
   encodeRecords,
   type HostRecord,
   hostRecord,
+  InvalidRecordError,
   type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
@@ -42,16 +43,56 @@ describe("a new record", () => {
     expect(made().id).not.toBe(made().id);
   });
 
+  test("is not made where its schema refuses it", () => {
+    const follows = (topic: string) => () =>
+      hostRecord(BINDING, "follow-change", { operation: "replace", topics: [topic] }, T0);
+    expect(follows("notifications.team.alpha")).not.toThrow();
+    expect(follows("")).toThrow(InvalidRecordError);
+  });
+
   test("lets a build that does not know its kind pass over it only where nothing is lost by that", () => {
     const debt: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
     const process = { pid: 1 };
     const queued = { identity: PERSON, thread: "thread-a", digest: "digest-a", process };
+    const word = { noticeId: "word", effect: EFFECT };
+    const replay = { messageId: "message-a", givenAt: T0, effect: EFFECT };
     expect(hostRecord(BINDING, "completion", passedOver, T0).required).toBe(true);
     expect(hostRecord(BINDING, "owed", { identity: PERSON, debt }, T0).required).toBe(false);
     expect(hostRecord(BINDING, "queued-input", queued, T0).required).toBe(false);
     expect(hostRecord(BINDING, "hand-over", { identity: PERSON }, T0).required).toBe(false);
     expect(hostRecord(BINDING, "session-thread", { thread: "a" }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "native-session", {}, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "notice-shown", word, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "operator-replay", replay, T0).required).toBe(false);
   });
+});
+
+describe("the process that started a command", () => {
+  const process = { pid: 7, started: "then" };
+  const command = { identity: PERSON, command: "!once" };
+
+  test("leaves the command when a Stop takes back its start", () => {
+    const started = { ...command, state: "started", process } as const;
+    const start = hostRecord(BINDING, "command-state", started, T0);
+    const commandsOf = (...records: readonly HostRecord[]) => [
+      ...found(projectRecords(BINDING, records)).commands.values(),
+    ];
+    expect(commandsOf(start)).toEqual([started]);
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop" } as const;
+    const takenBack = commandsOf(start, completion(PERSON, withdrawn));
+    expect(takenBack).toEqual([{ ...command, state: "queued" }]);
+  });
+
+  test.each(["queued", "result-not-known"] as const)(
+    "is passed over where an older record names it on a command that is %s",
+    (state) => {
+      const record = hostRecord(BINDING, "command-state", { ...command, state }, T0);
+      const older = JSON.stringify({ ...record, payload: { ...record.payload, process } });
+      expect(found(decodeHostRecord(older)).record?.payload).toMatchObject({ ...command, state });
+      const read = found(createRecordProjection(BINDING).append([older]));
+      expect([...read.commands.values()]).toMatchObject([{ ...command, state }]);
+    }
+  );
 });
 
 describe("append only record projection", () => {
