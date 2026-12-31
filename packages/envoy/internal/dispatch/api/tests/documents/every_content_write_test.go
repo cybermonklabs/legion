@@ -444,7 +444,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 
 // A write paused after its request is read holds nothing another write waits on, as the pause's
 // purpose says (docs.WritePauseAfterRead): while a guarded edit is parked there, a second guarded
-// edit of the same document takes the document's conditional-edit turn and is stored. The parked
+// edit of the same document takes the document's turn and is stored. The parked
 // edit, released, then meets a document its token no longer matches.
 func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
 	t.Parallel()
@@ -606,7 +606,7 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	document, _ := rig.BlockDocument(id)
 	markDeletedAndRestored(t, rig.Handler, rig.Database, document, 1)
-	const route = "POST /api/v1/asks/{id}/rewrites"
+	const route = "POST /api/v2/asks/{id}/rewrites"
 	before := contentWritesUnder(route, document)
 	rig.Rewrite(id)
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {
