@@ -82,12 +82,19 @@ func (c *SessionCredential) Transport(base http.RoundTripper) http.RoundTripper 
 	return &sessionCredentialTransport{credential: c, base: base}
 }
 
-func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) string) (*SessionClient, error) {
+func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) string, allowPendingLauncher bool) (*SessionClient, error) {
 	opts := SessionClientOptions{UserAgent: c.cfg.UserAgent, Log: c.cfg.Log}
 	if c.newClient != nil {
 		return c.newClient(ctx, getenv, c.cfg.Session, c.read, opts)
 	}
-	build := sessionClientBuild{forCache: true, endedEnrollments: c.endedEnrollments}
+	build := sessionClientBuild{
+		forCache:             true,
+		endedEnrollments:     c.endedEnrollments,
+		allowPendingLauncher: allowPendingLauncher,
+	}
+	if allowPendingLauncher {
+		build.lastLauncherKey = c.client.launcherKey
+	}
 	return newSessionClient(ctx, getenv, c.cfg.Session, c.read, opts, build)
 }
 
@@ -103,6 +110,21 @@ func sessionEnvironment(getenv func(string) string) func(string) string {
 	}
 }
 
+func (c *SessionCredential) freshHeldToken() bool {
+	return c.held != nil && sessionTokenFresh(c.held.token, c.clientKey.Scope, c.client.Client.Now())
+}
+
+func (c *SessionCredential) cacheKey(client *SessionClient) sessionCacheKey {
+	key := sessionCacheKey{
+		Version: sessionCacheVersion, Broker: sessionDigest(client.Client.brokerURL.Raw()),
+		Origin: c.cfg.Origin, Principal: client.cachePrincipal, Session: client.Session, Cut: c.cfg.AsOf,
+	}
+	if c.read != nil {
+		key.Scope = oauthwire.ScopeRead
+	}
+	return key
+}
+
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
 	if err := c.mu.LockContext(ctx); err != nil {
 		return nil, err
@@ -112,7 +134,16 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		return nil, err
 	}
 	getenv := sessionEnvironment(c.cfg.Getenv)
-	client, err := c.makeClient(ctx, getenv)
+	client, err := c.makeClient(ctx, getenv, c.freshHeldToken())
+	if err == nil && client.launcherPending {
+		if c.cacheKey(client) == c.clientKey && c.freshHeldToken() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return c.held, nil
+		}
+		client, err = c.makeClient(ctx, getenv, false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -122,13 +153,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	if client.TokenFile {
 		return sessionClientAccess(ctx, client, sessionCacheLookup{})
 	}
-	key := sessionCacheKey{
-		Version: sessionCacheVersion, Broker: sessionDigest(client.Client.brokerURL.Raw()),
-		Origin: c.cfg.Origin, Principal: client.cachePrincipal, Session: client.Session, Cut: c.cfg.AsOf,
-	}
-	if c.read != nil {
-		key.Scope = oauthwire.ScopeRead
-	}
+	key := c.cacheKey(client)
 	if c.client == nil || c.clientKey != key {
 		c.client, c.clientKey, c.held, c.refused = client, key, nil, ""
 	} else if person, ok := client.Client.subject.(*PersonIdentity); ok {
