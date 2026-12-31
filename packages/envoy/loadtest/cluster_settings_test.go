@@ -65,6 +65,7 @@ var copySettingExceptions = map[string]string{
 		"but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, tenfold, prepare and shape, " +
 		"and the campaign from a shape's table dispatch_env; dispatch_env_set), never in the manifests it renders",
 	"DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION": "production's stack sets no requireOutsideTaskArchitectSession, so production renders none and the server's default applies, in production and in the copy alike",
+	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS":     "production's stack sets no mergeWindowRunningHolderLimits (theorem-labs/agent-infra@19068fd1 dispatch), so production renders none, and no pull request holds lower ones while its own CI runs (internal/dispatch/mergewindow/running_holder.go)",
 	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":             "production's stack sets no meaningGraphBuildMemory, so production renders none" + setAtRunTime,
 	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":               "production's stack sets no meaningGraphBuildCpus, so production renders none" + setAtRunTime,
 	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":            "production's stack sets no meaningGraphBuildWorkers, so production renders none" + setAtRunTime,
@@ -780,6 +781,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": {"", whyNamedNowhere + "; the server refuses it without the broker-backed GitHub reader, which neither runs"},
 	"DISPATCH_INVOCATIONS":                          {"", whyNamedNowhere + "; off, its default, the served OpenAPI document of /api/v2 declares no invocations, and the server handles a request that names one as it does when on"},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":             {"", whyNamedNowhere + "; its default, 2, pauses the keyword fill before a batch while two or more other clients of the database are in a transaction, so on the copy the load itself holds the fill back, as production's requests do there"},
+	"DISPATCH_CONVERSATION_TREE":                    {"", "production sets none: infra/gcp's render has no input for it, and theorem-labs/agent-infra@19068fd1 dispatch names it nowhere, so the server's default, on, applies; off adds one field to GET /auth/whoami's answer, by which the page draws its Conversation tab"},
 	"DISPATCH_NATIVE_REMOVAL_STEP":                  {"", "production's infra/gcp render gives it no more, and the server takes any value and reads none of it (cmd/dispatch/settings_storage.go)"},
 
 	"DISPATCH_ADMINS":                            {"", whyNewer},
