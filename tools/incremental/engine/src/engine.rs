@@ -3289,6 +3289,11 @@ impl<'a> Engine<'a> {
             self.refused.insert(unit.to_owned());
             return Ok(Placing::Unplaced(refused));
         }
+        // What is put below such a link would go to where that leads, over what somebody has there. A link that somebody made leads on,
+        // as for a run.
+        let links = self.left_links(unit, outputs);
+        let above =
+            |link: &Path, at: &Path| at.ancestors().skip(1).find(|above| left::is_one(above, link)).map(Path::to_owned);
         let mut puts = Vec::with_capacity(found.len());
         for ((name, path, content, at), answer) in found.into_iter().zip(answers) {
             if let PutAnswer::Leave(note) = answer {
@@ -3297,6 +3302,12 @@ impl<'a> Engine<'a> {
                 }
                 self.left.entry(unit.to_owned()).or_default().insert(name.clone(), path.clone());
                 continue;
+            }
+            if let Some(link) = links.iter().find_map(|link| above(link, &at)) {
+                let why = std::io::Error::other("what is put back would go to where this link leads");
+                let mut unplaced = Unplaced::put(name, &link, &why);
+                unplaced.error += &self.who_left(&link);
+                return Ok(Placing::Unplaced(unplaced));
             }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
             let dir_goes = is_tree || self.dir_is_its_own(unit, path, &at);
@@ -3900,6 +3911,31 @@ impl<'a> Engine<'a> {
         )
     }
 
+    /// Whether it is known that no result of this unit left anything where one with these outputs has nothing. Those that wait for
+    /// another version are not among them.
+    fn others_left_nothing(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> bool {
+        // Nearly all results of a unit have the same paths.
+        self.reads.last_of_equals(&self.store, unit).is_some_and(|had| left::leaves_nothing(had, outputs))
+    }
+
+    /// Where the links are that other results of this unit left, and that one with these outputs does not have.
+    fn left_links(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Vec<PathBuf> {
+        let waiting = self.store.waiting(unit);
+        if waiting.is_empty() && self.others_left_nothing(unit, outputs) {
+            return Vec::new();
+        }
+        let had = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
+        let links = had.filter_map(|kept| match kept {
+            Kept::Path(path, content) if world::link_target(content).is_some() => {
+                let is_left =
+                    !outputs.values().any(|now| left::is_same_place(kept, now)) && self.is_as_left(path, content);
+                self.world.places().at(path).filter(|_| is_left)
+            }
+            _ => None,
+        });
+        links.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
     /// Whose result left the file that is in the way of an output, as words for that ([`Unplaced::error`]).
     fn who_left(&self, at: &Path) -> String {
         let mut words = String::new();
@@ -3937,12 +3973,10 @@ impl<'a> Engine<'a> {
     /// one has something else.
     fn add_left(&self, left: &mut Left, unit: &str, outputs: &BTreeMap<String, Kept>) {
         let waiting = self.store.waiting(unit);
-        // Nearly all results of a unit have the same paths.
-        let leaves_nothing = |had: &BTreeMap<String, Kept>| left::leaves_nothing(had, outputs);
-        if waiting.is_empty() && self.reads.last_of_equals(&self.store, unit).is_some_and(leaves_nothing) {
+        if waiting.is_empty() && self.others_left_nothing(unit, outputs) {
             return;
         }
-        let others = self.outputs_of(unit).chain(&waiting).filter(|had| !leaves_nothing(had));
+        let others = self.outputs_of(unit).chain(&waiting).filter(|had| !left::leaves_nothing(had, outputs));
         for kept in others.flat_map(BTreeMap::values) {
             if let Kept::Path(path, content) = kept
                 && !outputs.values().any(|now| left::is_same_place(kept, now))
