@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // A named-test run tests only its named targets at its staging's commit. The plan Job's intent
@@ -151,6 +153,16 @@ func TestBuildNamedRunTestsOnlyTheNamedTargets(t *testing.T) {
 			t.Fatalf("ends %v %v, pushes %+v; want the lost named run to run again with %v of push %d",
 				stagings.ended, stagings.unknown, stagings.pushes, named, r.push.NamedOf)
 		}
+		r.push = stagings.pushes[0]
+		r.read()
+		again, err := r.jr.BuildEvents(t.Context(), r.s.Repo, r.s.ID, r.push.N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at := slices.IndexFunc(again, func(e BuildEvent) bool { return e.Kind == BuildJobIntent && e.Role == BuildRolePlan }); at < 0 ||
+			!slices.Equal(again[at].Named, named) || again[at].Commit != r.s.SHA {
+			t.Fatalf("push %d journal = %+v; want its plan Job's intent with %v at %s", r.push.N, again, named, r.s.SHA)
+		}
 	})
 
 	for _, tc := range []struct {
@@ -241,6 +253,23 @@ func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 			t.Fatalf("the full plan Job %s was not deleted when its named push refused it", name)
 		}
 	})
+	t.Run("full_plan_running_cleanup_fails", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.s.Pushes = []StagingPush{r.push}
+		r.push = StagingPush{N: second.N, Ref: second.Ref, Reason: second.Reason}
+		r.read()
+		r.mgr.mu.Lock()
+		r.mgr.getError = errors.New("the manager's API server is unreachable")
+		r.mgr.mu.Unlock()
+		b, _ := r.bot()
+		r.now = r.now.Add(time.Second)
+		if _, err := b.stepTester(context.Background(), r.s, second, r.now, &causeCache{}); err == nil {
+			t.Fatal("step: no error; want the failed cleanup read of the full plan Job")
+		}
+		r.now = r.now.Add(r.tester.Settings.EndGrace)
+		runsAgain(t, r)
+	})
 }
 
 // A full run that follows a second run is judged: R5 runs a group's failed tests once more only
@@ -314,6 +343,29 @@ func TestBuildSecondRunStartsBeforeAnyCause(t *testing.T) {
 			t.Fatalf("step: %v, pushes %+v; want the second run to start without the read of earlier unknown ends", err, stagings.pushes)
 		}
 	})
+	t.Run("restart_before_the_push_with_a_member_not_ready", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		fail(r)
+		b, stagings := r.bot()
+		reads := 0
+		b.StagingGitHub = memberChanges{changes: map[int]MemberChange{
+			1: {Number: 1, Files: []string{"a/a.go"}},
+			2: {Number: 2, Files: []string{"other.txt"}},
+		}, reads: &reads}
+		r.stepBot(b)
+		if len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun || reads != 0 {
+			t.Fatalf("pushes %+v, member reads %d; want the second run started with no member read", stagings.pushes, reads)
+		}
+		stagings.pushes = nil
+		r.draftInWindow(b, 2)
+		r.stepBot(b)
+		if !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left) != 1 ||
+			!slices.ContainsFunc(stagings.left[0], func(l StagingLeft) bool { return l.Number == 1 && l.Reason != LeftNotReady }) {
+			t.Fatalf("ends %v, departures %+v; want #1 to leave by the first run's cause once #2 is not ready and no second run follows",
+				stagings.ended, stagings.left)
+		}
+	})
 }
 
 // A first run whose failed tests would run once more, beside a test with missing output outside
@@ -334,8 +386,60 @@ func TestBuildMissingOutputOutsideTheSecondRunRunsAgain(t *testing.T) {
 	}
 }
 
+// A run with missing output of two failed tests, one of them a failure that the base already has,
+// runs again in full: the base's failure leaves the second run, and its missing output must not
+// leave with it.
+func TestBuildMissingOutputOfABaseFailureRunsAgain(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.tester.Settings.BazelOptions = []string{"--config=ci"}
+	failure := func(label, pkg string) *FailedTargetsFile {
+		return &FailedTargetsFile{Version: FailedTargetsVersion, Complete: true, BazelOptions: r.tester.Settings.BazelOptions,
+			Packages: []string{"", pkg}, GlobalNames: []string{"go.mod"}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
+			Targets: []FailedTarget{{Label: label, Status: "FAILED", Inputs: []string{pkg + "/BUILD.bazel", pkg + "/" + pkg + ".go"},
+				Records: []string{label + " failed"}}}}
+	}
+	base := BuildRunRef{Staging: uuid.MustParse("01940000-0000-7000-8000-0000000000b1"), Push: 2}
+	intent := BuildEvent{Repo: r.s.Repo, Staging: base.Staging, Push: base.Push, Kind: BuildMainIntent,
+		MainCommit: r.s.BaseSHA, MainBase: strings.Repeat("e", 40), MainTree: "base-tree"}
+	result := intent
+	result.Kind, result.Result, result.Bound = BuildResult, "failed", true
+	result.FailedParts = []BuildFailedPart{{Job: "base-p1", File: failure("//a:a_test", "a")}}
+	for _, e := range []BuildEvent{intent, result} {
+		if err := r.jr.AppendBuildEvent(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return []BuildRunRef{base}, nil }
+	parts := r.toParts(jobRun{})
+	for i, label := range []string{"//a:a_test", "//b:b_test"} {
+		pkg := label[2:3]
+		objects := r.partObjects(i+1, 3, map[string]string{label: "failed"})
+		delete(objects, "testlogs/"+pkg+"/"+pkg+"_test/test.xml")
+		objects[BuildFailedObject] = mustJSON(failure(label, pkg))
+		r.run(parts[i], jobRun{objects: objects})
+	}
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"b/b.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
+	r.stepBot(b)
+	omitted := false
+	for _, e := range r.jr.kinds(BuildEvidence) {
+		if e.Staging == r.s.ID && e.Push == 1 && e.Cause != nil {
+			omitted = slices.ContainsFunc(e.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == "//a:a_test" })
+		}
+	}
+	if !omitted {
+		t.Fatalf("the first run's cause does not leave out //a:a_test, the base's failure: %+v", r.jr.kinds(BuildEvidence))
+	}
+	if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushRunsAgain ||
+		len(stagings.pushes[0].Named) != 0 {
+		t.Fatalf("ends %v %v, pushes %+v; want a full run again for the missing output of //a:a_test", stagings.ended, stagings.unknown, stagings.pushes)
+	}
+}
+
 // A base whose full builds on main cannot be read gives no decision: the step fails, and no second
-// run starts with a failure that the base may already have.
+// run starts with a failure that the base may already have. A read that still fails
+// StagingStallAfter after the result gives way: the second run starts with every failed test.
 func TestBuildSecondRunWaitsForTheBaseRead(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -356,6 +460,15 @@ func TestBuildSecondRunWaitsForTheBaseRead(t *testing.T) {
 	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err == nil ||
 		len(stagings.pushes) != 0 || len(stagings.ended)+len(stagings.unknown) != 0 {
 		t.Fatalf("step: %v, pushes %+v, ends %v %v; want the step to fail and decide nothing", err, stagings.pushes, stagings.ended, stagings.unknown)
+	}
+	r.now = r.now.Add(StagingStallAfter - 2*time.Second)
+	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err == nil || len(stagings.pushes) != 0 {
+		t.Fatalf("step: %v, pushes %+v; want the step to fail again within %s of the result", err, stagings.pushes, StagingStallAfter)
+	}
+	r.now = r.now.Add(2 * time.Second)
+	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil ||
+		len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun || !slices.Equal(stagings.pushes[0].Named, []string{"//a:a_test"}) {
+		t.Fatalf("step: %v, pushes %+v; want the second run of //a:a_test once the base stayed unread for %s", err, stagings.pushes, StagingStallAfter)
 	}
 }
 
@@ -414,23 +527,37 @@ func (r *buildRig) writeFlakyTests(second StagingPush) map[string]string {
 	return records.flaky
 }
 
-// A flaky test is a test that failed in the first run and passed in its second run. A test that
-// Bazel aborted before it ran runs in the second run, but its pass there is its first result, not
-// a flake; a build target that is not a test is never a flaky test.
+// A flaky test is a test that failed a test attempt in the first run and passed in its second
+// run. A test that Bazel aborted before it ran, or a test that failed to build, runs in the second
+// run, but its pass there is its first result, not a flake; a build target that is not a test is
+// never a flaky test.
 func TestBuildFlakyTestsAreFailedTestsThatPassed(t *testing.T) {
 	t.Parallel()
-	const generated = "//g:gen"
+	const generated, unbuilt = "//g:gen", "//h:h_test"
 	r := newBuildRig(t)
-	r.targets = append(r.targets, buildTarget{Label: generated})
+	r.targets = append(r.targets, buildTarget{Label: generated}, buildTarget{Label: unbuilt, Test: true})
 	r.recordRun(r.push, map[int]jobRun{
 		1: {objects: r.partObjects(1, 1, map[string]string{"//a:a_test": "failed", generated: "build_failed"})},
-		2: {objects: r.partObjects(2, 1, map[string]string{"//b:b_test": "aborted"})},
+		2: {objects: r.partObjects(2, 1, map[string]string{"//b:b_test": "aborted", unbuilt: "build_failed"})},
 	}, BuildFailed)
 	second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun,
-		Named: []string{"//a:a_test", "//b:b_test", generated}, NamedOf: 1}
+		Named: []string{"//a:a_test", "//b:b_test", generated, unbuilt}, NamedOf: 1}
 	r.recordRun(second, nil, BuildPassed)
 	if flaky := r.writeFlakyTests(second); !slices.Equal(slices.Sorted(maps.Keys(flaky)), []string{"//a:a_test"}) {
 		t.Fatalf("flaky tests = %v; want //a:a_test alone", flaky)
+	}
+}
+
+// A flaky test needs a pass of the second run's own plan: a result of a plan Job that a release
+// before named runs started for the full list under the named push writes no flaky test.
+func TestBuildFlakyTestsNeedTheSecondRunsOwnPlan(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.recordRun(r.push, map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}}, BuildFailed)
+	second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, Named: []string{"//a:a_test"}, NamedOf: 1}
+	r.recordRun(StagingPush{N: second.N, Ref: second.Ref, Reason: second.Reason}, nil, BuildPassed)
+	if flaky := r.writeFlakyTests(second); len(flaky) != 0 {
+		t.Fatalf("flaky tests = %v from a full plan under the named push; want none", flaky)
 	}
 }
 

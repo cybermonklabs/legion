@@ -198,6 +198,28 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	}
 }
 
+func TestMergeBotStagingShowsNoResultForAPlanOfAnotherList(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	named := []string{"//a:a_test"}
+	reads := &buildStagingReads{
+		stagings: []mergebot.Staging{{ID: uuid.New(), SHA: strings.Repeat("c", 40), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{
+			{N: 1, IntendedAt: at}, {N: 2, IntendedAt: at, Reason: mergebot.PushSecondRun, Named: named, NamedOf: 1}}}},
+		events: map[int][]mergebot.BuildEvent{2: {
+			{Kind: mergebot.BuildJobIntent, Job: "mbb-x-2-a-plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+			{Kind: mergebot.BuildResult, Result: "passed", Bound: true, RecordedAt: at},
+		}},
+	}
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := answer.Stagings[0].Pushes[1].Build
+	if build == nil || build.Result == nil || build.Result.Outcome != "none" || !strings.Contains(build.Result.Reason, named[0]) {
+		t.Fatalf("the second run's build %+v; want no result, as a plan Job started for the full list gives the named push none", build)
+	}
+}
+
 func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
