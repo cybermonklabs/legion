@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isMissingOrForbidden } from "../../api/client";
 import {
+  askThreadQuery,
   handoffQuery,
   handoffsQuery,
   inboxQuery,
@@ -19,7 +20,7 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
-import type { HandoffSummary, InboxRow, MyReplyRow } from "../../api/types";
+import type { AskRead, HandoffSummary, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
@@ -97,13 +98,21 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["asks", key, "threads", TAB_READ, { author: author ?? null }],
-    queryFn: ({ pageParam }) =>
-      api.listAskThreads(key, {
+    queryFn: async ({ client, pageParam }) => {
+      const page = await api.listAskThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
         thread: "1",
-      }),
+      });
+      for (const row of page.threads ?? []) {
+        const pane = askThreadQuery(row.id).queryKey;
+        if (client.getQueryData(pane) !== undefined) continue;
+        const { thread, ...ask } = row;
+        client.setQueryData(pane, { ...thread, ask } as unknown as AskRead, { updatedAt: 0 });
+      }
+      return page;
+    },
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
   });
