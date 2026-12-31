@@ -237,6 +237,12 @@ export function Page() {
             Past changes
           </DisclosureButton>
           {pastOpen ? <p>Two changes came before this one.</p> : null}
+          <h3 className="flex text-sm font-semibold text-text">
+            <DisclosureButton dense onClick={() => setPastOpen((open) => !open)} open={pastOpen}>
+              Todo
+              <span className="font-normal text-text-muted">2 issues</span>
+            </DisclosureButton>
+          </h3>
         </div>
       </Section>
       <Section heading="Icons">

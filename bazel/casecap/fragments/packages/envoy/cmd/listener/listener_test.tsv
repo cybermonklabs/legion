@@ -787,7 +787,6 @@
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
-["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270
 ["TestTheCILaneStartEndsAtItsHangGuard"]	270
 ["TestTheCILaneStartEndsAtOnceOnARefusedRead"]	270
 ["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]	270
