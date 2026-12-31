@@ -1197,6 +1197,9 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
+	if hint.Kind == "issue.updated" && hint.Event > 0 && snapshot.Status == "backlog" {
+		return false, nil
+	}
 	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
 	if err != nil {
 		return false, err
