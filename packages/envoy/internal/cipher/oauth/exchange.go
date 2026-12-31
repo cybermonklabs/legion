@@ -566,6 +566,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
 	}
+	if limited {
+		resp.SetExtra(oauthwire.ExtraProjectsRequired, true)
+	}
 	if pending := signIn.Request; pending != nil {
 		answer := map[string]any{"state": pending.State}
 		if pending.Code != "" {
@@ -592,8 +595,9 @@ func expectProjects(ctx context.Context, projects []string) {
 
 // limitedSignIn says whether a person signs in for no project and Dispatch answers, or last answered,
 // that they are a limited member. Such a trade gets a token that has ended, since one without a project
-// is nothing for a limited member. It is not refused: a client that names no project here uses only the
-// launcher credential of the trade, and names the projects as it enrolls a session.
+// is nothing for a limited member, and its answer says so (oauthwire.ExtraProjectsRequired). It is not
+// refused: a client that names no project here uses only the launcher credential of the trade, and names
+// the projects as it enrolls a session.
 func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, decided oauthwire.Claims) bool {
 	if !p.signIn(subjectTokenType) || len(decided.Projects) > 0 || p.exchange.Projects == nil {
 		return false
