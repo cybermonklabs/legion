@@ -23,6 +23,7 @@ import (
 const (
 	updateMessageState = "_message_state"
 	messageSaved       = "saved"
+	messageWaiting     = "waiting"
 )
 
 const (
@@ -49,7 +50,8 @@ type Message struct {
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
 //
 // Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It
-// says so in its answer. After each join, and when a turn begins or ends, the message is offered again.
+// says so in its answer. A message that it took goes to it again only after a new join, after "dropped", or
+// in the turn after a stop: the launcher itself repeats what the model did not read.
 type Conversation struct {
 	dial func(context.Context) (io.ReadWriteCloser, error)
 	log  *slog.Logger
@@ -58,12 +60,15 @@ type Conversation struct {
 	changed chan struct{}
 	open    []*entry
 	current *handler
-	// turns counts each beginning and each end of a turn.
-	turns   int
+	at      moment
 	session string
 	sources json.RawMessage
 	ended   bool
 }
+
+// moment counts each beginning and each end of a turn, and the ends that hold back what the turn did not
+// read.
+type moment struct{ turns, stops int }
 
 type entry struct {
 	Message
@@ -82,8 +87,10 @@ const (
 	sending
 	// sent: the launcher took it and has not said yet what became of it.
 	sent
-	// held: the launcher does not have it, and it may start no turn. It is offered again when a turn
-	// begins or ends.
+	// kept: the agent's program has it and reads it in its next turn.
+	kept
+	// held: the launcher does not have it, and it may start no turn. Or a stop ended its turn, and the
+	// launcher does not always say then what became of it. It is offered when a turn begins or ends.
 	held
 )
 
@@ -296,36 +303,37 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
 	c.mu.Lock()
-	turns := c.turns
+	at := c.at
 	e.state = sending
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
-	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, turns) {
-		err = c.prompt(ctx, session, e, blocks, meta, turns)
+	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
+		err = c.prompt(ctx, session, e, blocks, meta, at)
 	}
-	c.answered(ctx, e, err, turns)
+	c.answered(ctx, e, err, at)
 }
 
 // starts reports whether a message that no running turn takes may start one. When a turn began or ended
 // since the launcher was asked, a stop can hold the message back now.
-func (c *Conversation) starts(e *entry, turns int) bool {
+func (c *Conversation) starts(e *entry, at moment) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return e.state == sending && !e.Quiet && c.turns == turns
+	return e.state == sending && !e.Quiet && c.at == at
 }
 
-// answered notes what the launcher said to a message that was sent when c.turns was turns. When a turn
-// began or ended since, the answer is of before, and the message is offered again.
-func (c *Conversation) answered(ctx context.Context, e *entry, err error, turns int) {
+// answered notes what the launcher said to a message that was sent at that moment. When a turn began or
+// ended since, a refusal is of before, and the message is offered again. So it is when the launcher took
+// the message and a stop came since.
+func (c *Conversation) answered(ctx context.Context, e *entry, err error, at moment) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.turns == turns
+	now := c.at == at
 	switch {
-	case err == nil && e.state == sending && now:
+	case err == nil && e.state == sending && c.at.stops == at.stops:
 		e.state = sent
 	case err == nil && e.state != sending:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
@@ -349,7 +357,7 @@ func (e *entry) wait() time.Duration {
 }
 
 // prompt starts a turn with the message, and returns when the launcher took it. The turn goes on.
-func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any, turns int) error {
+func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any, at moment) error {
 	encoded, err := acp.NewMeta(meta)
 	if err != nil {
 		return err
@@ -366,7 +374,7 @@ func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e
 		if taken {
 			go func() {
 				if err := <-ended; err != nil {
-					c.answered(ctx, e, err, turns)
+					c.answered(ctx, e, err, at)
 				}
 			}()
 			return nil
@@ -401,8 +409,9 @@ type handler struct{ c *Conversation }
 func (h *handler) Update(u acpclient.Update) {
 	var line struct {
 		Update struct {
-			Message string `json:"messageId"`
-			State   string `json:"state"`
+			Message    string         `json:"messageId"`
+			State      string         `json:"state"`
+			StopReason acp.StopReason `json:"stopReason"`
 		} `json:"update"`
 	}
 	switch u.Kind {
@@ -426,8 +435,17 @@ func (h *handler) Update(u acpclient.Update) {
 	}
 	defer h.c.mu.Unlock()
 	switch u.Kind {
+	case updateMessageState:
+		// While the message is on its way, the answer says more than a state of before.
+		switch e := h.c.entry(line.Update.Message); {
+		case e == nil:
+		case line.Update.State == messageWaiting:
+			e.state = kept
+		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
+			e.state = toSend
+		}
 	case legionacp.UpdateTurnStarted:
-		h.c.turns++
+		h.c.at.turns++
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:
@@ -437,16 +455,29 @@ func (h *handler) Update(u acpclient.Update) {
 			}
 		}
 	case legionacp.UpdateTurnComplete:
-		h.c.turns++
+		h.c.at.turns++
+		stop := holdsBack(line.Update.StopReason)
+		if stop {
+			h.c.at.stops++
+		}
 		for _, e := range h.c.open {
-			if e.state == sent || e.state == held {
+			switch {
+			case e.state == held:
 				e.state = toSend
+			case e.state == sent && stop:
+				e.state = held
 			}
 		}
 	case legionacp.UpdateSessionEnded:
 		h.c.ended = true
 	}
 	h.c.change()
+}
+
+// holdsBack reports whether a turn that ended so holds back what the model did not read. After another
+// error of the model the launcher tries again itself, and says "dropped" when no try is left.
+func holdsBack(reason acp.StopReason) bool {
+	return reason == acp.StopReasonCancelled || reason == acp.StopReasonRefusal || reason == legionacp.StopReasonInterrupted
 }
 
 func (h *handler) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
