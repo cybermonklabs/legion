@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type StageMember struct {
@@ -278,29 +280,40 @@ func gitWorkErrorStatus(err error) int {
 }
 
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
-	if err := r.prepare(ctx, req.remote(), nil); err != nil {
+	if err := r.refuseWithoutSpace(ctx); err != nil {
+		return err
+	}
+	if err := r.makeDirs(); err != nil {
+		return err
+	}
+	names := make([]string, len(req.Refs))
+	for i, ref := range req.Refs {
+		names[i] = "refs/heads/" + ref
+	}
+	refs, err := (&gitRunner{repo: r, dir: r.home, via: req.remote()}).remoteStagingRefs(ctx, names)
+	if err != nil {
+		return err
+	}
+	args := []string{"push", "--", "origin"}
+	format := ""
+	for _, ref := range names {
+		if sha := refs[ref]; sha != "" {
+			args = append(args, ":"+ref)
+			format = commitid.FormatName(sha)
+		}
+	}
+	if format == "" {
+		return nil
+	}
+	r.fetch.Lock()
+	err = r.create(ctx, format)
+	r.fetch.Unlock()
+	if err != nil {
 		return err
 	}
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
-	names := make([]string, len(req.Refs))
-	for i, ref := range req.Refs {
-		names[i] = "refs/heads/" + ref
-	}
-	refs, err := g.remoteStagingRefs(ctx, names)
-	if err != nil {
-		return err
-	}
-	args := []string{"push", "--", "origin"}
-	for _, ref := range names {
-		if refs[ref] != "" {
-			args = append(args, ":"+ref)
-		}
-	}
-	if len(args) == 3 {
-		return nil
-	}
 	if _, err := g.run(ctx, nil, args...); err != nil {
 		remaining, readErr := g.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
@@ -318,7 +331,7 @@ func (g *gitRunner) remoteStagingRefs(ctx context.Context, names []string) (map[
 	refs := make(map[string]string)
 	for line := range strings.Lines(string(out)) {
 		sha, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		if !ok || !shaRule.MatchString(sha) {
+		if !ok || !commitid.Valid(sha) {
 			return nil, fmt.Errorf("git ls-remote returned an unread staging ref")
 		}
 		for _, name := range names {

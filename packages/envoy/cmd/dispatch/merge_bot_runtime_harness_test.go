@@ -633,7 +633,8 @@ func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
-		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1",
+		"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST": "1"}
 	env["GOMAXPROCS"] = "4"
 	env["PATH"] = os.Getenv("PATH")
 	if h.scenario.BuildService {
@@ -875,45 +876,61 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
-func (h *mergeBotRuntime) overlayFlags(component string) []string {
+func runtimeOverlayMutations(component string, printInactive bool, control runtimeControl) []runtimeMutation {
 	var mutations []runtimeMutation
-	if component == "server" && h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
+	if component == "server" && printInactive {
 		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
 	}
+	if control.Component == component {
+		mutations = append(mutations, control.Mutations...)
+	}
+	return mutations
+}
+
+func runtimePatched(root string, mutations []runtimeMutation) (map[string]string, error) {
+	texts := map[string]string{}
+	for _, m := range mutations {
+		path := filepath.Join(root, m.File)
+		text, read := texts[path]
+		if !read {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			text = string(b)
+		}
+		if count := strings.Count(text, m.Old); count != 1 {
+			return nil, fmt.Errorf("%q occurs %d times in %s", m.Old, count, path)
+		}
+		texts[path] = strings.Replace(text, m.Old, m.New, 1)
+	}
+	return texts, nil
+}
+
+func (h *mergeBotRuntime) overlayFlags(component string) []string {
+	var control runtimeControl
 	if *mergeBotRuntimeControl != "" {
-		control, ok := runtimeControls[*mergeBotRuntimeControl]
-		if !ok {
+		var ok bool
+		if control, ok = runtimeControls[*mergeBotRuntimeControl]; !ok {
 			h.t.Fatalf("unknown -control %q", *mergeBotRuntimeControl)
 		}
-		if control.Component == component {
-			mutations = append(mutations, control.Mutations...)
-		}
 	}
+	mutations := runtimeOverlayMutations(component, h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-"), control)
 	if len(mutations) == 0 {
 		return nil
 	}
-	root := runtimeSource(h.t)
+	fill := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head)
+	for i := range mutations {
+		mutations[i].New = fill.Replace(mutations[i].New)
+	}
+	texts, err := runtimePatched(runtimeSource(h.t), mutations)
+	if err != nil {
+		h.t.Fatalf("control %s: %v", *mergeBotRuntimeControl, err)
+	}
 	replacements := map[string]string{}
-	for i, m := range mutations {
-		path := filepath.Join(root, m.File)
-		var b []byte
-		var err error
-		if previous, ok := replacements[path]; ok {
-			b, err = os.ReadFile(previous)
-		} else {
-			b, err = os.ReadFile(path)
-		}
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		text := string(b)
-		if strings.Count(text, m.Old) != 1 {
-			h.t.Fatalf("control %s: %q occurs %d times in %s", *mergeBotRuntimeControl, m.Old, strings.Count(text, m.Old), path)
-		}
-		newText := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head).Replace(m.New)
-		text = strings.Replace(text, m.Old, newText, 1)
+	for i, path := range slices.Sorted(maps.Keys(texts)) {
 		replacement := filepath.Join(h.trace, fmt.Sprintf("mutation-%d.go", i))
-		runtimeWrite(h.t, replacement, []byte(text))
+		runtimeWrite(h.t, replacement, []byte(texts[path]))
 		replacements[path] = replacement
 	}
 	overlay := filepath.Join(h.trace, "overlay.json")

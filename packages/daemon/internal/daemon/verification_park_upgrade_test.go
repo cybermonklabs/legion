@@ -142,7 +142,7 @@ func parkUpgradeNativeMove(t *testing.T, queue *taskIssueQueue, board *nativeSto
 	board.events[1000+seq] = nativeStatusMove(parkUpgradeChild, seq, actor, status, fields)
 	snapshot := dispatch.WorkflowSnapshot{Issue: parkUpgradeChild, Project: "LEGION", Open: true, Status: status, Revision: seq,
 		Parent: &dispatch.WorkflowTaskReference{Issue: parkUpgradeRoot, TaskKey: "default/child"}}
-	if _, err := queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(parkUpgradeChild, seq)); err != nil {
+	if _, err := queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(parkUpgradeChild, seq), board.IssueEvent); err != nil {
 		t.Fatalf("the issue worker's apply of %s's move to %s at %d: %v", parkUpgradeChild, status, seq, err)
 	}
 }
