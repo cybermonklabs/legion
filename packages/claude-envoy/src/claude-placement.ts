@@ -1,3 +1,4 @@
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import {
   type AgentStreamPosition,
   type AgentStreamPublisher,
@@ -33,6 +34,15 @@ export interface ClaudePlacementOptions {
   readonly framesSubject: () => string
   readonly noteRow: (identity: ClaudeRowIdentity) => void
   readonly recordedPlace: (uuid: string) => number | undefined
+}
+
+function heldRow(row: ProjectedRow): ProjectedRow {
+  const [subject, message, streaming, dispatchId, anchor, waitsForLine] = row
+  if (message.role !== "toolResult" || typeof message.content !== "string") return row
+  const shown = capAgentStreamText(message.content, AGENT_STREAM_LIMITS.toolChars)
+  if (shown === message.content) return row
+  const content = Buffer.from(shown, "utf16le").toString("utf16le")
+  return [subject, { ...message, content }, streaming, dispatchId, anchor, waitsForLine]
 }
 
 export class ClaudePlacement {
@@ -164,16 +174,17 @@ export class ClaudePlacement {
     if (typeof anchor !== "string") return this.#send(row, anchor?.position)
     const position = this.#positions.get(anchor)
     if (position !== undefined) return this.#send(row, position)
+    const kept = heldRow(row)
     const waiting = this.#held.get(anchor)
     if (waiting !== undefined) {
       const key = agentStreamKey(row[1])
       const same =
         key === null ? -1 : waiting.rows.findIndex((held) => agentStreamKey(held[1]) === key)
-      if (same === -1) waiting.rows.push(row)
-      else waiting.rows[same] = row
+      if (same === -1) waiting.rows.push(kept)
+      else waiting.rows[same] = kept
       return undefined
     }
-    this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [row] })
+    this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [kept] })
     if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX) {
       const [oldest] = this.#held.keys()
       if (oldest !== undefined) this.#releaseUnplaced(oldest)
