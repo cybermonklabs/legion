@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -266,6 +267,11 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 
 // ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.
 func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Owner, query IssueAsksV2Query) {
+	if err := apiform.RefuseFormAtCut(r.Context(), slices.Contains(query.Include, marked), "include=mark",
+		"a person's mark on an ask is kept for the present only, so a list at a past time gives none"); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -282,15 +288,16 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	if !ok {
 		return
 	}
-	show := include.showing()
-	show.Held = held
+	show, at := include.showing(), asof.ElementsOf("/items")
+	show.Held, show.Trees = held, texttrees.Wanted(r)
+	show.AskAt, show.ThreadAt = at, func(index int) string { return at(index) + "/thread" }
 	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
 		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), show.Trees))
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

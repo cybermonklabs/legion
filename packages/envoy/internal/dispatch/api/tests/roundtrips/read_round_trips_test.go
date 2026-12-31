@@ -306,7 +306,7 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {
 	switch {
-	case strings.HasPrefix(r.pattern, "/api/v2/"):
+	case strings.HasPrefix(r.pattern, "/api/v2/") && r.pattern != v2ArtifactAsksRoute:
 		return http.StatusBadRequest, "QUERY_KEY_UNKNOWN", nil
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
@@ -334,7 +334,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	switch r.pattern {
 	case apitest.SingleAskRoute:
 		stages[0] = append(stages[0], askAbsences...)
-	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute:
+	case apitest.IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute, apitest.InboxRoute:
 		details := 1
 		if r.pattern == artifactAsksRoute || r.pattern == apitest.InboxRoute {
 			details = 2

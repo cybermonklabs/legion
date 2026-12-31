@@ -983,7 +983,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		rows++
 		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
 		for _, field := range route.AbsentFields {
-			holders := resolve(answer)
+			holders, anyValue := resolve(answer), false
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
 			for _, segment := range segments[:len(segments)-1] {
 				var below []map[string]any
@@ -998,6 +998,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 					}
 				}
 				holders = below
+				anyValue = anyValue || slices.ContainsFunc(holders, func(holder map[string]any) bool { return len(holder) == 0 })
 			}
 			member, declared := segments[len(segments)-1], false
 			for _, holder := range holders {
@@ -1009,7 +1010,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 					t.Errorf("%s leaves %s out at a cut, and the /api/v2 document requires %s", name, field.Pointer, member)
 				}
 			}
-			if !declared {
+			if !declared && !anyValue {
 				t.Errorf("%s leaves %s out at a cut, and the /api/v2 document declares no such member of its answer", name, field.Pointer)
 			}
 			members++

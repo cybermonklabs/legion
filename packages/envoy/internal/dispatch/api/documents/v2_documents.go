@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,6 +93,7 @@ type projectArtifactsV2Query struct {
 }
 
 type agentArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Slug           string `query:"slug"`
 }
@@ -106,6 +108,9 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListWithoutSlugAtCut(r.Context(), query.Slug)) {
+		return
+	}
 	if query.Slug == "" {
 		if _, ok := s.ActingPersonWithCredential(w, r); !ok {
 			return
@@ -122,6 +127,14 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
+}
+
+func refuseListWithoutSlugAtCut(ctx context.Context, slug string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || slug != "" {
+		return nil
+	}
+	return apicode.Refuse(apicode.AsOfNotServed,
+		"a list with no slug: a conversation's files are read one at a time at a past time; send the request with slug=<slug>")
 }
 
 func refuseListTextAtCut(ctx context.Context, include []string) error {
@@ -281,6 +294,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 }
 
 type artifactCommentsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 }
 
@@ -305,21 +319,28 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	basis, err := s.ReadCommentListBasis(r.Context(), owner)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	trees := texttrees.Wanted(r)
-	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
-	}
-	kept := core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
+	cut, atCut := asof.CutFrom(r.Context())
+	var basis core.CommentListBasis
+	var kept core.ListAnswerKey
+	if !atCut {
+		if basis, err = s.ReadCommentListBasis(r.Context(), owner); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
+		if core.AnswerNotModified(w, r, etag) {
+			return
+		}
+		kept = core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
+		if s.ListAnswers.Answer(w, kept) {
+			return
+		}
 	}
 	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
+	if err == nil {
+		_, err = s.CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -330,6 +351,10 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if atCut {
+		s.WritePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
 	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
@@ -513,6 +538,7 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 }
 
 type artifactVersionsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Sort           core.QuerySort `query:"sort" enum:"number" default:"number"`
 }
@@ -565,6 +591,7 @@ func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactVersionV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`

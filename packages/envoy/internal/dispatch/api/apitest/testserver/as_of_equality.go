@@ -424,6 +424,32 @@ var AsOfEqualityRows = []AsOfRow{
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug}}
 	}, Window: apitest.WholePageWindow},
+	{Route: "GET /api/v2/artifacts/{id}/asks", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/artifacts/" + w.handbook + "/asks"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?state=open&include=thread"}}
+	}, Window: apitest.WholePageWindow},
+	{Route: "GET /api/v2/artifacts/{id}/comments", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/artifacts/" + w.handbook + "/comments"
+	}), Window: apitest.WholePageWindow},
+	{Route: "GET /api/v2/artifacts/{id}/events", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/artifacts/" + w.handbook + "/events"
+	}), Window: apitest.WholePageWindow},
+	{Route: "GET /api/v2/artifacts/{id}/versions", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/artifacts/" + w.notes + "/versions"},
+			{Target: "/api/v2/artifacts/" + w.spec + "/versions?sort=-number"},
+			{Target: "/api/v2/artifacts/" + w.Removed + "/versions", Removed: true},
+		}
+	}, Window: apitest.WholePageWindow},
+	{Route: "GET /api/v2/artifacts/{id}/versions/{number}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		versions := "/api/v2/artifacts/" + w.notes + "/versions/"
+		return []apitest.AsOfRead{
+			{Target: versions + "2"}, {Target: versions + "2?include=blocks&task-identities=true"}, {Target: versions + "3", Missing: true},
+		}
+	}},
+	{Route: "GET /api/v2/agents/{session_id}/artifacts", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/agents/" + apitest.AsOfAgentSession + "/artifacts?slug=" + w.uploadSlug
+	}), Window: apitest.WholePageWindow},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
 
