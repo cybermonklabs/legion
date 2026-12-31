@@ -302,6 +302,17 @@ func TestIssueBlockWorkRefusesAnIssueOfAVirtualRepository(t *testing.T) {
 			t.Errorf("issue %s selected for Block work and a virtual workspace was not refused: %v", spec.Issue, err)
 		}
 	}
+	// The config check loads a named Block issue beside virtual repositories, as main does. The
+	// launch keeps Block work for an issue whose repository no virtual workspace selects.
+	other := testVirtual()
+	other.Issues = nil
+	other.Repositories = []string{"example/other"}
+	vm := testMicroVM()
+	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, Issues: []string{spec.Issue}}
+	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm, Virtual: other})
+	if got, err := r.prepare(spec); err != nil || got.virtual != nil || got.blockWork() == nil {
+		t.Errorf("issue %s of a repository that no virtual workspace selects = virtual %v, Block work %v, %v; want Block work only", spec.Issue, got.virtual, got.blockWork(), err)
+	}
 }
 
 // TestIssueBlockWorkRefusesAnIssueThatLatticeSelects: the config check cannot see an issue's

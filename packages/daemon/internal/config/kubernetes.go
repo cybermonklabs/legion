@@ -821,46 +821,50 @@ func checkBlockWorkSelection(sandbox SandboxConfig) error {
 		}
 	}
 	if sandbox.Virtual != nil {
-		if err := checkBlockWorkOverlap(key, sandbox, issues, virtualKey, "virtual", sandbox.Virtual.Issues, len(sandbox.Virtual.Repositories) != 0); err != nil {
-			return err
+		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		}
+		for index, issue := range sandbox.Virtual.Issues {
+			if len(issues) == 0 || slices.Contains(issues, issue) {
+				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))
+			}
 		}
 	}
 	if lattice := sandbox.Lattice; lattice != nil && len(lattice.Repositories) != 0 {
-		if err := checkBlockWorkOverlap(key, sandbox, issues, latticeKey, "Lattice", lattice.Issues, len(lattice.Issues) == 0); err != nil {
-			return err
-		}
+		return checkBlockLatticeOverlap(key, sandbox, issues, lattice.Issues)
 	}
 	return nil
 }
 
-// checkBlockWorkOverlap refuses a Block selection that can take an issue that another workspace mode
-// selects: an issue pod has one workspace. A Block selection with no issues takes every issue whose
-// pod runs in a microVM. modeIssues are the issues that the mode names, and byRepository is true
-// when the mode also selects issues that it does not name, through its repositories (virtual:
-// repositories set; Lattice: issues omitted). agent-infra's project parser holds the same rule
-// (legion/projectchecks.go checkBlockWorkOverlap), so a project it accepts loads here.
-func checkBlockWorkOverlap(key string, sandbox SandboxConfig, issues []string, modeKey, mode string, modeIssues []string, byRepository bool) error {
+// checkBlockLatticeOverlap refuses a Block selection that can take an issue that the Lattice
+// selection takes: an issue pod has one workspace. A Block selection with no issues takes every
+// issue whose pod runs in a microVM. A Lattice selection with no issues takes every issue of its
+// repositories, so a Block issue can be one of them. The virtual rule above stays the daemon's
+// earlier rule, so a project with no Lattice block loads as it did before Lattice; agent-infra's
+// project parser (legion/projectchecks.go checkBlockWorkOverlap) may refuse more.
+func checkBlockLatticeOverlap(key string, sandbox SandboxConfig, issues, latticeIssues []string) error {
+	byRepository := len(latticeIssues) == 0
 	if len(issues) == 0 {
 		if byRepository && sandbox.AnyMicroVM() {
-			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, modeKey, key)
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, latticeKey, key)
 		}
 		var shared []string
-		for index, issue := range modeIssues {
+		for index, issue := range latticeIssues {
 			if sandbox.runsInMicroVM(issue) {
-				shared = append(shared, entryNamed(modeKey+".issues", index, issue))
+				shared = append(shared, entryNamed(latticeKey+".issues", index, issue))
 			}
 		}
 		if len(shared) != 0 {
-			return fmt.Errorf("%s selects every microVM issue, which includes %s, already in a %s workspace: name the selected issues in %s.issues", key, strings.Join(shared, ", "), mode, key)
+			return fmt.Errorf("%s selects every microVM issue, which includes %s, already in a Lattice workspace: name the selected issues in %s.issues", key, strings.Join(shared, ", "), key)
 		}
 		return nil
 	}
 	for index, issue := range issues {
-		switch named := slices.Index(modeIssues, issue); {
+		switch named := slices.Index(latticeIssues, issue); {
 		case named >= 0:
-			return fmt.Errorf("%s selects %s, which already uses a %s workspace", key, entryNamed(modeKey+".issues", named, issue), mode)
+			return fmt.Errorf("%s selects %s, which already uses a Lattice workspace", key, entryNamed(latticeKey+".issues", named, issue))
 		case byRepository:
-			return fmt.Errorf("%s names an issue that the %s workspace can also select through %s.repositories: an issue pod has one workspace", entryNamed(key+".issues", index, issue), mode, modeKey)
+			return fmt.Errorf("%s names an issue that the Lattice workspace can also select through %s.repositories: an issue pod has one workspace", entryNamed(key+".issues", index, issue), latticeKey)
 		}
 	}
 	return nil

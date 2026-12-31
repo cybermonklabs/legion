@@ -217,10 +217,7 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		{"gVisor issue", "    sandbox:\n      type: gvisor\n      microvm:\n" + work + issue + "}\n", "whose pod runs in gVisor"},
 		{"kept volume", microVM + "        keep_volume: true\n" + work + issue + "}\n", "keep_volume"},
 		{"virtual issue", microVM + work + issue + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
-		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache,
-			"block_work selects every microVM issue, which includes runtime.kubernetes.sandbox.virtual.issues entry 1, already in a virtual workspace"},
-		{"virtual issue beside virtual repositories", microVM + work + issue + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
-			"block_work.issues entry 1 names an issue that the virtual workspace can also select through runtime.kubernetes.sandbox.virtual.repositories"},
+		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
 		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
 			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
 		{"lattice issue", microVM + work + issue + "}\n" + lattice + ", issues: [LEGSMOKE-9]}\n",
@@ -267,11 +264,12 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		t.Errorf("block work with omitted issues and worker image = %+v, want just image %q", got, helper)
 	}
 
-	// The rule agent-infra's project parser holds: named Block issues that Lattice does not name
-	// beside Lattice issues, a Lattice block that selects no repository, a Lattice issue whose pod
-	// runs in gVisor, and Lattice repositories in a project where no issue runs in a microVM are
-	// accepted.
+	// A named Block issue beside virtual repositories loads, as on main. The rule agent-infra's
+	// project parser holds for Lattice: named Block issues that Lattice does not name beside
+	// Lattice issues, a Lattice block that selects no repository, a Lattice issue whose pod runs in
+	// gVisor, and Lattice repositories in a project where no issue runs in a microVM are accepted.
 	for _, sandbox := range []string{
+		microVM + work + issue + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
 		microVM + work + issue + "}\n" + lattice + ", issues: [LEGSMOKE-8]}\n",
 		microVM + work + "}\n      lattice: {server: 'https://lattice.example'}\n",
 		microVMCanary + work + "}\n" + lattice + ", issues: [LEGSMOKE-7]}\n",
@@ -280,6 +278,43 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+sandbox), noEnv); err != nil {
 			t.Errorf("LoadForValidation of a Block selection that Lattice does not overlap = %v\n%s", err, sandbox)
 		}
+	}
+}
+
+// A project with no Lattice block loads as it did before Lattice: the Block and virtual rule of
+// main 8ecbc891 holds. The same cases run at main as a comparison, so this function uses nothing
+// that main lacks. agent-infra's project parser may refuse more of them.
+func TestLoadForValidationKeepsTheBlockAndVirtualRuleOfAProjectWithNoLattice(t *testing.T) {
+	const helper = "registry.example.com/workdisk@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const microVM = "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n"
+	const gVisorCanary = "    sandbox:\n      type: gvisor\n      canary_issues: [LEGSMOKE-7]\n      microvm:\n        compute_class: example-microvm\n"
+	const gVisor = "    sandbox:\n      type: gvisor\n      microvm:\n"
+	const work = "        block_work: {image: " + helper
+	const gitCache = ", git_cache: 'https://git-cache.example.test'}\n"
+	const virtualIssue = "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"
+	for _, tc := range []struct {
+		name, sandbox, want string
+	}{
+		{"named Block issue beside virtual repositories", microVM + work + ", issues: [LEGSMOKE-9]}\n      virtual: {repositories: [acme/widgets]" + gitCache, ""},
+		{"named Block issue beside virtual issues and repositories", microVM + work + ", issues: [LEGSMOKE-9]}\n      virtual: {issues: [LEGSMOKE-8], repositories: [acme/widgets]" + gitCache, ""},
+		{"named Block issue beside another virtual issue", microVM + work + ", issues: [LEGSMOKE-9]}\n      virtual: {issues: [LEGSMOKE-8]" + gitCache, ""},
+		{"implicit selection with no virtual selection", gVisor + work + "}\n", ""},
+		{"implicit selection with a virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, virtualIssue},
+		{"implicit selection with a virtual canary issue of a gVisor project", gVisorCanary + work + "}\n      virtual: {issues: [LEGSMOKE-7]" + gitCache, virtualIssue},
+		{"Block issues in another order than the virtual issues", microVM + work + ", issues: [LEGSMOKE-8, LEGSMOKE-9]}\n      virtual: {issues: [LEGSMOKE-9, LEGSMOKE-8]" + gitCache, virtualIssue},
+		{"named Block issue a virtual issue names", microVM + work + ", issues: [LEGSMOKE-9]}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, virtualIssue},
+		{"implicit selection with virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
+			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories: name the selected issues in runtime.kubernetes.sandbox.microvm.block_work.issues"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.sandbox), noEnv)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("LoadForValidation = %v, want the acceptance main gives", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("LoadForValidation = %v, want main's refusal containing %q", err, tc.want)
+			}
+		})
 	}
 }
 
