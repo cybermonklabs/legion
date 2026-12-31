@@ -392,8 +392,9 @@ type gcRig struct {
 	halt    context.CancelFunc // ends the running daemon's issue worker
 	// admitted are the running daemon's lifecycle handlers as production composes them
 	// (admit.Handlers: the blockers mirror, the workflow engine, admission and the wait and goal
-	// reconcilers). The rig reads with its workflow engine alone; readWithAdmission reads with these.
+	// reconcilers), which the rig reads with. engine is the workflow engine among them.
 	admitted []intake.Handler
+	engine   *workflow.Engine
 	// readmitted is the grandchild as admission re-admitted it on its own todo (resumeOnItsOwnTodo).
 	readmitted *record.Issue
 }
@@ -422,15 +423,16 @@ func (r *gcRig) start() {
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
+	r.engine = engine
+	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
+	queue.life, queue.lifecycleHandlers = life, r.admitted
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
-	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
 }
 
-// readWithAdmission reads hint as read does, but with every lifecycle handler production's issue
-// worker runs (r.admitted) instead of the workflow engine alone, and then goes back to the engine
-// alone. The queue is settled on both sides of the swap: read waits for every read it woke.
+// readWithAdmission reads hint with every lifecycle handler production's issue worker runs
+// (r.admitted). start gives the worker the same handlers, so it reads as read does unless a test
+// replaced them. The queue is settled on both sides of the swap: read waits for every read it woke.
 func (r *gcRig) readWithAdmission(hint intake.IssueHint) {
 	r.t.Helper()
 	engineAlone := r.queue.lifecycleHandlers
