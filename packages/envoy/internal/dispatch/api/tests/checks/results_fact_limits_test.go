@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -276,4 +277,38 @@ func TestTwoResultsReadsOfOneMissingFactSendOneRequest(t *testing.T) {
 			t.Fatalf("read %d answers %q, want at_basis", index, answer[commit])
 		}
 	}
+}
+
+// A writer's results read the facts share refuses asks GitHub nothing about its commit's pull
+// requests and answers the result unknown, and leaves no claim or failed mark on the commit: the
+// merge gate and the close, which read the same process's marks, would take a failed mark as a
+// failed read for five minutes. Once the share frees sends, the next read asks GitHub at once.
+func TestARefusedResultsReadLeavesNoFailedMarkOnItsCommit(t *testing.T) {
+	t.Parallel()
+	rig := newDiscoveryRig(t, apitest.FixtureAppPEM(t), "FLMARK")
+	rig.Upload(t, parityBeforeMergeCheck)
+	rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	pool := rig.stack.rig.Database.Pool
+	if _, err := pool.Exec(context.Background(), `
+		insert into github_send_allowances (name, sends)
+		select $1, array(select clock_timestamp() - interval '1 minute' from generate_series(1, $2::int))`,
+		delivery.ResultsFactShare, delivery.ResultsFactSendsPerHour); err != nil {
+		t.Fatalf("spend the facts share: %v", err)
+	}
+	key := pullsKey(parityRepo, unheadedCommit)
+	read, made := rig.Read(t, discoveryWriter, "the read the spent share refuses")
+	wantAsked(t, made, key, 0)
+	if got := standsText(apitest.ResultRead(t, read, "k1", rig.ids[passAtUnheaded]).CommitStands); !strings.HasPrefix(got, model.CommitUnknown) {
+		t.Errorf("with the share spent, %s stands %q, want unknown", passAtUnheaded, got)
+	}
+	if held := api.ServerCommitPullsForTest(rig.served).Held(parityRepo, unheadedCommit, rig.clock.Now()); held != delivery.CommitPullUnheld {
+		t.Fatalf("the refused read left the commit's pull requests %s, want unheld, so the next reader asks GitHub at once", held)
+	}
+	if _, err := pool.Exec(context.Background(), `delete from github_send_allowances where name = $1`, delivery.ResultsFactShare); err != nil {
+		t.Fatal(err)
+	}
+	rig.github.Answer(key, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+	read, made = rig.Read(t, discoveryWriter, "the read once the share frees sends")
+	wantAsked(t, made, key, 1)
+	rig.wantStands(t, read, "k1", passAtUnheaded, fmt.Sprintf("%s pull request 61 at %.7s", model.CommitAtBasis, unheadedCommit))
 }

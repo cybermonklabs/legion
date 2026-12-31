@@ -983,13 +983,11 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
-	if delivery.ResultsLimitKept(readErr) {
-		// A results limit kept the read from GitHub: the commit's pull requests are not known,
-		// and no reader of the process (the close and the merge gate among them) is told they
-		// failed, so the next read asks again.
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{failed: true}
-	}
+	// A results limit that kept the read from GitHub (delivery.ResultsLimitKept) is no failed
+	// read: the pull requests read before it are stored as main stores them, and the claim is
+	// released, not failed, so no reader of the process (the close and the merge gate among them)
+	// is told the commit's discovery failed, and the next read asks again.
+	limited := delivery.ResultsLimitKept(readErr)
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
@@ -998,7 +996,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	if storeErr == nil && c.server.ResultsStored != nil {
 		c.server.ResultsStored(ctx, repo, sha)
 	}
-	if readErr != nil {
+	if readErr != nil && !limited {
 		logFailedDiscovery(repo, sha, readErr)
 	}
 	failed := readErr != nil || unattributedPast(pulls, sha, issue)
@@ -1007,12 +1005,19 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(storeErr)...)...)
 		c.answers.Add(pulls)
+		if limited {
+			claims.Release(repo, sha, claimed)
+			return commitDiscovery{learned: true, failed: true}
+		}
 		if failed {
 			claims.Fail(repo, sha, claimed)
 			return commitDiscovery{learned: true, failed: true}
 		}
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha)}
+	case limited:
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{learned: written > 0, failed: true}
 	case failed:
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
