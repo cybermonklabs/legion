@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -28,16 +27,6 @@ type contentWriteProbe struct {
 	send            func(t *testing.T) *httptest.ResponseRecorder
 }
 
-func undeclaredDocumentRoutes() map[string]bool {
-	routes := map[string]bool{}
-	for _, route := range apptest.Table(false) {
-		if undeclaredDocumentRoute(route) {
-			routes[apptest.RouteName(route)] = true
-		}
-	}
-	return routes
-}
-
 func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
 	if route.Method == http.MethodGet || route.WritesContent || route.TestHook {
 		return false
@@ -52,7 +41,7 @@ func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
 // entry point a write of caller content reaches by the route the request came in on. Here each
 // route declared WritesContent is sent one valid request (an upload over an existing document,
 // so it reaches ReplaceText), which must reach one of them for the document it names; and each
-// route undeclaredDocumentRoutes names - a title's correction, a named version, a review, an
+// route undeclaredDocumentRoute takes - a title's correction, a named version, a review, an
 // ask's answer, a suggestion's accept, a comment's edit - is sent one valid request, which must
 // reach none for the document it acts on. A route of either kind with no request here fails, and
 // so does a request to a route the table does not hold. Every other route is held to the same
@@ -357,28 +346,20 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 	}
 
-	table, declared := map[string]bool{}, map[string]bool{}
+	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.Table(true) {
-		table[apptest.RouteName(route)] = true
-		if route.WritesContent {
-			declared[apptest.RouteName(route)] = true
-		}
-	}
-	undeclared := undeclaredDocumentRoutes()
-	if len(undeclared) == 0 {
-		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
+		routes[apptest.RouteName(route)] = route
 	}
 	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
 		return route.WritesContent || undeclaredDocumentRoute(route)
 	})
-	probed := map[string]bool{}
-	reached := 0
+	wroteAsDeclared, heldToNone := 0, 0
 	for _, probe := range probes {
-		if !table[probe.route] {
+		route, held := routes[probe.route]
+		if !held {
 			t.Errorf("a request is sent to %s, which the route table does not hold", probe.route)
 			continue
 		}
-		probed[probe.route] = true
 		before, requests := contentWritesUnder(probe.route, probe.document), tour.RouteRequests.RequestsTo(probe.route)
 		answered := probe.send(t)
 		if answered.Code != probe.status {
@@ -388,34 +369,26 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		if tour.RouteRequests.RequestsTo(probe.route) == requests {
 			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
 		}
-		if declared[probe.route] || undeclared[probe.route] {
-			visits.AddNamed(probe.route)
+		if route.WritesContent || undeclaredDocumentRoute(route) {
+			visits.Add(route)
 		}
 		wrote := contentWritesUnder(probe.route, probe.document) - before
 		switch {
-		case declared[probe.route] && wrote == 0:
+		case route.WritesContent && wrote == 0:
 			t.Errorf("%s is declared WritesContent and its request reached none of ReplaceText, ApplyOps, RebuildDocument and SetAskBlockText", probe.route)
-		case !declared[probe.route] && wrote > 0:
+		case !route.WritesContent && wrote > 0:
 			t.Errorf("%s writes caller content (%d calls of the document service's content writes) and is not declared WritesContent", probe.route, wrote)
-		case declared[probe.route]:
-			reached++
+		case route.WritesContent:
+			wroteAsDeclared++
+		default:
+			heldToNone++
 		}
 	}
-	for _, route := range slices.Sorted(maps.Keys(declared)) {
-		if !probed[route] {
-			t.Errorf("%s is declared WritesContent and this test sends it no request", route)
-		}
+	if wroteAsDeclared == 0 || heldToNone == 0 {
+		t.Fatalf("UNKNOWN: %d declared routes reached a content write and %d undeclared routes were held to none, want some of both, or nothing was judged",
+			wroteAsDeclared, heldToNone)
 	}
-	for _, route := range slices.Sorted(maps.Keys(undeclared)) {
-		if !probed[route] {
-			t.Errorf("%s is a mutating route of a document, an ask or a comment, not declared WritesContent, and this test sends it no request", route)
-		}
-	}
-	if reached == 0 {
-		t.Fatal("UNKNOWN: no declared route's request was counted, so the recorder saw nothing to judge the others by")
-	}
-	t.Logf("%d of %d routes declared WritesContent reached a content write of the document service; %d undeclared routes of a document, an ask or a comment were each sent a request",
-		reached, len(declared), len(undeclared))
+	t.Logf("%d routes declared WritesContent reached a content write of the document service, and %d undeclared routes reached none", wroteAsDeclared, heldToNone)
 }
 
 func contentWritesUnder(route, document string) int {

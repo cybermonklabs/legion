@@ -10,31 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func Declared(name string) core.RouteDeclForTest {
-	if route, found := core.DeclaredRouteForTest(name); found {
-		return route
-	}
-	return v2AnswersRows()[name]
-}
-
-func v2AnswersRows() map[string]core.RouteDeclForTest {
-	rows := map[string]core.RouteDeclForTest{}
-	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if row.Method == http.MethodGet && row.Versions == core.OnlyV2ForTest && row.Read.AsOf == core.AsOfAnswersForTest {
-			pattern := core.VersionPrefixForTest(core.ApiV2ForTest) + row.Pattern
-			rows[row.Method+" "+pattern] = core.RouteDeclForTest{
-				Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read, AbsentFields: row.AbsentFields,
-			}
-		}
-	}
-	return rows
-}
 
 func RowAnswersAsOf(route core.ApiRouteForTest) bool {
 	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest

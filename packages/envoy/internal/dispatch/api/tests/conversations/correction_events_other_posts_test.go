@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -48,7 +49,8 @@ func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 
 func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database := testserver.BrowserDocumentServiceServing(t, apptest.RegisterModules)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Register: apptest.RegisterModules})
+	documentService := testserver.RoutedDocuments(t, served)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
 	routes := correctionDeleteRoutes(t)
 	visits := apptest.VisitsOf(t, false, deletesAPost)

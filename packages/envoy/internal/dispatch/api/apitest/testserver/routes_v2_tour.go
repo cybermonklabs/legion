@@ -38,7 +38,7 @@ type TourStep struct {
 	Pattern           string
 	Name              string
 	Setup             func(t *testing.T, tour *RouteTour) TourRequest
-	SetupIsolated     func(t *testing.T) (*RouteTour, TourRequest)
+	SetupIsolated     func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest)
 	Status            int
 	Missing           []TourMissing
 	NoCredential      apicode.Code
@@ -169,16 +169,6 @@ func (tour *RouteTour) Serve(sending *http.Request) *httptest.ResponseRecorder {
 func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTest {
 	t.Helper()
 	return tour.RequireMounted(t, step.Method, step.Pattern)
-}
-
-func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range table {
-		if core.ApiRouteV2BoundForTest(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
 }
 
 func DeclaredQueryKeys(route core.ApiRouteForTest) []string {

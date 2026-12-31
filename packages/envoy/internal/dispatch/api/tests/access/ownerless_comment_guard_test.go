@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,7 +65,7 @@ const keptText = "A comment on the issue."
 
 func newOwnerlessThread(t *testing.T) ownerlessThread {
 	t.Helper()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	issue := tour.Issue(t)
 	thread := ownerlessThread{tour: tour, handler: tour.Handler, database: tour.Database, issue: issue.Key, project: tour.ProjectOf(t, issue)}
 
@@ -507,7 +508,7 @@ func (body *heldBody) wasRead() (struct{}, bool) {
 // write of a comment on an issue of the token's project.
 func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewDelegationAPIRig(t)
+	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Ownerless delegation")
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
 	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
@@ -518,9 +519,13 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 		request.Header.Set("Content-Type", "application/json")
 		return rig.Serve(request)
 	}
+	delegatesACommentWrite := func(route core.ApiRouteForTest) bool {
+		return route.Delegation != "" && route.IDs != nil && route.IDs.Kind == "comment"
+	}
 	gated := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.Delegation == "" || route.IDs == nil || route.IDs.Kind != "comment" {
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, delegatesACommentWrite)
+	for _, route := range testserver.ServedRoutes(rig.Served) {
+		if !delegatesACommentWrite(route) {
 			continue
 		}
 		gated++
@@ -531,6 +536,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 		if control := send(route, own.Comment); control.Code != http.StatusBadRequest || apitest.GateRefusalOf(control).Code != "INVALID_JSON" {
 			t.Errorf("%s of the comment on the issue: %d %s, want 400 INVALID_JSON", name, control.Code, control.Body.String())
 		}
+		visits.Add(route)
 	}
 	if gated == 0 {
 		t.Fatal("the delegated-write gate holds no route of a comment")

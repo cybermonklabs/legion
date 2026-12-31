@@ -23,11 +23,6 @@ func NewInteractionHandler(t *testing.T, makeDocs func(*store.Store) docs.API, a
 
 func NewInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
-	return newInteractionServer(t, api.RegisterForTest, makeDocs, adjust...)
-}
-
-func newInteractionServer(t testing.TB, register RegisterServer, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
-	t.Helper()
 	database := storetest.Open(t)
 	var docsAPI docs.API
 	if makeDocs != nil {
@@ -52,7 +47,7 @@ func newInteractionServer(t testing.TB, register RegisterServer, makeDocs func(*
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	srv := register(mux, t.Context(), deps)
+	srv := api.RegisterForTest(mux, t.Context(), deps)
 	(*api.ServerReferencesBoundForTest(srv)) = apitest.TestReferencesClosureBound
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(srv))
 	return mux, database, deps, srv

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -847,7 +848,7 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 
 func TestEachKeptRefusalThatListsIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	rig.MakePrivate(t)
 	kept := []byte(`{"code":"PARENT_STATUS_CONFLICT","error":"` + hidden + ` is open.","issues":[{"key":"` + hidden + `","title":"Private issue","status":"todo","relation":"child"}]}`)
@@ -861,10 +862,13 @@ func TestEachKeptRefusalThatListsIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 		})
 	}
 	checked := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.NoRequestKey || route.Method == http.MethodGet {
+	keyed := func(route core.ApiRouteForTest) bool { return !route.NoRequestKey && route.Method != http.MethodGet }
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, keyed)
+	for _, route := range testserver.ServedRoutes(rig.Served) {
+		if !keyed(route) {
 			continue
 		}
+		visits.Add(route)
 		mounted := core.NewMountForTest(core.MountFieldsForTest{Route: &route})
 		ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, mounted),
 			model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})

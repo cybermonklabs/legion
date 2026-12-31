@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -125,39 +126,20 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 	}
 }
 
-func versionRoutePatterns() []string {
-	var patterns []string
-	for _, route := range apptest.Table(false) {
-		if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}") {
-			patterns = append(patterns, apptest.RouteName(route))
-		}
-	}
-	slices.Sort(patterns)
-	return patterns
+func answersANumberedVersion(route core.ApiRouteForTest) bool {
+	return route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}")
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
-	wantRoutes := []string{
-		"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
-		"GET /api/v1/artifacts/{id}/versions/{number}",
-		"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}",
-		"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
-		"GET /api/v2/artifacts/{id}/versions/{number}",
-	}
-	served := versionRoutePatterns()
-	for _, pattern := range served {
-		if !slices.Contains(wantRoutes, pattern) {
-			t.Fatalf("%s answers a numbered version and no reading below covers it; cover it here or say why it carries no tree", pattern)
+	server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
+	visits := apptest.VisitsOf(t, false, answersANumberedVersion)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server.ServeHTTP(w, r)
+		if r.Method == http.MethodGet && strings.HasSuffix(r.Pattern, "/versions/{number}") {
+			visits.AddNamed(r.Pattern)
 		}
-	}
-	for _, pattern := range wantRoutes {
-		if !slices.Contains(served, pattern) {
-			t.Fatalf("the route table no longer serves %s; the table serves %v", pattern, served)
-		}
-	}
-
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
+	})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const head = "# Release\n\n"
 	const kept = ":::callout{#note kind=\"note\" title=\"\"}\nKeep this.\n:::\n"

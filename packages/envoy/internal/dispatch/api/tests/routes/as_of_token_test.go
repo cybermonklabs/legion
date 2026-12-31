@@ -62,7 +62,11 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			for _, read := range row.Reads(world) {
+			reads := row.Reads(world)
+			if len(reads) == 0 {
+				t.Fatal("the harness's row holds no read")
+			}
+			for _, read := range reads {
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)

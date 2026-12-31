@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -39,7 +40,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 			}
 		}()
 		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
-			ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut,
+			ResponseWriter: response, Route: route, Absent: apptest.TableRoute(t, route).AbsentFields, Cut: cut,
 			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(false, route, problem) },
 		})
 		core.PastAnswerServeForTest(answer, request, func(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +92,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut, Misnamed: func(_, problem string) {
+		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: response, Route: route, Absent: apptest.TableRoute(t, route).AbsentFields, Cut: cut, Misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}})
 		defer func() { aborted = recover() }()
