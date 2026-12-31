@@ -180,7 +180,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText},
+		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `events.review_rounds` reads the last Legion footer of a review's body, not the first, so a
+  review whose text quotes an earlier round's footer names its own session, phase, head and entry.
+  Migration `20261224151320_review_rounds_last_footer` changes the DEFAULT of
+  `events.pull_request_reviews.footer`; a row stored before it keeps the first footer.
+time: 2026-12-24T15:16:37Z
+custom:
+    Issue: INFRA-9191
