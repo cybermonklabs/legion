@@ -2530,6 +2530,8 @@ It asks for one installation token per repository for the whole roster, and read
 Each read takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
 When the in-flight limit refuses that lease, the read waits for a free slot.
 When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
+Every lease of the durable budget, a forward's or a roster read's, ends with its request, at most 30 seconds after the broker took it.
+A broker that dies during the request never settles its lease: 30 seconds past that deadline the lease counts as spent, without refund, and as finished then, so it no longer holds an in-flight slot or keeps the next hour's rate window from opening, and nobody has to clear it.
 The roster's row reads (the tip and caller-file reads above) stop 15 seconds after the roster starts (or after two thirds of the time left, when the request's deadline is nearer than 22.5 seconds), and each row read by then still gets its ticket.
 When the stored budget is unverified, the roster first reads GitHub's rate limit: an installation token, then `GET /rate_limit`.
 The 15 seconds do not cut that read; its own bounds are 8 seconds for the token and 8 seconds for `/rate_limit`, so it can take up to about 16 seconds.

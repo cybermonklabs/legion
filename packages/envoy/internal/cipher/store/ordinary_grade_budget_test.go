@@ -70,6 +70,7 @@ func refuseOrdinaryBudget(t *testing.T, st *store.Store, reason string) {
 }
 
 func TestOrdinaryGradeBudgetRequiresCurrentInstallationReading(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	refuseOrdinaryBudget(t, st, "unverified_rate")
 
@@ -94,6 +95,7 @@ func TestOrdinaryGradeBudgetRequiresCurrentInstallationReading(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetLastCallAtRemainingFence(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 5001))
 	finishOrdinaryBudget(t, st, reserveOrdinaryBudget(t, st), nil)
@@ -101,6 +103,7 @@ func TestOrdinaryGradeBudgetLastCallAtRemainingFence(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetLastCallAtWriterCeiling(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 13001))
 	updated, err := st.Pool.Exec(t.Context(), `update ordinary_grade_budgets set forwards = 1999 where installation_id = $1`, ordinaryBudgetInstallation)
@@ -123,6 +126,7 @@ func reserveOrdinaryRosterBudget(t *testing.T, st *store.Store) store.OrdinaryGr
 // A roster read spends the installation allowance under the reserve floor, and not the writer's
 // forward ceiling: with every forward of the window spent, the roster still reads its tips.
 func TestOrdinaryGradeBudgetRosterReadsSkipTheWriterCeiling(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 5002))
 	updated, err := st.Pool.Exec(t.Context(), `update ordinary_grade_budgets set forwards = 2000 where installation_id = $1`, ordinaryBudgetInstallation)
@@ -146,6 +150,7 @@ func TestOrdinaryGradeBudgetRosterReadsSkipTheWriterCeiling(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetSharesLastCallBetweenPools(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)
 	peer, err := store.Open(ctx, st.Pool.Config().ConnString())
@@ -198,6 +203,7 @@ func TestOrdinaryGradeBudgetSharesLastCallBetweenPools(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetFourSlotsSurviveExpiryAndDuplicateFinish(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	reading := ordinaryBudgetReading(t, st, 6000)
 	seedOrdinaryBudget(t, st, reading)
@@ -238,6 +244,7 @@ func TestOrdinaryGradeBudgetFourSlotsSurviveExpiryAndDuplicateFinish(t *testing.
 // rate window opens and the next forward is reserved, whether that forward was settled or its
 // broker died before it settled. A late settlement of the dead broker's lease changes nothing.
 func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		settled bool
@@ -246,6 +253,7 @@ func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
 		{"the broker died before it settled", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			st := storetest.Open(t)
 			seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 9000))
 			lease := reserveOrdinaryBudget(t, st)
@@ -293,6 +301,7 @@ func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetFailedForwardReleasesSlotWithoutRefund(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 5005))
 	leases := make([]store.OrdinaryGradeBudgetLease, 4)
@@ -306,6 +315,7 @@ func TestOrdinaryGradeBudgetFailedForwardReleasesSlotWithoutRefund(t *testing.T)
 }
 
 func TestOrdinaryGradeBudgetOlderResponseCannotReviveAllowance(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	reading := ordinaryBudgetReading(t, st, 6000)
 	seedOrdinaryBudget(t, st, reading)
@@ -325,6 +335,7 @@ func TestOrdinaryGradeBudgetOlderResponseCannotReviveAllowance(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetResponseAccountsForLaterReservations(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	reading := ordinaryBudgetReading(t, st, 6000)
 	seedOrdinaryBudget(t, st, reading)
@@ -340,6 +351,7 @@ func TestOrdinaryGradeBudgetResponseAccountsForLaterReservations(t *testing.T) {
 // A forward's rate reading may predate a later roster read, so it is discounted by that read
 // as by a later forward.
 func TestOrdinaryGradeBudgetResponseAccountsForLaterRosterReads(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	reading := ordinaryBudgetReading(t, st, 6000)
 	seedOrdinaryBudget(t, st, reading)
@@ -353,6 +365,7 @@ func TestOrdinaryGradeBudgetResponseAccountsForLaterRosterReads(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetRolloverRequiresNewEvidenceAfterSettlement(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 5001))
 	lease := reserveOrdinaryBudget(t, st)
@@ -381,6 +394,7 @@ func TestOrdinaryGradeBudgetRolloverRequiresNewEvidenceAfterSettlement(t *testin
 }
 
 func TestOrdinaryGradeBudgetExpiredWindowStaysClosed(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	reading := ordinaryBudgetReading(t, st, 6000)
 	seedOrdinaryBudget(t, st, reading)
@@ -403,6 +417,7 @@ func TestOrdinaryGradeBudgetExpiredWindowStaysClosed(t *testing.T) {
 }
 
 func TestOrdinaryGradeBudgetIgnoresCrossedResponse(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	reading := ordinaryBudgetReading(t, st, 5002)
 	seedOrdinaryBudget(t, st, reading)

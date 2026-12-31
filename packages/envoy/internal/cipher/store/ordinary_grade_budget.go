@@ -17,6 +17,10 @@ const (
 	ordinaryGradeInFlightLimit  = 4
 	ordinaryGradeForwardTimeout = 30 * time.Second
 	ordinaryGradeResetGuard     = 5 * time.Second
+	// ordinaryGradeLeaseLapse is how long past its deadline a lease that nobody settled still
+	// counts as running. Its request has ended at the deadline, so a broker that has not settled
+	// it by then died during the request.
+	ordinaryGradeLeaseLapse = 30 * time.Second
 )
 
 // OrdinaryGradeRateReading comes from an authenticated GitHub core rate reading for the exact
@@ -30,7 +34,9 @@ type OrdinaryGradeRateReading struct {
 
 // OrdinaryGradeBudgetLease permits one forward or one roster read. Use Deadline for the request
 // and its response body. The slot stays occupied until FinishOrdinaryGradeBudget records
-// completion, even after Deadline.
+// completion, or until the lease is 30 seconds past Deadline: a broker that died during the
+// request never settles it, so from then the lease counts as spent, without refund, and as
+// finished at that moment.
 type OrdinaryGradeBudgetLease struct {
 	Deadline       time.Time
 	installationID int64
@@ -69,7 +75,31 @@ func lockOrdinaryGradeBudget(ctx context.Context, tx pgx.Tx, installationID int6
 	return budget, err
 }
 
-func ordinaryGradeBudgetClockAndActive(ctx context.Context, tx pgx.Tx, installationID int64) (time.Time, int, error) {
+// ordinaryGradeBudgetClockAndActive reads the database clock and counts the installation's
+// running leases. It first settles each lease more than ordinaryGradeLeaseLapse past its deadline,
+// which a broker that died during the request left: the lease stays spent, its slot is released,
+// and budget records it as finished at the end of that lapse, so the next window still needs a
+// reading taken after it. The caller holds the budget's row lock.
+func ordinaryGradeBudgetClockAndActive(ctx context.Context, tx pgx.Tx, budget *ordinaryGradeBudget, installationID int64) (time.Time, int, error) {
+	var lapsedUntil *time.Time
+	if err := tx.QueryRow(ctx, `
+		with lapsed as (
+			delete from ordinary_grade_budget_leases
+			where installation_id = $1 and forward_deadline < clock_timestamp() - $2::double precision * interval '1 second'
+			returning forward_deadline)
+		select max(forward_deadline) + $2::double precision * interval '1 second' from lapsed`,
+		installationID, ordinaryGradeLeaseLapse.Seconds()).Scan(&lapsedUntil); err != nil {
+		return time.Time{}, 0, err
+	}
+	if lapsedUntil != nil {
+		if _, err := tx.Exec(ctx, `update ordinary_grade_budgets set last_finished_at = greatest(last_finished_at, $2) where installation_id = $1`,
+			installationID, *lapsedUntil); err != nil {
+			return time.Time{}, 0, err
+		}
+		if budget.lastFinishedAt == nil || lapsedUntil.After(*budget.lastFinishedAt) {
+			budget.lastFinishedAt = lapsedUntil
+		}
+	}
 	var now time.Time
 	var active int
 	err := tx.QueryRow(ctx, `select clock_timestamp(), count(*) from ordinary_grade_budget_leases where installation_id = $1`, installationID).Scan(&now, &active)
@@ -88,8 +118,9 @@ func (reading OrdinaryGradeRateReading) currentAt(now time.Time) bool {
 
 // SeedOrdinaryGradeBudget opens a rate window from trusted installation evidence. In an open
 // window a standalone reading may omit any previous reservation, so it can only lower the
-// allowance and is discounted by the number already reserved. Rollover requires all previous
-// forwards to have finished and a reading after their completion and the prior reset.
+// allowance and is discounted by the number already reserved. Rollover requires every previous
+// lease to have finished, or to be 30 seconds past its deadline, and a reading after their
+// completion and the prior reset.
 func (s *Store) SeedOrdinaryGradeBudget(ctx context.Context, reading OrdinaryGradeRateReading) error {
 	if !reading.valid() {
 		return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
@@ -105,7 +136,7 @@ func (s *Store) SeedOrdinaryGradeBudget(ctx context.Context, reading OrdinaryGra
 		if err != nil {
 			return err
 		}
-		now, active, err := ordinaryGradeBudgetClockAndActive(ctx, tx, reading.InstallationID)
+		now, active, err := ordinaryGradeBudgetClockAndActive(ctx, tx, &budget, reading.InstallationID)
 		if err != nil {
 			return err
 		}
@@ -189,7 +220,7 @@ func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID i
 			return err
 		}
 		sampleStarted := time.Now()
-		now, active, err := ordinaryGradeBudgetClockAndActive(ctx, tx, installationID)
+		now, active, err := ordinaryGradeBudgetClockAndActive(ctx, tx, &budget, installationID)
 		if err != nil {
 			return err
 		}
@@ -263,8 +294,9 @@ func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID i
 // body have ended. Pass nil without usable rate headers, including a failed forward. A reading
 // must come from this lease's own request and can only lower its own installation and window's
 // allowance; it is discounted by every forward or roster read reserved after it or alongside it.
-// Repeating settlement has no effect. A lost worker's slot requires definitive completion evidence
-// before an operator can clear it. An outstanding slot prevents the next window from opening.
+// Repeating settlement has no effect, and so does a settlement after the lease counted as spent.
+// An outstanding lease prevents the next window from opening until it is settled or 30 seconds
+// past its deadline.
 func (s *Store) FinishOrdinaryGradeBudget(ctx context.Context, lease OrdinaryGradeBudgetLease, reading *OrdinaryGradeRateReading) error {
 	if lease.id <= 0 || lease.installationID <= 0 {
 		return errors.New("invalid ordinary grade budget lease")
