@@ -180,14 +180,16 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // three owner rows together (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it
 // takes, which its callback fills as SendBatch reads it, before the callback of the statement b
 // queues after it: a read that the keys guard reads the answer in its own callback. A callback
-// queued before s that fails on the client, such as one that answers pgx.ErrNoRows, does not keep
-// s from being read, as it does not keep the registry's own takes (advisorystore.Batch.Send), and
-// SendBatch answers the first failure, s's own where s failed first; the answer's Err is then s's
-// own. The registry sends one probe statement of its own right before s, in the same round trip,
-// whose answer tells whether Postgres ran s (advisorystore.Batch.QueueKeys): behind a failure of the
-// server's in its part, and where SendBatch does not send it, s did not run and the answer's Err is
-// advisorystore.ErrNotRun; behind a callback whose read failed on the client in pgx's default mode,
-// s ran unread and the answer's Err is advisorystore.ErrNotRead, so the transaction must roll back.
+// queued before s that fails on the client after it read its result, such as one that answers
+// pgx.ErrNoRows, does not keep s from being read, as it does not keep the registry's own takes
+// (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
+// first; the answer's Err is then s's own. A callback before s that reads its result through
+// QueryRow scans it. The registry sends one probe statement of its own right before s, in the same
+// round trip, whose answer tells whether Postgres ran s (advisorystore.Batch.QueueKeys): behind a
+// failure of the server's in its part, and where SendBatch does not send it, s did not run and the
+// answer's Err is advisorystore.ErrNotRun; behind a callback whose read failed on the client in
+// pgx's default mode, s may have run unread and the answer's Err is advisorystore.ErrNotRead, so
+// the transaction must roll back.
 // A wait, and the probe before it, run under the statement_timeout in force, which the caller sets
 // around it (QueueStatementTimeout, or a lift and its restore); where that bound ends during the
 // probe, the answer's Err is advisorystore.ErrNotRun and SendBatch answers the SQLSTATE 57014.

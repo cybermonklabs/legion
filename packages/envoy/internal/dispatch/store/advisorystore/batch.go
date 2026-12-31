@@ -98,7 +98,8 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // or when the returned results close, is not (TraceBatchEnd).
 // Close the returned results as usual. Before the last take or statement over keys,
 // Send wraps the caller's callbacks (sentPart.callback): it retains their first error, skips
-// their later callbacks and lets pgx keep reading. Close answers that error. If the callback
+// their later callbacks, closes the rows a callback opened through Query and left open, and lets
+// pgx keep reading. Close answers that error. If the callback
 // read its result cleanly before returning its own error, such as pgx.ErrNoRows, later takes
 // and statements over keys are still read and timed and their holds last to the transaction's
 // end.
@@ -162,6 +163,8 @@ type sentPart struct {
 	arm      clockArm
 	clockArg [1]any
 	failed   error
+	began    bool
+	opened   openedRows
 	open     bool
 }
 
@@ -222,13 +225,30 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 
 func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResults) error {
 	return func(results pgx.BatchResults) error {
+		p.began = true
 		if p.failed != nil {
 			_, err := results.Exec()
 			return err
 		}
-		p.fail(fn(results))
+		p.opened = openedRows{BatchResults: results}
+		p.fail(fn(&p.opened))
+		if p.opened.rows != nil {
+			p.opened.rows.Close()
+		}
+		p.opened = openedRows{}
 		return nil
 	}
+}
+
+type openedRows struct {
+	pgx.BatchResults
+	rows pgx.Rows
+}
+
+func (r *openedRows) Query() (pgx.Rows, error) {
+	rows, err := r.BatchResults.Query()
+	r.rows = rows
+	return rows, err
 }
 
 func (p *sentPart) fail(err error) {
@@ -274,6 +294,7 @@ func (p *sentPart) releaseClock() {
 
 func (p *sentPart) readT0(results pgx.BatchResults) error {
 	p.t0Read = true
+	p.began = true
 	rows, err := results.Query()
 	if err != nil {
 		return err
