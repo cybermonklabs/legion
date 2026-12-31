@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 // v-testing-all-applicable: two attested unmerged inputs share a pull whose two applicable checks
@@ -25,14 +25,17 @@ import (
 func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 	for _, named := range []string{"left", "right"} {
 		t.Run(named, func(t *testing.T) {
-			f := testserver.NewTaskSettlementFixture(t,
-				map[string]any{"id": "left", "role": "implementer", "merges": false},
-				map[string]any{"id": "right", "role": "implementer", "merges": false},
-				map[string]any{"id": "outside", "role": "implementer", "merges": false},
-				map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"outside"}})
+			f := testserver.NewTaskSettlementFixture(t)
 			const outsidePull = apitest.SettlementPull + 1
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, outsidePull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, outsidePull)
+			// The test attests both inputs on their shared pull request, so it names that pull.
+			f.SetPlan(t,
+				map[string]any{"id": "left", "role": "implementer", "merges": false},
+				map[string]any{"id": "right", "role": "implementer", "merges": false},
+				map[string]any{"id": "outside", "role": "implementer", "merges": false},
+				map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"outside"},
+					"pull_request": apitest.SettlementPull})
 			producer := f.Worker(t, "session-implementer")
 			inputs := map[string]string{}
 			for _, task := range []string{"left", "right", "outside"} {
@@ -54,8 +57,8 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 			tester := f.Worker(t, "session-tester")
 			binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 			f.PublishAt(t, apitest.TaskWorkflowHead, nil,
-				*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "a-proof", State: "no", Reason: "fail", Version: 1}),
-				*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "b-proof", State: "no", Reason: "fail", Version: 1}))
+				*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "a-proof", State: "no", Reason: "fail", Version: 1}),
+				*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "b-proof", State: "no", Reason: "fail", Version: 1}))
 
 			for _, outside := range [][]string{{"outside"}, {named, "outside"}} {
 				apitest.RequireRefusedNaming(t, "failed_tasks naming the same-commit task the test does not attest",
@@ -114,7 +117,7 @@ func TestTaskTesterContraryVerdictWaitsForDelayedChecks(t *testing.T) {
 			attempt := f.Take(t, "test", f.Team)
 			worker := f.Worker(t, "session-tester")
 			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-			proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			proof := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 			f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 			answer := apitest.WantStatus(t, "record the tester's report", f.Submit(t, attempt, binding, worker,
 				report.Facts{Summary: "Ran the checks", Verdict: tc.verdict, Body: "{}"}), http.StatusOK)
@@ -128,7 +131,7 @@ func TestTaskTesterContraryVerdictWaitsForDelayedChecks(t *testing.T) {
 				t.Fatalf("the %s verdict acted before the checks decided: %+v", tc.verdict, before)
 			}
 
-			(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = tc.state, tc.reason
+			(*delivery.CheckStateAtStateForTest(&proof)), (*delivery.CheckStateAtReasonForTest(&proof)) = tc.state, tc.reason
 			f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 			f.RequireStoredDecision(t, receipt.ID, tc.want)
 			after := f.Workflow(t)
@@ -208,7 +211,7 @@ func TestTaskTesterRefusedAndStaleReportsChangeNothingWithPassingChecks(t *testi
 		unchanged("the stale attempt's report " + evidence)
 	}
 	attempts("without check evidence")
-	pass := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	pass := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+1, apitest.LifecycleNextHead, "open", f.Issue.Key)
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, pass),
 		taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull+1, pass))
@@ -259,11 +262,11 @@ func TestTaskTesterTestDeclaredResultsKeepTheirSeparateFix(t *testing.T) {
 				tester := f.Worker(t, "session-tester")
 				binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 				receipt := f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Ran the checks", Body: "{}"})
-				manual := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "manual-proof", State: "yes", Version: 1})
+				manual := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "manual-proof", State: "yes", Version: 1})
 				if genuine {
-					manual = *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "manual-proof", State: "no", Reason: "fail", Version: 1})
+					manual = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "manual-proof", State: "no", Reason: "fail", Version: 1})
 				}
-				f.PublishAt(t, apitest.TaskWorkflowHead, nil, manual, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+				f.PublishAt(t, apitest.TaskWorkflowHead, nil, manual, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 					Check: "test-declared-proof", State: declared.state, Reason: declared.reason, CiCase: declared.ci, Version: 1}))
 				// test_fail alone starts the producer's CI fix, so the tester's pass on the replaced input
 				// is stale, not failed: the test runs again on the fix.
