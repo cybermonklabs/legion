@@ -1425,7 +1425,7 @@ What each part is for:
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
 
-  Oh My Pi backgrounds a managed Bash command or Python cell that runs for 60 seconds, in every role and with no setting for it.
+  Oh My Pi backgrounds a managed Bash command or Python cell once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role and with no setting for it.
   It returns a job ID, then delivers the output under that ID when the job completes.
   A Bash call's own timeout still applies.
   Tools that run outside Oh My Pi's job manager can stay in the foreground.

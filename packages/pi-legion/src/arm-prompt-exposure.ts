@@ -336,10 +336,16 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
       typeof live.experiment === "string" &&
       typeof live.arm === "string" &&
       typeof live.issueKey === "string" &&
-      (live.transform === "vendor-base"
-        ? live.status === "applied"
-        : typeof live.intendedText === "string" && !("intendedArm" in live))
+      typeof live.intendedText === "string" &&
+      !("intendedArm" in live)
     );
+  });
+}
+
+export function ranOnVendorBase(entries: readonly unknown[]): boolean {
+  return trialJournal(entries).some((row) => {
+    const live = recordOf(recordOf(row.data)?.live);
+    return live?.transform === "vendor-base" && live.status === "applied";
   });
 }
 
