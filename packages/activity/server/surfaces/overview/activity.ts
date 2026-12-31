@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite";
+import { type Withheld, withheldReason } from "../../../shared/contract";
+import { withheldSessionSql } from "../../model/issue-timeline";
 import { belongingPeriods } from "../../model/session-spans";
 import { type Bindings, experimentScopeSql, type SelectionRead } from "../../selection";
 import { issuesAtCut, type OverviewSources, tablesObserved } from "./claims";
@@ -34,14 +36,15 @@ export function selectionMembers(
 }
 
 /**
- * The selection's issue count, from the issues at the cut, and its session count. The session
- * count runs only when its claim is not unknown, and is null otherwise.
+ * The selection's issue count, from the issues at the cut, and its session count, with how many
+ * of those sessions a recorded hold withholds. The session count runs only when its claim is not
+ * unknown, and is null otherwise.
  */
 export function readActivitySummary(
   db: Database,
   read: SelectionRead,
   { sources, claims, observedAt }: { sources: OverviewSources; claims: Claims; observedAt: number }
-) {
+): { issues: number; linkedSessions: number | null; withheldSessions?: Withheld } {
   const issues = db
     .query<{ count: number }, Bindings>(
       `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
@@ -50,13 +53,21 @@ export function readActivitySummary(
   const sessions = (() => {
     if (claims.sessions.state === "unknown") return null;
     const members = selectionMembers(db, read);
+    const withheld = withheldSessionSql(db, "m.host", "m.session_id");
     return (
       db
-        .query<{ count: number }, Bindings>(
-          `SELECT count(*) AS count FROM (SELECT DISTINCT host, session_id FROM (${members.sql}))`
+        .query<{ count: number; withheld: number }, Bindings>(
+          `SELECT count(*) AS count, count(*) FILTER (WHERE ${withheld}) AS withheld
+           FROM (SELECT DISTINCT host, session_id FROM (${members.sql})) m`
         )
-        .get(members.bindings)?.count ?? 0
+        .get(members.bindings) ?? { count: 0, withheld: 0 }
     );
   })();
-  return { issues: issues?.count ?? 0, linkedSessions: sessions };
+  return {
+    issues: issues?.count ?? 0,
+    linkedSessions: sessions?.count ?? null,
+    ...(sessions && sessions.withheld > 0
+      ? { withheldSessions: { count: sessions.withheld, reason: withheldReason } }
+      : {}),
+  };
 }

@@ -763,6 +763,46 @@ test("the Experiment list and page say how many of the sessions they count are w
   }
 });
 
+// Fails if the Overview counts a withheld session in its session count without saying so. In the
+// project OTHER the shared session links to DEMO-2; while a hold is recorded, the session of
+// exp-free also links to an issue of no known project.
+test("the Overview says how many of the sessions it counts are withheld", async () => {
+  const ghost = "issue_key = 'GHOST-9' AND session_id = 'free-run'";
+  const read = async () => {
+    const answers = await Promise.all([
+      call("/api/overview", { ...window, project: "OTHER" }),
+      call("/api/overview", { ...window, experiment: "exp-free" }),
+    ]);
+    return answers.map((answer) => {
+      const { linkedSessions, withheldSessions } = body(answer).activity;
+      return [answer.status, linkedSessions, withheldSessions ?? null];
+    });
+  };
+  const before = await read();
+  service.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'GHOST-9', host, session_id, title, role, started_at, ended_at, evidence
+     FROM memberships WHERE session_id = 'free-run'`
+  );
+  holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+  try {
+    const after = await read();
+    expect({ before, after }).toEqual({
+      before: [
+        [200, 3, null],
+        [200, 1, null],
+      ],
+      after: [
+        [200, 3, { count: 2, reason: "access_withdrawn" }],
+        [200, 1, withheld],
+      ],
+    });
+  } finally {
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    service.db.run(`DELETE FROM memberships WHERE ${ghost}`);
+  }
+});
+
 // Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, lists it for a
 // route that serves no project rows, or leaves out `transcript_withheld` on a route that refuses a
 // withheld session's transcript (or names it on any other route).

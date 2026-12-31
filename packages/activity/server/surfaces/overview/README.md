@@ -137,6 +137,7 @@ An issue with no record at the cut has no priority either, and the open-work cou
 ## Read with an agent
 
 Read `/api/overview` with the same scope and window parameters as Timeline for the first page of open work and the selection's sessions.
+`activity.linkedSessions` still counts a session whose title and transcript are withheld because access to a project was withdrawn, and `activity.withheldSessions` says how many of them it counts; the page says so beside the session count of an experiment selection.
 Then read `/api/overview/checkin` with the same selection, the response's `receipt.generation` as `generation`, and the resolved `from` and `to`.
 On that route, `since` sets an explicit checkpoint.
 On both routes, `observedAt` sets the latest eligible receipt time.

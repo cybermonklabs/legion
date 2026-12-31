@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { receiptSchema, timestampSchema } from "../../../shared/contract";
+import { receiptSchema, timestampSchema, withheldSchema } from "../../../shared/contract";
 import { claimsSchema } from "./figures";
 import { workSchema } from "./work/contract";
 
@@ -12,6 +12,11 @@ export const overviewSchema = z.strictObject({
     issues: z.int().nonnegative(),
     /** Null when its claim is unknown. */
     linkedSessions: z.int().nonnegative().nullable(),
+    /**
+     * Of `linkedSessions`, those whose title and transcript are withheld. Absent when none, or
+     * when `linkedSessions` is null.
+     */
+    withheldSessions: withheldSchema.optional(),
   }),
   work: workSchema,
 });

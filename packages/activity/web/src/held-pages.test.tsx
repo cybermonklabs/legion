@@ -258,6 +258,37 @@ test("Overview: another project's open work shows a held project's prerequisite 
   }).toEqual({ named: false, refused: false, withheld: 2, rows: ["OTHER-1", "OTHER-2"] });
 });
 
+// Fails if the Overview of an experiment counts a withheld session without saying that it is
+// withheld and why. While a hold is recorded, the session of exp-free also links to an issue of no
+// known project.
+test("Overview: an experiment's session count says how many of its sessions are withheld", async () => {
+  const ghost = "issue_key = 'GHOST-9' AND session_id = 'free-run'";
+  const client = activityQueryClient();
+  show(client, overview, { scope: { kind: "experiments", ids: ["exp-free"] }, window });
+  const intro = () => document.querySelector(".overview-intro")?.textContent ?? "";
+  await waitFor(() => expect(intro()).toContain("sessions in the selected experiments"), {
+    timeout: 4_000,
+  });
+  expect(intro()).not.toContain(withheldSessionsText(1));
+  service.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'GHOST-9', host, session_id, title, role, started_at, ended_at, evidence
+     FROM memberships WHERE session_id = 'free-run'`
+  );
+  try {
+    hold();
+    await client.refetchQueries({ predicate: ({ queryKey }) => queryKey[0] === "overview" });
+    await waitFor(() => expect(intro()).toContain(withheldSessionsText(1)), { timeout: 4_000 });
+    expect({
+      refused: document.body.textContent?.includes(accessMessage),
+      sessions: document.querySelector("[data-overview-ready]")?.getAttribute("data-session-count"),
+      counts: document.querySelectorAll("[data-withheld-sessions]").length,
+    }).toEqual({ refused: false, sessions: "1", counts: 1 });
+  } finally {
+    service.db.run(`DELETE FROM memberships WHERE ${ghost}`);
+  }
+});
+
 // Fails if the Timeline of another project names a session that links to a held project, reads
 // its transcript or Skills, or shows a count that includes it without saying that it is withheld
 // and why.

@@ -1,6 +1,6 @@
 import type { Checkin } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Overview } from "../../../../server/surfaces/overview/contract";
-import type { Coverage, Selection } from "../../../../shared/contract";
+import { type Coverage, type Selection, withheldSessionsText } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
 import {
   CheckinColumns,
@@ -97,6 +97,14 @@ export function OverviewPage({
                     <>
                       {formatCount(sessions)} sessions in the selected experiments,{" "}
                       <Period from={receipt.window.from} to={receipt.window.to} />.
+                      {activity.withheldSessions && (
+                        <>
+                          {" "}
+                          <span data-withheld-sessions>
+                            {withheldSessionsText(activity.withheldSessions.count)}
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                 </Claimed>
