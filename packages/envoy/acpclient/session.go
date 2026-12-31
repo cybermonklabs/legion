@@ -12,7 +12,6 @@ import (
 )
 
 // ReopenRequest is what Load needs beside the session's ID.
-// An agent does not keep the system prompt of session/new, so a caller that wants it gives it again.
 type ReopenRequest struct {
 	// Cwd is the session's working directory. An agent that holds the session open keeps the
 	// directory it was opened with: Codex takes another Cwd without an error and changes nothing,
@@ -20,8 +19,7 @@ type ReopenRequest struct {
 	// INFRA-8609's Codex lead on 2026-12-27).
 	Cwd string
 	// McpServers are the servers to connect for the session, and nil is none.
-	McpServers   []acp.McpServer
-	SystemPrompt *acp.SystemPrompt
+	McpServers []acp.McpServer
 	// Meta goes in the request's _meta.
 	Meta map[string]any
 }
@@ -74,11 +72,10 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	}
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.LoadSessionResponse, error) {
 		return c.csc.LoadSession(ctx, acp.LoadSessionRequest{
-			SessionId:    id,
-			Cwd:          r.Cwd,
-			McpServers:   r.McpServers,
-			SystemPrompt: r.SystemPrompt,
-			Meta:         meta,
+			SessionId:  id,
+			Cwd:        r.Cwd,
+			McpServers: r.McpServers,
+			Meta:       meta,
 		})
 	})
 	if err != nil {

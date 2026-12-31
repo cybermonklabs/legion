@@ -88,6 +88,13 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	if temporary := shimwire.EnvValue(environment, "CLAUDE_CODE_TMPDIR"); temporary != role {
 		t.Errorf("the program's temporary directory is %s, want the path the role sees, %s", temporary, role)
 	}
+	command.Agent.Program, command.Agent.RoleTextFile = shimwire.AgentProgramCodex, filepath.Join(role, "role.md")
+	if _, program, err = m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", &agentHost{m: m}); err != nil {
+		t.Fatal(err)
+	}
+	if config := shimwire.EnvValue(program.Command().Environment, "CODEX_CONFIG"); !strings.Contains(config, `"model_instructions_file":"`+command.Agent.RoleTextFile+`"`) {
+		t.Errorf("Codex is configured with %s, want the text of the role at the path the role sees, %s", config, command.Agent.RoleTextFile)
+	}
 }
 
 func TestTheOrderNamesTheProgram(t *testing.T) {
@@ -157,7 +164,7 @@ func TestCodexGetsItsModelAndItsConversationFromTheOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := shimwire.EnvValue(program.Command().Environment, "CODEX_CONFIG")
-	for _, want := range []string{`"model":"gpt-example"`, `"model_reasoning_effort":"xhigh"`, `"base_url":"https://models.example/v1"`, `"/run/token"`} {
+	for _, want := range []string{`"model_instructions_file":"` + role + `"`, `"model":"gpt-example"`, `"model_reasoning_effort":"xhigh"`, `"base_url":"https://models.example/v1"`, `"/run/token"`} {
 		if !strings.Contains(config, want) {
 			t.Errorf("Codex is configured with %s, which lacks %s", config, want)
 		}

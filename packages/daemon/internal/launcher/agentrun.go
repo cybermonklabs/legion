@@ -664,7 +664,7 @@ func (m *manager) agentSettings(
 			Directory:   order.Directory,
 			Home:        filepath.Join(state, codexHomeDir),
 			Socket:      roleSocket,
-			RoleText:    roleText,
+			RoleText:    order.RoleTextFile,
 			Model:       order.Model,
 			Effort:      order.Effort,
 			Gateway:     gateway,

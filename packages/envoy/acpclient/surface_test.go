@@ -310,10 +310,8 @@ func TestSteerIgnoresACallersIdleBehavior(t *testing.T) {
 // MarshalJSON writes a nil list as []. This holds the wire, and not this package's own code.
 func TestLoadSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 	t.Parallel()
-	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock("the role")}}
-	params := loadParams(t, ReopenRequest{Cwd: "/w/dir", SystemPrompt: role, Meta: map[string]any{"vendor.example/k": "v"}})
-	for _, want := range []string{`"sessionId":"ses-7"`, `"cwd":"/w/dir"`, `"vendor.example/k":"v"`, `"mcpServers":[]`,
-		`"systemPrompt":{"content":[{"text":"the role","type":"text"}],"mode":"append"}`} {
+	params := loadParams(t, ReopenRequest{Cwd: "/w/dir", Meta: map[string]any{"vendor.example/k": "v"}})
+	for _, want := range []string{`"sessionId":"ses-7"`, `"cwd":"/w/dir"`, `"vendor.example/k":"v"`, `"mcpServers":[]`} {
 		if !strings.Contains(params, want) {
 			t.Errorf("session/load carried %s, want %s in it", params, want)
 		}
