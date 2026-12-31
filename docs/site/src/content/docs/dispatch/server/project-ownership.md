@@ -22,6 +22,12 @@ A new proof writes a row if its person is absent from the session's newest rows,
 The person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row.
 Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
 
+### The agents of a private project
+
+Dispatch records each project that an agent worked in (`session_projects`).
+While a project is private, a member who may not see it finds no agent that worked there, also where the agent worked in other projects too.
+That member still finds the agents that worked only in projects that the member sees.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 A reader outside Dispatch that derives each issue's timeline itself takes the project, event, hand-off and step records in one bulk read, which an operator runs with the database credential alone:
