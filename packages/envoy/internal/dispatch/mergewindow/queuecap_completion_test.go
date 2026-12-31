@@ -184,7 +184,12 @@ type capTrial struct {
 }
 
 func (d *capTrial) judge(answers mergewindow.Answers, out map[int]capOutcome, blocked []string) {
-	for n, kind := range capOutcomes(capEvaluate(d.read, d.sample.edges, answers), out) {
+	ready := d.read
+	ready.PullRequests = slices.Clone(d.read.PullRequests)
+	for _, i := range d.unread {
+		ready.PullRequests[i].Unread = nil
+	}
+	for n, kind := range capOutcomes(capEvaluate(ready, d.sample.edges, answers), out) {
 		d.got[n] = kind
 	}
 	completion := d.read
@@ -227,7 +232,7 @@ func (c *capChoices) intN(n int) int {
 
 func (c *capChoices) next() bool {
 	for k := c.read - 1; k >= 0; k-- {
-		c.picks[k]++
+		c.picks[k] += 2
 		if c.picks[k] < c.widths[k] {
 			c.picks, c.widths, c.read = c.picks[:k+1], c.widths[:k+1], 0
 			return true
