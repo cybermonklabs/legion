@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Count-filters tests include the design contrast types imported by their web rules.
+time: 2026-12-26T21:35:27Z
+custom:
+    Issue: INFRA-7439

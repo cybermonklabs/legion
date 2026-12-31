@@ -35,11 +35,11 @@ func noteLimited(ctx context.Context, tx pgx.Tx, login string) error {
 	return nil
 }
 
-// noteProjectMadeAgain writes a note for the secrets broker that project key is private, which the
-// database had lost: a token from before that can name it.
-func noteProjectMadeAgain(ctx context.Context, tx pgx.Tx, key string) error {
+// noteTurnedPrivate writes a note for the secrets broker that project key is private from now on, for
+// everybody: a token from before that can name it.
+func noteTurnedPrivate(ctx context.Context, tx pgx.Tx, key string) error {
 	if _, err := tx.Exec(ctx, `insert into access_losses (project) values ($1)`, key); err != nil {
-		return fmt.Errorf("note that project %s was made again: %w", key, err)
+		return fmt.Errorf("note that project %s turned private: %w", key, err)
 	}
 	return nil
 }
