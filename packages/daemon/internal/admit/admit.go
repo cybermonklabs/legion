@@ -429,7 +429,18 @@ func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	return nil
+	// CONTROL ONLY: the tick's controller enqueue that #17150 and Task B removed, inlined from the
+	// deleted wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, ...}, a.project, a.now()).
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
+		return err
+	}
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TickNotice)
+	if err != nil || pending {
+		return err
+	}
+	return a.enqueue(ctx, tx, a.project, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+		Blocked: read.blocked, Slots: read.slots}, a.now())
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
