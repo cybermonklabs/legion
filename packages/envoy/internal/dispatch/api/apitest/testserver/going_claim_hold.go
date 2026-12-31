@@ -7,14 +7,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
 func (w CommandWitness) ProposeAs(t *testing.T, person http.Handler, client agentwire.Client, words string, change agentwire.PlanChange) string {
 	t.Helper()
-	started := apitest.DispatchRequest(t, person, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, "")
+	started := apitest.DispatchRequest(t, person, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, "")
 	apitest.RequireCommandStatus(t, "start "+words, started, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, started).ID
 	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "proposer"})

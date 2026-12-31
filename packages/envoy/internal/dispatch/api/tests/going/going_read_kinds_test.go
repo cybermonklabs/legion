@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
 type recordKind struct{ kind, member, value, source string }
@@ -34,7 +35,7 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 		"ArtifactV2": document, "AskV2": ask,
 		"ShapedComment": comment, "commentReadV2": comment,
 		"agentMessageV2": message, "messageThreadV2": message, "messageReadV2": message,
-		"issueReadV2": issue, "issueListItemV2": issue,
+		"IssueReadV2": issue, "issueListItemV2": issue,
 	}
 	served := servedV2Routes()
 	catalogue, err := api.BuildGoingAPIForTest(served)
@@ -225,7 +226,7 @@ func TestEachMemberOfTheReadOfManyRecordsIsMadeFromWhatItsSingleReadIsMadeFrom(t
 		slices.Contains(made[core.SourceAskForTest], three) {
 		t.Errorf("the members are made from %v, want the session whose file one reads and the comment another reads, and nothing of the refused ask", made)
 	}
-	for _, name := range api.ReferenceReadRoutesForTest {
+	for _, name := range graph.ReferenceReadRoutes {
 		pattern := strings.TrimPrefix(name, http.MethodGet+" ")
 		path := filledPath(pattern, one)
 		if unknown := madeFrom(`{"read":"` + path + `","status":200,"body":{}}`)["unknown"]; len(unknown) != 0 {

@@ -46,6 +46,34 @@ func (rig *PrivateProjectRig) Issue(t *testing.T, project, title string, fields 
 	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
 }
 
+const (
+	PrivatePlanTitle = "The concealed producer's distinctive title"
+	privatePlanBody  = "Prepare the concealed producer's distinctive input."
+	PrivatePlanState = "in_progress"
+)
+
+func PrivatePlanProducer(t *testing.T, rig *PrivateProjectRig, task string) string {
+	t.Helper()
+	issue := rig.Issue(t, apitest.PrivateTestProject, PrivatePlanTitle, nil)
+	CreateIssueDocument(t, rig.Handler, issue, "plan.md",
+		":::plan_task{#"+task+" role=\"implementer\"}\n"+privatePlanBody+"\n:::\n")
+	apitest.RequireTaken(t, "set the producer's state",
+		rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": PrivatePlanState}), http.StatusOK)
+	return issue
+}
+
+func AssertPrivatePlanDetailsHidden(t *testing.T, answer string, seesPrivate bool) {
+	t.Helper()
+	if seesPrivate {
+		return
+	}
+	for _, detail := range []string{PrivatePlanTitle, privatePlanBody, PrivatePlanState} {
+		if strings.Contains(answer, detail) {
+			t.Errorf("the response adds concealed producer detail %q: %s", detail, answer)
+		}
+	}
+}
+
 func (rig *PrivateProjectRig) MakePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()

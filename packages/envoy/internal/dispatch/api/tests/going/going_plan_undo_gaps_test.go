@@ -3,13 +3,17 @@
 package going_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -227,5 +231,93 @@ func TestUndoPutsBackTheComponentsAnIssueHeldOfItsOwnThoughWhatItInheritsChanged
 	after, own := readIssueComponents(t, w, child)
 	if !own || !goingplan.SameValue(apitest.CommandJSON(t, after), apitest.CommandJSON(t, before)) {
 		t.Fatalf("after the Undo the child holds the components %+v (own %t), want its own %+v again", after, own, before)
+	}
+}
+
+type twoWrites struct {
+	field, target string
+	values        [3]string
+	change        func(string) agentwire.PlanChange
+	read          func() string
+}
+
+func TestTheUndoOfTheSecondOfTwoWritesToOneFieldPutsBackWhatTheFirstWrote(t *testing.T) {
+	t.Parallel()
+	t.Run("a_comment_body", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+		posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+		apitest.RequireCommandStatus(t, "post the comment the run edits twice", posted, http.StatusCreated)
+		comment := apitest.DecodeBody[struct{ ID string }](t, posted).ID
+		reader := testserver.CommandCallRun{W: w}
+		requireTheFirstWriteStands(t, w, twoWrites{field: "body", target: "/comments/" + comment + "/body",
+			values: [3]string{"Old words.", "First words.", "Second words."},
+			change: func(words string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+comment+"/body", map[string]any{"body": words})
+			},
+			read: func() string { return reader.CommentBody(t, comment) }})
+	})
+	t.Run("an_issue_title", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+		requireTheFirstWriteStands(t, w, twoWrites{field: "title", target: "/issues/" + issue,
+			values: [3]string{"Ferry timetable", "Ferry timetable for May", "Ferry timetable for June"},
+			change: func(title string) agentwire.PlanChange { return apitest.E4Rename(t, issue, title) },
+			read: func() string {
+				var title string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue).Scan(&title); err != nil {
+					t.Fatalf("read the title of %s: %v", issue, err)
+				}
+				return title
+			}})
+	})
+}
+
+func requireTheFirstWriteStands(t *testing.T, w testserver.CommandWitness, c twoWrites) {
+	t.Helper()
+	original, first, second := c.values[0], c.values[1], c.values[2]
+	path := w.CarryOutAll(t, "write the "+c.field+" twice", c.change(first), c.change(second))
+	if got := c.read(); got != second {
+		t.Fatalf("control: after both writes the %s is %q, want %q", c.field, got, second)
+	}
+	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, apitest.RunIDOf(path))
+	if err != nil || len(landings) != 2 || landings[1].Effect == nil {
+		t.Fatalf("the run kept %+v (%v), want the landings of both writes", landings, err)
+	}
+	if want, _ := json.Marshal(first); !goingplan.SameValue(landings[1].Effect.Before[c.field], want) {
+		t.Errorf("the second write keeps %s as the %s before it, want %s: the first write left it, and the read just before the second write saw it",
+			landings[1].Effect.Before[c.field], c.field, want)
+	}
+	routes, writes := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32)
+	refusing := http.NewServeMux()
+	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && strings.HasSuffix(r.URL.Path, c.target) && writes.Add(1) == 2 {
+			core.WriteErrorForTest(out, r, apicode.ParentStatusConflict, "the write was refused")
+			return
+		}
+		routes.ServeHTTP(out, r)
+	})
+	testserver.GoingWritesOf(w.Server).Put(refusing)
+	undone := w.Undo(t, path, http.StatusOK)
+	if got := c.read(); got != first {
+		t.Fatalf("after the Undo of the second write alone the %s is %q, want %q: the first write's value stands; the Undo answered %+v", c.field, got, first, undone.Lines)
+	}
+	requireOwnUndoField(t, undoLineOf(t, undone, 1), c.field, true, "reversed")
+	requireOwnUndoField(t, undoLineOf(t, undone, 0), c.field, false, core.GoingKeptRefusedWords+": the write was refused")
+	testserver.GoingWritesOf(w.Server).Put(routes)
+	again := w.Undo(t, path, http.StatusOK)
+	requireOwnUndoField(t, undoLineOf(t, again, 0), c.field, true, "reversed")
+	if got := c.read(); got != original {
+		t.Errorf("after the second Undo the %s is %q, want %q, which it held before the run", c.field, got, original)
+	}
+}
+
+func requireOwnUndoField(t *testing.T, line goingplan.UndoLine, field string, ok bool, message string) {
+	t.Helper()
+	if len(line.Fields) == 0 || line.Fields[0].Field != field || line.Fields[0].OK != ok || line.Fields[0].Message != message ||
+		!goingplan.BesideReceipt(line.Fields, 1) {
+		t.Fatalf("change %d undid %+v, want %s ok=%t %q and only named leftovers after it", line.Row+1, line.Fields, field, ok, message)
 	}
 }

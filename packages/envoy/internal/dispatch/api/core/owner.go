@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 type Owner struct {
@@ -36,11 +37,8 @@ func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }
 
-func (o Owner) Event(eventType string, actor model.Actor, payload any) model.Event {
-	return model.Event{
-		IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey,
-		Type: eventType, Actor: actor, Payload: payload,
-	}
+func (o Owner) Event(actor model.Actor) model.Event {
+	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {
@@ -258,4 +256,8 @@ func IssueNotFoundOf(err error, key string) error {
 		return IssueNotFoundV2(key)
 	}
 	return err
+}
+
+func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
+	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

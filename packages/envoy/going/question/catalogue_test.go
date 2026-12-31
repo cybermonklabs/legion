@@ -166,7 +166,7 @@ func (r *membersReads) Choose(_ context.Context, _ ReadSource, group agentloop.D
 }
 
 func (r *membersReads) Fill(context.Context, ReadSource, string, bool) ([]goingapi.Call, string, []string, error) {
-	return []goingapi.Call{{Path: "/api/v2/projects/FERRY/members", Query: map[string]string{"limit": "3"}}}, "", nil, nil
+	return []goingapi.Call{{Path: "/api/v2/projects/FERRY/members", Query: map[string]goingapi.QueryValues{"limit": {"3"}}}}, "", nil, nil
 }
 
 func memberRow(login string) string { return fmt.Sprintf(`{"login":%q}`, login) }
@@ -259,7 +259,7 @@ func (r *projectsFirstReads) Fill(ctx context.Context, source ReadSource, name s
 		}
 		return []goingapi.Call{{Path: "/api/v2/projects/FERRY/access"}}, "", nil, nil
 	}
-	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]string{"limit": "50"}}}, "", nil, nil
+	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]goingapi.QueryValues{"limit": {"50"}}}}, "", nil, nil
 }
 
 func TestACatalogueReadThatTheAnswerMadeAlreadyIsNeverMadeAgain(t *testing.T) {

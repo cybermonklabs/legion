@@ -36,6 +36,7 @@ func TestReadLineReadsWhatTheWordsWriteAndWhatTheyWantAtOnce(t *testing.T) {
 		close(asked)
 		found, err := source.Decide(ctx, state, questions)
 		found["wants"] = agentloop.Decision{Choice: question.LineDo, Probabilities: map[string]float64{question.LineDo: 0.8, question.LineAsk: 0.2}}
+		found["written"] = agentloop.Decision{Choice: "asks", Probabilities: map[string]float64{"asks": 0.9, "title": 0.1}}
 		return found, err
 	}
 	var kept survivals
@@ -88,6 +89,7 @@ func TestAskLineReadsInOneDecisionWhatReadLineReadsInTwo(t *testing.T) {
 		found, err := source.Decide(ctx, state, questions)
 		if _, asks := questions["wants"]; asks {
 			found["wants"] = agentloop.Decision{Choice: question.LineDo, Probabilities: map[string]float64{question.LineDo: 0.8, question.LineAsk: 0.2}}
+			found["written"] = agentloop.Decision{Choice: "asks", Probabilities: map[string]float64{"asks": 0.9, "title": 0.1}}
 		}
 		return found, err
 	}

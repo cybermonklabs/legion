@@ -3,15 +3,14 @@
 package going_test
 
 import (
-	"net/http"
-	"strings"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"net/http"
+	"strings"
+	"testing"
 )
 
 func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
@@ -23,14 +22,14 @@ func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
 	apitest.SeedExec(t, w.Db, "put the waiting plan on the vault page", `update going_runs set context = $2::jsonb where id = $1::uuid`,
 		plan, `{"path":"/issues/`+private+`","issue":"`+private+`","project":"VAULT"}`)
 
-	place := &api.GoingContextInputForTest{Path: "/issues/" + private, Project: "VAULT", Issue: private}
+	place := &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + private, Project: "VAULT", Issue: private}
 	c := w.Converse(t, w.Alice)
 	ask := func(words, answer string) string {
 		t.Helper()
 		c.Script.Store(&apitest.ScriptedDecisions{})
 		c.Writer.Say(answer)
 		asked := c.Writer.Count()
-		c.Last = testserver.AskAndWait(t, c.As, api.GoingRunInputForTest{Words: words, Line: "ask", Continues: c.Last, Context: place})
+		c.Last = testserver.AskAndWait(t, c.As, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "ask", Continues: c.Last, Context: place})
 		return c.Writer.Since(asked)
 	}
 	read := func(path string) string {
@@ -67,7 +66,7 @@ func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
 	c.Script.Store(&apitest.ScriptedDecisions{})
 	c.Writer.Say("Ask the owner of the project.")
 	asked := c.Writer.Count()
-	follow := testserver.StartBarRun(t, w.Alice, api.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Continues: first, Context: place})
+	follow := testserver.StartBarRun(t, w.Alice, apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Continues: first, Context: place})
 	var stored *string
 	if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, follow).Scan(&stored); err != nil {
 		t.Fatal(err)
@@ -81,5 +80,45 @@ func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
 	})
 	if given := c.Writer.Since(asked); strings.Contains(given, "VAULT") {
 		t.Errorf("after alice lost VAULT, the model of the follow-up is given it:\n%s", given)
+	}
+}
+
+func TestAPlaceNamingAnIssueNotYetCreatedIsJudgedByItsProject(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	ferry := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	private := w.VaultIssue(t)
+	w.LeaveVault(t, private)
+	c := w.Converse(t, w.Alice)
+	for _, place := range []struct {
+		name, issue string
+		kept        bool
+	}{
+		{"an issue of a project alice reads", ferry, true},
+		{"a key of that project that no issue holds yet", apitest.CommandWitnessProject + "-9000", true},
+		{"a key of a project that does not exist", "NOWHERE-1", true},
+		{"an issue of a project alice lost", private, false},
+		{"a key of that project that no issue holds", "VAULT-9000", false},
+	} {
+		const answered = "Nothing waits here."
+		c.Script.Store(&apitest.ScriptedDecisions{})
+		c.Writer.Say(answered)
+		asked := c.Writer.Count()
+		run := testserver.AskAndWait(t, w.Alice, apiMoveGoing.GoingRunInputForTest{Words: "What is open here?", Line: "ask",
+			Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + place.issue, Issue: place.issue}})
+		given := c.Writer.Since(asked)
+		var stored *string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, run).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if (stored != nil) != place.kept || strings.Contains(given, place.issue) != place.kept {
+			t.Errorf("a run on the page of %s (%s) is stored with a place: %t, and gives it to the model: %t; want both %t; the model read:\n%s",
+				place.name, place.issue, stored != nil, strings.Contains(given, place.issue), place.kept, given)
+		}
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
+		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+		if body := res.Body.String(); !strings.Contains(body, answered) {
+			t.Errorf("the answer of a run on the page of %s (%s) is not read back: %s", place.name, place.issue, body)
+		}
 	}
 }

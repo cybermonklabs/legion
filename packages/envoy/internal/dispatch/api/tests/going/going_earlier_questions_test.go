@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -19,7 +19,7 @@ import (
 func TestAnEarlierTurnSaysWhetherTheBarAnsweredItAsAQuestion(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	start := func(what string, input api.GoingRunInputForTest) goingrun.Run {
+	start := func(what string, input apiMoveGoing.GoingRunInputForTest) goingrun.Run {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 		apitest.RequireCommandStatus(t, what, answer, http.StatusCreated)
@@ -32,11 +32,11 @@ func TestAnEarlierTurnSaysWhetherTheBarAnsweredItAsAQuestion(t *testing.T) {
 			from going_run_events where run_id = $1::uuid`, run.ID, reply)
 		apitest.SeedExec(t, w.Db, "end the run", `update going_runs set state = 'done', finished_at = now() where id = $1`, run.ID)
 	}
-	asked := start("ask who owns the work", api.GoingRunInputForTest{Words: "Who owns FERRY-1?", Line: "ask"})
+	asked := start("ask who owns the work", apiMoveGoing.GoingRunInputForTest{Words: "Who owns FERRY-1?", Line: "ask"})
 	end(asked, "Nobody owns FERRY-1.")
-	change := start("ask for a change", api.GoingRunInputForTest{Words: "set it to P1", Line: "do", Continues: asked.ID})
+	change := start("ask for a change", apiMoveGoing.GoingRunInputForTest{Words: "set it to P1", Line: "do", Continues: asked.ID})
 	end(change, "Which issue do you mean?")
-	start("follow up", api.GoingRunInputForTest{Words: "FERRY-1, and assign it to me", Line: "do", Continues: change.ID})
+	start("follow up", apiMoveGoing.GoingRunInputForTest{Words: "FERRY-1, and assign it to me", Line: "do", Continues: change.ID})
 	_, listener := testserver.AgentOf(w.Server, t.Context())
 	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "earlier-questions"})
 	if refusal != nil || claim.Run == nil {

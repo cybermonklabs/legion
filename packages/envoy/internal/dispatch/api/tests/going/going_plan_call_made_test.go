@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -38,7 +38,7 @@ func TestTheUndoOfAMadeCommentKeepsItOnceSomebodyWroteInIt(t *testing.T) {
 			res := apitest.ReverseCommand(c.W.Alice, c.Path)
 			apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
 			outcome := apitest.DecodeBody[goingplan.Undo](t, res)
-			kept := api.KeptGoingFieldForTest("", nil).Message
+			kept := apiMoveGoing.KeptGoingFieldForTest("", nil).Message
 			if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) == 0 {
 				t.Fatalf("the Undo answered %s, want the comment's one line", res.Body)
 			}

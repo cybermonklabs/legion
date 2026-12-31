@@ -417,8 +417,10 @@ func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Opera
 func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Operation, call goingapi.Call, label string, reading int) (catalogueRows, error) {
 	var read catalogueRows
 	first := 0
-	if held, err := strconv.Atoi(call.Query["offset"]); err == nil {
-		first = held
+	if sent := call.Query["offset"]; len(sent) == 1 {
+		if held, err := strconv.Atoi(sent[0]); err == nil {
+			first = held
+		}
 	}
 	seen := map[string]bool{}
 	last, rows, spent, next := "", 0, 0, first
@@ -433,7 +435,10 @@ func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Opera
 		}
 		if offset > 0 {
 			paged.Query = maps.Clone(call.Query)
-			paged.Query["offset"] = strconv.Itoa(offset)
+			if paged.Query == nil {
+				paged.Query = map[string]goingapi.QueryValues{}
+			}
+			paged.Query["offset"] = goingapi.QueryValues{strconv.Itoa(offset)}
 			shown = fmt.Sprintf("%s, from row %d", shown, offset+1)
 		}
 		target := paged.Target(operation)
@@ -523,14 +528,17 @@ func moreOf(value any) (more, says bool) {
 	return more, says
 }
 
-func pageSpan(value any, asked string) int {
+func pageSpan(value any, asked goingapi.QueryValues) int {
 	object, _ := value.(map[string]any)
 	if number, isNumber := object["limit"].(json.Number); isNumber {
 		if limit, err := number.Int64(); err == nil {
 			return int(limit)
 		}
 	}
-	limit, _ := strconv.Atoi(asked)
+	if len(asked) != 1 {
+		return 0
+	}
+	limit, _ := strconv.Atoi(asked[0])
 	return limit
 }
 

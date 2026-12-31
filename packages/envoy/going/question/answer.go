@@ -157,6 +157,7 @@ type answer struct {
 	counted      string
 	none         bool
 	answering    []string
+	planted      []string
 	unjudged     bool
 	uncalled     []string
 	general      map[string]bool

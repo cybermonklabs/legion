@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,64 +10,228 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
-func TestADocumentEditIsPlacedWhereTheWordsSay(t *testing.T) {
+const (
+	checklistMarkdown = "# Release checklist\n\n1. Freeze main.\n2. Bump the version.\n3. Write the changelog.\n4. Tag the release.\n"
+	specEditedAtEnd   = `POST artifacts/a-spec/edits {"ops":[{"after":"end","markdown":"` + columnSentence + `","op":"insert"}]}`
+	scanWritten       = `{"blocks":{"4":"Fast to read and to scan."},"summary":"Says the board is also fast to scan."}`
+	scanSuggested     = `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Says the board is also fast to scan.",` +
+		`"suggestion":{"replace_with":"Fast to read and to scan."}}`
+)
+
+func TestADocumentChangeIsASuggestionUnlessTheWordsAskForADirectEdit(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		words, place, text string
-		want               string
+		words  string
+		direct float64
+		want   string
 	}{
-		"at its end": {specWords, placeEnd, columnSentence,
-			`{"ops":[{"after":"end","markdown":"` + columnSentence + `","op":"insert"}]}`},
-		"at its start": {"In the spec of DEMO-7, add this sentence at its start: “" + columnSentence + "”", placeStart, columnSentence,
-			`{"ops":[{"before":"start","markdown":"` + columnSentence + `","op":"insert"}]}`},
-		"after a named heading": {"In the spec of DEMO-7, add “" + columnSentence + "” under the Goals heading", placeHeading + "Goals", columnSentence,
-			`{"ops":[{"after":"heading:Goals","markdown":"` + columnSentence + `","op":"insert"}]}`},
-		"in place of a quoted sentence": {"In the spec of DEMO-7, replace “Fast to read.” with “" + columnSentence + "”", placeQuote + "Fast to read.", columnSentence,
-			`{"ops":[{"find":"Fast to read.","op":"replace","with":"` + columnSentence + `"}]}`},
+		"the words ask for no edit":      {specWords, 0, specAtEnd},
+		"the planner is in doubt":        {specWords, 0.8, specAtEnd},
+		"the planner is almost sure":     {specWords, 0.9, specAtEnd},
+		"the planner is sure of an edit": {"Edit the spec of DEMO-7 directly: add at its end “" + columnSentence + "”", 0.95, specEditedAtEnd},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(documented(specEntry), "")
-			source.choices[editPlace], source.choices[editText] = tc.place, tc.text
+			source.scores = map[string]float64{"edit:direct": tc.direct}
 			_, got := plannedListed(t, source, Request{Words: tc.words, Issue: "DEMO-7", Project: "DEMO"})
-			if want := []string{"POST artifacts/a-spec/edits " + tc.want}; !slices.Equal(got, want) {
-				t.Fatalf("plan = %s, want %s", got, want)
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
-			var place map[string]string
+			asked := false
 			for _, questions := range *source.asked {
-				if question, held := questions[editPlace]; held {
-					if err := json.Unmarshal(question.Criteria, &place); err != nil {
-						t.Fatal(err)
-					}
+				_, asked = questions["edit:direct"]
+				if asked {
+					break
 				}
 			}
-			for _, option := range []string{placeStart, placeEnd, placeHeading + "Board columns", placeHeading + "Goals"} {
-				if _, held := place[option]; !held {
-					t.Errorf("the place choice offers %v; want the start, the end and each heading of the spec", place)
-				}
+			if !asked {
+				t.Error("no typed judgment was asked whether the words ask for a direct edit")
 			}
 		})
 	}
 }
 
-func TestTheWordsOfADocumentEditAreWrittenOnlyWhereTheyAreNotQuoted(t *testing.T) {
+func TestASuggestionReplacesTheWordsOfTheChosenBlockAndTheWriterSeesNoOther(t *testing.T) {
 	t.Parallel()
-	source := hearing(documented(specEntry), `{"text":"Each person keeps their own column order."}`)
-	source.choices[editText] = editWritten
-	_, got := plannedListed(t, source, Request{Words: "In the spec of DEMO-7, add at its end that each person keeps their own column order", Issue: "DEMO-7", Project: "DEMO"})
-	want := `POST artifacts/a-spec/edits {"ops":[{"after":"end","markdown":"Each person keeps their own column order.","op":"insert"}]}`
+	source := hearing(documented(specEntry), "")
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
+	source.titles = scanWritten
+	var input string
+	source.scripted.wrote = &input
+	_, got := plannedListed(t, source, Request{Words: "suggest in the spec of DEMO-7 that it is fast to read and to scan", Issue: "DEMO-7", Project: "DEMO"})
+	if !slices.Equal(got, []string{scanSuggested}) {
+		t.Fatalf("plan = %s, want %s", got, scanSuggested)
+	}
+	if !strings.Contains(input, "Fast to read.") || strings.Contains(input, "The board shows columns.") {
+		t.Errorf("the writer saw %s; want the chosen block alone", input)
+	}
+	for _, questions := range *source.asked {
+		if _, held := questions["edit:do:1"]; held {
+			t.Errorf("a change in one place asked about each block; want one question for the block")
+		}
+	}
+}
+
+func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
+	t.Parallel()
+	written := `{"blocks":{"2":"The board shows its columns.","4":"Quick to read."},"summary":"Rewords two sentences."}`
+	for name, tc := range map[string]struct {
+		direct float64
+		want   []string
+	}{
+		"suggested": {0, []string{
+			`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"The board shows columns."},"body":"Rewords two sentences.","suggestion":{"replace_with":"The board shows its columns."}}`,
+			`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Rewords two sentences.","suggestion":{"replace_with":"Quick to read."}}`,
+		}},
+		"edited directly": {1, []string{
+			`POST artifacts/a-spec/edits {"ops":[{"find":"The board shows columns.","op":"replace","with":"The board shows its columns."},{"find":"Fast to read.","op":"replace","with":"Quick to read."}]}`,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documented(specEntry), "")
+			source.choices["edit:do:1"], source.choices["edit:do:3"], source.choices["edit:where"] = "change", "change", none
+			source.scores = map[string]float64{"edit:direct": tc.direct, "edit:several": 1}
+			source.titles = written
+			if got := filledRows(t, source, Request{Words: "reword both sentences of the spec of DEMO-7", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, tc.want) {
+				t.Fatalf("rows = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAMovedStepIsTakenFromItsPlaceAndPutWhereTheWordsSay(t *testing.T) {
+	t.Parallel()
+	source := hearing(documentedAs(checklistMarkdown, specEntry), "")
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "move", "before:2"
+	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
+	want := []string{
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Freeze main."},"body":"Moves the changelog step before the version bump.","suggestion":{"replace_with":"Freeze main.\n2. Write the changelog."}}`,
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Moves the changelog step before the version bump.","suggestion":{"replace_with":""}}`,
+	}
+	if got := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Fatalf("rows = %s, want %s", got, want)
+	}
+}
+
+func TestANewItemOfAListGoesRightAfterTheItemBeforeIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		direct float64
+		want   string
+	}{
+		"suggested": {0, `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Adds a smoke test step before tagging.",` +
+			`"suggestion":{"replace_with":"Write the changelog.\n4. Run the export smoke test."}}`},
+		"edited directly": {1, `POST artifacts/a-spec/edits {"ops":[{"after":"Write the changelog.","markdown":"4. Run the export smoke test.","op":"insert"}]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documentedAs(checklistMarkdown, specEntry), "")
+			source.choices["edit:where"] = "before:4"
+			source.scores = map[string]float64{"edit:direct": tc.direct}
+			source.titles = `{"insert":"4. Run the export smoke test.","summary":"Adds a smoke test step before tagging."}`
+			_, got := plannedListed(t, source, Request{Words: "add a step to run the export smoke test before tagging", Issue: "DEMO-7", Project: "DEMO"})
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("plan = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAQuoteThatStandsTwiceInTheDocumentNamesWhichOne(t *testing.T) {
+	t.Parallel()
+	source := hearing(documentedAs("# Board columns\n\nFast to read.\n\n## Goals\n\nFast to read.\n", specEntry), "")
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
+	source.titles = scanWritten
+	want := `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","occurrence":1,"quote":"Fast to read."},"body":"Says the board is also fast to scan.",` +
+		`"suggestion":{"replace_with":"Fast to read and to scan."}}`
+	if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, []string{want}) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestAPlaceTheDocumentDoesNotHaveIsSaidInTheQuestion(t *testing.T) {
+	t.Parallel()
+	missing := hearing(documented(specEntry), "")
+	missing.choices["edit:where"] = "missing"
+	_, got := plannedListed(t, missing, Request{Words: "In the spec of DEMO-7, add this sentence under the Summary heading: “" + columnSentence + "”", Issue: "DEMO-7", Project: "DEMO"})
+	want := "The spec of DEMO-7 has no heading or words where you asked for it. Where in the spec of DEMO-7 should it go: at the start, at the end, or after one of its headings, “Board columns” or “Goals”?"
 	if !slices.Equal(got, []string{want}) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	if len(*source.wrote) != 1 || !strings.Contains((*source.wrote)[0], "each person keeps their own column order") {
-		t.Errorf("the writer was asked %q; want once, with the request", *source.wrote)
-	}
 
 	unplaced := hearing(documented(specEntry), "")
-	unplaced.choices[editPlace] = none
+	unplaced.choices["edit:where"] = none
 	_, got = plannedListed(t, unplaced, Request{Words: "In the spec of DEMO-7, add “" + columnSentence + "”", Issue: "DEMO-7", Project: "DEMO"})
 	if want := []string{"Where in the spec of DEMO-7 should it go: at the start, at the end, or after one of its headings, “Board columns” or “Goals”?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestASuggestionInAProjectDocumentIsACommentOfThatDocument(t *testing.T) {
+	t.Parallel()
+	runbook := `{"id":"a-runbook","slug":"cert-runbook","name":"Cert runbook","kind":"doc","created_by":{"kind":"person","id":"ana@example.com"}}`
+	source := hearing(scripted{
+		choices: map[string]string{"route": documentText, "path:id": "a-runbook", "edit:block": "block:2", "edit:how": "change", "edit:where": none},
+		titles:  `{"blocks":{"3":"2. Copy it to /etc/certs/current/server.pem."},"summary":"Step 2 copies it to the current path."}`,
+		reads: map[string]string{
+			"/api/v2/projects/OPS/artifacts": `{"items":[` + runbook + `]}`,
+			"/api/v2/artifacts/a-runbook": `{"id":"a-runbook","slug":"cert-runbook","name":"Cert runbook","kind":"doc","markdown":` +
+				quotedJSON("# Runbook\n\n1. Announce it.\n2. Copy it to /etc/certs/old/server.pem.\n3. Check it.\n") + `}`,
+		},
+		notes: &[]string{},
+	}, "")
+	want := `POST artifacts/a-runbook/comments {"anchor":{"artifact":"a-runbook","quote":"Copy it to /etc/certs/old/server.pem."},"body":"Step 2 copies it to the current path.",` +
+		`"suggestion":{"replace_with":"Copy it to /etc/certs/current/server.pem."}}`
+	if _, got := plannedListed(t, source, Request{Words: "step 2 of the cert runbook has the old path, suggest /etc/certs/current/server.pem", Project: "OPS", Path: "/projects/OPS/documents/cert-runbook"}); !slices.Equal(got, []string{want}) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestACommentWriteWhoseWordsGiveNewWordingIsASuggestionInTheDocument(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		suggests bool
+		want     string
+	}{
+		"new wording":    {true, specAtEnd},
+		"only a comment": {false, `POST DEMO-7/comments {"body":"The order should be saved for each person."}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documented(specEntry), `{"body":"The order should be saved for each person."}`)
+			source.choices["route"], source.choices["path:key"], source.choices["path:id"] = issueSuggestion, "DEMO-7", "a-spec"
+			source.yes = map[string]bool{"edit:suggests": tc.suggests, "touch:body": true}
+			_, got := plannedListed(t, source, Request{Words: "suggest in the spec that the column order is saved for each person", Issue: "DEMO-7", Project: "DEMO"})
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("plan = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheBlocksOfADocumentAreItsHeadingsParagraphsItemsAndCode(t *testing.T) {
+	t.Parallel()
+	markdown := "# Title\n\nOne line\nand its next line.\n\n- [ ] A task\n  that goes on.\n2. Second\n\n---\n\n> Quoted\n> words.\n\n```go\nx := 1\n```\n"
+	type shown struct{ Markdown, Marker, Words string }
+	var got []shown
+	for _, b := range documentBlocks(markdown) {
+		got = append(got, shown{b.markdown, b.marker, b.words})
+		if b.marker != "" && strings.Index(markdown[b.at:], strings.SplitN(b.words, "\n", 2)[0]) != 0 {
+			t.Errorf("block %q starts its words at %d, where the markdown holds %q", b.words, b.at, markdown[b.at:min(len(markdown), b.at+10)])
+		}
+	}
+	want := []shown{
+		{"# Title", "# ", "Title"},
+		{"One line\nand its next line.", "", "One line\nand its next line."},
+		{"- [ ] A task\n  that goes on.", "- [ ] ", "A task\nthat goes on."},
+		{"2. Second", "2. ", "Second"},
+		{"> Quoted\n> words.", "> ", "Quoted\nwords."},
+		{"```go\nx := 1\n```", "", "x := 1"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("blocks = %+v, want %+v", got, want)
 	}
 }
 
@@ -93,4 +258,26 @@ func TestAWriteNeverFillsTheSessionItsCallIsMadeIn(t *testing.T) {
 			t.Error("a judgment was asked whether the words give the session of the call")
 		}
 	}
+}
+
+func filledRows(t *testing.T, source Source, request Request) []string {
+	t.Helper()
+	catalogue := listedCatalogue(t)
+	operation, held := catalogue.Named(editDocument)
+	if !held {
+		t.Fatal("the catalogue holds no edit of a document")
+	}
+	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
+	var asked askError
+	switch {
+	case errors.As(err, &asked):
+		return []string{asked.question}
+	case err != nil:
+		return []string{"error: " + err.Error()}
+	}
+	var rows []string
+	for _, change := range changes {
+		rows = append(rows, shownCall(t, change))
+	}
+	return rows
 }

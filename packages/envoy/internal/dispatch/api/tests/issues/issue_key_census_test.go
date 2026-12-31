@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -71,12 +73,13 @@ var issueKeyPathAnswers = map[string]struct {
 // the publish and claim bookkeeping columns of events, comment and message deliveries and delivery
 // intents; it compares dpop_proofs and session_owners by identity (jti and htu, session and login),
 // and a request may add only its own proof and its session's tie. A write that changes tables by
-// design names them, and leaves the key in no value there, but for the issue of the run context
-// that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
-// answered, and for the relay and the outbox; work they do not track is not judged. The path parts
-// cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
-// their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
-// checks that the parts together run each case once and every row of the census.
+// design names them, and leaves the key in no value there, but for the issue or the selected issues
+// of the run context that POST /api/v2/going-runs records. The window waits for the detached work
+// of the servers that answered, and for the relay and the outbox; work they do not track is not
+// judged. The path parts cover the wildcards of the routes' paths, test hooks' included, and the
+// body parts the fields of their bodies, each part a fixed slice of its cases;
+// TestTheIssueKeyCensusPartsHoldEveryRow checks that the parts together run each case once and every
+// row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
 }
@@ -264,7 +267,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		plan := w.ReadPlan(t, path)
 		unborn := apitest.NextIssueKey(t, tour.Database, projectOfKey(t, issue.Key))
 		ticked := true
-		input := api.GoingReviewInputForTest{
+		input := going.GoingReviewInputForTest{
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
 			Rows: []goingplan.Tick{{
 				Row: 0, Tick: &ticked,
@@ -363,9 +366,9 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	case row.namesKey && !window.key.in(answered.Error):
 		t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
 	}
-	keptRun := ""
+	var keptRun keptPlace
 	if slices.Contains(row.writes, "going_runs") {
-		keptRun = answered.ID
+		keptRun = keptPlace{run: answered.ID, field: strings.TrimSuffix(strings.TrimPrefix(row.field, "context."), "[]")}
 	}
 	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
@@ -374,7 +377,7 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if len(row.writes) == 0 {
 		return
 	}
-	if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
+	if later, _ := window.Since(after).Problems(t, nil, "", "", keptPlace{}); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 	}
 }
@@ -831,6 +834,11 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("POST /api/v2/going-lines", "context.issue", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
+		writing(answered("POST /api/v2/going-runs", "context.issues[]", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issues": []any{"$"}})),
+			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
+		answered("POST /api/v2/going-lines", "context.issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"context.issues": []any{"$"}})),
+		writing(answered("POST /api/v2/going-requests", "context.issues[]", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issues": []any{"$"}})),
+			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			only(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
@@ -1044,7 +1052,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
 		}
-		lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked).Address
+		lens := apitest.DecodeBody[apiMoveIssues.LensInvokedForTest](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
 			request.Path["id"] = lens
 		}
@@ -1251,7 +1259,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
-				found, _ := opened.Problems(t, nil, writer, "", "")
+				found, _ := opened.Problems(t, nil, writer, "", keptPlace{})
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {

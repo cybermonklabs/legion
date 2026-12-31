@@ -12,23 +12,25 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // settled waits until the run has left its work, waiting or ended, and answers it.
-func (w CommandWitness) Settled(t *testing.T, path string) api.GoingRunWithPlanForTest {
+func (w CommandWitness) Settled(t *testing.T, path string) apiMoveGoing.GoingRunWithPlanForTest {
 	t.Helper()
-	return testwait.Until(t, "the run to leave its work", func() (api.GoingRunWithPlanForTest, bool) {
+	return testwait.Until(t, "the run to leave its work", func() (apiMoveGoing.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		return run, run.State != "queued" && run.State != "working"
 	})
 }
 
-func StopReason(run api.GoingRunWithPlanForTest) string {
+func StopReason(run apiMoveGoing.GoingRunWithPlanForTest) string {
 	if run.StopReason == nil {
 		return ""
 	}
@@ -53,7 +55,7 @@ func endOffers(t *testing.T, w CommandWitness, id string) []string {
 
 // requireStoppedAtBound holds R10 for a run that a bound stopped: it is stopped, not failed, its
 // reason names the bound, its end offers Continue, and it keeps the steps it saved.
-func RequireStoppedAtBound(t *testing.T, w CommandWitness, run api.GoingRunWithPlanForTest, code string) {
+func RequireStoppedAtBound(t *testing.T, w CommandWitness, run apiMoveGoing.GoingRunWithPlanForTest, code string) {
 	t.Helper()
 	if reason := StopReason(run); run.State != "stopped" || !strings.HasPrefix(reason, code+": ") {
 		t.Fatalf("the run is %s with %q; want it stopped at %s", run.State, reason, code)

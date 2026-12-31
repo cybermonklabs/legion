@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -95,7 +96,7 @@ func TestACommandBarBroadcastIsOneRowThatSendsOneBroadcast(t *testing.T) {
 			t.Fatalf("the %s Undo answered %s, want the broadcast's row listed", attempt, res.Body)
 		}
 		for _, field := range outcome.Lines[0].Fields {
-			if field.OK || field.Message != api.GoingSentNotUndoneWordsForTest {
+			if field.OK || field.Message != apiMoveGoing.GoingSentNotUndoneWordsForTest {
 				t.Fatalf("the %s Undo lists %+v, want it sent and not undone", attempt, field)
 			}
 		}
