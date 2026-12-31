@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
@@ -244,4 +245,103 @@ describe("the stop gate", () => {
       `GET /v1/interests/${SESSION}`,
     ]);
   });
+});
+
+test("N15 a fenced DELETE sends nothing when the fence closes during credential acquisition", async () => {
+  const { fetched, fetch } = listener();
+  const asked = Promise.withResolvers<void>();
+  const credential = Promise.withResolvers<Readonly<Record<string, string>>>();
+  let fenced = false;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener",
+    fetch,
+    credential: {
+      scheme: "Bearer",
+      headers: () => {
+        asked.resolve();
+        return credential.promise;
+      },
+      secret: () => "listener-token",
+    },
+  });
+  const input = { sessionID: SESSION, fenced: () => fenced };
+  const outcome = client.unregisterSession(input).catch((error: unknown) => error);
+  try {
+    await settled("the DELETE to ask for credentials", asked.promise);
+    fenced = true;
+  } finally {
+    credential.resolve({ Authorization: "Bearer listener-token" });
+  }
+  const error = await settled("the DELETE to settle after credentials arrive", outcome);
+  expect(fetched).toEqual([]);
+  expect(error).toBeInstanceOf(EnvoyStoppingError);
+  expect(error).toMatchObject({ call: "unregisterSession" });
+});
+
+test.each([
+  {
+    scenario: "keeps its first error when the fence closes during the retry wait",
+    closeFence: true,
+    firstAnswer: () => Response.json({ error: "the listener failed" }, { status: 503 }),
+    expectedEvents: [`DELETE /v1/sessions/${SESSION}`],
+    status: 503,
+  },
+  {
+    scenario: "reports a lost reply before a retry that answers 403",
+    closeFence: false,
+    firstAnswer: () => {
+      throw new Error("the listener applied the DELETE and lost the reply");
+    },
+    expectedEvents: [
+      `DELETE /v1/sessions/${SESSION}`,
+      "may have landed",
+      `DELETE /v1/sessions/${SESSION}`,
+    ],
+    status: 403,
+  },
+])("N15 a fenced DELETE $scenario", async ({ closeFence, firstAnswer, expectedEvents, status }) => {
+  const events: string[] = [];
+  const retryWaiting = Promise.withResolvers<void>();
+  const retryDelayMs = 20;
+  let fenced = false;
+  let attempts = 0;
+  let registered = true;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener",
+    retryDelayMs,
+    retryDraw: () => {
+      retryWaiting.resolve();
+      return 1;
+    },
+    fetch: async (input, init) => {
+      events.push(`${init?.method ?? "GET"} ${new URL(input.toString()).pathname}`);
+      attempts += 1;
+      if (attempts === 1) {
+        if (!closeFence) registered = false;
+        return firstAnswer();
+      }
+      return registered
+        ? new Response(null, { status: 204 })
+        : Response.json({ error: "the listener refused the retry" }, { status: 403 });
+    },
+  });
+  const input = {
+    sessionID: SESSION,
+    fenced: () => fenced,
+    ...(closeFence ? {} : { mayHaveLanded: () => events.push("may have landed") }),
+  };
+  jest.useFakeTimers();
+  try {
+    const outcome = client.unregisterSession(input).catch((error: unknown) => error);
+    await settledInRealTime("the failed DELETE to enter its retry wait", retryWaiting.promise);
+    expect(attempts).toBe(1);
+    fenced = closeFence;
+    jest.advanceTimersByTime(retryDelayMs);
+    const error = await settledInRealTime("the DELETE to settle after its retry wait", outcome);
+    expect(events).toEqual(expectedEvents);
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    expect(error).toMatchObject({ details: { status } });
+  } finally {
+    jest.useRealTimers();
+  }
 });

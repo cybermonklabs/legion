@@ -1,10 +1,14 @@
 import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import { mkdir, readFile, rmdir } from "node:fs/promises"
 import { join } from "node:path"
+import { BUS_UNANSWERED_PREFIX } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
+import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer"
 import {
+  EnvoyApiError,
+  EnvoyStoppingError,
   EnvoyUnansweredError,
   EnvoyUnreachedError,
   type SubscribeInput,
@@ -13,17 +17,23 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
+import * as channelTopics from "../src/channel-topics"
+import type { ChannelConnectionStatus } from "../src/channel-topics"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
 import {
   type ChannelSession,
+  type FollowResult,
   type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
+import * as channelServer from "../src/envoy-channel-server"
 import { withHostFileLock } from "../src/host-file-records"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { recordedTakes } from "../src/taken-messages"
+import * as turnState from "../src/user-turn-state"
 import {
   connectionClosedError,
   type FakeClient,
@@ -37,6 +47,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { personSendFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -2350,3 +2361,2345 @@ test.each([
   },
   30_000,
 )
+
+const deleteAnswers = ["deleted", "kept", "unreached", 400, 408, 503, "unanswered", "then 403", "then closed"] as const
+
+test.each(deleteAnswers.flatMap((answer) => ([true, false] as const).map((relay) => ({ answer, relay }))))(
+  "N2 /clear handles DELETE $answer with the old relay open=$relay",
+  async ({ answer, relay }) => {
+    const old = "ses_delete_table_old"
+    const next = "ses_delete_table_next"
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 819)
+    const identity = new SessionIdentity(old, "/tmp")
+    const watched = handoffTrigger()
+    const connection = new FakeNats()
+    const replacement = new FakeNats()
+    const dial = Promise.withResolvers<void>()
+    const sent: string[] = []
+    const attempts: string[] = []
+    const registered = new Set(relay || answer === "kept" ? [old] : [])
+    const refusal = (status: number) => new EnvoyApiError({ method: "DELETE", url: "https://listener.example", status, responseBody: "{}" })
+    let first = true
+    const session = await startChannelSession(optionsWithRecords(identity, directory, {
+      connection,
+      handoffPid: 819,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
+      reopen: async () => {
+        await dial.promise
+        return { connection: replacement }
+      },
+      hostRecords: {
+        file: (id) => join(directory, `${id}.records`),
+        open: (input) => !relay && input.binding.sessionId === old
+          ? Promise.resolve({ kind: "unavailable", reason: "the old store is unavailable" })
+          : new SavingStore(input.binding.sessionId, true).open(input),
+      },
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          sent.push(sessionID)
+          registered.add(sessionID)
+          return noInterest(sessionID)
+        },
+        unregisterSession: async (input) => {
+          const { sessionID, fenced, mayHaveLanded } = input as typeof input & {
+            fenced?: () => boolean
+            mayHaveLanded?: () => void
+          }
+          attempts.push(sessionID)
+          if (!first) {
+            registered.delete(sessionID)
+            return
+          }
+          first = false
+          if (answer === "kept") return
+          if (answer === "unreached") throw new EnvoyUnreachedError("DELETE reached no listener")
+          if (answer === 400) throw refusal(answer)
+          registered.delete(sessionID)
+          if (answer === "deleted") return
+          mayHaveLanded?.()
+          if (typeof answer === "number") throw refusal(answer)
+          if (answer === "unanswered") throw new EnvoyUnansweredError("DELETE lost its answer")
+          if (answer === "then closed") {
+            await connection.closeForGood()
+            if (fenced?.()) throw refusal(503)
+          }
+          attempts.push(sessionID)
+          throw refusal(403)
+        },
+      }),
+    }))
+    try {
+      await settled("the startup heartbeat", watched.changed())
+      sent.length = 0
+      await writeSessionHandoff(handoff, next)
+      await settled("the first DELETE and any restoration", watched.changed())
+      const committed = answer === "deleted" || answer === "kept"
+      const restore = relay && !committed && answer !== "unreached" && answer !== 400 && answer !== "then closed"
+      expect({ id: identity.id, attempts, sent, registrations: [...registered] }).toEqual({
+        id: committed ? next : old,
+        attempts: answer === "then 403" ? [old, old] : [old],
+        sent: committed ? [next] : restore ? [old] : [],
+        registrations: answer === "kept" ? [old, next] : committed ? [next]
+          : restore || (relay && (answer === 400 || answer === "unreached")) ? [old] : [],
+      })
+      if (answer === "then closed") {
+        dial.resolve()
+        await turnsUntil("the replacement has flushed", () => replacement.flushes > 0)
+        await settled("the replacement registration", watched.changed())
+      }
+      await settled("the next eligible heartbeat", watched.changed())
+      expect(identity.id).toBe(next)
+      expect(registered.has(next)).toBe(true)
+    } finally {
+      dial.resolve()
+      await session.shutdown(async () => true)
+    }
+  },
+)
+
+test("N5 publication failure restores the old registration and schedules the next move", async () => {
+  const old = "ses_publication_retry_old"
+  const next = "ses_publication_retry_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 820)
+  const destination = join(codexInboxDirectory(directory, next), "before.json")
+  const before = codexSessionsBefore(directory)
+  const identity = new SessionIdentity(old, "/tmp")
+  const watched = handoffTrigger()
+  const retry = Promise.withResolvers<() => void>()
+  const moved = Promise.withResolvers<void>()
+  const registered = new Set<string>()
+  const errors: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((line) => {
+    errors.push(String(line))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  const session = await startChannelSession(optionsWithRecords(identity, directory, {
+    handoffPid: 820,
+    watchHandoff: watched.watchHandoff,
+    scheduleRetry(run) {
+      retry.resolve(run)
+      return () => undefined
+    },
+    client: recordingClient([], {
+      subscribe: async ({ sessionID }) => {
+        registered.add(sessionID)
+        if (sessionID === next) moved.resolve()
+        return noInterest(sessionID)
+      },
+      unregisterSession: async ({ sessionID }) => { registered.delete(sessionID) },
+    }),
+    hostRecords: {
+      file: (id) => join(directory, `${id}.records`),
+      open: (input) => new SavingStore(input.binding.sessionId, true).open(input),
+      leaves: before.note,
+    },
+  }))
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    await writeSessionHandoff(handoff, next)
+    await withHostFileLock(destination, async () => {
+      await settled("the heartbeat that cannot publish", watched.changed())
+      expect([...registered]).toEqual([old])
+      expect(errors.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
+        expect.stringContaining("for publication"),
+      ])
+      expect(await before.of(next)).toEqual([])
+    })
+    const run = await settled("the scheduled retry callback", retry.promise)
+    run()
+    await settled("the scheduled retry registers the new id", moved.promise)
+    expect(identity.id).toBe(next)
+    expect((await before.of(next)).map(({ sessionId }) => sessionId)).toEqual([old])
+  } finally {
+    await session.shutdown(async () => true)
+  }
+})
+
+type WriterState = Parameters<typeof channelServer.handoffPhases>[0]
+
+function writerFixture(watchesHandoff = true) {
+  const identity = new SessionIdentity("ses_writer_old", "/tmp")
+  const connection = new FakeNats()
+  const subscription = connection.subscribe(deliverSubject(identity.id))
+  const vars: WriterState = {
+    handoff: { kind: "steady" },
+    connection,
+    relay: { sessionID: identity.id, subscription } as NonNullable<WriterState["relay"]>,
+    connectionLost: undefined,
+    shuttingDown: false,
+    inboundEpoch: 0,
+    reconnecting: false,
+    confirmed: undefined,
+  }
+  const effects: string[] = []
+  const io = {
+    flush: () => Promise.resolve(),
+    delete: (_fenced: () => boolean, _landed: () => undefined) => Promise.resolve(),
+  }
+  const phases = channelServer.handoffPhases(vars, identity, watchesHandoff, {
+    flush: () => io.flush(),
+    followNext: (next) => { effects.push(`follow:${next}`) },
+    deleteOld: (id, fenced, landed) => {
+      effects.push(`delete:${id}:${fenced()}`)
+      return io.delete(fenced, landed)
+    },
+    switchTo: (move) => {
+      effects.push(`switch:${vars.handoff.kind}`)
+      identity.set(move.to)
+    },
+  })
+  const begin = () => {
+    const move = phases.begin("ses_writer_next")
+    if (move === undefined) throw new Error("expected a valid move")
+    return move
+  }
+  return { vars, phases, begin, identity, effects, io }
+}
+
+test.each(["steady", "recovering", "moving", "reconnecting", "closed", "lost", "stopping"] as const)(
+  "N7 move admission checks %s",
+  (at) => {
+    const { vars, phases, begin } = writerFixture()
+    if (at === "recovering") phases.lost()
+    if (at === "moving") begin()
+    if (at === "reconnecting") vars.reconnecting = true
+    if (at === "closed") void vars.connection.close()
+    if (at === "lost") vars.connectionLost = { closeError: undefined, dialError: undefined }
+    if (at === "stopping") vars.shuttingDown = true
+    const prior = vars.handoff
+    const move = phases.begin("ses_writer_next")
+    expect(move !== undefined).toBe(at === "steady")
+    expect(vars.handoff).toBe(at === "steady" ? move : prior)
+  },
+)
+
+test.each(["confirmed", "unconfirmed", "failed flush", "epoch", "subscription", "relay", "connection", "reconnecting", "stopping"] as const)(
+  "N7 a recovery ticket on a %s path",
+  async (at) => {
+    const { vars, phases, io } = writerFixture()
+    phases.lost()
+    const ticket = phases.ticket()
+    if (at === "failed flush") io.flush = () => Promise.reject(new Error("flush refused"))
+    if (at !== "unconfirmed") await phases.confirm()
+    if (at === "epoch") vars.inboundEpoch++
+    if (at === "subscription" && vars.relay !== undefined) vars.relay.subscription = undefined
+    if (at === "relay" && vars.relay !== undefined) vars.relay = { ...vars.relay }
+    if (at === "connection") vars.connection = new FakeNats()
+    if (at === "reconnecting") vars.reconnecting = true
+    if (at === "stopping") vars.shuttingDown = true
+    expect(phases.eligible(ticket)).toBe(at === "confirmed")
+    if (at !== "reconnecting" && at !== "stopping") {
+      phases.settle(ticket)
+      expect(vars.handoff.kind).toBe(at === "confirmed" ? "steady" : "recovering")
+    }
+  },
+)
+
+test.each(["unchanged", "changed path", "ambiguous DELETE", "no relay", "no handoff"] as const)(
+  "N7 abort classifies debt with %s",
+  async (at) => {
+    const { vars, phases, begin, io } = writerFixture(at !== "no handoff")
+    if (at === "no relay") vars.relay = undefined
+    const move = begin()
+    if (at === "changed path" || at === "no relay" || at === "no handoff") vars.inboundEpoch++
+    if (at === "ambiguous DELETE") {
+      io.delete = (_fenced, landed) => {
+        landed()
+        return Promise.reject(new Error("unanswered"))
+      }
+      await expect(phases.complete(move)).rejects.toThrow("unanswered")
+    }
+    expect(phases.interrupted(move)).toBe(at === "changed path" || at === "no relay" || at === "no handoff")
+    expect(phases.abort(move)).toBe(at !== "unchanged")
+    expect(vars.handoff.kind).toBe(at === "changed path" || at === "ambiguous DELETE" ? "recovering" : "steady")
+    const phase = vars.handoff
+    phases.abort(move)
+    expect(vars.handoff).toBe(phase)
+  },
+)
+
+test("N7 publication runs with the valid move and the switch starts in steady", async () => {
+  const { vars, phases, begin, effects, identity } = writerFixture()
+  const move = begin()
+  const fork = Promise.resolve(true)
+  await phases.step(move, fork, (yes) => {
+    expect(phases.interrupted(move)).toBe(false)
+    expect(yes).toBe(true)
+    return phases.complete(move, () => {
+      expect(vars.handoff).toBe(move)
+      expect(phases.interrupted(move)).toBe(false)
+      effects.push(`publish:${identity.id}`)
+    })
+  })
+  expect(effects).toEqual(["follow:ses_writer_next", "delete:ses_writer_old:false", "publish:ses_writer_old", "switch:steady"])
+  expect(identity.id).toBe("ses_writer_next")
+  expect(phases.interrupted(move)).toBe(true)
+  await expect(phases.complete(move)).rejects.toHaveProperty("constructor.name", "HandoffInterrupted")
+  expect(effects).toHaveLength(4)
+})
+
+test.each(["step", "flush", "delete"].flatMap((step) => [false, true].map((rejects) => ({ step, rejects }))))(
+  "N7 $step respects its move across microtasks, rejection=$rejects",
+  async ({ step, rejects }) => {
+    for (let offset = 0; offset <= 12; offset++) {
+      const { vars, phases, begin, effects, io } = writerFixture()
+      const move = begin()
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      const hold = (): Promise<void> => {
+        entered.resolve()
+        return gate.promise
+      }
+      if (step === "flush") io.flush = hold
+      if (step === "delete") io.delete = hold
+      const running = step === "step"
+        ? phases.step(move, hold(), () => { effects.push("step") })
+        : phases.complete(move, () => { effects.push("publish") })
+      const error = new Error(`${step} failed`)
+      const result = running.catch((failure: unknown) => failure)
+      await settled("the writer's held effect", entered.promise)
+      if (rejects) gate.reject(error)
+      else gate.resolve()
+      for (let turn = 0; turn < offset; turn++) await Promise.resolve()
+      const earlier = [...effects]
+      vars.inboundEpoch++
+      const outcome = await settled("the interrupted writer", result)
+      expect(effects).toEqual(earlier)
+      if (offset === 0) expect(outcome).toHaveProperty("constructor.name", "HandoffInterrupted")
+    }
+  },
+)
+
+test("N17 a failed queued heartbeat fulfils and reports the failure once", async () => {
+  const old = "ses_queued_failure"
+  const directory = scratchState()
+  const watched = handoffTrigger()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const errors: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((line) => {
+    errors.push(String(line))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  let send = 0
+  let heldAt = Number.POSITIVE_INFINITY
+  const session = await startChannelSession(sessionOptions(new SessionIdentity(old, "/tmp"), directory, {
+    handoffPid: 821,
+    watchHandoff: watched.watchHandoff,
+    scheduleRetry: () => () => undefined,
+    client: recordingClient([], {
+      subscribe: async ({ sessionID }) => {
+        send++
+        if (send === heldAt) {
+          entered.resolve()
+          await release.promise
+        }
+        if (send === heldAt + 1) throw new Error("queued registration refused")
+        return noInterest(sessionID)
+      },
+    }),
+  }))
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    heldAt = send + 1
+    const first = watched.changed()
+    await settled("the first heartbeat registration", entered.promise)
+    const queued = watched.changed()
+    release.resolve()
+    await settled("the active and refused queued heartbeats both fulfil", Promise.all([first, queued]))
+    expect(send).toBe(heldAt + 1)
+    expect(errors.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
+      expect.stringContaining("queued registration refused"),
+    ])
+  } finally {
+    release.resolve()
+    await session.shutdown(async () => true)
+  }
+})
+
+const preDeleteFailures = ["handoff file read", "fork metadata read", "departure staging", "flush"] as const
+
+test.each(preDeleteFailures)(
+  "N10 a failed %s before DELETE preserves the old registration and the next heartbeat moves",
+  async (failure) => {
+    const old = "ses_n10_old"
+    const next = "ses_n10_next"
+    const nextSubject = `notifications.agent.${next}`
+    const relay = deliverSubject(old)
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 810)
+    const identity = new SessionIdentity(old, "/tmp")
+    const before = codexSessionsBefore(directory)
+    const watched = handoffTrigger()
+    const connection = new AnsweredNats()
+    const notifier = new FakeNotifier()
+    const registrations: SubscribeInput[] = []
+    const registered = new Set<string>()
+    const deleted: string[] = []
+    const adopted: string[] = []
+    const written: string[] = []
+    const error = new Error(`N10 injected failure during ${failure}`)
+    let failing = false
+    let forkReads = 0
+    let stages = 0
+    const readHandoff = sessionIdentity.readSessionHandoff
+    const readFork = sessionIdentity.readForkedFrom
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
+    onTestFinished(() => stderr.mockRestore())
+    const handoffReads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+      if (failing && failure === "handoff file read") throw error
+      return readHandoff(file)
+    })
+    onTestFinished(() => handoffReads.mockRestore())
+    const metadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(async (file, id) => {
+      if (id === next) {
+        forkReads += 1
+        if (failing && failure === "fork metadata read") throw error
+      }
+      return readFork(file, id)
+    })
+    onTestFinished(() => metadataReads.mockRestore())
+    const flush = connection.flush.bind(connection)
+    const flushes = spyOn(connection, "flush").mockImplementation(() => {
+      if (failing && failure === "flush") return Promise.reject(error)
+      return flush()
+    })
+    onTestFinished(() => flushes.mockRestore())
+    await writeSessionHandoff(handoff, old)
+    const session = await startChannelSession(
+      optionsWithRecords(identity, directory, {
+        connection,
+        notifier,
+        handoffPid: 810,
+        watchHandoff: watched.watchHandoff,
+        scheduleRetry: () => () => undefined,
+        adopted: (_old, id) => {
+          adopted.push(id)
+        },
+        client: recordingClient([], {
+          subscribe: async (input) => {
+            registrations.push(input)
+            registered.add(input.sessionID)
+            return noInterest(input.sessionID)
+          },
+          unregisterSession: async ({ sessionID }) => {
+            deleted.push(sessionID)
+            registered.delete(sessionID)
+          },
+        }),
+        hostRecords: {
+          file: (id) => join(directory, `${id}.records`),
+          open: new SavingStore(old, true).open,
+          leaves: async (previous, id, move) => {
+            stages += 1
+            if (failing && failure === "departure staging") throw error
+            return before.note(previous, id, move)
+          },
+        },
+      }),
+    )
+    try {
+      await settled("the initial heartbeat before the N10 failure", watched.changed())
+      expect([...registered]).toEqual([old])
+      expect(connection.hasFlushed(relay)).toBe(true)
+      if (failure === "handoff file read") {
+        connection.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
+        await turnsUntil("the channel to report the ended relay subscription", () =>
+          notices(notifier, "Envoy inbound unavailable").length === 1,
+        )
+        expect(connection.liveSubscriptions(relay)).toBe(0)
+      }
+      const registrationsBeforeFailure = registrations.length
+      await writeSessionHandoff(handoff, next)
+      failing = true
+      await settled("the heartbeat with a failed handoff step", watched.changed())
+      failing = false
+
+      expect(written.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
+        expect.stringContaining(error.message),
+      ])
+      expect(forkReads).toBe(failure === "handoff file read" ? 0 : 1)
+      expect(stages).toBe(failure === "departure staging" || failure === "flush" ? 1 : 0)
+      expect(registrations.slice(registrationsBeforeFailure)).toEqual([])
+      expect({ id: identity.id, registered: [...registered], deleted, adopted }).toEqual({
+        id: old,
+        registered: [old],
+        deleted: [],
+        adopted: [],
+      })
+      const departure = join(codexInboxDirectory(directory, next), "before.json")
+      await expect(readFile(departure)).rejects.toMatchObject({ code: "ENOENT" })
+      expect(session.topics()).not.toContain(nextSubject)
+      expect(connection.hasFlushed(relay)).toBe(true)
+      expect(connection.liveSubscriptions(relay)).toBe(1)
+
+      await settled("the next registration of the old ID", session.follow([]))
+      const registrationsAfterFailure = registrations.slice(registrationsBeforeFailure)
+      expect(registrationsAfterFailure.map(({ sessionID }) => sessionID)).toEqual([old])
+      expect(registrationsAfterFailure[0]?.topics).not.toContain(nextSubject)
+
+      await settled("the heartbeat after the handoff step recovers", watched.changed())
+      expect({ id: identity.id, registered: [...registered], deleted, adopted }).toEqual({
+        id: next,
+        registered: [next],
+        deleted: [old],
+        adopted: [next],
+      })
+      expect(registrations.slice(registrationsBeforeFailure).map(({ sessionID }) => sessionID)).toEqual([
+        old,
+        next,
+      ])
+      expect(session.topics()).toContain(nextSubject)
+      expect(await before.of(next)).toEqual([{ sessionId: old, leftAt: expect.any(Number) }])
+    } finally {
+      await settled("shutdown after the N10 handoff", session.shutdown(async () => true))
+    }
+  },
+)
+
+const moveSweepWork = ["fork read", "Codex staging", "flush", "DELETE"] as const
+const moveSweepInterruptions = ["close for good", "isClosed before callback", "disconnect", "shutdown"] as const
+const moveSweepCases = moveSweepWork.flatMap((work) =>
+  moveSweepInterruptions.map((interruption) => ({ work, interruption })),
+)
+
+class MoveSweepNats extends AnswerHeldNats {
+  closedBeforeCallback = false
+  private statusReply = Promise.withResolvers<IteratorResult<ChannelConnectionStatus>>()
+
+  override isClosed(): boolean {
+    return this.closedBeforeCallback || super.isClosed()
+  }
+
+  override status(): AsyncIterable<ChannelConnectionStatus> {
+    return {
+      [Symbol.asyncIterator]: () => ({
+        next: () => this.statusReply.promise,
+      }),
+    }
+  }
+
+  disconnect(observed: () => void): void {
+    const reply = this.statusReply
+    this.statusReply = Promise.withResolvers<IteratorResult<ChannelConnectionStatus>>()
+    reply.resolve({
+      done: false,
+      value: {
+        get type() {
+          observed()
+          return "disconnect" as const
+        },
+      },
+    })
+  }
+
+  override closeForGood(error?: Error): Promise<void> {
+    this.statusReply.resolve({ done: true, value: undefined })
+    return super.closeForGood(error)
+  }
+}
+
+type MoveSweepCase = (typeof moveSweepCases)[number]
+type MoveSweepTiming =
+  | { readonly turnsAfterRelease: number }
+  | { readonly whileHeld: true }
+  | { readonly uninterrupted: true }
+
+async function runMoveSweep(
+  work: MoveSweepCase["work"],
+  outcome: "fulfils" | "rejects",
+  interruption: MoveSweepCase["interruption"],
+  timing: MoveSweepTiming,
+): Promise<void> {
+  const old = "ses_n1_old"
+  const next = "ses_n1_next"
+  const nextSubject = `notifications.agent.${next}`
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 809)
+  const identity = new SessionIdentity(old, "/tmp")
+  const watched = handoffTrigger()
+  const connection = new MoveSweepNats()
+  const before = codexSessionsBefore(directory)
+  const events: string[] = []
+  const written: string[] = []
+  const stepEntered = Promise.withResolvers<void>()
+  const step = Promise.withResolvers<void>()
+  const interruptionObserved = Promise.withResolvers<number>()
+  const error = new EnvoyUnreachedError(`N1 injected ${work} rejection`)
+  const state = (): string => JSON.stringify({ work, outcome, interruption, timing, id: identity.id, events, written })
+  const hold = (): Promise<void> => {
+    stepEntered.resolve()
+    return step.promise
+  }
+  const release = (): void => {
+    if (outcome === "fulfils") step.resolve()
+    else step.reject(error)
+  }
+  const readFork = sessionIdentity.readForkedFrom
+  const createTopics = channelTopics.createChannelTopics
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  const metadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(async (file, id) => {
+    const sources = await readFork(file, id)
+    if (work === "fork read" && id === next) await hold()
+    return sources
+  })
+  onTestFinished(() => metadataReads.mockRestore())
+  const topicFollows = spyOn(channelTopics, "createChannelTopics").mockImplementation((...args) => {
+    const topics = createTopics(...args)
+    return {
+      ...topics,
+      follow(topic) {
+        if (topic === nextSubject && !events.includes("followed next subject")) {
+          events.push("followed next subject")
+        }
+        topics.follow(topic)
+      },
+    }
+  })
+  onTestFinished(() => topicFollows.mockRestore())
+  let session: ChannelSession | undefined
+  let shutdown: Promise<void> | undefined
+  try {
+    await writeSessionHandoff(handoff, old)
+    const running = await startChannelSession(
+      optionsWithRecords(identity, directory, {
+        connection,
+        handoffPid: 809,
+        watchHandoff: watched.watchHandoff,
+        scheduleRetry: () => () => undefined,
+        adopted: () => {
+          events.push("adopted")
+        },
+        client: recordingClient([], {
+          unregisterSession: async (input) => {
+            const { fenced } = input as typeof input & { readonly fenced?: () => boolean }
+            if (fenced?.()) {
+              throw new EnvoyStoppingError("unregisterSession", "DELETE", `https://listener.example/v1/sessions/${old}`)
+            }
+            events.push("first DELETE attempt")
+            if (work !== "DELETE") return
+            try {
+              await hold()
+            } catch (failure) {
+              if (!fenced?.()) events.push("DELETE retry")
+              throw failure
+            }
+          },
+        }),
+        hostRecords: {
+          file: (id) => join(directory, `${id}.records`),
+          open: new SavingStore(old, true).open,
+          leaves: (previous, id, move) => {
+            events.push("staging started")
+            return before.note(previous, id, async (publish) => {
+              if (work === "Codex staging") await hold()
+              return move(() => {
+                publish()
+                events.push("published departure")
+                return undefined
+              })
+            })
+          },
+        },
+      }),
+    )
+    session = running
+    await settledInRealTime("the initial heartbeat before the N1 move", watched.changed(), state)
+    if (work === "flush") connection.holdAnswer = hold
+    await writeSessionHandoff(handoff, next)
+    const heartbeat = watched.changed()
+    await settledInRealTime(`the move to reach its held ${work}`, stepEntered.promise, state)
+
+    if ("uninterrupted" in timing) {
+      release()
+      await settledInRealTime("the uninterrupted move to finish", heartbeat, state)
+      expect(events).toEqual([
+        "staging started",
+        "followed next subject",
+        "first DELETE attempt",
+        "published departure",
+        "adopted",
+      ])
+      expect(identity.id).toBe(next)
+      expect(await before.of(next)).toEqual([{ sessionId: old, leftAt: expect.any(Number) }])
+      return
+    }
+
+    const recordInterruption = (): void => {
+      if (events.includes("interrupted")) return
+      interruptionObserved.resolve(events.length)
+      events.push("interrupted")
+    }
+    if ("turnsAfterRelease" in timing) {
+      release()
+      for (let turn = 0; turn < timing.turnsAfterRelease; turn += 1) await Promise.resolve()
+    }
+    if (interruption === "disconnect") {
+      connection.disconnect(recordInterruption)
+    } else {
+      recordInterruption()
+      if (interruption === "close for good") void connection.closeForGood()
+      else if (interruption === "isClosed before callback") connection.closedBeforeCallback = true
+      else shutdown = running.shutdown(async () => true)
+    }
+    const interruptedAt = await settledInRealTime(
+      `the interruption to take effect (${interruption})`,
+      interruptionObserved.promise,
+      state,
+    )
+    if ("whileHeld" in timing) release()
+    await settledInRealTime("the heartbeat after the interruption", heartbeat, state)
+
+    const beforeInterruption = events.slice(0, interruptedAt)
+    const committed = beforeInterruption.includes("adopted")
+    const afterInterruption = events.slice(interruptedAt + 1)
+    expect(afterInterruption, state()).toEqual([])
+    expect(identity.id, state()).toBe(committed ? next : old)
+    const departure = join(codexInboxDirectory(directory, next), "before.json")
+    if (committed) {
+      expect(await before.of(next)).toEqual([{ sessionId: old, leftAt: expect.any(Number) }])
+    } else {
+      await expect(readFile(departure)).rejects.toMatchObject({ code: "ENOENT" })
+    }
+    if ("whileHeld" in timing) {
+      expect(written.filter((line) =>
+        line.includes("registry heartbeat failed") && line.includes(error.message),
+      )).toEqual([])
+    }
+  } finally {
+    step.resolve()
+    interruptionObserved.resolve(-1)
+    connection.closedBeforeCallback = false
+    try {
+      const ended = shutdown ?? session?.shutdown(async () => true)
+      if (ended !== undefined) await settledInRealTime("shutdown after the N1 move", ended, state)
+    } finally {
+      await connection.closeForGood()
+      topicFollows.mockRestore()
+      metadataReads.mockRestore()
+      stderr.mockRestore()
+    }
+  }
+}
+
+test("N1 an uninterrupted handoff produces each effect through adoption", async () => {
+  jest.useFakeTimers()
+  await runMoveSweep("DELETE", "fulfils", "close for good", { uninterrupted: true })
+})
+
+test.each(
+  moveSweepCases.flatMap((row) => (["fulfils", "rejects"] as const).map((outcome) => ({ ...row, outcome }))),
+)(
+  "N1 $interruption from 0 to 12 microtask turns after $work $outcome prevents unstarted effects",
+  async ({ work, outcome, interruption }) => {
+    jest.useFakeTimers()
+    for (let turnsAfterRelease = 0; turnsAfterRelease <= 12; turnsAfterRelease += 1) {
+      await runMoveSweep(work, outcome, interruption, { turnsAfterRelease })
+    }
+  },
+)
+
+test.each(moveSweepCases)(
+  "N1 a held $work rejection after $interruption emits no heartbeat failure for that work",
+  async ({ work, interruption }) => {
+    jest.useFakeTimers()
+    await runMoveSweep(work, "rejects", interruption, { whileHeld: true })
+  },
+)
+
+function registrationBoundaryError(status: number, topics?: readonly string[]): EnvoyApiError {
+  return new EnvoyApiError({
+    method: "POST",
+    url: "http://listener.example/v1/interests/subscribe",
+    status,
+    responseBody: JSON.stringify(
+      topics === undefined ? { error: "listener unavailable" } : projectRefusal(topics),
+    ),
+  })
+}
+
+function registrationBoundaryOutput(): () => string {
+  const chunks: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    chunks.push(String(chunk))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  return () => chunks.join("")
+}
+
+async function registrationBoundaryReconnect(nats: FakeNats): Promise<void> {
+  nats.emitStatus("disconnect")
+  nats.emitStatus("reconnect")
+  await turn()
+}
+
+function registrationBoundaryAnswer(id: string, start: number) {
+  const answer = noInterest(id)
+  return { ...answer, delivery: { ...answer.delivery, consumer_start: start } }
+}
+
+test.each(["with a handoff file", "without a handoff file"] as const)(
+  "N19 a project refusal held across a reconnect during startup does not count %s",
+  async (mode) => {
+    const id = "ses_n19_start"
+    const topic = "notifications.github.acme.private"
+    const nats = new FakeNats()
+    const watched = handoffTrigger()
+    const notifier = new FakeNotifier()
+    const first = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<void>()
+    const requests: SubscribeInput[] = []
+    const started = startChannelSession(
+      sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+        connection: nats,
+        notifier,
+        ...(mode === "with a handoff file"
+          ? { handoffPid: 1919, watchHandoff: watched.watchHandoff }
+          : {}),
+        client: recordingClient([], {
+          getInterest: async () => ({ ...noInterest(id), topics: [`notifications.agent.${id}`, topic] }),
+          subscribe: async (input) => {
+            requests.push(input)
+            if (requests.length === 1) {
+              first.resolve()
+              await reply.promise
+              throw registrationBoundaryError(403, [topic])
+            }
+            return registrationBoundaryAnswer(id, 61)
+          },
+        }),
+      }),
+    )
+    void started.catch(() => undefined)
+    let session: ChannelSession | undefined
+    try {
+      await settled("the startup registration on the wire", first.promise)
+      expect(requests[0]?.topics).toContain(topic)
+      await registrationBoundaryReconnect(nats)
+      reply.resolve()
+      session = await settled("startup after the held refusal", started)
+      await turnsUntil("registration for the reconnected epoch", () => requests.length >= 2)
+      expect(requests[1]?.delivery?.epoch).not.toBe(requests[0]?.delivery?.epoch)
+      expect(requests[1]?.topics).toContain(topic)
+      if (mode === "with a handoff file") {
+        await settled("the startup heartbeat and its follow-up", watched.changed())
+      }
+      expect(requests.every((input) => input.topics.includes(topic))).toBe(true)
+      expect(session.topics()).toContain(topic)
+      expect(notices(notifier, "Envoy topics refused")).toEqual([])
+      await settled("a registration after the reconnect answer", session.follow([]))
+      expect(requests.at(-1)?.delivery?.resume).toEqual({ stream_id: "stream-1", seq: 60 })
+    } finally {
+      reply.resolve()
+      session ??= await started.catch(() => undefined)
+      await session?.shutdown()
+      await nats.closeForGood()
+    }
+  },
+)
+
+test.each(["flush succeeds", "startup aborts"] as const)(
+  "N19 startup flush gates reconnect registration when %s",
+  async (outcome) => {
+    const id = "ses_n19_flush"
+    const nats = new AnswerHeldNats()
+    const stopping = new AbortController()
+    const flushing = Promise.withResolvers<void>()
+    const flushAnswer = Promise.withResolvers<void>()
+    const events: string[] = []
+    nats.holdAnswer = async () => {
+      flushing.resolve()
+      await flushAnswer.promise
+      events.push("flush answered")
+    }
+    const started = startChannelSession(
+      sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+        connection: nats,
+        startSignal: stopping.signal,
+        client: recordingClient([], {
+          subscribe: async (input) => {
+            events.push(`register ${input.sessionID}`)
+            return noInterest(input.sessionID)
+          },
+        }),
+      }),
+    )
+    void started.catch(() => undefined)
+    let session: ChannelSession | undefined
+    try {
+      await settled("the startup flush waiting for its answer", flushing.promise)
+      expect(nats.liveSubscriptions(deliverSubject(id))).toBe(1)
+      await registrationBoundaryReconnect(nats)
+      if (outcome === "startup aborts") {
+        stopping.abort()
+        await expect(settled("the aborted start", started)).rejects.toThrow(
+          "the channel server stopped before its NATS subscriptions reached the server",
+        )
+        flushAnswer.resolve()
+        await turn()
+        expect(events).toEqual(["flush answered"])
+      } else {
+        expect(events).toEqual([])
+        flushAnswer.resolve()
+        session = await settled("the session started after the flush", started)
+        expect(events).toEqual(["flush answered", `register ${id}`])
+      }
+    } finally {
+      flushAnswer.resolve()
+      session ??= await started.catch(() => undefined)
+      await session?.shutdown()
+      await nats.closeForGood()
+    }
+  },
+)
+
+test("N18 held hook makes an active follow report that its registration stopped", async () => {
+  const id = "ses_n18_hook_old"
+  const next = "ses_n18_hook_new"
+  const directory = scratchState()
+  const watched = handoffTrigger()
+  const nats = new FakeNats()
+  const hookStarted = Promise.withResolvers<void>()
+  const hookRelease = Promise.withResolvers<void>()
+  const following = Promise.withResolvers<FollowResult>()
+  const calls: string[] = []
+  const output = registrationBoundaryOutput()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(id, "/tmp"), directory, {
+      connection: nats,
+      handoffPid: 1881,
+      watchHandoff: watched.watchHandoff,
+      adopted: () => following.resolve(session.follow([])),
+      followSession: () => {
+        hookStarted.resolve()
+        return hookRelease.promise
+      },
+      client: recordingClient(calls),
+    }),
+  )
+  try {
+    await settled("the startup heartbeat and its follow-up", watched.changed())
+    const before = calls.length
+    await writeSessionHandoff(sessionHandoffFile(directory, 1881), next)
+    const beat = watched.changed()
+    await settled("the new session's follow hook before the listener call", hookStarted.promise)
+    const stop = session.shutdown(async () => true)
+    expect(session.stopping()).toBe(true)
+    hookRelease.resolve()
+    expect(await settled("the active follow's registration outcome", following.promise)).toEqual({
+      added: [],
+      warnings: [],
+      registrationError: "this session is stopping, so it registers nothing",
+    })
+    await settled("shutdown and the interrupted heartbeat", Promise.all([stop, beat]))
+    expect(calls.slice(before).filter((call) => call.startsWith("subscribe "))).toEqual([])
+    expect(output()).not.toContain("session id changed")
+    expect(output()).not.toContain("registry heartbeat failed")
+  } finally {
+    hookRelease.resolve()
+    await session.shutdown(async () => true)
+    await nats.closeForGood()
+  }
+})
+
+const registrationBoundaryLosses = ["a short reconnect", "the relay subscription ends"] as const
+
+for (const loss of registrationBoundaryLosses) {
+  test.each(["an acceptance", "a project refusal"] as const)(
+    `N3 ${loss} makes %s from the previous registration stale`,
+    async (answer) => {
+      const id = "ses_n3_old"
+      const next = "ses_n3_new"
+      const topic = "notifications.github.acme.private"
+      const relay = deliverSubject(next)
+      const directory = scratchState()
+      const handoff = sessionHandoffFile(directory, 303)
+      const nats = new FakeNats()
+      const notifier = new FakeNotifier()
+      const watched = handoffTrigger()
+      const seen = Promise.withResolvers<void>()
+      const reply = Promise.withResolvers<void>()
+      const freshSeen = Promise.withResolvers<void>()
+      const freshReply = Promise.withResolvers<void>()
+      const requests: SubscribeInput[] = []
+      const roleWork: string[] = []
+      const output = registrationBoundaryOutput()
+      let tellOutage = (): void => {
+        throw new Error("the channel did not install its outage reporter")
+      }
+      await writeSessionHandoff(handoff, id)
+      const session = await startChannelSession(
+        sessionOptions(new SessionIdentity(id, "/tmp"), directory, {
+          connection: nats,
+          notifier,
+          handoffPid: 303,
+          watchHandoff: watched.watchHandoff,
+          reportOutagesTo: (outage) => {
+            tellOutage = () => outage.refused(registrationBoundaryError(503))
+          },
+          client: recordingClient([], {
+            subscribe: async (input) => {
+              if (input.sessionID !== next) return noInterest(input.sessionID)
+              requests.push(input)
+              if (requests.length === 1) {
+                seen.resolve()
+                await reply.promise
+                if (answer === "a project refusal") throw registrationBoundaryError(403, [topic])
+                return registrationBoundaryAnswer(next, 901)
+              }
+              freshSeen.resolve()
+              await freshReply.promise
+              return registrationBoundaryAnswer(next, 31)
+            },
+            getRole: async (role) => {
+              roleWork.push(`get ${role}`)
+              return { role, holder: next, last_seen: 1, state: "live" }
+            },
+            setRole: async (input) => {
+              roleWork.push(`set ${input.role}`)
+              return { claimed: true, interest: noInterest(input.sessionID), warnings: [] }
+            },
+          }),
+        }),
+      )
+      try {
+        await settled("the startup heartbeat and its follow-up", watched.changed())
+        await session.rememberRole("reviewer")
+        await session.follow([topic])
+        await writeSessionHandoff(handoff, next, true)
+        const beat = watched.changed()
+        await settled("the switched session's registration on the wire", seen.promise)
+        expect(requests[0]?.topics).toContain(topic)
+        tellOutage()
+        await turnsUntil(
+          "the existing outage to become visible",
+          () => notices(notifier, "Envoy inbound unavailable").length > 0,
+        )
+        const subscription = nats.subscriptions.get(relay)
+        expect(subscription).toBeDefined()
+        if (loss === "a short reconnect") {
+          await registrationBoundaryReconnect(nats)
+          expect(nats.subscriptions.get(relay)).toBe(subscription)
+        } else {
+          nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
+          await turnsUntil("the stopped relay pump", () => output().includes("relay subscription"))
+        }
+        reply.resolve()
+        if (loss === "a short reconnect") {
+          await settled("the reconnect registration starting", freshSeen.promise)
+        } else {
+          await settled("the heartbeat whose reply went stale", beat)
+          expect(requests).toHaveLength(1)
+          expect(roleWork).toEqual([])
+        }
+        expect(notices(notifier, "Envoy inbound restored")).toEqual([])
+        expect(notices(notifier, "Envoy topics refused")).toEqual([])
+        expect(output()).not.toContain("session id changed")
+        expect(session.topics()).toContain(topic)
+
+        const resubscribed = loss === "the relay subscription ends" ? watched.changed() : undefined
+        await settled("the live relay's registration on the wire", freshSeen.promise)
+        expect(requests).toHaveLength(2)
+        expect(requests[1]?.topics).toContain(topic)
+        expect(requests[1]?.delivery?.epoch).not.toBe(requests[0]?.delivery?.epoch)
+        expect(requests[1]?.delivery?.resume).not.toEqual({ stream_id: "stream-1", seq: 900 })
+        freshReply.resolve()
+        await settled("the heartbeat with the stale answer", beat)
+        if (resubscribed !== undefined) {
+          await settled("the heartbeat with a replacement subscription", resubscribed)
+        }
+        expect(roleWork).toEqual(
+          resubscribed === undefined ? [] : ["set reviewer", "get reviewer"],
+        )
+        await turnsUntil(
+          "restored inbound delivery after a current answer",
+          () => notices(notifier, "Envoy inbound restored").length > 0,
+        )
+        expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
+        expect(output().split("\n").filter((line) => line.includes("session id changed"))).toEqual([
+          `envoy: session id changed ${id} -> ${next}; re-registered`,
+        ])
+        expect(output()).not.toContain("registry heartbeat failed")
+      } finally {
+        reply.resolve()
+        freshReply.resolve()
+        await session.shutdown()
+        await nats.closeForGood()
+      }
+    },
+  )
+}
+
+for (const mode of ["with a handoff file", "without a handoff file"] as const) {
+  test.each(["a 2xx", "a 503"] as const)(
+    `N16 a heartbeat ignores %s from a previous epoch ${mode}`,
+    async (answer) => {
+      jest.useFakeTimers()
+      const id = "ses_n16_role"
+      const nats = new FakeNats()
+      const watched = handoffTrigger()
+      const oldOnWire = Promise.withResolvers<void>()
+      const oldReply = Promise.withResolvers<void>()
+      const freshOnWire = Promise.withResolvers<void>()
+      const freshReply = Promise.withResolvers<void>()
+      const requests: SubscribeInput[] = []
+      const roleCalls: string[] = []
+      const retries: number[] = []
+      const output = registrationBoundaryOutput()
+      let heldAt: number | undefined
+      const session = await startChannelSession(
+        sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+          connection: nats,
+          heartbeatMs: HEARTBEAT_MS,
+          ...(mode === "with a handoff file"
+            ? { handoffPid: 1616, watchHandoff: watched.watchHandoff }
+            : {}),
+          scheduleRetry: (_run, delay) => {
+            retries.push(delay)
+            return () => undefined
+          },
+          client: recordingClient([], {
+            subscribe: async (input) => {
+              requests.push(input)
+              if (heldAt !== undefined && requests.length === heldAt + 1) {
+                oldOnWire.resolve()
+                await oldReply.promise
+                if (answer === "a 503") throw registrationBoundaryError(503)
+              }
+              if (heldAt !== undefined && requests.length === heldAt + 2) {
+                freshOnWire.resolve()
+                await freshReply.promise
+                return registrationBoundaryAnswer(id, 81)
+              }
+              return noInterest(id)
+            },
+            getRole: async (role) => {
+              roleCalls.push(`get ${role}`)
+              return { role, holder: id, last_seen: 1, state: "live" }
+            },
+            setRole: async (input) => {
+              roleCalls.push(`set ${input.role}`)
+              return { claimed: true, interest: noInterest(id), warnings: [] }
+            },
+          }),
+        }),
+      )
+      const beat = (): Promise<void> => {
+        if (mode === "with a handoff file") return watched.changed()
+        jest.advanceTimersByTime(HEARTBEAT_MS)
+        return Promise.resolve()
+      }
+      try {
+        if (mode === "with a handoff file") {
+          await settledInRealTime("the startup heartbeat and its follow-up", watched.changed())
+        }
+        await session.rememberRole("reviewer")
+        expect(session.role()).toBe("held")
+        heldAt = requests.length
+        const firstBeat = beat()
+        await settledInRealTime("the heartbeat registration on the wire", oldOnWire.promise)
+        await registrationBoundaryReconnect(nats)
+        oldReply.resolve()
+        await settledInRealTime("the reconnect registration on the wire", freshOnWire.promise)
+        expect(requests[heldAt + 1]?.delivery?.epoch).not.toBe(requests[heldAt]?.delivery?.epoch)
+        await turn()
+        freshReply.resolve()
+        await settledInRealTime("the interrupted heartbeat", firstBeat)
+        await settledInRealTime("the registry writes after reconnect", session.rememberRole("reviewer"))
+        expect(roleCalls).toEqual([])
+        expect(retries).toEqual([])
+        expect(output()).not.toContain("registry heartbeat failed")
+
+        const nextBeat = beat()
+        await turnsUntil("role work after a current heartbeat", () => roleCalls.length > 0)
+        await settledInRealTime("the heartbeat on the current epoch", nextBeat)
+        expect(requests).toHaveLength(heldAt + 3)
+        expect(requests[heldAt + 2]?.delivery?.resume).toEqual({ stream_id: "stream-1", seq: 80 })
+        expect(roleCalls).toEqual(["get reviewer"])
+        expect(retries).toEqual([])
+        expect(output()).not.toContain("registry heartbeat failed")
+      } finally {
+        oldReply.resolve()
+        freshReply.resolve()
+        jest.useRealTimers()
+        await session.shutdown()
+        await nats.closeForGood()
+      }
+    },
+  )
+}
+
+for (const admission of ["steady", "recovering"] as const) {
+  test.each(["disconnect", "subscription end", "shutdown"] as const)(
+    `N18 a ${admission} registration held in its credential wait across %s sends nothing`,
+    async (interruption) => {
+      const id = "ses_n18_credentials"
+      const next = "ses_n18_credentials_next"
+      const relay = deliverSubject(id)
+      const directory = scratchState()
+      const identity = new SessionIdentity(id, "/tmp")
+      const nats = new AnsweredNats()
+      const notifier = new FakeNotifier()
+      const watched = handoffTrigger()
+      const credentialsStarted = Promise.withResolvers<void>()
+      const credentialsReady = Promise.withResolvers<void>()
+      const recoveringAgain = Promise.withResolvers<void>()
+      const fetched: SubscribeInput[] = []
+      const output = registrationBoundaryOutput()
+      let refuseNext = false
+      let holdNext = false
+      let credentialsReleased = false
+      const session = await startChannelSession(
+        sessionOptions(identity, directory, {
+          connection: nats,
+          notifier,
+          handoffPid: 1818,
+          watchHandoff: watched.watchHandoff,
+          client: recordingClient([], {
+            subscribe: async (input) => {
+              if (holdNext) {
+                holdNext = false
+                credentialsStarted.resolve()
+                await credentialsReady.promise
+              }
+              if (input.fenced?.() === true) {
+                throw new EnvoyStoppingError(
+                  "subscribe",
+                  "POST",
+                  "http://listener.example/v1/interests/subscribe",
+                )
+              }
+              fetched.push(input)
+              if (refuseNext) {
+                refuseNext = false
+                throw new EnvoyApiError({
+                  method: "POST",
+                  url: "http://listener.example/v1/interests/subscribe",
+                  status: 503,
+                  responseBody: JSON.stringify({
+                    error: `${BUS_UNANSWERED_PREFIX}: the reconnect registration was not answered`,
+                  }),
+                })
+              }
+              if (credentialsReleased) {
+                recoveringAgain.resolve()
+              }
+              return noInterest(input.sessionID)
+            },
+          }),
+        }),
+      )
+      try {
+        await settled("the startup heartbeat and its follow-up", watched.changed())
+        const setupCount = fetched.length
+        if (admission === "recovering") {
+          refuseNext = true
+          await registrationBoundaryReconnect(nats)
+          await turnsUntil(
+            "the refused reconnect registration that leaves recovery owed",
+            () => output().includes("the reconnect registration was not answered"),
+          )
+          expect(fetched).toHaveLength(setupCount + 1)
+          expect(nats.hasFlushed(relay)).toBe(true)
+        }
+        const before = fetched.length
+        holdNext = true
+        const following = session.follow([])
+        await settled("registration waiting for HTTP credentials", credentialsStarted.promise)
+        const stop = interruption === "shutdown" ? session.shutdown(async () => true) : undefined
+        if (stop !== undefined) {
+          expect(session.stopping()).toBe(true)
+        } else if (interruption === "disconnect") {
+          nats.emitStatus("disconnect")
+          await turn()
+        } else {
+          nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
+          await turnsUntil("the relay pump to observe the end", () => output().includes("relay subscription"))
+        }
+        credentialsReleased = true
+        credentialsReady.resolve()
+        const result = await settled("the fenced registration's outcome", following)
+        expect(fetched).toHaveLength(before)
+        expect(result.registrationError).toContain(
+          interruption === "shutdown" ? "this session is stopping" : "does not count",
+        )
+        if (stop !== undefined) {
+          await settled("the shutdown", stop)
+          expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+          return
+        }
+        if (interruption === "disconnect") {
+          expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+          nats.emitStatus("reconnect")
+        } else {
+          await turnsUntil(
+            "the outage for an ended relay subscription",
+            () => notices(notifier, "Envoy inbound unavailable").length > 0,
+          )
+          expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+          await settled("the heartbeat taking the subscription again", watched.changed())
+        }
+        await settled("the next eligible registration", recoveringAgain.promise)
+        expect(fetched.slice(before).map((input) => input.sessionID)).toEqual([id])
+        await writeSessionHandoff(sessionHandoffFile(directory, 1818), next)
+        await settled("the handoff after the eligible registration counted", watched.changed())
+        expect(identity.id).toBe(next)
+        expect(fetched.slice(before).map((input) => input.sessionID)).toEqual([id, next])
+      } finally {
+        credentialsReady.resolve()
+        await session.shutdown(async () => true)
+        await nats.closeForGood()
+      }
+    },
+  )
+}
+
+class RecoveryFlushNats extends AnsweredNats {
+  flushAttempts = 0
+  beforeFlush: (() => Promise<void>) | undefined
+
+  override async flush(): Promise<void> {
+    this.flushAttempts += 1
+    await this.beforeFlush?.()
+    await super.flush()
+  }
+}
+
+function recoveryStderr() {
+  const lines: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    lines.push(String(chunk))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  return lines
+}
+
+test("N4 a registration confirmation times out before sending and the next heartbeat flushes again", async () => {
+  jest.useFakeTimers()
+  const old = "ses_n4_confirmation"
+  const directory = scratchState()
+  const watched = handoffTrigger()
+  const nats = new RecoveryFlushNats()
+  const lines = recoveryStderr()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const registrations: SubscribeInput[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(old, "/tmp"), directory, {
+      connection: nats,
+      handoffPid: 904,
+      handoffFlushTimeoutMs: 50,
+      watchHandoff: watched.watchHandoff,
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registrations.push(input)
+          return noInterest(input.sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    await settledInRealTime("the startup heartbeat", watched.changed())
+    const sentBefore = registrations.length
+    const flushesBefore = nats.flushAttempts
+    nats.beforeFlush = () => {
+      nats.beforeFlush = undefined
+      entered.resolve()
+      return release.promise
+    }
+    nats.emitStatus("reconnect")
+    await turnsUntil("the reconnect registration starting its confirmation flush", () =>
+      nats.flushAttempts > flushesBefore || registrations.length > sentBefore,
+    )
+    expect(registrations).toHaveLength(sentBefore)
+    await settledInRealTime("the held flush", entered.promise)
+    jest.advanceTimersByTime(51)
+    await turn()
+    expect(lines.join("")).toMatch(/could not register again after a reconnect[^\n]*flushing NATS/)
+    expect(registrations).toHaveLength(sentBefore)
+    expect(nats.flushAttempts).toBe(flushesBefore + 1)
+
+    await settledInRealTime("the heartbeat confirming and registering without the held flush", watched.changed())
+    expect(nats.flushAttempts).toBe(flushesBefore + 2)
+    expect(registrations.slice(sentBefore).map(({ sessionID }) => sessionID)).toEqual([old])
+  } finally {
+    release.resolve()
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
+
+test("N6 a successful resubscription needs only one flush before registering the old id", async () => {
+  jest.useFakeTimers()
+  const old = "ses_n6_confirmation"
+  const relay = deliverSubject(old)
+  const watched = handoffTrigger()
+  const nats = new RecoveryFlushNats()
+  const notifier = new FakeNotifier()
+  const registrations: { readonly flush: number; readonly confirmed: boolean }[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(old, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      handoffPid: 906,
+      watchHandoff: watched.watchHandoff,
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          registrations.push({ flush: nats.flushAttempts, confirmed: nats.hasFlushed(relay) })
+          return noInterest(sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    await settledInRealTime("the startup heartbeat", watched.changed())
+    const sentBefore = registrations.length
+    const flushesBefore = nats.flushAttempts
+    const subscription = nats.subscriptions.get(relay)
+    expect(nats.hasFlushed(relay)).toBe(true)
+    nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
+    await turnsUntil("the ended subscription reported as unavailable", () =>
+      notices(notifier, "Envoy inbound unavailable").length === 1,
+    )
+    await settledInRealTime("the heartbeat that resubscribes and registers", watched.changed())
+    expect(nats.subscriptions.get(relay)).toBeDefined()
+    expect(nats.subscriptions.get(relay)).not.toBe(subscription)
+    expect(registrations.slice(sentBefore)).toEqual([{ flush: flushesBefore + 1, confirmed: true }])
+    expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
+  } finally {
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
+
+test("N13 a session without a handoff file registers after a replacement confirmation failure", async () => {
+  jest.useFakeTimers()
+  const old = "ses_n13_replacement"
+  const first = new FakeNats()
+  const replacement = new AnsweredNats()
+  const calls: { readonly sessionID: string; readonly confirmed: boolean }[] = []
+  const registered = Promise.withResolvers<void>()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(old, "/tmp"), scratchState(), {
+      connection: first,
+      reopen: async () => ({ connection: replacement }),
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          calls.push({ sessionID, confirmed: replacement.hasFlushed(deliverSubject(old)) })
+          if (first.isClosed()) registered.resolve()
+          return noInterest(sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    replacement.failFlushes = 100
+    const sentBefore = calls.length
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await turnsUntil("the replacement either registers or reports why it deferred", () =>
+      replacement.flushes > 1 || calls.length > sentBefore,
+    )
+    expect(replacement.flushes).toBe(1)
+    await settledInRealTime("the registration on the replacement", registered.promise)
+    expect(replacement.liveSubscriptions(deliverSubject(old))).toBe(1)
+    expect(calls.slice(sentBefore)).toEqual([{ sessionID: old, confirmed: false }])
+  } finally {
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
+
+test("N13 a session without a handoff file counts a short reconnect's registration without an outage", async () => {
+  jest.useFakeTimers()
+  const old = "ses_n13_reconnect"
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const calls: SubscribeInput[] = []
+  const connected = Promise.withResolvers<void>()
+  let afterReconnect = false
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(old, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          calls.push(input)
+          const answer = noInterest(input.sessionID)
+          if (!afterReconnect) return answer
+          connected.resolve()
+          return { ...answer, delivery: { ...answer.delivery, consumer_start: 43 } }
+        },
+      }),
+    }),
+  )
+  try {
+    const initialEpoch = calls.at(-1)?.delivery?.epoch
+    expect(initialEpoch).toBeDefined()
+    nats.emitStatus("disconnect")
+    await turn()
+    afterReconnect = true
+    nats.emitStatus("reconnect")
+    await settledInRealTime("the reconnect registration answering", connected.promise)
+    const reconnect = calls.at(-1)?.delivery
+    expect(reconnect?.epoch).toBeDefined()
+    expect(reconnect?.epoch).not.toBe(initialEpoch)
+    expect((await settledInRealTime("a follow after the reconnect answer", session.follow([]))).registrationError).toBeUndefined()
+    expect(calls.at(-1)?.delivery?.resume).toEqual({ stream_id: "stream-1", seq: 42 })
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
+  } finally {
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
+
+for (const reconnect of [false, true]) {
+  test(`N13 a project refusal ${reconnect ? "held across a reconnect preserves" : "on the original path drops"} the followed topic without a handoff file`, async () => {
+    jest.useFakeTimers()
+    const old = "ses_n13_refusal"
+    const topic = "notifications.dispatch.issue.DSP-2"
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const asked = Promise.withResolvers<SubscribeInput>()
+    const answer = Promise.withResolvers<void>()
+    const calls: SubscribeInput[] = []
+    let refuse = false
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(old, "/tmp"), scratchState(), {
+        connection: nats,
+        notifier,
+        scheduleRetry: () => () => undefined,
+        client: recordingClient([], {
+          subscribe: async (input) => {
+            calls.push(input)
+            if (refuse) {
+              refuse = false
+              asked.resolve(input)
+              await answer.promise
+              throw new EnvoyApiError({
+                method: "POST",
+                url: "https://envoy.example/api/subscribe",
+                status: 403,
+                responseBody: JSON.stringify({ error: "no project", reason: "topic_not_in_project", refused: [topic] }),
+              })
+            }
+            return noInterest(input.sessionID)
+          },
+        }),
+      }),
+    )
+    try {
+      const sentBefore = calls.length
+      refuse = true
+      const follow = session.follow([topic])
+      const held = await settledInRealTime("the registration that includes the refused topic", asked.promise)
+      expect(held.topics).toContain(topic)
+      if (reconnect) {
+        nats.emitStatus("disconnect")
+        nats.emitStatus("reconnect")
+        await turn()
+      }
+      answer.resolve()
+      await settledInRealTime("the follow processing its refusal", follow)
+      await turnsUntil("the next request after the refusal", () => calls.length >= sentBefore + 2)
+      expect(calls.slice(sentBefore)).toHaveLength(2)
+      expect(calls.at(-1)?.topics?.includes(topic)).toBe(reconnect)
+      expect(calls.at(-1)?.delivery?.epoch === held.delivery?.epoch).toBe(!reconnect)
+      expect(session.topics().includes(topic)).toBe(reconnect)
+      expect(notices(notifier, "Envoy topics refused")).toHaveLength(reconnect ? 0 : 1)
+    } finally {
+      answer.resolve()
+      jest.useRealTimers()
+      await session.shutdown()
+    }
+  })
+}
+
+test("N13 a resubscription still needs confirmation after the reconnect supersedes its flush", async () => {
+  jest.useFakeTimers()
+  const old = "ses_n13_resubscribe_generation"
+  const relay = deliverSubject(old)
+  const nats = new RecoveryFlushNats()
+  const notifier = new FakeNotifier()
+  const oldFlush = Promise.withResolvers<void>()
+  const newFlush = Promise.withResolvers<void>()
+  const firstAsked = Promise.withResolvers<void>()
+  const nextAsked = Promise.withResolvers<void>()
+  const calls: { readonly epoch: string | undefined; readonly confirmed: boolean }[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(old, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      heartbeatMs: 25,
+      handoffFlushTimeoutMs: 1_000,
+      scheduleRetry: () => () => undefined,
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          calls.push({ epoch: input.delivery?.epoch, confirmed: nats.hasFlushed(relay) })
+          return noInterest(input.sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    const originalSubscription = nats.subscriptions.get(relay)
+    const originalEpoch = calls.at(-1)?.epoch
+    expect(originalEpoch).toBeDefined()
+    const sentBefore = calls.length
+    let confirmations = 0
+    nats.beforeFlush = () => {
+      confirmations += 1
+      if (confirmations === 1) {
+        firstAsked.resolve()
+        return oldFlush.promise
+      }
+      nextAsked.resolve()
+      return newFlush.promise
+    }
+    nats.failSubscription(relay, serverRefusal(`Permissions Violation for Subscription to "${relay}"`))
+    await turnsUntil("the relay reported unavailable", () =>
+      notices(notifier, "Envoy inbound unavailable").length === 1,
+    )
+    jest.advanceTimersByTime(25)
+    await settledInRealTime("the first resubscription's held confirmation", firstAsked.promise)
+    const provisional = nats.subscriptions.get(relay)
+    expect(provisional).toBeDefined()
+    expect(provisional).not.toBe(originalSubscription)
+    expect(nats.hasFlushed(relay)).toBe(false)
+
+    nats.emitStatus("disconnect")
+    nats.emitStatus("reconnect")
+    await turn()
+    expect(calls).toHaveLength(sentBefore)
+    oldFlush.reject(new Error("the previous generation's PONG never arrived"))
+    await turn()
+    jest.advanceTimersByTime(25)
+    await turnsUntil("a current-generation flush or a premature registration", () =>
+      confirmations >= 2 || calls.length > sentBefore,
+    )
+    expect(calls).toHaveLength(sentBefore)
+    await settledInRealTime("the new generation's held confirmation", nextAsked.promise)
+    expect(nats.liveSubscriptions(relay)).toBe(1)
+    newFlush.resolve()
+    await turnsUntil("inbound restored after the new generation confirms", () =>
+      notices(notifier, "Envoy inbound restored").length === 1,
+    )
+    expect(calls[sentBefore]).toEqual({ epoch: expect.any(String), confirmed: true })
+    expect(calls[sentBefore]?.epoch).not.toBe(originalEpoch)
+  } finally {
+    oldFlush.resolve()
+    newFlush.resolve()
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
+
+const recoveryOldId = "ses_n11_old"
+const recoveryNextId = "ses_n11_next"
+
+async function startRecoveryHandoff(connection: RecoveryFlushNats, controls: {
+  readonly current?: () => RecoveryFlushNats
+  readonly reopen?: NonNullable<Parameters<typeof sessionOptions>[2]>["reopen"]
+  readonly scheduleRetry?: NonNullable<Parameters<typeof sessionOptions>[2]>["scheduleRetry"]
+} = {}) {
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 911)
+  const watched = handoffTrigger()
+  const identity = new SessionIdentity(recoveryOldId, "/tmp")
+  const before = codexSessionsBefore(directory)
+  const notifier = new FakeNotifier()
+  const lines = recoveryStderr()
+  const operations: string[] = []
+  const calls: SubscribeInput[] = []
+  const effects: {
+    register?: (input: SubscribeInput) => Promise<void>
+    remove?: (input: Parameters<FakeClient["unregisterSession"]>[0]) => Promise<void>
+  } = {}
+  const relay = deliverSubject(recoveryOldId)
+  const refusal = serverRefusal(`Permissions Violation for Subscription to "${relay}"`)
+  const current = controls.current ?? (() => connection)
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      connection,
+      notifier,
+      handoffPid: 911,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: controls.scheduleRetry ?? (() => () => undefined),
+      ...(controls.reopen === undefined ? {} : { reopen: controls.reopen }),
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          calls.push(input)
+          operations.push(`send ${input.sessionID}`)
+          await effects.register?.(input)
+          operations.push(
+            `answer ${input.sessionID}${current().hasFlushed(deliverSubject(input.sessionID)) ? " confirmed" : ""}`,
+          )
+          return noInterest(input.sessionID)
+        },
+        unregisterSession: async (input) => {
+          operations.push(`delete ${input.sessionID}`)
+          await effects.remove?.(input)
+        },
+      }),
+      hostRecords: {
+        file: (id) => join(directory, `${id}.records`),
+        open: new SavingStore(recoveryOldId, true).open,
+        leaves: before.note,
+      },
+    }),
+  )
+  const beat = (what: string): Promise<void> =>
+    settledInRealTime(what, watched.changed(), () => JSON.stringify(operations))
+  const writeNext = (): Promise<void> => writeSessionHandoff(handoff, recoveryNextId)
+  const unchanged = async (deletes: number): Promise<void> => {
+    expect(identity.id).toBe(recoveryOldId)
+    expect(await before.of(recoveryNextId)).toEqual([])
+    expect(operations.filter((op) => op === `delete ${recoveryOldId}`)).toHaveLength(deletes)
+  }
+  const movedAfterRecovery = async (previousDeletes = 0): Promise<void> => {
+    expect(identity.id).toBe(recoveryNextId)
+    expect(await before.of(recoveryNextId)).toEqual([
+      { sessionId: recoveryOldId, leftAt: expect.any(Number) },
+    ])
+    expect(operations.filter((op) => op === `delete ${recoveryOldId}`)).toHaveLength(previousDeletes + 1)
+    const restored = operations.indexOf(`answer ${recoveryOldId} confirmed`)
+    expect(restored).toBeGreaterThanOrEqual(0)
+    expect(operations.lastIndexOf(`delete ${recoveryOldId}`)).toBeGreaterThan(restored)
+    expect(operations).toContain(`answer ${recoveryNextId} confirmed`)
+  }
+  await beat("the startup heartbeat")
+  operations.length = 0
+  calls.length = 0
+  return {
+    beat, writeNext, unchanged, movedAfterRecovery, lines, operations, calls, effects, notifier,
+    endRelay: () => current().failSubscription(relay, refusal),
+    relayStopped: () => turnsUntil("the relay subscription ending", () =>
+      lines.some((line) => line.includes(`the relay subscription of ${recoveryOldId} stopped`)),
+    ),
+    shutdown: async () => {
+      jest.useRealTimers()
+      await session.shutdown(async () => true)
+    },
+  }
+}
+
+for (const during of ["before /clear", "in the handoff flush", "in the DELETE"] as const) {
+  test(`N11 a subscription ending ${during} requires a confirmed registration before /clear completes`, async () => {
+    jest.useFakeTimers()
+    const nats = new RecoveryFlushNats()
+    const row = await startRecoveryHandoff(nats)
+    const boundary = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const registering = Promise.withResolvers<void>()
+    const accept = Promise.withResolvers<void>()
+    const attempted = during === "in the DELETE" ? 1 : 0
+    try {
+      if (during === "before /clear") {
+        row.endRelay()
+        await row.relayStopped()
+        await row.writeNext()
+      } else {
+        await row.writeNext()
+        const hold = (): Promise<void> => {
+          boundary.resolve()
+          return release.promise
+        }
+        if (during === "in the handoff flush") {
+          nats.beforeFlush = () => {
+            nats.beforeFlush = undefined
+            return hold()
+          }
+        } else {
+          row.effects.remove = () => {
+            delete row.effects.remove
+            return hold()
+          }
+        }
+      }
+      row.effects.register = async ({ sessionID }) => {
+        if (sessionID !== recoveryOldId) return
+        registering.resolve()
+        await accept.promise
+      }
+      const interrupted = row.beat("the heartbeat recovering the interrupted move")
+      if (during !== "before /clear") {
+        await settledInRealTime("the move reaching its held operation", boundary.promise)
+        row.endRelay()
+        await row.relayStopped()
+        release.resolve()
+      }
+      await turnsUntil("the recovery registration or an early move", () =>
+        row.operations.includes(`send ${recoveryOldId}`) ||
+        row.operations.includes(`send ${recoveryNextId}`),
+      )
+      await row.unchanged(attempted)
+      await settledInRealTime("the old id waiting for its listener answer", registering.promise)
+      expect(nats.hasFlushed(deliverSubject(recoveryOldId))).toBe(true)
+      accept.resolve()
+      await interrupted
+      await row.beat("the move after the registration counted")
+      await row.movedAfterRecovery(attempted)
+    } finally {
+      release.resolve()
+      accept.resolve()
+      await row.shutdown()
+    }
+  })
+}
+
+test("N11 a DELETE answered while disconnected cannot publish before the reconnect registration counts", async () => {
+  jest.useFakeTimers()
+  const nats = new RecoveryFlushNats()
+  const row = await startRecoveryHandoff(nats)
+  const deleting = Promise.withResolvers<(() => boolean) | undefined>()
+  const answer = Promise.withResolvers<void>()
+  try {
+    row.effects.remove = (input) => {
+      delete row.effects.remove
+      const { fenced } = input as { readonly fenced?: () => boolean }
+      deleting.resolve(fenced)
+      return answer.promise
+    }
+    await row.writeNext()
+    const interrupted = row.beat("the move whose DELETE answers while disconnected")
+    const fenced = await settledInRealTime("the move's DELETE entering the listener", deleting.promise)
+    expect(fenced?.()).toBe(false)
+    const subscription = nats.subscriptions.get(deliverSubject(recoveryOldId))
+    expect(subscription).toBeDefined()
+    nats.emitStatus("disconnect")
+    await turn()
+    expect(nats.isClosed()).toBe(false)
+    expect(nats.subscriptions.get(deliverSubject(recoveryOldId))).toBe(subscription)
+    expect(fenced?.()).toBe(true)
+    answer.resolve()
+    await interrupted
+    await row.unchanged(1)
+    expect(row.operations).toEqual([`delete ${recoveryOldId}`])
+    expect(notices(row.notifier, "Envoy inbound unavailable")).toEqual([])
+
+    nats.emitStatus("reconnect")
+    await turnsUntil("the confirmed registration on reconnect", () =>
+      row.operations.includes(`answer ${recoveryOldId} confirmed`),
+    )
+    await row.beat("the move after the reconnect registration")
+    await row.movedAfterRecovery(1)
+    expect(notices(row.notifier, "Envoy inbound unavailable")).toEqual([])
+  } finally {
+    answer.resolve()
+    await row.shutdown()
+  }
+})
+
+for (const unreached of [false, true]) {
+  test(`N11 a reconnect without a disconnect requires ${unreached ? "the lane's short retry" : "a counted registration"} before /clear`, async () => {
+    jest.useFakeTimers()
+    const nats = new RecoveryFlushNats()
+    const retry = Promise.withResolvers<() => void>()
+    const row = await startRecoveryHandoff(nats, {
+      scheduleRetry: (run) => {
+        retry.resolve(run)
+        return () => undefined
+      },
+    })
+    const requested = Promise.withResolvers<void>()
+    const accept = Promise.withResolvers<void>()
+    const read = Promise.withResolvers<void>()
+    if (!unreached) {
+      holdHandoffRead("session ID read", recoveryNextId, async () => {
+        read.resolve()
+      })
+    }
+    let reachable = !unreached
+    try {
+      row.effects.register = async ({ sessionID }) => {
+        if (sessionID !== recoveryOldId) return
+        requested.resolve()
+        if (!reachable) throw new EnvoyUnreachedError("the listener could not be reached")
+        await accept.promise
+      }
+      nats.emitStatus("reconnect")
+      await settledInRealTime("the reconnect's registration", requested.promise)
+      await row.writeNext()
+      if (unreached) {
+        const shortRetry = await settledInRealTime("the lane scheduling a short retry", retry.promise)
+        await row.beat("a /clear while the listener is still unreachable")
+        await row.unchanged(0)
+        expect(row.operations).not.toContain(`answer ${recoveryOldId} confirmed`)
+        reachable = true
+        accept.resolve()
+        const sentBefore = row.calls.length
+        shortRetry()
+        await turnsUntil("the short retry registering the old id", () =>
+          row.operations.includes(`answer ${recoveryOldId} confirmed`),
+        )
+        expect(row.calls.slice(sentBefore).map(({ sessionID }) => sessionID)).toEqual([recoveryOldId])
+      } else {
+        const whileHeld = row.beat("a /clear while the reconnect registration is still held")
+        await settledInRealTime("the heartbeat reading the new id before the listener replies", read.promise)
+        await turn()
+        await row.unchanged(0)
+        accept.resolve()
+        await whileHeld
+        await row.unchanged(0)
+        expect(notices(row.notifier, "Envoy inbound unavailable")).toEqual([])
+      }
+      await row.beat("the move after settling the reconnect registration")
+      await row.movedAfterRecovery()
+    } finally {
+      accept.resolve()
+      await row.shutdown()
+    }
+  })
+}
+
+test("N11 a replacement flush without a subscription cannot confirm the later subscription", async () => {
+  jest.useFakeTimers()
+  const first = new RecoveryFlushNats()
+  const replacement = new RecoveryFlushNats()
+  const relay = deliverSubject(recoveryOldId)
+  const reading = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let current = first
+  let armed = false
+  holdHandoffRead("session ID read", recoveryNextId, () => {
+    if (!armed) return Promise.resolve()
+    armed = false
+    reading.resolve()
+    return release.promise
+  })
+  const row = await startRecoveryHandoff(first, {
+    current: () => current,
+    reopen: async () => {
+      current = replacement
+      return { connection: replacement }
+    },
+  })
+  const firstFlush = Promise.withResolvers<number>()
+  let allowConfirmation = false
+  try {
+    replacement.beforeFlush = async () => {
+      if (replacement.flushAttempts === 1) {
+        firstFlush.resolve(replacement.liveSubscriptions(relay))
+        return
+      }
+      if (!allowConfirmation) throw new Error("the new subscription's PONG never arrived")
+    }
+    await row.writeNext()
+    armed = true
+    const paused = row.beat("the heartbeat held while the replacement opens")
+    await settledInRealTime("the held handoff-file read", reading.promise)
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await turnsUntil("the replacement subscribing before its serialized confirmation", () =>
+      replacement.liveSubscriptions(relay) === 1,
+    )
+    row.endRelay()
+    await row.relayStopped()
+    release.resolve()
+    await paused
+    expect(await settledInRealTime("the replacement flush seeing no subscription", firstFlush.promise)).toBe(0)
+    await row.beat("the failed confirmation of the replacement's new subscription")
+    expect(replacement.flushAttempts).toBeGreaterThanOrEqual(2)
+    await row.unchanged(0)
+    expect(row.calls).toEqual([])
+
+    allowConfirmation = true
+    await row.beat("a flush and registration of the old id's new subscription")
+    await row.unchanged(0)
+    await row.beat("the move after that confirmed registration")
+    await row.movedAfterRecovery()
+  } finally {
+    release.resolve()
+    await row.shutdown()
+  }
+})
+
+test("N11 a disconnect status from the closed connection changes neither the epoch nor the next move", async () => {
+  jest.useFakeTimers()
+  const late = Promise.withResolvers<"disconnect" | undefined>()
+  const delivered = Promise.withResolvers<void>()
+  const first = new class extends RecoveryFlushNats {
+    override async *status() {
+      const type = await late.promise
+      if (type === "disconnect") yield { type }
+      delivered.resolve()
+    }
+  }()
+  const replacement = new RecoveryFlushNats()
+  let current: RecoveryFlushNats = first
+  const row = await startRecoveryHandoff(first, {
+    current: () => current,
+    reopen: async () => {
+      current = replacement
+      return { connection: replacement }
+    },
+  })
+  try {
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await turnsUntil("the replacement's confirmed registration", () =>
+      row.operations.includes(`answer ${recoveryOldId} confirmed`),
+    )
+    const epoch = row.calls.at(-1)?.delivery?.epoch
+    expect(epoch).toBeDefined()
+    late.resolve("disconnect")
+    await settledInRealTime("the retired connection yielding its delayed status", delivered.promise)
+    await row.beat("the registration after the retired connection's status")
+    expect(row.calls).toHaveLength(2)
+    expect(row.calls.at(-1)?.delivery?.epoch).toBe(epoch)
+    await row.writeNext()
+    await row.beat("the move after the irrelevant status")
+    await row.movedAfterRecovery()
+  } finally {
+    late.resolve(undefined)
+    await row.shutdown()
+  }
+})
+
+test("N11 a refused replacement dial keeps /clear pending until a second dial confirms the old id", async () => {
+  jest.useFakeTimers()
+  const first = new RecoveryFlushNats()
+  const second = new RecoveryFlushNats()
+  const firstDial = Promise.withResolvers<void>()
+  const secondDial = Promise.withResolvers<void>()
+  const giveReplacement = Promise.withResolvers<void>()
+  let dials = 0
+  let current = first
+  const row = await startRecoveryHandoff(first, {
+    current: () => current,
+    reopen: async () => {
+      dials += 1
+      if (dials === 1) {
+        firstDial.resolve()
+        throw new Error("the first replacement dial was refused")
+      }
+      secondDial.resolve()
+      await giveReplacement.promise
+      current = second
+      return { connection: second }
+    },
+  })
+  try {
+    first.emitStatus("disconnect")
+    await turn()
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await settledInRealTime("the first replacement dial refusing", firstDial.promise)
+    await turnsUntil("the refused dial being reported", () =>
+      row.lines.some((line) => line.includes("gave up opening a new NATS connection")),
+    )
+    await row.writeNext()
+    await row.beat("the /clear while a replacement is still unavailable")
+    await settledInRealTime("the next heartbeat's replacement dial", secondDial.promise)
+    await row.unchanged(0)
+    expect(row.calls).toEqual([])
+    expect(notices(row.notifier, "Envoy inbound unavailable")).toHaveLength(1)
+
+    giveReplacement.resolve()
+    await turnsUntil("the confirmed registration after the second dial", () =>
+      row.operations.includes(`answer ${recoveryOldId} confirmed`),
+    )
+    await row.beat("the move after restoring the old registration")
+    await row.movedAfterRecovery()
+    expect(dials).toBe(2)
+    expect(notices(row.notifier, "Envoy inbound unavailable")).toHaveLength(1)
+  } finally {
+    giveReplacement.resolve()
+    await row.shutdown()
+  }
+})
+
+const emptyHandoffRouter = () => ({
+  prepare: async () => undefined,
+  prepareRecorded: async () => undefined,
+  observe: () => undefined,
+  idle: async () => undefined,
+})
+
+test("N14 a turn-state read completed after shutdown installs no router and records no take", async () => {
+  const old = "ses_turn_stop_old"
+  const next = "ses_turn_stop_next"
+  const directory = scratchState()
+  const identity = new SessionIdentity(old, "/tmp")
+  const handoff = sessionHandoffFile(directory, 822)
+  const watched = handoffTrigger()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const routers: string[] = []
+  const read = turnState.readUserTurnState
+  const reading = spyOn(turnState, "readUserTurnState").mockImplementation(async (file) => {
+    if (file !== turnState.userTurnStateFile(directory, next)) return read(file)
+    entered.resolve()
+    await release.promise
+    return { handled: [], commands: [], rows: [{ row: "old-row", message_id: "before-stop" }] }
+  })
+  onTestFinished(() => reading.mockRestore())
+  const session = await startChannelSession(sessionOptions(identity, directory, {
+    handoffPid: 822,
+    watchHandoff: watched.watchHandoff,
+    router: () => {
+      routers.push(identity.id)
+      return emptyHandoffRouter()
+    },
+  }))
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    await writeSessionHandoff(handoff, next)
+    const beat = watched.changed()
+    await settled("the new session's turn-state read", entered.promise)
+    expect(identity.id).toBe(next)
+    expect(routers).toEqual([old])
+    const stopping = session.shutdown(async () => true)
+    release.resolve()
+    await settled("the post-commit read and shutdown", Promise.all([stopping, beat]))
+    expect(routers).toEqual([old])
+    expect(await recordedTakes(directory, next)).toEqual(new Set())
+  } finally {
+    release.resolve()
+    await session.shutdown(async () => true)
+  }
+})
+
+test.each(["turn read", "router builder", "departure cleanup"] as const)(
+  "N14 a failed %s after the switch still registers the new ID",
+  async (which) => {
+    const old = "ses_turn_error_old"
+    const next = "ses_turn_error_next"
+    const directory = scratchState()
+    const identity = new SessionIdentity(old, "/tmp")
+    const handoff = sessionHandoffFile(directory, 823)
+    const watched = handoffTrigger()
+    const before = codexSessionsBefore(directory)
+    const calls: string[] = []
+    const routers: string[] = []
+    const roleWork: string[] = []
+    const errors: string[] = []
+    const error = new Error(`failed ${which} in N14`)
+    const read = turnState.readUserTurnState
+    const reading = spyOn(turnState, "readUserTurnState").mockImplementation(async (file) => {
+      if (which === "turn read" && file === turnState.userTurnStateFile(directory, next)) throw error
+      return read(file)
+    })
+    onTestFinished(() => reading.mockRestore())
+    const stderr = spyOn(process.stderr, "write").mockImplementation((line) => {
+      errors.push(String(line))
+      return true
+    })
+    onTestFinished(() => stderr.mockRestore())
+    const router = () => {
+      if (identity.id === next && which === "router builder") throw error
+      routers.push(identity.id)
+      return emptyHandoffRouter()
+    }
+    const common = {
+      handoffPid: 823,
+      watchHandoff: watched.watchHandoff,
+      router,
+      scheduleRetry: () => () => undefined,
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          calls.push(sessionID)
+          return noInterest(sessionID)
+        },
+        setRole: async ({ sessionID, previousSessionID }) => {
+          if (previousSessionID !== undefined) roleWork.push(`${previousSessionID} -> ${sessionID}`)
+          return { claimed: true, interest: noInterest(sessionID), warnings: [] }
+        },
+      }),
+    }
+    const options = which === "departure cleanup"
+      ? optionsWithRecords(identity, directory, {
+        ...common,
+        hostRecords: {
+          file: (id) => join(directory, `${id}.records`),
+          open: (input) => new SavingStore(input.binding.sessionId, true).open(input),
+          leaves: async (previous, id, move) => {
+            await before.note(previous, id, move)
+            throw error
+          },
+        },
+      })
+      : sessionOptions(identity, directory, common)
+    const session = await startChannelSession(options)
+    try {
+      await settled("the startup heartbeat", watched.changed())
+      await settled("the predecessor's role record", session.rememberRole("reviewer"))
+      calls.length = 0
+      roleWork.length = 0
+      await writeSessionHandoff(handoff, next)
+      await settled("the heartbeat with the post-commit failure", watched.changed())
+      expect(identity.id).toBe(next)
+      expect(calls).toEqual([next])
+      if (which === "turn read") {
+        expect(errors).toContainEqual(expect.stringContaining("its messages arrive as cards"))
+        expect(errors.filter((line) => line.includes("registry heartbeat failed"))).toEqual([])
+        expect(roleWork).toEqual([`${old} -> ${next}`])
+      } else {
+        expect(errors.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
+          expect.stringContaining(error.message),
+        ])
+        expect(roleWork).toEqual([])
+      }
+      expect(routers.includes(next)).toBe(which === "departure cleanup")
+    } finally {
+      await session.shutdown(async () => true)
+    }
+  },
+)
+
+test.each([false, true])("N14 quick return to a closing relay with shutdown=%s", async (stop) => {
+  const old = "ses_turn_reuse_old"
+  const next = "ses_turn_reuse_next"
+  const directory = scratchState()
+  const identity = new SessionIdentity(old, "/tmp")
+  const handoff = sessionHandoffFile(directory, 824)
+  const watched = handoffTrigger()
+  const nats = new FakeNats()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const returned = Promise.withResolvers<void>()
+  const states: { id: string; state: turnState.UserTurnState }[] = []
+  let stopping: Promise<void> | undefined
+  const session = await startChannelSession(sessionOptions(identity, directory, {
+    connection: nats,
+    handoffPid: 824,
+    watchHandoff: watched.watchHandoff,
+    adopted: (_from, id) => {
+      if (id === old && stop) stopping = session.shutdown(async () => true)
+    },
+    router: (state) => {
+      states.push({ id: identity.id, state })
+      if (states.length > 2) returned.resolve()
+      return {
+        ...emptyHandoffRouter(),
+        prepare: async () => {
+          entered.resolve()
+          await release.promise
+          return undefined
+        },
+      }
+    },
+  }))
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    const frame = "_INBOX.n14-closing"
+    nats.emitRelay(old, {
+      subject: `notifications.agent.${old}`,
+      seq: 1,
+      raw: personSendFrame({ session: old, eventId: "evt-n14", messageId: "msg-n14", body: "A turn still being prepared" }),
+      reply: frame,
+    })
+    await settled("the old router holding a relay frame", entered.promise)
+    await writeSessionHandoff(handoff, next)
+    await settled("the move that leaves the old relay closing", watched.changed())
+    expect(nats.repliesOn(frame)).toEqual(["received"])
+    expect(states.map(({ id }) => id)).toEqual([old, next])
+    await writeSessionHandoff(handoff, old)
+    const beat = watched.changed()
+    if (stop) {
+      await settled("the return interrupted by shutdown", beat)
+      expect(session.stopping()).toBe(true)
+      expect(states.map(({ id }) => id)).toEqual([old, next])
+    } else {
+      await settled("the closing relay's state reused before its frame settles", returned.promise)
+      expect(states.map(({ id }) => id)).toEqual([old, next, old])
+      expect(states[2]?.state).toBe(states[0]?.state)
+    }
+    expect(identity.id).toBe(old)
+    release.resolve()
+    await settled("the return and any pending shutdown", Promise.all([beat, stopping]))
+  } finally {
+    release.resolve()
+    await (stopping ?? session.shutdown(async () => true))
+  }
+})
+
+test("N14 shutdown sends one bounded DELETE and fences the held move's retry", async () => {
+  const old = "ses_delete_shutdown_old"
+  const next = "ses_delete_shutdown_next"
+  const directory = scratchState()
+  const identity = new SessionIdentity(old, "/tmp")
+  const handoff = sessionHandoffFile(directory, 825)
+  const watched = handoffTrigger()
+  const before = codexSessionsBefore(directory)
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const calls: { id: string; timeout?: number }[] = []
+  const session = await startChannelSession(optionsWithRecords(identity, directory, {
+    handoffPid: 825,
+    watchHandoff: watched.watchHandoff,
+    registrationSettleMs: 10,
+    hostRecords: {
+      file: (id) => join(directory, `${id}.records`),
+      open: new SavingStore(old, true).open,
+      leaves: before.note,
+    },
+    client: recordingClient([], {
+      unregisterSession: async (input) => {
+        const { sessionID, timeoutMs } = input
+        const { fenced } = input as typeof input & { readonly fenced?: () => boolean }
+        if (timeoutMs !== undefined) {
+          calls.push({ id: sessionID, timeout: timeoutMs })
+          return
+        }
+        calls.push({ id: sessionID })
+        entered.resolve()
+        await release.promise
+        if (!fenced?.()) calls.push({ id: sessionID })
+        throw new EnvoyUnansweredError("the move DELETE lost its reply")
+      },
+    }),
+  }))
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    await writeSessionHandoff(handoff, next)
+    const beat = watched.changed()
+    await settled("the first move DELETE in flight", entered.promise)
+    await settled("shutdown's own DELETE after its settling deadline", session.shutdown())
+    expect(calls).toEqual([{ id: old }, { id: old, timeout: expect.any(Number) }])
+    expect(calls[1]?.timeout).toBeGreaterThan(0)
+    release.resolve()
+    await settled("the move finishing after shutdown", beat)
+    expect(calls).toHaveLength(2)
+    expect(identity.id).toBe(old)
+    expect(await before.of(next)).toEqual([])
+  } finally {
+    release.resolve()
+    await session.shutdown()
+  }
+})
+
+test.each([false, true])("N14 shutdown handles DELETE refusal with retain=%s", async (retain) => {
+  const id = "ses_shutdown_delete_refused"
+  const attempts: string[] = []
+  const errors: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((line) => {
+    errors.push(String(line))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  const session = await startChannelSession(sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+    client: recordingClient([], {
+      unregisterSession: async ({ sessionID }) => {
+        attempts.push(sessionID)
+        throw new Error("shutdown DELETE refused")
+      },
+    }),
+  }))
+  await settled("shutdown keeping or removing the registration", session.shutdown(async () => retain))
+  expect(attempts).toEqual(retain ? [] : [id])
+  expect(errors.filter((line) => line.includes("session deregistration failed"))).toEqual(
+    retain ? [] : [expect.stringContaining("shutdown DELETE refused")],
+  )
+})

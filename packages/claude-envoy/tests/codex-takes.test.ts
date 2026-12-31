@@ -1192,3 +1192,71 @@ test("recovers a delayed completed client id after restart", async () => {
   await run.start(journal, { preload: run.clockAhead() })
   expect(await run.fates(sends)).toEqual({ taken: "done", waiting: "queued" })
 })
+
+test.each([
+  [
+    "after staging includes an ancestor added to the source history",
+    async () => {
+      const directory = memoryScratch()
+      const before = codexSessionsBefore(directory)
+      const ancestor = "01a2b5d3-56bd-7681-b489-339810d0ce50"
+      const publishedAt = await before.note(LEFT, HOOK_THREAD, async (publish) => {
+        expect(await before.of(LEFT)).toEqual([])
+        expect(await before.of(HOOK_THREAD)).toEqual([])
+        await before.note(ancestor, LEFT, (publishAncestor) => publishAncestor())
+        const at = Date.now() + 1
+        const clock = spyOn(Date, "now").mockReturnValue(at)
+        try {
+          publish()
+        } finally {
+          clock.mockRestore()
+        }
+        return at
+      })
+      expect(await before.of(HOOK_THREAD)).toEqual([
+        { sessionId: LEFT, leftAt: publishedAt },
+        { sessionId: ancestor, leftAt: expect.any(Number) },
+      ])
+    },
+  ],
+  [
+    "across two moves keeps the later cutoff at the first occurrence of each ancestor",
+    async () => {
+      const directory = memoryScratch()
+      const before = codexSessionsBefore(directory)
+      const middle = "01a2b5d3-56bd-7681-b489-339810d0ce50"
+      const shared = "01a2b5d3-56bd-7681-b489-339810d0ce51"
+      const sourceOnly = "01a2b5d3-56bd-7681-b489-339810d0ce52"
+      const destinationOnly = "01a2b5d3-56bd-7681-b489-339810d0ce53"
+      const alsoShared = "01a2b5d3-56bd-7681-b489-339810d0ce54"
+      const now = Date.now()
+      const earlier = { sessionId: shared, leftAt: now - 400 }
+      const later = { sessionId: shared, leftAt: now - 300 }
+      const from = { sessionId: sourceOnly, leftAt: now - 100 }
+      const onto = { sessionId: destinationOnly, leftAt: now - 200 }
+      const newerSource = { sessionId: alsoShared, leftAt: now - 150 }
+      const olderDestination = { sessionId: alsoShared, leftAt: now - 500 }
+      const source = codexInboxDirectory(directory, LEFT)
+      const destination = codexInboxDirectory(directory, HOOK_THREAD)
+      await mkdir(source, { recursive: true })
+      await mkdir(destination, { recursive: true })
+      await writeFile(join(source, "before.json"), JSON.stringify([earlier, from, newerSource]))
+      await writeFile(
+        join(destination, "before.json"),
+        JSON.stringify([onto, later, olderDestination]),
+      )
+
+      await before.note(LEFT, middle, (publish) => publish())
+      await before.note(middle, HOOK_THREAD, (publish) => publish())
+
+      expect(await before.of(HOOK_THREAD)).toEqual([
+        { sessionId: middle, leftAt: expect.any(Number) },
+        { sessionId: LEFT, leftAt: expect.any(Number) },
+        later,
+        from,
+        newerSource,
+        onto,
+      ])
+    },
+  ],
+] as const)("N9 a Codex departure published %s", async (_, run) => run())

@@ -1,9 +1,10 @@
-import { expect, jest, test } from "bun:test"
+import { expect, jest, spyOn, test } from "bun:test"
+import * as fsPromises from "node:fs/promises"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
 import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
@@ -634,6 +635,134 @@ test("every registration and both deregistrations carry the one client instance 
       subscribes.length,
     )
   } finally {
+    await session.shutdown()
+  }
+})
+
+test.each([
+  ["retries when the listener names the predecessor", "predecessor"],
+  ["retries after a 503 from a claim the listener applied", "503"],
+  ["retries a failed removal after saving the new role record", "removal"],
+  ["ends when the listener names a third session", "third"],
+] as const)("N12 a named role move after a /clear %s", async (_, first) => {
+  const old = "ses_role_move_old"
+  const next = "ses_role_move_next"
+  const third = "ses_role_move_third"
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity(old, "/tmp")
+  const handoffPid = 798
+  const handoff = sessionHandoffFile(stateDirectory, handoffPid)
+  const watched = handoffTrigger()
+  const oldFile = roleStateFile(stateDirectory, old)
+  const nextFile = roleStateFile(stateDirectory, next)
+  const claims: Parameters<FakeClient["setRole"]>[0][] = []
+  const lookups: string[] = []
+  const registrations: string[] = []
+  const nextAtRemoval: (string | undefined)[] = []
+  let holder = old
+  let namedAttempts = 0
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      registrations.push(input.sessionID)
+      return noInterest(input.sessionID)
+    },
+    getRole: async (role) => {
+      lookups.push(role)
+      return { role, holder, last_seen: 1, state: "live" }
+    },
+    setRole: async (input) => {
+      claims.push(input)
+      if (input.previousSessionID === undefined) return { claimed: false, holder }
+      namedAttempts += 1
+      if (first === "third") {
+        holder = third
+        return { claimed: false, holder }
+      }
+      if (namedAttempts === 1 && first === "predecessor") return { claimed: false, holder }
+      holder = input.sessionID
+      if (namedAttempts === 1 && first === "503") {
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener/v1/roles/set",
+          status: 503,
+          responseBody: JSON.stringify({ error: "the listener lost the reply after moving the role" }),
+        })
+      }
+      return { claimed: true, interest: noInterest(input.sessionID), warnings: [] }
+    },
+  })
+  const options = sessionOptions(identity, stateDirectory, {
+    client,
+    handoffPid,
+    watchHandoff: watched.watchHandoff,
+  })
+  const session = await startChannelSession(options)
+  const realRm = fsPromises.rm
+  const remove = spyOn(fsPromises, "rm").mockImplementation(async (file, rmOptions) => {
+    if (String(file) === oldFile) {
+      nextAtRemoval.push((await readPersistedRole(nextFile))?.session_id)
+      if (first === "removal" && nextAtRemoval.length === 1) {
+        throw new Error("could not remove the predecessor's role record")
+      }
+    }
+    return realRm(file, rmOptions)
+  })
+  const namedClaim = {
+    sessionID: next,
+    previousSessionID: old,
+    role: "reviewer",
+    soft: true,
+    clientInstanceID: options.clientInstanceID,
+  }
+  const oldRecord = {
+    session_id: old,
+    role: "reviewer",
+    client_instance_id: options.clientInstanceID,
+  }
+  const nextRecord = { ...oldRecord, session_id: next }
+  try {
+    await session.rememberRole("reviewer")
+    await writeSessionHandoff(handoff, next)
+    await settled("the heartbeat with the first named claim", watched.changed())
+
+    expect(identity.id).toBe(next)
+    if (first === "third") {
+      expect(session.role()).toBe("none")
+      expect(await readPersistedRole(oldFile)).toBeUndefined()
+      expect(await readPersistedRole(nextFile)).toBeUndefined()
+      expect(nextAtRemoval).toEqual([undefined])
+    } else {
+      expect(claims).toEqual([namedClaim])
+      expect(lookups).toEqual([])
+      expect(session.role()).toBe("not known")
+      expect(holder).toBe(first === "predecessor" ? old : next)
+      expect(await readPersistedRole(oldFile)).toEqual(oldRecord)
+      expect(await readPersistedRole(nextFile)).toEqual(first === "removal" ? nextRecord : undefined)
+      expect(nextAtRemoval).toEqual(first === "removal" ? [next] : [])
+    }
+
+    await settled("the next heartbeat after the first named claim", watched.changed())
+    expect(await readPersistedRole(oldFile)).toBeUndefined()
+    if (first === "third") {
+      expect(claims.filter((claim) => claim.previousSessionID !== undefined)).toEqual([namedClaim])
+      expect(session.role()).toBe("none")
+      expect(holder).toBe(third)
+      expect(await readPersistedRole(nextFile)).toBeUndefined()
+    } else {
+      expect(claims).toEqual([namedClaim, namedClaim])
+      expect(session.role()).toBe("held")
+      expect(holder).toBe(next)
+      expect(await readPersistedRole(nextFile)).toEqual(nextRecord)
+      expect(nextAtRemoval).toEqual(first === "removal" ? [next, next] : [next])
+    }
+
+    await settled("a heartbeat after the role move has settled", watched.changed())
+    expect(registrations).toEqual([old, next, next, next])
+    expect(claims.filter((claim) => claim.previousSessionID !== undefined)).toEqual(
+      first === "third" ? [namedClaim] : [namedClaim, namedClaim],
+    )
+  } finally {
+    remove.mockRestore()
     await session.shutdown()
   }
 })
