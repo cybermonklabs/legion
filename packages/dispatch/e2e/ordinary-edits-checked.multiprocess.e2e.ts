@@ -160,7 +160,7 @@ async function storedBlock(artifactId: string, blockId: string) {
 }
 
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(browser, kind, {
+  const issue = await kindIssue(kind, {
     project: "ORDINARY",
     title: `Ordinary edits of ${kind}`,
   });

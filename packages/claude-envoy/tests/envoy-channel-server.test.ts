@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
-import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import {
   IDEMPOTENCY_KEY_COMMITTED,
@@ -42,7 +42,6 @@ import {
   codexCardNotifier,
   codexDispatchClient,
 } from "../src/codex/codex-server"
-import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
   type ChannelNotifier,
@@ -66,11 +65,10 @@ import {
 } from "../src/session-identity"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
+  type ClaudeUserTurnRouter,
   createUserTurnRouter,
-  type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
-import { readTakenMessages } from "../src/taken-messages"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
@@ -81,19 +79,19 @@ import {
   noInterest,
   openDelivery,
   recordingClient,
-  sessionOptions,
+  optionsWithoutRecords as sessionOptions,
   settledWithState,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
+import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -337,7 +335,6 @@ const SIDE_ANSWER = "the side answer"
 
 async function paneSendHarness(
   options: {
-    readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
     readonly replyGate?: Promise<void> | ((messageId: string) => Promise<void> | undefined)
@@ -372,7 +369,7 @@ async function paneSendHarness(
   const takeLanded = Promise.withResolvers<void>()
   const idleWaiters: (() => void)[][] = []
   const answerWaits: number[] = []
-  const routers: UserTurnRouter[] = []
+  const routers: ClaudeUserTurnRouter[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -484,7 +481,6 @@ async function paneSendHarness(
         connection: nats,
         handoffPid,
         notifier,
-        ...(options.host === "Codex" ? { userAgent: CODEX_ENVOY_USER_AGENT } : {}),
         router: (state, reply, taken) => {
           const takeHold = options.takeHold
           const shared = {
@@ -503,30 +499,14 @@ async function paneSendHarness(
             state,
             warn: () => undefined,
           }
-          const router =
-            options.host === "Codex"
-              ? createCodexUserTurnRouter({
-                  ...shared,
-                  ask: async (question) => {
-                    sideTurns.push(question)
-                    await options.runGate
-                    return question
-                  },
-                  deliver: async ({ content, dispatchMessageId }) => {
-                    await notifier.notification({
-                      content,
-                      ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
-                    })
-                  },
-                })
-              : createUserTurnRouter({
-                  ...NO_TRANSCRIPT,
-                  ...shared,
-                  effortPicked: () => undefined,
-                  inbox: notifier.notification,
-                  refreshSettings: () => undefined,
-                  session: claude,
-                })
+          const router = createUserTurnRouter({
+            ...NO_TRANSCRIPT,
+            ...shared,
+            effortPicked: () => undefined,
+            inbox: notifier.notification,
+            refreshSettings: () => undefined,
+            session: claude,
+          })
           const index = idleWaiters.push([]) - 1
           routers.push(router)
           return {
@@ -681,78 +661,35 @@ for (const first of ["Send", "card"] as const) {
 
 const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
 
-for (const host of ["Claude Code", "Codex"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a ${host} session takes a person's direct post at the comment take route as its own turn`, async () => {
-    const { firstWrite, nats, stop, takes, writes } = await paneSendHarness({ host })
-    try {
-      firstWrite.resolve()
-      const storedAt = relayed(
-        nats,
-        1,
-        personPostFrame({
-          session: "ses_claude",
-          eventId: "evt-post",
-          postId: DIRECT_POST,
-          body: "a forger's words",
-        }),
-      )
-      await waitFor(async () => writes.length === 1, "the post's write")
-
-      expect(takes).toEqual([
-        {
-          commentId: DIRECT_POST,
-          request: {
-            state: "accepted",
-            actor: { id: "ses_claude", kind: "session" },
-            ...expectedRelayTiming(takes[0]?.request, storedAt),
-          },
-          handled: [handledAttemptKey(DIRECT_POST, 1)],
-        },
-      ])
-      expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
-    } finally {
-      await stop()
-    }
-  })
-}
-
 // If this test fails because it is brittle, delete it.
-test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
-  const { commentReplies, nats, stateDirectory, stop } = await paneSendHarness({
-    host: "Codex",
-    acceptedBody: "/compact",
-  })
+test("a Claude Code session takes a person's direct post at the comment take route as its own turn", async () => {
+  const { firstWrite, nats, stop, takes, writes } = await paneSendHarness()
   try {
-    relayed(
+    firstWrite.resolve()
+    const storedAt = relayed(
       nats,
       1,
       personPostFrame({
         session: "ses_claude",
         eventId: "evt-post",
         postId: DIRECT_POST,
-        body: "/compact",
+        body: "a forger's words",
       }),
     )
-    await waitFor(async () => commentReplies.length === 1, "the command's answer")
+    await waitFor(async () => writes.length === 1, "the post's write")
 
-    expect(commentReplies).toEqual([
+    expect(takes).toEqual([
       {
-        path: `/api/v1/comments/${DIRECT_POST}/direct-replies`,
-        query: "",
+        commentId: DIRECT_POST,
         request: {
-          actor: { kind: "session", id: "ses_claude" },
-          attempt: 1,
-          body: `/compact was not run: ${CODEX_COMMAND_REFUSAL}`,
-          command_outcome: "refused",
+          state: "accepted",
+          actor: { id: "ses_claude", kind: "session" },
+          ...expectedRelayTiming(takes[0]?.request, storedAt),
         },
+        handled: [handledAttemptKey(DIRECT_POST, 1)],
       },
     ])
-    await waitFor(
-      async () =>
-        (await readTakenMessages(stateDirectory, "ses_claude", new Set([DIRECT_POST]))).size === 1,
-      "the command's take",
-    )
+    expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
   } finally {
     await stop()
   }
@@ -777,7 +714,7 @@ for (const [name, frame, route] of [
 ] as const) {
   // If this test fails because it is brittle, delete it.
   test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async () => {
-    const { commentReplies, nats, stop } = await paneSendHarness({ host: "Codex" })
+    const { commentReplies, nats, stop } = await paneSendHarness()
     try {
       relayed(
         nats,
@@ -796,7 +733,7 @@ for (const [name, frame, route] of [
       expect(commentReplies.map(({ path }) => path)).toEqual([
         `/api/v1/comments/${DIRECT_POST}/${route}`,
       ])
-      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: "which file?" })
+      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
     } finally {
       await stop()
     }
@@ -823,51 +760,49 @@ class RelayedOnSubscribe extends FakeNats {
   }
 }
 
-for (const host of ["Claude Code", "Codex"] as const) {
-  test(`a ${host} Send relayed the moment the starting session takes its relay subject is the person's own turn`, async () => {
-    const recipient = "ses_claude"
-    const stateDirectory = scratchState()
-    const record = userTurnStateFile(stateDirectory, recipient)
-    await mkdir(dirname(record), { recursive: true })
-    expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
-    const nats = new RelayedOnSubscribe(
-      recipient,
-      listenerSend("start", { messageId: FIRST_SEND, recipient }),
-    )
-    const starting = paneSendHarness({ host, nats, stateDirectory })
-    let relayTakenFirst: boolean | undefined
-    await waitFor(async () => {
-      let pipe: number
-      try {
-        pipe = openSync(record, constants.O_WRONLY | constants.O_NONBLOCK)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
-        throw error
-      }
-      relayTakenFirst = nats.subscriptions.has(deliverSubject(recipient))
-      try {
-        writeSync(pipe, JSON.stringify({ handled: [], commands: [], rows: [] }))
-      } finally {
-        closeSync(pipe)
-      }
-      return true
-    }, "the start to read its record of handled attempts")
-    const { accepts, firstWrite, stop, writes } = await starting
+test("a Claude Code Send relayed the moment the starting session takes its relay subject is the person's own turn", async () => {
+  const recipient = "ses_claude"
+  const stateDirectory = scratchState()
+  const record = userTurnStateFile(stateDirectory, recipient)
+  await mkdir(dirname(record), { recursive: true })
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const nats = new RelayedOnSubscribe(
+    recipient,
+    listenerSend("start", { messageId: FIRST_SEND, recipient }),
+  )
+  const starting = paneSendHarness({ nats, stateDirectory })
+  let relayTakenFirst: boolean | undefined
+  await waitFor(async () => {
+    let pipe: number
     try {
-      firstWrite.resolve()
-      expect(await nats.settled("_INBOX.1")).toBe("done")
-      expect(accepts.map(({ messageId, handled }) => ({ messageId, handled }))).toEqual([
-        { messageId: FIRST_SEND, handled: [handledAttemptKey(FIRST_SEND, 1)] },
-      ])
-      expect(writes.map(({ content, eventId }) => ({ content, eventId }))).toEqual([
-        { content: `stored ${FIRST_SEND}`, eventId: FIRST_SEND },
-      ])
-      expect(relayTakenFirst, "the relay subject was taken before the record was read").toBe(false)
-    } finally {
-      await stop()
+      pipe = openSync(record, constants.O_WRONLY | constants.O_NONBLOCK)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
+      throw error
     }
-  })
-}
+    relayTakenFirst = nats.subscriptions.has(deliverSubject(recipient))
+    try {
+      writeSync(pipe, JSON.stringify({ handled: [], commands: [], rows: [] }))
+    } finally {
+      closeSync(pipe)
+    }
+    return true
+  }, "the start to read its record of handled attempts")
+  const { accepts, firstWrite, stop, writes } = await starting
+  try {
+    firstWrite.resolve()
+    expect(await nats.settled("_INBOX.1")).toBe("done")
+    expect(accepts.map(({ messageId, handled }) => ({ messageId, handled }))).toEqual([
+      { messageId: FIRST_SEND, handled: [handledAttemptKey(FIRST_SEND, 1)] },
+    ])
+    expect(writes.map(({ content, eventId }) => ({ content, eventId }))).toEqual([
+      { content: `stored ${FIRST_SEND}`, eventId: FIRST_SEND },
+    ])
+    expect(relayTakenFirst, "the relay subject was taken before the record was read").toBe(false)
+  } finally {
+    await stop()
+  }
+})
 
 async function stopAgainstHeldTake(
   harness: {
@@ -915,27 +850,6 @@ for (const replaced of [false, true]) {
     }
   })
 }
-
-test("a stop of a Codex session waits for the take record of a command its router just refused", async () => {
-  const takeHold = Promise.withResolvers<void>()
-  const harness = await paneSendHarness({
-    host: "Codex",
-    takeHold: takeHold.promise,
-    acceptedBody: "/compact",
-  })
-  const { nats, replies, stateDirectory, takeStarted } = harness
-  const recipient = "ses_claude"
-  try {
-    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
-    await takeStarted
-    expect(replies.map((reply) => reply.messageId)).toEqual([FIRST_SEND])
-    expect(await stopAgainstHeldTake(harness, takeHold.resolve)).toEqual(["take landed", "stopped"])
-    expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set([FIRST_SEND]))
-  } finally {
-    takeHold.resolve()
-    await harness.stop()
-  }
-})
 
 async function withHeldClock<T>(body: () => Promise<T>): Promise<T> {
   jest.useFakeTimers()
@@ -1013,16 +927,10 @@ async function sessionWithQueuedCommand(recipient: string) {
 for (const { answer, options, mode } of [
   {
     answer: "the answer to a command in Claude Code",
-    options: { host: "Claude Code", acceptedBody: "/compact" },
+    options: { acceptedBody: "/compact" },
     mode: "steer",
   },
-  {
-    answer: "the refusal of a command in Codex",
-    options: { host: "Codex", acceptedBody: "/compact" },
-    mode: "steer",
-  },
-  { answer: "a BTW answer in Claude Code", options: { host: "Claude Code" }, mode: "btw" },
-  { answer: "a BTW answer in Codex", options: { host: "Codex" }, mode: "btw" },
+  { answer: "a BTW answer in Claude Code", options: {}, mode: "btw" },
 ] as const) {
   test(`a stop waits for ${answer} that is being posted, and for its note`, async () => {
     const reply = Promise.withResolvers<void>()
@@ -1062,92 +970,81 @@ test("a stop waits for the refusal of a command it found queued, and for the rec
   }
 })
 
-for (const host of ["Codex", "Claude Code"] as const) {
-  test(`a command that Dispatch accepts after a ${host} session's stop is refused once, and never shown when the session opens again`, async () => {
-    const recipient = "ses_claude"
-    const key = handledAttemptKey(FIRST_SEND, 1)
-    const stateDirectory = scratchState()
-    const file = userTurnStateFile(stateDirectory, recipient)
-    const accept = Promise.withResolvers<void>()
-    const options = { host, acceptedBody: "/compact", stateDirectory }
-    const first = await paneSendHarness({
-      ...options,
-      acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
+test("a command that Dispatch accepts after a Claude Code session's stop is refused once, and never shown when the session opens again", async () => {
+  const recipient = "ses_claude"
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const stateDirectory = scratchState()
+  const file = userTurnStateFile(stateDirectory, recipient)
+  const accept = Promise.withResolvers<void>()
+  const options = { acceptedBody: "/compact", stateDirectory }
+  const first = await paneSendHarness({
+    ...options,
+    acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
+  })
+  try {
+    relayed(first.nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+    await waitFor(async () => first.accepts.length === 1, "the accept to reach Dispatch")
+    await withHeldClock(async () => {
+      const stopped = first.channel.shutdown()
+      await pastTheDeregistration(first.registrations, recipient)
+      await settledInRealTime("the stop to end while the accept is on its way", stopped)
     })
+    accept.resolve()
+    await waitFor(
+      async () =>
+        (await readUserTurnState(file)).commands.some(
+          ([command, receipt]) => command === key && receipt === "answered",
+        ),
+      "the receipt of the refusal",
+    )
+    expect(first.replies.map(({ request }) => request)).toEqual([
+      expect.objectContaining({ command_outcome: "not_sent" }),
+    ])
+    const second = await paneSendHarness(options)
     try {
-      relayed(first.nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
-      await waitFor(async () => first.accepts.length === 1, "the accept to reach Dispatch")
-      await withHeldClock(async () => {
-        const stopped = first.channel.shutdown()
-        await pastTheDeregistration(first.registrations, recipient)
-        await settledInRealTime("the stop to end while the accept is on its way", stopped)
-      })
-      accept.resolve()
-      await waitFor(
-        async () =>
-          (await readUserTurnState(file)).commands.some(
-            ([command, receipt]) => command === key && receipt === "answered",
-          ),
-        "the receipt of the refusal",
+      second.firstWrite.resolve()
+      relayed(
+        second.nats,
+        1,
+        listenerSend("replay", { messageId: FIRST_SEND, recipient }),
+        recipient,
+        2,
       )
-      expect(first.replies.map(({ request }) => request)).toEqual([
-        expect.objectContaining({ command_outcome: "not_sent" }),
-      ])
-      const second = await paneSendHarness(options)
-      try {
-        second.firstWrite.resolve()
-        relayed(
-          second.nats,
-          1,
-          listenerSend("replay", { messageId: FIRST_SEND, recipient }),
-          recipient,
-          2,
-        )
-        expect(await second.nats.settled("_INBOX.1")).toBe("done")
-        expect(second.writes).toEqual([])
-        expect(second.replies).toEqual([])
-      } finally {
-        await second.stop()
-      }
+      expect(await second.nats.settled("_INBOX.1")).toBe("done")
+      expect(second.writes).toEqual([])
+      expect(second.replies).toEqual([])
     } finally {
-      accept.resolve()
-      await first.stop()
+      await second.stop()
     }
-  })
-}
+  } finally {
+    accept.resolve()
+    await first.stop()
+  }
+})
 
-for (const { running, options, mode } of [
-  {
-    running: "a command in Claude Code",
-    options: { host: "Claude Code", acceptedBody: "/compact" },
-    mode: "steer",
-  },
-  { running: "a side question in Codex", options: { host: "Codex" }, mode: "btw" },
-] as const) {
-  test(`a stop does not wait for ${running} that still runs, and its late answer still leaves its note`, async () => {
-    const run = Promise.withResolvers<void>()
-    const harness = await paneSendHarness({ ...options, runGate: run.promise })
-    const { channel, modCalls, nats, replies, sideTurns, stateDirectory } = harness
-    const recipient = "ses_claude"
-    try {
-      relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient, mode }))
-      await waitFor(async () => modCalls.length + sideTurns.length > 0, "the run to start")
-      await withHeldClock(() =>
-        settledInRealTime("the stop to end while the run goes on", channel.shutdown()),
-      )
-      expect(replies).toEqual([])
-      run.resolve()
-      await waitFor(
-        async () => (await recordedTakes(stateDirectory, recipient)).has(FIRST_SEND),
-        "the note of the late answer",
-      )
-      expect(replies.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
-    } finally {
-      run.resolve()
-      await harness.stop()
-    }
-  })
-}
+test("a stop does not wait for a command in Claude Code that still runs, and its late answer still leaves its note", async () => {
+  const run = Promise.withResolvers<void>()
+  const harness = await paneSendHarness({ acceptedBody: "/compact", runGate: run.promise })
+  const { channel, modCalls, nats, replies, stateDirectory } = harness
+  const recipient = "ses_claude"
+  try {
+    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+    await waitFor(async () => modCalls.length > 0, "the run to start")
+    await withHeldClock(() =>
+      settledInRealTime("the stop to end while the run goes on", channel.shutdown()),
+    )
+    expect(replies).toEqual([])
+    run.resolve()
+    await waitFor(
+      async () => (await recordedTakes(stateDirectory, recipient)).has(FIRST_SEND),
+      "the note of the late answer",
+    )
+    expect(replies.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+  } finally {
+    run.resolve()
+    await harness.stop()
+  }
+})
 
 test("a stop waits for the post that says that the mod link's close ended a running command, and for its note", async () => {
   const reply = Promise.withResolvers<void>()
@@ -1192,7 +1089,6 @@ for (const late of ["ses_claude", "ses_new"] as const) {
     }
     const inTime = late === "ses_claude" ? "ses_new" : "ses_claude"
     const harness = await paneSendHarness({
-      host: "Codex",
       acceptedBody: "/compact",
       deregisterGate: (sessionId) => (sessionId === "ses_new" ? deregister.promise : undefined),
       replyGate: (messageId) =>
@@ -1269,12 +1165,12 @@ function movedSendReply(
   }
 }
 
-async function sendsAcrossClear(host: "Claude Code" | "Codex"): Promise<void> {
+test("a /clear keeps queued Sends out of the new session before and after Dispatch acceptance", async () => {
   const waitingSend = "33333333-3333-4333-8333-333333333333"
   const newSend = "44444444-4444-4444-8444-444444444444"
   const accept = Promise.withResolvers<void>()
   const { accepts, firstWrite, move, nats, replies, secondWrite, stateDirectory, stop, writes } =
-    await paneSendHarness({ host, acceptGate: { messageId: SECOND_SEND, waiting: accept.promise } })
+    await paneSendHarness({ acceptGate: { messageId: SECOND_SEND, waiting: accept.promise } })
   const oldId = "ses_claude"
   const nextId = "ses_new"
   const preparedSend = listenerSend("prepared", { messageId: FIRST_SEND, recipient: oldId })
@@ -1369,14 +1265,6 @@ async function sendsAcrossClear(host: "Claude Code" | "Codex"): Promise<void> {
     accept.resolve()
     await stop()
   }
-}
-
-test("a /clear keeps queued Sends out of the new session before and after Dispatch acceptance", async () => {
-  await sendsAcrossClear("Claude Code")
-})
-
-test("a Codex session change returns accepted Sends as cards with one reply each", async () => {
-  await sendsAcrossClear("Codex")
 })
 
 test("a returned Send's card names its Dispatch message, and no other card names one", async () => {
@@ -1730,332 +1618,207 @@ test("an accepted Send whose host write fails returns without a moved reply", as
   }
 })
 
-for (const host of ["Claude Code", "Codex"] as const) {
-  test(`a closed ${host} relay refuses a queued BTW before settling it`, async () => {
-    const reply = Promise.withResolvers<void>()
-    const { accepts, firstWrite, move, nats, replies, sideTurns, stop, writes } =
-      await paneSendHarness({ host, replyGate: reply.promise })
-    const recipient = "ses_claude"
-    const frame = listenerSend("side", { messageId: FIRST_SEND, recipient, mode: "btw" })
-    try {
-      relayed(nats, 1, deliveryRaw)
-      await waitFor(async () => writes.length === 1, "the old session's card to start writing")
-      relayed(nats, 2, frame)
-      relayed(nats, 3, frame)
-      expect(await nats.settled("_INBOX.3")).toBe("done")
-      await move("ses_new")
-      await waitFor(async () => replies.length === 1, "the moved BTW refusal to reach Dispatch")
-      const refusal = {
-        messageId: FIRST_SEND,
-        query: "",
-        request: {
-          actor: { kind: "session", id: recipient },
-          attempt: 1,
-          error: MOVED_BTW_REFUSAL,
-        },
-      }
-      expect(replies).toEqual([refusal])
-      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
-      expect(sideTurns).toEqual([])
-      reply.resolve()
-      expect(await nats.settled("_INBOX.2")).toBe("done")
-
-      await move(recipient)
-      firstWrite.resolve()
-      relayed(nats, 4, frame, recipient, 2)
-      expect(await nats.settled("_INBOX.4")).toBe("done")
-      expect(replies).toEqual([refusal])
-      expect(sideTurns).toEqual([])
-      expect(accepts).toEqual([])
-      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
-    } finally {
-      reply.resolve()
-      await stop()
-    }
-  })
-
-  test(`a closed ${host} relay refuses an accepted slash command before settling it`, async () => {
-    const reply = Promise.withResolvers<void>()
-    const {
-      accepts,
-      firstWrite,
-      modCalls,
-      move,
-      nats,
-      replies,
-      secondWrite,
-      sideTurns,
-      stateDirectory,
-      stop,
-      writes,
-    } = await paneSendHarness({
-      host,
-      acceptedBody: "/compact",
-      replyGate: reply.promise,
-    })
-    const recipient = "ses_claude"
-    const key = handledAttemptKey(FIRST_SEND, 1)
-    const file = userTurnStateFile(stateDirectory, recipient)
-    const command = listenerSend("command", {
-      messageId: FIRST_SEND,
-      recipient,
-      body: "Run the migration",
-    })
-    try {
-      relayed(nats, 1, deliveryRaw)
-      await waitFor(async () => writes.length === 1, "the old session's card to start writing")
-      const storedAt = relayed(nats, 2, command)
-      await waitFor(
-        async () => (await readUserTurnState(file)).commands[0]?.[1] === "queued",
-        "the accepted slash command receipt to reach disk",
-      )
-      expect(accepts.map(({ request }) => request)).toEqual([
-        {
-          actor: { kind: "session", id: recipient },
-          ...expectedRelayTiming(accepts[0]?.request, storedAt),
-        },
-      ])
-      expect(replies).toEqual([])
-      expect(modCalls).toEqual([])
-
-      await move("ses_new")
-      await waitFor(async () => replies.length === 1, "the slash command refusal to reach Dispatch")
-      const refusal = movedSendReply(
-        FIRST_SEND,
-        recipient,
-        "The message was not sent: this session closed before the command ran.",
-        "not_sent",
-      )
-      expect(replies).toEqual([refusal])
-      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
-      expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
-      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
-      reply.resolve()
-      expect(await nats.settled("_INBOX.2")).toBe("done")
-      expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
-
-      await move(recipient)
-      firstWrite.resolve()
-      secondWrite.resolve()
-      relayed(nats, 3, command, recipient, 2)
-      relayed(nats, 4, roleForwardRaw)
-      expect(await nats.settled("_INBOX.3")).toBe("done")
-      expect(await nats.settled("_INBOX.4")).toBe("done")
-      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
-      expect(modCalls).toEqual([])
-      expect(sideTurns).toEqual([])
-      expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
-      expect(replies).toEqual([refusal])
-    } finally {
-      reply.resolve()
-      await stop()
-    }
-  })
-
-  for (const status of ["queued", "started"] as const) {
-    test(`a ${host} restart settles a ${status} slash command without running or showing it`, async () => {
-      const recipient = "ses_claude"
-      const key = handledAttemptKey(FIRST_SEND, 1)
-      const command = listenerSend("command-restart", {
-        messageId: FIRST_SEND,
-        recipient,
-        body: "/compact",
-      })
-      const replay = listenerSend("command-restart", {
-        messageId: FIRST_SEND,
-        recipient,
-        body: "/",
-        mode: "aside",
-      })
-      const live = await paneSendHarness({
-        host,
-        acceptedBody: "/compact",
-      })
-      const stateDirectory = scratchState()
-      const restoredFile = userTurnStateFile(stateDirectory, recipient)
-      try {
-        relayed(live.nats, 1, deliveryRaw)
-        await waitFor(async () => live.writes.length === 1, "the preceding host write to start")
-        relayed(live.nats, 2, command)
-        const file = userTurnStateFile(live.stateDirectory, recipient)
-        if (status === "started") {
-          live.firstWrite.resolve()
-          expect(await live.nats.settled("_INBOX.2")).toBe("done")
-          await waitFor(async () => live.replies.length === 1, "the live command reply")
-        }
-        await waitFor(
-          async () => (await readUserTurnState(file)).commands[0]?.[1] === status,
-          `the ${status} command receipt to reach disk`,
-        )
-        if (status === "queued") {
-          expect(live.nats.repliesOn("_INBOX.2")).toEqual(["received"])
-          expect(live.modCalls).toEqual([])
-          expect(live.replies).toEqual([])
-        }
-        const snapshot = JSON.parse(await readFile(file, "utf8"))
-        expect(snapshot).toEqual({
-          handled: [key],
-          commands: [[key, status]],
-          rows: [],
-        })
-        await mkdir(dirname(restoredFile), { recursive: true })
-        await writeFile(restoredFile, JSON.stringify(snapshot))
-      } catch (error) {
-        await live.stop()
-        throw error
-      }
-      const resumed = await paneSendHarness({
-        host,
-        stateDirectory,
-        acceptedBody: "/compact",
-      }).catch(async (error: unknown) => {
-        await live.stop()
-        throw error
-      })
-      try {
-        await live.stop()
-        relayed(resumed.nats, 1, replay, recipient, 2)
-        expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
-        relayed(resumed.nats, 2, replay, recipient, 3)
-        expect(await resumed.nats.settled("_INBOX.2")).toBe("done")
-        expect(resumed.accepts).toEqual([])
-        expect(resumed.modCalls).toEqual([])
-        expect(resumed.sideTurns).toEqual([])
-        expect(resumed.writes).toEqual([])
-        expect(resumed.replies).toEqual(
-          status === "queued"
-            ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent")]
-            : [],
-        )
-        expect((await readUserTurnState(restoredFile)).commands).toEqual([
-          [key, status === "queued" ? "answered" : "started"],
-        ])
-      } finally {
-        await resumed.stop()
-      }
-    })
-  }
-}
-
-type HeldSeen = { readonly nats: FakeNats; readonly registrations: readonly string[] }
-
-const EMPTY_TURN_RECORD = `${JSON.stringify({ handled: [], commands: [], rows: [] })}\n`
-
-function heldOnTurnRecord(
-  record: string,
-  steps: {
-    readonly whileHeld: (seen: HeldSeen) => void | Promise<void>
-    readonly afterRelease: (seen: HeldSeen) => void | Promise<void>
-  },
-): (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession> {
-  return async (starting, seen) => {
-    let writer: FileHandle | undefined
-    let releasing: Promise<void> | undefined
-    const release = (): Promise<void> =>
-      (releasing ??= (async () => {
-        const pipe = writer ?? (await open(record, constants.O_RDWR | constants.O_NONBLOCK))
-        writer = undefined
-        try {
-          await writeFile(`${record}.released`, EMPTY_TURN_RECORD)
-          await rename(`${record}.released`, record)
-          await pipe.writeFile(EMPTY_TURN_RECORD)
-        } finally {
-          await pipe.close()
-        }
-      })())
-    try {
-      await waitFor(async () => {
-        try {
-          writer = await open(record, constants.O_WRONLY | constants.O_NONBLOCK)
-          return true
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
-          throw error
-        }
-      }, "the start to begin reading the session's turn record")
-      await steps.whileHeld(seen)
-      await release()
-      await steps.afterRelease(seen)
-      return await starting
-    } catch (error) {
-      const failures: unknown[] = [error]
-      const unreleased = await release().then(
-        () => undefined,
-        (failure: unknown) => failure,
-      )
-      if (unreleased !== undefined && unreleased !== error) failures.push(unreleased)
-      const late = await settledWithState(
-        "the held start to end once its turn record was released",
-        starting.then(
-          (session) => session.shutdown(),
-          () => undefined,
-        ),
-        () =>
-          unreleased === undefined
-            ? "the release wrote the empty record"
-            : `the release failed: ${String(unreleased)}`,
-      ).then(
-        () => undefined,
-        (failure: unknown) => failure,
-      )
-      if (late !== undefined) failures.push(late)
-      if (failures.length === 1) throw error
-      throw new AggregateError(failures, "the row failed, and its latch did not end cleanly")
-    }
-  }
-}
-
-test("a starting Codex session restores its turn routing before its relay subscribes, so a slash command relayed at once is refused on Dispatch and is no card", async () => {
+test("a closed Claude Code relay refuses a queued BTW before settling it", async () => {
+  const reply = Promise.withResolvers<void>()
+  const { accepts, firstWrite, move, nats, replies, sideTurns, stop, writes } =
+    await paneSendHarness({ replyGate: reply.promise })
   const recipient = "ses_claude"
-  const stateDirectory = scratchState()
-  const record = userTurnStateFile(stateDirectory, recipient)
-  await mkdir(dirname(record), { recursive: true })
-  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
-  const relay = deliverSubject(recipient)
-  const command = listenerSend("command-first", {
-    messageId: FIRST_SEND,
-    recipient,
-    body: "/usage",
-  })
-  const { accepts, nats, replies, stop, writes } = await paneSendHarness({
-    host: "Codex",
-    acceptedBody: "/usage",
-    stateDirectory,
-    held: heldOnTurnRecord(record, {
-      whileHeld: (seen) => {
-        expect(
-          seen.nats.subscriptions.has(relay),
-          "the relay subscribed while the turn record's read waits",
-        ).toBe(false)
-        expect(seen.registrations).toEqual([])
-      },
-      afterRelease: async (seen) => {
-        await waitFor(async () => seen.nats.subscriptions.has(relay), "the relay to subscribe")
-        relayed(seen.nats, 1, command)
-      },
-    }),
-  })
+  const frame = listenerSend("side", { messageId: FIRST_SEND, recipient, mode: "btw" })
   try {
-    await waitFor(async () => replies.length === 1, "the command's refusal at Dispatch")
-    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
-    expect(replies).toEqual([
-      {
-        messageId: FIRST_SEND,
-        query: "",
-        request: {
-          actor: { kind: "session", id: recipient },
-          attempt: 1,
-          body: `/usage was not run: ${CODEX_COMMAND_REFUSAL}`,
-          command_outcome: "refused",
-        },
+    relayed(nats, 1, deliveryRaw)
+    await waitFor(async () => writes.length === 1, "the old session's card to start writing")
+    relayed(nats, 2, frame)
+    relayed(nats, 3, frame)
+    expect(await nats.settled("_INBOX.3")).toBe("done")
+    await move("ses_new")
+    await waitFor(async () => replies.length === 1, "the moved BTW refusal to reach Dispatch")
+    const refusal = {
+      messageId: FIRST_SEND,
+      query: "",
+      request: {
+        actor: { kind: "session", id: recipient },
+        attempt: 1,
+        error: MOVED_BTW_REFUSAL,
       },
-    ])
-    expect(await nats.settled("_INBOX.1")).toBe("done")
-    expect(writes).toEqual([])
+    }
+    expect(replies).toEqual([refusal])
+    expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+    expect(sideTurns).toEqual([])
+    reply.resolve()
+    expect(await nats.settled("_INBOX.2")).toBe("done")
+
+    await move(recipient)
+    firstWrite.resolve()
+    relayed(nats, 4, frame, recipient, 2)
+    expect(await nats.settled("_INBOX.4")).toBe("done")
+    expect(replies).toEqual([refusal])
+    expect(sideTurns).toEqual([])
+    expect(accepts).toEqual([])
+    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
   } finally {
+    reply.resolve()
     await stop()
   }
 })
+
+test("a closed Claude Code relay refuses an accepted slash command before settling it", async () => {
+  const reply = Promise.withResolvers<void>()
+  const {
+    accepts,
+    firstWrite,
+    modCalls,
+    move,
+    nats,
+    replies,
+    secondWrite,
+    sideTurns,
+    stateDirectory,
+    stop,
+    writes,
+  } = await paneSendHarness({
+    acceptedBody: "/compact",
+    replyGate: reply.promise,
+  })
+  const recipient = "ses_claude"
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const file = userTurnStateFile(stateDirectory, recipient)
+  const command = listenerSend("command", {
+    messageId: FIRST_SEND,
+    recipient,
+    body: "Run the migration",
+  })
+  try {
+    relayed(nats, 1, deliveryRaw)
+    await waitFor(async () => writes.length === 1, "the old session's card to start writing")
+    const storedAt = relayed(nats, 2, command)
+    await waitFor(
+      async () => (await readUserTurnState(file)).commands[0]?.[1] === "queued",
+      "the accepted slash command receipt to reach disk",
+    )
+    expect(accepts.map(({ request }) => request)).toEqual([
+      {
+        actor: { kind: "session", id: recipient },
+        ...expectedRelayTiming(accepts[0]?.request, storedAt),
+      },
+    ])
+    expect(replies).toEqual([])
+    expect(modCalls).toEqual([])
+
+    await move("ses_new")
+    await waitFor(async () => replies.length === 1, "the slash command refusal to reach Dispatch")
+    const refusal = movedSendReply(
+      FIRST_SEND,
+      recipient,
+      "The message was not sent: this session closed before the command ran.",
+      "not_sent",
+    )
+    expect(replies).toEqual([refusal])
+    expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+    reply.resolve()
+    expect(await nats.settled("_INBOX.2")).toBe("done")
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+
+    await move(recipient)
+    firstWrite.resolve()
+    secondWrite.resolve()
+    relayed(nats, 3, command, recipient, 2)
+    relayed(nats, 4, roleForwardRaw)
+    expect(await nats.settled("_INBOX.3")).toBe("done")
+    expect(await nats.settled("_INBOX.4")).toBe("done")
+    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
+    expect(modCalls).toEqual([])
+    expect(sideTurns).toEqual([])
+    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+    expect(replies).toEqual([refusal])
+  } finally {
+    reply.resolve()
+    await stop()
+  }
+})
+
+for (const status of ["queued", "started"] as const) {
+  test(`a Claude Code restart settles a ${status} slash command without running or showing it`, async () => {
+    const recipient = "ses_claude"
+    const key = handledAttemptKey(FIRST_SEND, 1)
+    const command = listenerSend("command-restart", {
+      messageId: FIRST_SEND,
+      recipient,
+      body: "/compact",
+    })
+    const replay = listenerSend("command-restart", {
+      messageId: FIRST_SEND,
+      recipient,
+      body: "/",
+      mode: "aside",
+    })
+    const live = await paneSendHarness({
+      acceptedBody: "/compact",
+    })
+    const stateDirectory = scratchState()
+    const restoredFile = userTurnStateFile(stateDirectory, recipient)
+    try {
+      relayed(live.nats, 1, deliveryRaw)
+      await waitFor(async () => live.writes.length === 1, "the preceding host write to start")
+      relayed(live.nats, 2, command)
+      const file = userTurnStateFile(live.stateDirectory, recipient)
+      if (status === "started") {
+        live.firstWrite.resolve()
+        expect(await live.nats.settled("_INBOX.2")).toBe("done")
+        await waitFor(async () => live.replies.length === 1, "the live command reply")
+      }
+      await waitFor(
+        async () => (await readUserTurnState(file)).commands[0]?.[1] === status,
+        `the ${status} command receipt to reach disk`,
+      )
+      if (status === "queued") {
+        expect(live.nats.repliesOn("_INBOX.2")).toEqual(["received"])
+        expect(live.modCalls).toEqual([])
+        expect(live.replies).toEqual([])
+      }
+      const snapshot = JSON.parse(await readFile(file, "utf8"))
+      expect(snapshot).toEqual({
+        handled: [key],
+        commands: [[key, status]],
+        rows: [],
+      })
+      await mkdir(dirname(restoredFile), { recursive: true })
+      await writeFile(restoredFile, JSON.stringify(snapshot))
+    } catch (error) {
+      await live.stop()
+      throw error
+    }
+    const resumed = await paneSendHarness({
+      stateDirectory,
+      acceptedBody: "/compact",
+    }).catch(async (error: unknown) => {
+      await live.stop()
+      throw error
+    })
+    try {
+      await live.stop()
+      relayed(resumed.nats, 1, replay, recipient, 2)
+      expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
+      relayed(resumed.nats, 2, replay, recipient, 3)
+      expect(await resumed.nats.settled("_INBOX.2")).toBe("done")
+      expect(resumed.accepts).toEqual([])
+      expect(resumed.modCalls).toEqual([])
+      expect(resumed.sideTurns).toEqual([])
+      expect(resumed.writes).toEqual([])
+      expect(resumed.replies).toEqual(
+        status === "queued"
+          ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent")]
+          : [],
+      )
+      expect((await readUserTurnState(restoredFile)).commands).toEqual([
+        [key, status === "queued" ? "answered" : "started"],
+      ])
+    } finally {
+      await resumed.stop()
+    }
+  })
+}
 
 test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
   const recipient = "ses_claude"
@@ -2689,6 +2452,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
             replies.push(reply)
             return {
               prepare: async () => undefined,
+              prepareRecorded: async () => undefined,
               observe: () => undefined,
               answersPosted: async () => undefined,
               idle: async () => undefined,
@@ -3661,6 +3425,15 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
   })
 }
 
+function receiptAt(
+  receipts: readonly PromiseWithResolvers<void>[],
+  index: number,
+): PromiseWithResolvers<void> {
+  const receipt = receipts[index]
+  if (receipt === undefined) throw new Error(`the notifier made no receipt ${index}`)
+  return receipt
+}
+
 test("a resolved receipt positively acknowledges the relayed frame exactly once", async () => {
   const nats = new FakeNats()
   const receipts: PromiseWithResolvers<void>[] = []
@@ -3684,7 +3457,7 @@ test("a resolved receipt positively acknowledges the relayed frame exactly once"
     relayed(nats, 1, listenerSend("receipt-ok"))
     await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
-    receipts[0]!.resolve()
+    receiptAt(receipts, 0).resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame's done")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
     expect(delivered).toEqual(["evt-receipt-ok"])
@@ -3716,7 +3489,7 @@ test("a rejected receipt releases the claim and negatively acknowledges without 
     relayed(nats, 1, listenerSend("receipt-fail"))
     await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
-    receipts[0]!.reject(new Error("transcript row never appeared"))
+    receiptAt(receipts, 0).reject(new Error("transcript row never appeared"))
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the frame's nak")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
     expect(delivered).toEqual(["evt-receipt-fail"])
@@ -3747,12 +3520,12 @@ test("redelivery after a rejected receipt reaches the notifier under the same id
   try {
     relayed(nats, 1, listenerSend("receipt-retry"))
     await waitFor(async () => receipts.length === 1, "the first notification's receipt")
-    receipts[0]!.reject(new Error("transcript row never appeared"))
+    receiptAt(receipts, 0).reject(new Error("transcript row never appeared"))
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the first frame's nak")
 
     relayed(nats, 2, listenerSend("receipt-retry"), "ses_claude", 2)
     await waitFor(async () => receipts.length === 2, "the redelivery's receipt")
-    receipts[1]!.resolve()
+    receiptAt(receipts, 1).resolve()
     expect(await nats.settled("_INBOX.2")).toBe("done")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
     expect(delivered).toEqual(["evt-receipt-retry", "evt-receipt-retry"])

@@ -1394,10 +1394,10 @@ test("a panel with no room under its trigger opens over it, and one with room on
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/projects/CORE/issues?group=epic");
-  const actions = page.getByRole("button", { name: "Epic actions ▾" }).first();
+  const actions = page.getByRole("button", { name: "Epic actions" }).first();
   await shortenUnder(actions);
   await actions.click();
-  const actionsPanel = page.getByRole("dialog", { name: "Epic actions ▾" });
+  const actionsPanel = page.getByRole("dialog", { name: "Epic actions" });
   await expect.poll(place(actions, actionsPanel)).toBe("over its trigger, whole, in the window");
   await actions.click();
   await expect(actionsPanel, "a press on the open panel's trigger left it open").toHaveCount(0);
@@ -1412,6 +1412,27 @@ test("a panel with no room under its trigger opens over it, and one with room on
   await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
 });
 
+async function projectListDrawn(page: Page, rows: number): Promise<void> {
+  const main = page.getByTestId("main-content");
+  await expect(main.getByTestId("issues-table-status")).toContainText("in Legion's queue");
+  await expect(
+    main.getByRole("table", { exact: true, name: "Project issues table" })
+  ).toHaveAttribute("aria-rowcount", String(rows + 1));
+  await expect(main.locator("[data-issue-row]").first()).toBeVisible();
+  await expect(main.getByText("Checking for an architecture…")).toHaveCount(0);
+  await settledValue(
+    "the place of the list's filter button and the height of the page",
+    async () => {
+      await nextFrames(page);
+      return control(controlRow(main), CONTROL.panelTrigger).evaluate((node) => [
+        node.getBoundingClientRect().top,
+        document.documentElement.scrollHeight,
+      ]);
+    },
+    { intervals: [0] }
+  );
+}
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
 // If this test fails because it is brittle, delete it.
 test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
@@ -1421,6 +1442,7 @@ test("a panel with room for no row on either side of its trigger opens with its 
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const at = await trigger.boundingBox();
@@ -1460,6 +1482,7 @@ test("a panel stays in the window with the focus when the page scrolls its trigg
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const panel = await openFilterPanel(page, main);
@@ -2065,7 +2088,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await page
           .getByRole("row")
           .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
-          .getByRole("button", { name: "Epic actions ▾" })
+          .getByRole("button", { name: "Epic actions" })
           .click();
       },
       trigger: mergeInto,
@@ -3028,7 +3051,7 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const sourceName = `${source} · Table epic`;
       const targetName = `${target} · Other epic`;
       const sourceLine = lineOf(sourceName);
-      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
+      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions" });
       await page.setViewportSize(size);
       await page.goto(`/projects/${key}/issues?group=epic`);
       if (merge.drawn === "first") {
@@ -3070,14 +3093,14 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
         page.getByRole("region", { name: "Project issues" }).getByRole("status")
       ).toContainText("Merged “Table epic” into “Other epic”.");
       await expect(
-        lineOf(targetName).getByRole("button", { name: "Epic actions ▾" })
+        lineOf(targetName).getByRole("button", { name: "Epic actions" })
       ).not.toHaveAttribute("aria-disabled", "true");
       await nextFrames(page);
       await nextFrames(page);
       // One read is the answer: the merge and the read after it are over, and nothing moves now.
       const now = await landing();
       const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
-      if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
+      if (now.inHead || now.name !== "Epic actions" || now.line !== targetName) {
         wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
       } else if (!now.whole) {
         wrong.push(`${where}: ${said}, not wholly in sight`);
@@ -3127,13 +3150,17 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   ] as const) {
     const at = `${name} at 390x664 with narrowings over one line`;
     const firstRow = page.locator(rows).first();
+    const drawn = async () => {
+      await expect(firstRow).toBeVisible();
+      await expect(page.getByText("Checking for an architecture…")).toHaveCount(0);
+    };
     await page.goto(address);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     await resetScroll(page, firstRow);
     // One read is the measure: the list is drawn with no narrowing, scrolled to its top.
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
       await expect(options).toHaveAccessibleDescription("16 active filters");

@@ -10,6 +10,10 @@ import (
 
 const RoomSubjectPrefix string = bus.RoomSubjectPrefix
 
+// RoomSealWindow is how far a room message's seal time can be from its receiver's clock, on either
+// side, for the message to open.
+const RoomSealWindow time.Duration = bus.RoomSealWindow
+
 const roomWriteDeadline = 5 * time.Second
 
 var (
@@ -27,13 +31,16 @@ type Rooms struct {
 	rooms *bus.Rooms
 }
 
-func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte) (*Rooms, error) {
+func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte, options ...bus.ConnectOption) (*Rooms, error) {
+	if err := bus.CheckRoomKeys(keys); err != nil {
+		return nil, err
+	}
 	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err
 	}
-	options := append(connectOptions(name, environment), bus.WithWriteDeadline(roomWriteDeadline), option)
-	rooms, err := bus.ConnectRooms(urls, keys, options...)
+	options = append(options, connectOptions(name, environment)...)
+	rooms, err := bus.ConnectRooms(urls, keys, append(options, bus.WithWriteDeadline(roomWriteDeadline), option)...)
 	if err != nil {
 		return nil, err
 	}
@@ -47,13 +54,14 @@ type QueueBound struct {
 type RoomMessage struct {
 	Subject string
 	Data    []byte
+	Sent    time.Time
 	request bus.RoomMessage
 }
 
 func roomMessage(m bus.RoomMessage) RoomMessage {
 	subject, data := m.Subject, m.Data
 	m.Subject, m.Data = "", nil
-	return RoomMessage{Subject: subject, Data: data, request: m}
+	return RoomMessage{Subject: subject, Data: data, Sent: m.Sent, request: m}
 }
 
 type RoomSubscription struct {

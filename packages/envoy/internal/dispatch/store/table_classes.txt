@@ -23,6 +23,7 @@ access_groups none issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
+anchor_artifact_spelling_fill server content
 answer_agreements project content
 applied_deliveries server repositories
 architecture_snapshots project content
@@ -138,7 +139,7 @@ doc_guarded_ranges owned content
 doc_pending_authors owned content
 doc_refused_clients owned content
 doc_retired_clients owned content
-doc_room_state open content
+doc_room_state owned content
 doc_settlements_pending server content
 doc_snapshots owned content
 doc_updates owned content
@@ -168,6 +169,8 @@ event_recipients_written server content
 event_write_ids project content
 events link content
 file_text owned content
+file_text_backlog_turn server content
+file_text_search_owed server content
 github_connections none repositories
 github_pending_links none repositories
 github_rate_limits none repositories
@@ -194,6 +197,7 @@ graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
+index_build_declarations none operations
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content
@@ -218,6 +222,7 @@ issues project issues
 issues_never_appended project issues
 item_person_mentions owned content
 kept_delivery_expiries owned content
+key_fill_control server content
 key_fills server content
 legion_current project content
 legion_event_cursors project content
@@ -393,6 +398,7 @@ server_process_keyword_spec_vectors none content
 server_process_mergeable_barriers none content
 server_process_rank_lock_order none content
 server_process_search_upkeep none content
+server_process_session_recording none content
 server_process_version_forms none content
 server_processes none issues
 session_history_complete server content
@@ -440,6 +446,8 @@ workflow_step_fill server repositories
 workflow_step_groups asker repositories
 workflow_step_order project repositories
 workflow_task_attempt_inputs open repositories
+workflow_task_attempt_keys link repositories
+workflow_task_attempt_keys_fill server repositories
 workflow_task_attempts open repositories
 workflow_task_carried_heads open repositories
 workflow_task_ci_failures open repositories
