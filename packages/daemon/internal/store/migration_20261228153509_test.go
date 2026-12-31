@@ -175,8 +175,13 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 			}
 			t.Run(tc.name+"/"+at, func(t *testing.T) {
 				t.Parallel()
-				st := emptyStore(t)
-				migrateThrough(t, st, taskWorkflowImportsVersion-1)
+				dsn := preTaskImportTemplate.Clone(t, "legion_store_pre_import")
+				st, err := Open(t.Context(), dsn)
+				if err != nil {
+					t.Fatalf("open the pre-import database: %v", err)
+				}
+				st.Pool().UseProject(testProject)
+				t.Cleanup(st.Close)
 				for _, seed := range tc.seed {
 					if seed.beforeImport != "" {
 						execAll(t, st, seed.beforeImport)
@@ -195,7 +200,6 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 				}
 				before := stopMarkSnapshot(t, st)
 				conn := openWayBackConn(t, st)
-				var err error
 				switch at {
 				case ownVersion:
 					_, err = conn.run(t, wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease), "")
