@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "addresses.go",
         "busy.go",
+        "callers.go",
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
@@ -141,6 +142,7 @@ go_test(
         "agent_dirs_test.go",
         "boundary_test.go",
         "busy_test.go",
+        "callers_test.go",
         "claims_reads_test.go",
         "claude_plugins_test.go",
         "cleanup_test.go",
@@ -252,6 +254,7 @@ go_test(
         "pod_wait_test.go",
         "podcontract_test.go",
         "podimage_test.go",
+        "probe_result_test.go",
         "probe_test.go",
         "probe_virtual_test.go",
         "prober_test.go",
