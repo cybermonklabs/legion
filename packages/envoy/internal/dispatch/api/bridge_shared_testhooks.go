@@ -390,6 +390,8 @@ var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 a
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
 }
 
+var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
+
 var ServerHorizonForTest = (*server).Horizon
 
 func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
