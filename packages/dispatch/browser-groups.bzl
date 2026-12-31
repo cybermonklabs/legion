@@ -122,6 +122,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/authored-input-rules.e2e.ts",
             "e2e/autolink-backslash.e2e.ts",
             "e2e/block-places.e2e.ts",
+            "e2e/inbox-remembered-view.e2e.ts",
             "e2e/inbox-view.e2e.ts",
             "e2e/reading-inbox-asks.e2e.ts",
         ],
@@ -685,6 +686,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
+        "dedicated": True,
         "seconds": 35,
         "specs": [
             "e2e/task-comment-drawing.e2e.ts",

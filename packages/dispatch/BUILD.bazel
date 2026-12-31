@@ -1046,6 +1046,17 @@ _REAL_BROWSER_SPECS = [
     if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
+_REAL_FALLBACK_GROUPS = [
+    index
+    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    if not group.get("dedicated", False)
+]
+
+_REAL_HASH_SLOTS = [
+    index if index in _REAL_FALLBACK_GROUPS else _REAL_FALLBACK_GROUPS[index % len(_REAL_FALLBACK_GROUPS)]
+    for index in range(len(BROWSER_REAL_GROUPS))
+]
+
 _REAL_GROUP_OF = {
     spec: index
     for index, group in enumerate(BROWSER_REAL_GROUPS)
@@ -1071,7 +1082,7 @@ _BROWSER_GROUPS = [
             for spec in _REAL_BROWSER_SPECS
             if _REAL_GROUP_OF.get(
                 spec,
-                hash(spec) % len(BROWSER_REAL_GROUPS),
+                _REAL_HASH_SLOTS[hash(spec) % len(_REAL_HASH_SLOTS)],
             ) == index
         ],
         "split": None,

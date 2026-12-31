@@ -132,9 +132,7 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
               return true;
             }
           }
-          if (process.env.DISPATCH_TEST_BLOCK_INDEX_WAKE === "1") {
-            await sql("select pg_notify('dispatch_test_block_index', '')");
-          }
+          await sql("select pg_notify('dispatch_test_block_index', '')");
           return false;
         },
         { timeout: 120_000 }
