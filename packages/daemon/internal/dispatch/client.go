@@ -259,7 +259,7 @@ func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, 
 	return c.setStatus(ctx, issue, status, keyOnV2(key))
 }
 
-func keyOnV2(key string) string { return key + ":v2" }
+func keyOnV2(key string) string { return key }
 
 func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
 	var response issueResponse
