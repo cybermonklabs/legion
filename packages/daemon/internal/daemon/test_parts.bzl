@@ -86,6 +86,12 @@ _RETRO_WAIT = [
     "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
 ]
 
+_TASK_AGENTS = [
+    "TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce",
+    "TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision",
+    "TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -102,6 +108,7 @@ PART_TESTS = (
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
     + _RETRO_WAIT
+    + _TASK_AGENTS
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -389,6 +396,24 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_task_agents_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TASK_AGENTS),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     go_test_part(
