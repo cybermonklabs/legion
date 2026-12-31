@@ -83,9 +83,18 @@ func TestJudgeACheckInGivesTheNextDueOnlyWhileItRuns(t *testing.T) {
 func TestNextDueAddsTheInterval(t *testing.T) {
 	t.Parallel()
 	anchor := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
-	for _, hours := range checkins.Intervals {
-		if got, want := checkins.NextDue(anchor, hours), anchor.Add(time.Duration(hours)*time.Hour); !got.Equal(want) {
-			t.Errorf("NextDue(%s, %d) = %s, want %s", anchor, hours, got, want)
+	for _, tc := range []struct {
+		hours int
+		want  time.Time
+	}{
+		{1, time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)},
+		{2, time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)},
+		{4, time.Date(2026, 12, 30, 13, 0, 0, 0, time.UTC)},
+		{12, time.Date(2026, 12, 30, 21, 0, 0, 0, time.UTC)},
+		{24, time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)},
+	} {
+		if got := checkins.NextDue(anchor, tc.hours); !got.Equal(tc.want) {
+			t.Errorf("NextDue(%s, %d) = %s, want %s", anchor, tc.hours, got, tc.want)
 		}
 	}
 }

@@ -13,13 +13,16 @@ body: |-
   a new one. The owner removes it with `DELETE /api/v2/issues/{key}/check-in`. A session's own
   credential cannot turn on, change or remove a check-in; a credential with a person's scope acts
   for that person. A delete of the thread's first comment removes the check-in, also when the agent
-  that wrote that comment deletes it, and a takeover of the issue's claim moves a check-in that
+  that wrote that comment deletes it; a delete by an older server during a rollback leaves the
+  check-in active, and its owner removes it. A takeover of the issue's claim moves a check-in that
   names the session that lost the claim to the session that takes it. The session a check-in names
   reads its check-ins with `GET /api/v2/agents/{session_id}/check-ins` and records each reminder
-  with `POST /api/v2/check-ins/{id}/reminders`, which starts the next interval and writes no
-  comment. The record's answer carries `reminder.message`, the whole text for the agent, which
-  Dispatch composes; the reminder stores the prompt alone as its `text`, which `GET
-  /api/v2/issues/{key}/check-in` answers. A reopen of the issue starts a new interval.
+  with `POST /api/v2/check-ins/{id}/reminders`, which starts the next interval, writes no comment
+  and leaves the owner's thread read or unread as it was. The record's answer carries
+  `reminder.message`, the whole text for the agent, which Dispatch composes; the reminder stores the
+  prompt alone as its `text`, which `GET /api/v2/issues/{key}/check-in` answers. A reopen of the
+  issue starts a new interval of an active check-in; a paused one starts its interval when it
+  resumes.
   `check_in.changed` reaches only the session that the check-in names and the session that it named
   before, as a direct copy on no topic of the issue. `check_in.reminded` goes on no subject, so it
   reaches no session, and is a record of the issue that no issue owns (`issue_key` null,

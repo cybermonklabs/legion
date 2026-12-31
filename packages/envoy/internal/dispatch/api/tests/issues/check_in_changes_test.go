@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,7 +209,7 @@ func TestAPromptOfUpToTheLimitFitsTheCheckIn(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
-	for _, length := range []int{2500, checkins.MaxPromptLength} {
+	for _, length := range []int{2500, 4000} {
 		prompt := strings.Repeat("é", length)
 		changed := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"prompt": prompt}, "bob")
 		requireStatus(t, fmt.Sprintf("a prompt of %d characters", length), changed, http.StatusOK, "")
@@ -218,8 +217,8 @@ func TestAPromptOfUpToTheLimitFitsTheCheckIn(t *testing.T) {
 			t.Fatalf("after a prompt of %d characters the check-in reads %d characters", length, len([]rune(got.Prompt)))
 		}
 	}
-	requireStatus(t, "a prompt one character over the limit", f.send(t, http.MethodPut, checkInTarget(f.Issue),
-		map[string]any{"prompt": strings.Repeat("é", checkins.MaxPromptLength+1)}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
+	requireStatus(t, "a prompt of 4001 characters, one over the limit", f.send(t, http.MethodPut, checkInTarget(f.Issue),
+		map[string]any{"prompt": strings.Repeat("é", 4001)}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
 }
 
 func TestOnlyTheOwnerChangesACheckIn(t *testing.T) {
