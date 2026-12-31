@@ -39,7 +39,7 @@ func TestAConvertedCopyThatHoldsAControllersPauseLaunchesNothingUntilThePauseEnd
 	})
 	r.resumedInItsSession(claim.RoleReviewer)
 	r.resumedStep("the reviewer's imported task")
-	r.wentOnFromItsStep()
+	r.wentOnFromItsStep(reviewer)
 
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusConflict ||
 		!strings.Contains(string(body), pause.CodeNotPaused) {
