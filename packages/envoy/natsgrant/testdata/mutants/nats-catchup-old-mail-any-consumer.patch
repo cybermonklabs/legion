@@ -1,0 +1,14 @@
+# nats-catchup-old-mail-any-consumer: the storage login may read, reset and move every consumer of the mailboxes, not its own alone.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -28,7 +28,7 @@
+ // A request of its can name a barrier key as the reply, the reach that Edge describes: the server stores
+ // only its own answer there, and the barrier's reader refuses that.
+ func CatchupStore() Permissions {
+-	const oldMail = native.MailboxStream + "." + topology.CatchupOldMailDurable
++	const oldMail = native.MailboxStream + ".*"
+ 	publish := []string{
+ 		jsAPI + "CONSUMER.INFO." + oldMail,
+ 		jsAPI + "CONSUMER.RESET." + oldMail,

@@ -1,0 +1,14 @@
+# nats-catchup-old-mail-owner-cannot-reset: the storage login owns its consumer without the reset, so the deny of the name would take it away.
+# package: ./natsgrant/
+# must fail: TestTheStorageLoginKeepsTheResetAndTheNextCopiesOfItsReader
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -357,7 +357,7 @@
+ 		}
+ 	case ownerCatchupStore:
+ 		if name.family == consumerCatchup {
+-			return consumerReset | consumerPull
++			return consumerPull
+ 		}
+ 	}
+ 	return 0

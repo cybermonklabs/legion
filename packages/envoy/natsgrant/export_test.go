@@ -1,5 +1,12 @@
 package natsgrant
 
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
 // HeldEntryStream is heldEntryStream, the stream an entry of the held operator's grant names.
 var HeldEntryStream = heldEntryStream
 
@@ -40,4 +47,12 @@ func FamilyDenies() []string {
 		denies = append(denies, family.deny)
 	}
 	return denies
+}
+
+// WithTheReaderOfOldMail is pc with the read service's reader of old mail among its names.
+func WithTheReaderOfOldMail(pc *ProtectedConsumers) *ProtectedConsumers {
+	with := *pc
+	with.names = slices.Clone(pc.names)
+	with.addOn(native.MailboxStream, topology.CatchupOldMailDurable, consumerCatchup, "", 0)
+	return &with
 }

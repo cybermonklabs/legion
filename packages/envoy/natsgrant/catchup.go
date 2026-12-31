@@ -21,11 +21,17 @@ const (
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
 )
 
-// CatchupStore grants leader reads without store administration or reply publication.
+// CatchupStore grants leader reads without store administration or reply publication, and of the one consumer that reads
+// old mail its state, its reset, its next copies and the move of its lead, never its making or its end.
 // A request of its can name a barrier key as the reply, the reach that Edge describes: the server stores
 // only its own answer there, and the barrier's reader refuses that.
 func CatchupStore() Permissions {
+	const oldMail = native.MailboxStream + "." + topology.CatchupOldMailDurable
 	publish := []string{
+		jsAPI + "CONSUMER.INFO." + oldMail,
+		jsAPI + "CONSUMER.RESET." + oldMail,
+		jsAPI + "CONSUMER.MSG.NEXT." + oldMail,
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + oldMail,
 		kvSubjects + native.PresenceBucket + ".>",
 		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
 		kvSubjects + topology.SessionRecordsBucket + ".>",
