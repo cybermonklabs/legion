@@ -184,8 +184,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 }
 
 // askRepositoryOwner reads the status of GET /repositories/{id}, what GitHub's answer says of its
-// rate and the refusal rule's reading of it, with the moment it arrived (readGitHubAnswer, as a
-// carried call's answer is read), and the full_name of a 200 response. A failed request or a 200
+// rate and the refusal rule's reading of it (readGitHubAnswer, as a carried call's answer is
+// read), and the full_name of a 200 response. A failed request or a 200
 // without OWNER/REPO returns an error. An answer GitHub gave counts on
 // broker_airlock_github_calls_total under call, by the rule githubCallTransport counts a forwarded
 // call by; a request GitHub did not answer counts nothing. The body is read, and closed, before it
