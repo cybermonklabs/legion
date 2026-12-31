@@ -45,6 +45,8 @@ var IssueChildrenStatementForTest = issueChildrenStatement
 
 type IssueCollaboratorsForTest = issueCollaborators
 
+type IssueCollaboratorsV2ForTest = issueCollaboratorsV2
+
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueFactAdvanceForTest = issueFactAdvance
