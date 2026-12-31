@@ -606,6 +606,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	var all, handedOver, readAgain, reached keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
+	reportSQL := keptPropertySQLProbe(t)
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
@@ -631,6 +632,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 			})
 		}
 	})
+	reportSQL("seeds")
 	t.Run("hand-overs", func(t *testing.T) {
 		driveKeptUnreadHandOvers(t, func(counts keptCounts) {
 			mu.Lock()
@@ -638,6 +640,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 			handedOver.add(counts)
 		})
 	})
+	reportSQL("hand-overs")
 	t.Run("further reads", func(t *testing.T) {
 		driveKeptFurtherReads(t, func(counts keptCounts) {
 			mu.Lock()
@@ -645,6 +648,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 			readAgain.add(counts)
 		})
 	})
+	reportSQL("further reads")
 	t.Logf("%d seeds of %d steps: %s", seeds, steps, all)
 	t.Logf("the hand-overs before an unread end: %s; further reads of a decision: %s", handedOver.unread, handedOver.reads)
 	t.Logf("the runs that lead to a further read: %s; further reads of a decision: %s", readAgain.unread, readAgain.reads)
@@ -658,6 +662,95 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 		"%d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
 		failedSeeds, seeds, modeSeeds[keptDelivers], modeSeeds[keptNoHolder], modeSeeds[keptRefuses],
 		modeSeeds[keptReceiptTimeout], modeSeeds[keptDenied], modeSeeds[keptDeliveryFailed])
+}
+
+func keptPropertySQLProbe(t *testing.T) func(string) {
+	t.Helper()
+	ctx := t.Context()
+	dsn := os.Getenv("LEGION_TEST_PG_DSN")
+	if dsn == "" {
+		t.Fatal("no PostgreSQL service for the kept-decision statistics probe")
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to the kept-decision PostgreSQL statistics service: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("enable kept-decision PostgreSQL statement statistics: %v", err)
+	}
+	control := func(want int64) {
+		t.Helper()
+		var calls int64
+		err := conn.QueryRow(ctx, `select coalesce(sum(calls), 0)::bigint
+			from pg_stat_statements where strpos(query, $1) > 0`, "kept_property_stats_control").Scan(&calls)
+		if err != nil || calls != want {
+			t.Fatalf("the PostgreSQL statistics control saw %d calls, want %d: %v", calls, want, err)
+		}
+	}
+	control(0)
+	if _, err := conn.Exec(ctx, `select 1 as kept_property_stats_control`); err != nil {
+		t.Fatalf("run the PostgreSQL statistics control: %v", err)
+	}
+	control(1)
+	t.Log("kept PostgreSQL statistics control: absent before, one call after")
+	reset := func() {
+		t.Helper()
+		if _, err := conn.Exec(ctx, `select pg_stat_statements_reset()`); err != nil {
+			t.Fatalf("reset kept-decision PostgreSQL statement statistics: %v", err)
+		}
+	}
+	reset()
+	started := time.Now()
+	return func(group string) {
+		t.Helper()
+		wall := time.Since(started)
+		reportKeptPropertySQL(t, conn, group, wall)
+		reset()
+		started = time.Now()
+	}
+}
+
+func reportKeptPropertySQL(t *testing.T, conn *pgx.Conn, group string, wall time.Duration) {
+	t.Helper()
+	const workload = ` from pg_stat_statements
+		where dbid <> (select oid from pg_database where datname = current_database())
+		and dbid not in (select oid from pg_database where strpos(datname, 'legion_daemon_test_template') = 1)
+		and toplevel`
+	var databases, calls, plans, evictions int64
+	var planning, execution float64
+	err := conn.QueryRow(t.Context(), `select count(distinct dbid), coalesce(sum(calls), 0)::bigint,
+		coalesce(sum(plans), 0)::bigint, coalesce(sum(total_plan_time), 0), coalesce(sum(total_exec_time), 0),
+		(select dealloc from pg_stat_statements_info)`+workload).Scan(&databases, &calls, &plans, &planning, &execution, &evictions)
+	if err != nil || databases == 0 || calls == 0 || plans == 0 || evictions != 0 {
+		t.Errorf("UNKNOWN: kept PostgreSQL statistics for %s: databases=%d calls=%d plans=%d evictions=%d: %v",
+			group, databases, calls, plans, evictions, err)
+		return
+	}
+	t.Logf("kept PostgreSQL group=%q wall=%s databases=%d calls=%d plans=%d planning-ms=%.3f execution-ms=%.3f evictions=%d",
+		group, wall, databases, calls, plans, planning, execution, evictions)
+	rows, err := conn.Query(t.Context(), `select queryid, sum(calls)::bigint, sum(plans)::bigint,
+		sum(total_plan_time), sum(total_exec_time), left(min(query), 320)`+workload+
+		` group by queryid order by sum(total_plan_time + total_exec_time) desc, queryid limit 30`)
+	if err != nil {
+		t.Errorf("read kept PostgreSQL statements for %s: %v", group, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, calls, plans int64
+		var planning, execution float64
+		var query string
+		if err := rows.Scan(&id, &calls, &plans, &planning, &execution, &query); err != nil {
+			t.Errorf("scan kept PostgreSQL statement for %s: %v", group, err)
+			return
+		}
+		t.Logf("kept PostgreSQL statement group=%q id=%d calls=%d plans=%d planning-ms=%.3f execution-ms=%.3f query=%q",
+			group, id, calls, plans, planning, execution, query)
+	}
+	if err := rows.Err(); err != nil {
+		t.Errorf("finish reading kept PostgreSQL statements for %s: %v", group, err)
+	}
 }
 
 func keptPropertySeeds(t *testing.T) []int64 {

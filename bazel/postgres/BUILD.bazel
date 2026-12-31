@@ -166,6 +166,12 @@ postgres_server(
     args = [
         "-c",
         "max_wal_size=1GB",
+        "-c",
+        "shared_preload_libraries=pg_textsearch,pg_stat_statements",
+        "-c",
+        "pg_stat_statements.track_planning=on",
+        "-c",
+        "pg_stat_statements.max=50000",
     ],
     medium_shm_mib = 512,
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
