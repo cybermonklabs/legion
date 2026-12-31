@@ -35,8 +35,7 @@
         "ghostwispr",
         "dispatch",
         "dispatch-repair",
-        "legion-daemon",
-        "program"
+        "legion-daemon"
       ]
     },
     "source_event_id": { "$ref": "#/$defs/text" },

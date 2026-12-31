@@ -2,11 +2,12 @@ import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
-  compareUtf8,
+  compareBytes,
   isRandomId,
   number,
   objectText,
   quoted,
+  textBytes,
 } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
@@ -86,8 +87,9 @@ export function present<T>(
 }
 
 export function mapText<T>(map: ReadonlyMap<string, T>, text: (value: T) => string): string {
-  const entries = [...map].sort(([a], [b]) => compareUtf8(a, b));
-  return objectText(entries.map(([name, value]) => [name, text(value)]));
+  const names = [...map].map(([name, value]) => ({ name, value, bytes: textBytes(name) }));
+  names.sort((a, b) => compareBytes(a.bytes, b.bytes));
+  return objectText(names.map(({ name, value }) => [name, text(value)]));
 }
 
 export function count(reader: RecordReader, key: string, least = 1): bigint {

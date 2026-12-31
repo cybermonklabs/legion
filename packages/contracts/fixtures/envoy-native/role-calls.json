@@ -1,5 +1,5 @@
 {
-  "description": "The calls of a role holder (src/envoy-native-role-calls.ts and native's role_calls.go): the request of claim, catchup, receipt, refuse and release, the answer of each (receipt, refuse and release share one), and Dispatch's read of the holders that the service serves. Each table holds bodies that both codecs read, with what they hold, and bodies that both refuse; a refusal's reason ends each decoder's error, where the two languages say the same. page_fits says whether a stored copy fits alone into a page of max_payload bytes, whatever its sequence and first time.",
+  "description": "The calls of a role holder (src/envoy-native-role-calls.ts and native's role_calls.go): the request of claim, catchup, receipt, refuse and release, the answer of each (receipt, refuse and release share one), and Dispatch's read of every holder. Each table holds bodies that both codecs read, with what they hold, and bodies that both refuse; a refusal's reason ends each decoder's error, where the two languages say the same. page_fits says whether a stored copy fits alone into a page of max_payload bytes, whatever its sequence and first time.",
   "claim_requests": [
     {
       "name": "a soft claim",
@@ -578,17 +578,6 @@
             "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
           }
         ]
-      }
-    },
-    {
-      "name": "an empty page of a role that has no mail",
-      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":0,\"more\":false,\"gap_at\":null,\"copies\":[]}",
-      "decoded": {
-        "result": "page",
-        "next": 0,
-        "more": false,
-        "gap_at": null,
-        "copies": []
       }
     },
     {

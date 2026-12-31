@@ -448,66 +448,6 @@
       }
     },
     {
-      "name": "a session that replaced two others: the third row goes on from the asked session",
-      "request": {
-        "kind": "chain",
-        "session": "ses_d",
-        "continuation": null
-      },
-      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"gone\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"state\":\"gone\"},{\"successor\":\"ses_d\",\"predecessor\":\"ses_a\",\"state\":\"gone\"}],\"continuation\":null}",
-      "decoded": {
-        "outcome": "page",
-        "rows": [
-          {
-            "successor": "ses_d",
-            "predecessor": "ses_c",
-            "state": "gone"
-          },
-          {
-            "successor": "ses_c",
-            "predecessor": "ses_b",
-            "state": "gone"
-          },
-          {
-            "successor": "ses_d",
-            "predecessor": "ses_a",
-            "state": "gone"
-          }
-        ],
-        "continuation": null
-      }
-    },
-    {
-      "name": "a replaced session that had replaced two others: the third row goes on from the first row's predecessor",
-      "request": {
-        "kind": "chain",
-        "session": "ses_d",
-        "continuation": null
-      },
-      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"gone\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"state\":\"gone\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_a\",\"state\":\"gone\"}],\"continuation\":null}",
-      "decoded": {
-        "outcome": "page",
-        "rows": [
-          {
-            "successor": "ses_d",
-            "predecessor": "ses_c",
-            "state": "gone"
-          },
-          {
-            "successor": "ses_c",
-            "predecessor": "ses_b",
-            "state": "gone"
-          },
-          {
-            "successor": "ses_c",
-            "predecessor": "ses_a",
-            "state": "gone"
-          }
-        ],
-        "continuation": null
-      }
-    },
-    {
       "name": "a continued last page, whose first row's successor the walk joins to the page before, not the request's session",
       "request": {
         "kind": "chain",
@@ -526,31 +466,6 @@
           {
             "successor": "ses_9",
             "predecessor": "ses_8",
-            "state": "gone"
-          }
-        ],
-        "continuation": null
-      }
-    },
-    {
-      "name": "a continued page whose rows go on from two sessions of the page before",
-      "request": {
-        "kind": "chain",
-        "session": "ses_d",
-        "continuation": "Q2hhaW4tcGFnZS0y"
-      },
-      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"gone\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_9\",\"state\":\"gone\"}],\"continuation\":null}",
-      "decoded": {
-        "outcome": "page",
-        "rows": [
-          {
-            "successor": "ses_b",
-            "predecessor": "ses_a",
-            "state": "gone"
-          },
-          {
-            "successor": "ses_c",
-            "predecessor": "ses_9",
             "state": "gone"
           }
         ],
@@ -1298,31 +1213,13 @@
       "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"state\":\"live\"}],\"continuation\":null}"
     },
     {
-      "name": "a first page with a row that goes on from a session nobody named",
+      "name": "rows out of chain order",
       "request": {
         "kind": "chain",
         "session": "ses_d",
         "continuation": null
       },
       "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"live\"},{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"live\"}],\"continuation\":null}"
-    },
-    {
-      "name": "a continued page that names the asked session as replaced",
-      "request": {
-        "kind": "chain",
-        "session": "ses_d",
-        "continuation": "Q2hhaW4tcGFnZS0y"
-      },
-      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_a\",\"predecessor\":\"ses_9\",\"state\":\"gone\"},{\"successor\":\"ses_9\",\"predecessor\":\"ses_d\",\"state\":\"gone\"}],\"continuation\":null}"
-    },
-    {
-      "name": "one session replaced twice",
-      "request": {
-        "kind": "chain",
-        "session": "ses_d",
-        "continuation": null
-      },
-      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"gone\"},{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"gone\"}],\"continuation\":null}"
     },
     {
       "name": "a predecessor named twice",
@@ -1632,7 +1529,7 @@
       }
     },
     {
-      "name": "a first page with a row that goes on from a session nobody named",
+      "name": "a page whose rows are out of chain order",
       "request": {
         "kind": "chain",
         "session": "ses_d",

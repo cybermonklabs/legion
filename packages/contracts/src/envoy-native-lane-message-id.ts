@@ -1,19 +1,13 @@
 import { ENVOY_BROKER_WAKE_PREFIX, ENVOY_NOTICE_PREFIX } from "./envoy-native-subjects";
 import { isRandomId } from "./envoy-native-text";
 
-export const LANE_MESSAGE_ID_FORMS = [
-  "brokerwake",
-  "notice.kept",
-  "notice.catchup",
-  "notice.role",
-] as const;
+export const LANE_MESSAGE_ID_FORMS = ["brokerwake", "notice.kept", "notice.catchup"] as const;
 export type LaneMessageIdForm = (typeof LANE_MESSAGE_ID_FORMS)[number];
 
 const FORM_LANES: Readonly<Record<LaneMessageIdForm, string>> = {
   brokerwake: ENVOY_BROKER_WAKE_PREFIX,
   "notice.kept": ENVOY_NOTICE_PREFIX,
   "notice.catchup": ENVOY_NOTICE_PREFIX,
-  "notice.role": ENVOY_NOTICE_PREFIX,
 };
 
 export interface LaneMessageId {
@@ -40,10 +34,6 @@ export function noticeKeptMessageId(nonce: string): string {
 
 export function noticeCatchupMessageId(nonce: string): string {
   return laneMessageId("notice.catchup", nonce);
-}
-
-export function noticeRoleMessageId(nonce: string): string {
-  return laneMessageId("notice.role", nonce);
 }
 
 export function parseLaneMessageId(msgId: string): LaneMessageId | undefined {

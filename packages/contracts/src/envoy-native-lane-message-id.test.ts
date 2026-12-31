@@ -7,7 +7,6 @@ import {
   laneMessageIdAllowed,
   noticeCatchupMessageId,
   noticeKeptMessageId,
-  noticeRoleMessageId,
   parseLaneMessageId,
 } from "./envoy-native-lane-message-id";
 import { ENVOY_BROKER_WAKE_PREFIX, ENVOY_NOTICE_PREFIX } from "./envoy-native-subjects";
@@ -16,7 +15,6 @@ const builders: Record<string, (nonce: string) => string> = {
   brokerWakeMessageId,
   noticeKeptMessageId,
   noticeCatchupMessageId,
-  noticeRoleMessageId,
 };
 
 const builderRows = vectors.builders as {
