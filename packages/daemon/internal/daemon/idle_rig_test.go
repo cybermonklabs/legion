@@ -1101,6 +1101,8 @@ func idleRigWorking(c api.OperatorClaim) bool {
 // idleRigNoUntakenTask says whether the claim of an issue's role holds no task its role has not taken: no delivery,
 // or the confirmed delivery of this role's own task of this issue, whose first line names the task, the issue and the
 // role (task_launch_brief.go:52). It reads the task key as the role, as selectTaskPlans keys each role's task.
+// renderTaskLaunchBrief is the daemon's only writer of that line, so it marks a task-launch delivery: the claim's
+// delivery view carries no other mark of one (api/operator_claim.go:90-101).
 // A task worker keeps its task-launch delivery Pending after it confirms it ((*Machine).settle, supervise/delivery.go:1612-1614).
 func idleRigNoUntakenTask(c api.OperatorClaim, issue idleRigIssue, role claim.Role) bool {
 	if c.Pending == nil {
