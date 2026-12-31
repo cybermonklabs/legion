@@ -35,6 +35,7 @@ import {
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
+  senderLabel,
 } from "@legion/envoy-client/delivery"
 import {
   closeReplayedRemoval,
@@ -1345,7 +1346,7 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
     inbox.unshift({
       event_id: eventId ?? "unknown",
       at: inboundTimestamp(envelope.issued_at),
-      from: envelope.source_session ?? envelope.source,
+      from: senderLabel(envelope),
       summary: envelope.payload_summary ?? "unknown",
     })
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
