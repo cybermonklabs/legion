@@ -740,8 +740,9 @@ The release of an issue's role is the one stop that gives less: the daemon gives
 When that stop ends the shim before the warm-up releases its lease, the next warm-up takes the lease over once it is 60 s stale.
 A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
 Once no process of that agent is left, and before it answers the stop, the launcher removes what the build of the workspace left: the record that says `running`, CodeGraph's own locks and the lease.
+The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record, during `codegraph status`.
 So the next warm-up begins at once and repairs the index with `codegraph index`, and the stop is no failed build, also when the pod itself is stopped in order.
-The launcher leaves all of it where the record names no build of that run of the agent.
+The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
 A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
 The next warm-up waits for the lease as above and removes the locks, also when it then builds nothing.
 CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.

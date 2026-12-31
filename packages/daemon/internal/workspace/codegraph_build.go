@@ -151,29 +151,55 @@ func removeWarmBuild(dir, path string) {
 
 // ForgetStoppedCodegraphBuild takes back the build of the index of dir that a stop of run ended, once no process of run
 // is left: its record, so that it is no failed build, and the locks and the lease that it left, so that the next warm-up
-// begins at once. Any other build stays as it is. It follows no symlink, since an agent can write in dir.
+// begins at once. A stop before the record was written leaves only the lease, which names run. Any other build and any
+// other lease stay as they are. It follows no symlink, since an agent can write in dir.
 func ForgetStoppedCodegraphBuild(dir, run string) error {
+	kept, err := forgetStoppedRecord(dir, run)
+	if kept {
+		return err
+	}
+	return errors.Join(err, forgetRunLease(dir, run))
+}
+
+func forgetStoppedRecord(dir, run string) (kept bool, err error) {
 	record := filepath.Join(dir, ".codegraph", warmBuildName)
 	file, err := rolefile.OpenFile(record, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	defer file.Close()
+	rec, err := parseWarmBuild(file, record)
+	if err != nil || !rec.died() || rec.Run != run {
+		return false, nil
+	}
+	if err := rolefile.Remove(record); err != nil {
+		return true, err
+	}
+	_, err = removeCodegraphLocks(dir, func(written time.Time, _ int) bool { return !written.Before(rec.Started) })
+	return false, err
+}
+
+func forgetRunLease(dir, run string) error {
+	path := filepath.Join(dir, ".codegraph", warmLeaseName)
+	lease, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	rec, err := parseWarmBuild(file, record)
-	if err != nil || !rec.died() || rec.Run != run {
+	body, err := rolefile.ReadBounded(lease, path, codegraphLockLimit)
+	_ = lease.Close()
+	if err != nil || !strings.HasPrefix(string(body), run+" ") {
 		return err
 	}
-	if err := rolefile.Remove(record); err != nil {
+	if err := rolefile.Remove(path); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	_, err = removeCodegraphLocks(dir, func(written time.Time, _ int) bool { return !written.Before(rec.Started) })
-	if leaseErr := rolefile.Remove(filepath.Join(dir, ".codegraph", warmLeaseName)); !errors.Is(leaseErr, os.ErrNotExist) {
-		err = errors.Join(err, leaseErr)
-	}
-	return err
+	return nil
 }
 
 func codegraphVersion(codegraphPath string) string {

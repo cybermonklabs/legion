@@ -599,8 +599,8 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		dir, lease := staleLease(t)
 		var releaseA func()
 		var heldA bool
-		at(t, "judged stale", func() { releaseA, heldA = acquireWarmLease(dir, lease) })
-		releaseB, heldB := acquireWarmLease(dir, lease)
+		at(t, "judged stale", func() { releaseA, heldA = acquireWarmLease(dir, lease, "") })
+		releaseB, heldB := acquireWarmLease(dir, lease, "")
 		if !heldA || heldB {
 			t.Fatalf("A holds = %v, B holds = %v; want A, which acted first, to hold and B to skip", heldA, heldB)
 		}
@@ -610,8 +610,8 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		dir, lease := staleLease(t)
 		var releaseA func()
 		var heldA bool
-		at(t, "marker held", func() { releaseA, heldA = acquireWarmLease(dir, lease) })
-		releaseB, heldB := acquireWarmLease(dir, lease)
+		at(t, "marker held", func() { releaseA, heldA = acquireWarmLease(dir, lease, "") })
+		releaseB, heldB := acquireWarmLease(dir, lease, "")
 		if heldA || !heldB {
 			t.Fatalf("A holds = %v, B holds = %v; want B, whose takeover was under way, to hold and A to skip", heldA, heldB)
 		}
@@ -627,7 +627,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		if err := os.Chtimes(marker, mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
-		release, held := acquireWarmLease(dir, lease)
+		release, held := acquireWarmLease(dir, lease, "")
 		if !held {
 			t.Fatal("the contender skipped behind a dead contender's marker, want it to take the lease over")
 		}
@@ -638,7 +638,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		if err := os.WriteFile(lease+".takeover", nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if release, held := acquireWarmLease(dir, lease); held {
+		if release, held := acquireWarmLease(dir, lease, ""); held {
 			release()
 			t.Fatal("the contender took the lease over behind a live contender's marker")
 		}
@@ -650,7 +650,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		release, held := acquireWarmLease(dir, lease)
+		release, held := acquireWarmLease(dir, lease, "")
 		if !held {
 			t.Fatal("the contender skipped after the holder released, want it to take the free lease")
 		}
@@ -690,7 +690,7 @@ func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
 	}
 	t.Cleanup(func() { warmLeaseStep = nil })
 
-	release, held := acquireWarmLease(dir, lease)
+	release, held := acquireWarmLease(dir, lease, "")
 	if held {
 		release()
 		t.Fatal("B took the lease over although A, acting first, holds a fresh lease at the path: two builds would run on one index")
@@ -714,7 +714,7 @@ func TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode(t *testing
 	if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	releaseA, heldA := acquireWarmLease(dir, lease)
+	releaseA, heldA := acquireWarmLease(dir, lease, "")
 	if !heldA {
 		t.Fatal("A did not take the free lease")
 	}

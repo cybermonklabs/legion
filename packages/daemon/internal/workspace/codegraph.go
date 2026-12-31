@@ -99,7 +99,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	if podGuard {
 		touched = waitOutDeadLease(ctx, c, lease)
 	}
-	release, held := acquireWarmLease(dir, lease)
+	release, held := acquireWarmLease(dir, lease, run)
 	if !held {
 		return
 	}
@@ -344,7 +344,7 @@ func readCodegraphLock(path string) (written time.Time, pid int, err error) {
 	return info.ModTime(), pid, nil
 }
 
-func acquireWarmLease(dir, path string) (release func(), held bool) {
+func acquireWarmLease(dir, path, run string) (release func(), held bool) {
 	skipped := func(what string) (func(), bool) {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s skipped: another process %s %s\n", dir, what, path)
 		return nil, false
@@ -357,6 +357,9 @@ func acquireWarmLease(dir, path string) (release func(), held bool) {
 		lease, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			token := rand.Text()
+			if run != "" {
+				token = run + " " + token
+			}
 			_, err := lease.WriteString(token)
 			_ = lease.Close()
 			if err != nil {

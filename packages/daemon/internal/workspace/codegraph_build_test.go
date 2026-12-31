@@ -513,30 +513,57 @@ func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) 
 	t.Parallel()
 	const run = "this/tester/3"
 	for _, tc := range []struct {
-		name    string
-		rec     warmBuild
-		lockAge time.Duration
-		symlink bool
-		record  bool
-		locks   int
-		lease   bool
-		failed  bool
+		name      string
+		rec       *warmBuild
+		garbled   bool
+		dirRecord bool
+		leaseOf   string
+		lockAge   time.Duration
+		symlink   bool
+		record    bool
+		locks     int
+		lease     bool
+		failed    bool
 	}{
-		{name: "its build", rec: warmBuild{Outcome: warmOutcomeRunning, Run: run, Exits: 1}},
-		{name: "a lock from before its build", rec: warmBuild{Outcome: warmOutcomeRunning, Run: run}, lockAge: 2 * time.Hour, locks: 3},
-		{name: "the build of another run", rec: warmBuild{Outcome: warmOutcomeRunning, Run: "this/tester/2"}, record: true, locks: 3, lease: true},
-		{name: "a build that names no run", rec: warmBuild{Outcome: warmOutcomeRunning}, record: true, locks: 3, lease: true},
-		{name: "its build, which the memory guard ended", rec: warmBuild{Outcome: warmOutcomeKilled, Run: run}, record: true, locks: 3, lease: true},
-		{name: "its build, behind a symlink", rec: warmBuild{Outcome: warmOutcomeRunning, Run: run}, symlink: true, record: true, locks: 3, lease: true, failed: true},
+		{name: "its build", rec: &warmBuild{Outcome: warmOutcomeRunning, Run: run, Exits: 1}, leaseOf: run},
+		{name: "a lock from before its build", rec: &warmBuild{Outcome: warmOutcomeRunning, Run: run}, leaseOf: run, lockAge: 2 * time.Hour, locks: 3},
+		{name: "the build of another run", rec: &warmBuild{Outcome: warmOutcomeRunning, Run: "this/tester/2"}, leaseOf: "this/tester/2", record: true, locks: 3, lease: true},
+		{name: "a build that names no run", rec: &warmBuild{Outcome: warmOutcomeRunning}, record: true, locks: 3, lease: true},
+		{name: "its build, which the memory guard ended", rec: &warmBuild{Outcome: warmOutcomeKilled, Run: run}, record: true, locks: 3, lease: true},
+		{name: "its build, behind a symlink", rec: &warmBuild{Outcome: warmOutcomeRunning, Run: run}, leaseOf: run, symlink: true, record: true, locks: 3, lease: true, failed: true},
+		{name: "its warm-up, stopped before it wrote its record", leaseOf: run, locks: 3},
+		{name: "the warm-up of another run, before its record", leaseOf: "this/tester/2", locks: 3, lease: true},
+		{name: "the warm-up of a run whose name begins as this one's", leaseOf: run + "0", locks: 3, lease: true},
+		{name: "its build, which ended with an exit just before the stop", rec: &warmBuild{Outcome: exitOutcome(1), Run: run, Exits: 1}, leaseOf: run, record: true, locks: 3},
+		{name: "a record that does not parse, beside its lease", garbled: true, leaseOf: run, record: true, locks: 3},
+		{name: "a record that cannot be read, beside its lease", dirRecord: true, leaseOf: run, record: true, locks: 3, lease: true, failed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			tc.rec.Subcommand, tc.rec.Started, tc.rec.CodeGraph, tc.rec.Cap = "init", time.Now().Add(-time.Hour), "1.6.4", 1
-			writeWarmBuildRecord(t, dir, tc.rec)
+			if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.rec != nil {
+				tc.rec.Subcommand, tc.rec.Started, tc.rec.CodeGraph, tc.rec.Cap = "init", time.Now().Add(-time.Hour), "1.6.4", 1
+				writeWarmBuildRecord(t, dir, *tc.rec)
+			}
+			if tc.garbled {
+				if err := os.WriteFile(recordPath(dir), []byte("{\"run\":\""+run+"\"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.dirRecord {
+				if err := os.Mkdir(recordPath(dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			leaveLocks(t, dir, os.Getpid(), tc.lockAge)
-			lease := filepath.Join(dir, ".codegraph", warmLeaseName)
-			if err := os.WriteFile(lease, []byte("token"), 0o600); err != nil {
+			lease, token := filepath.Join(dir, ".codegraph", warmLeaseName), "token"
+			if tc.leaseOf != "" {
+				token = tc.leaseOf + " " + token
+			}
+			if err := os.WriteFile(lease, []byte(token), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			asked := dir
@@ -550,8 +577,8 @@ func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) 
 			if err := ForgetStoppedCodegraphBuild(asked, run); (err != nil) != tc.failed {
 				t.Errorf("ForgetStoppedCodegraphBuild = %v, want an error: %v", err, tc.failed)
 			}
-			if rec, left := readWarmBuildRecord(t, dir); left != tc.record {
-				t.Errorf("the record %+v is left: %v, want %v", rec, left, tc.record)
+			if _, err := os.Stat(recordPath(dir)); (err == nil) != tc.record {
+				t.Errorf("the record is left: %v, want %v", err == nil, tc.record)
 			}
 			if left := locksLeft(t, dir); len(left) != tc.locks {
 				t.Errorf("the locks %v are left, want %d", left, tc.locks)
@@ -563,6 +590,47 @@ func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) 
 	}
 	if err := ForgetStoppedCodegraphBuild(t.TempDir(), run); err != nil {
 		t.Errorf("a workspace without a build: %v", err)
+	}
+}
+
+func TestTheLeaseOfAWarmUpThatAStopKilledIsTakenBackByItsRunAlone(t *testing.T) {
+	t.Parallel()
+	const run, other = "this/implementer/4", "this/tester/4"
+	for _, tc := range []struct {
+		name, holder, asker string
+		taken               bool
+	}{
+		{"by its own run", run, run, true},
+		{"by another run", run, other, false},
+		{"a shim's warm-up, by a run", "", run, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			lease := filepath.Join(dir, ".codegraph", warmLeaseName)
+			if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			release, held := acquireWarmLease(dir, lease, tc.holder)
+			if !held {
+				t.Fatal("the warm-up did not take the free lease")
+			}
+			t.Cleanup(release)
+
+			if err := ForgetStoppedCodegraphBuild(dir, tc.asker); err != nil {
+				t.Fatalf("ForgetStoppedCodegraphBuild = %v", err)
+			}
+			if _, err := os.Stat(lease); errors.Is(err, os.ErrNotExist) != tc.taken {
+				t.Fatalf("the lease after the stop is gone: %v, want %v", errors.Is(err, os.ErrNotExist), tc.taken)
+			}
+			next, held := acquireWarmLease(dir, lease, other)
+			if held {
+				next()
+			}
+			if held != tc.taken {
+				t.Errorf("the next warm-up holds the lease at once: %v, want %v", held, tc.taken)
+			}
+		})
 	}
 }
 
