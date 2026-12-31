@@ -697,30 +697,104 @@ func TestRetirementOwnerRetriesATokenlessWriterHeldDirectory(t *testing.T) {
 	}
 }
 
-func TestRetirementFirstEnqueuePersistsTheDeadlineWhileTheReaderHoldsTheDirectory(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	c, checkout, index, _ := retireFixture(t)
-	reader := lifecycleFlock(t, index, unix.LOCK_SH)
-	defer lifecycleRelease(t, reader)
-	before := time.Now()
-	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
-		t.Fatal(err)
+func TestRetirementEnqueueStartsDeadlineAfterLastReaderClose(t *testing.T) {
+	for _, tc := range []struct{ name, lock string }{
+		{"directory", "."},
+		{"sidecar", "codegraph.db.flock"},
+		{"database", "codegraph.db"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			fake := clocktest.New(time.Date(2000, 1, 2, 1, 0, 0, 0, time.UTC))
+			c.retirementClock = fake
+			var log bytes.Buffer
+			c.Log = &log
+			c.CodeGraph = retirementStatusCLI(t, `
+case "$*" in
+  'status --json') printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH" ;;
+  'retirement-verifier --native-root-fd 3')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"pending","verificationCheckpoint":{"cursor":"%s","checkedFiles":1,"reason":"time-cap"}}\n' "$LIFECYCLE_INDEX_PATH" "$R8_DEADLINE_TEST_CURSOR"
+    ;;
+  *) exit 11 ;;
+esac
+`)
+			t.Setenv("R8_DEADLINE_TEST_CURSOR", "first-pass")
+			reader := lifecycleFlock(t, filepath.Join(index, tc.lock), unix.LOCK_SH)
+			pending := retirePendingFile(c, checkout)
+			readReceipt := func() pendingIndexDeletion {
+				t.Helper()
+				record, err := readJSONFile[pendingIndexDeletion](pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return record
+			}
+			for range 2 {
+				if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+					t.Fatal(err)
+				}
+				record := readReceipt()
+				if !record.EligibleAt.IsZero() || !record.Deadline.IsZero() {
+					t.Fatalf("enqueue started the deadline while a reader held the %s lock: eligible=%v deadline=%v", tc.name, record.EligibleAt, record.Deadline)
+				}
+				if len(record.Removals) != 1 || len(record.RetryTargets) != 0 {
+					t.Fatalf("expected one witnessed index while the reader held the %s lock: %+v", tc.name, record)
+				}
+				fake.Advance(time.Hour)
+			}
+			if err := c.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			if record := readReceipt(); !record.EligibleAt.IsZero() || !record.Deadline.IsZero() {
+				t.Fatalf("collection started the deadline while a reader held the %s lock: eligible=%v deadline=%v", tc.name, record.EligibleAt, record.Deadline)
+			}
+			assertLegacyIndex(t, index, true)
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			fake.Advance(15 * time.Minute)
+			collector := c
+			collect := func() {
+				t.Helper()
+				if err := collector.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkReceipt := func(cursor string) {
+				t.Helper()
+				record := readReceipt()
+				if got := record.EligibleAt.UTC().Format(time.RFC3339); got != "2000-01-02T03:15:00Z" {
+					t.Errorf("first eligibility = %s, want 2000-01-02T03:15:00Z", got)
+				}
+				if got := record.Deadline.UTC().Format(time.RFC3339); got != "2000-01-02T04:15:00Z" {
+					t.Errorf("deadline = %s, want 2000-01-02T04:15:00Z", got)
+				}
+				if record.VerificationCheckpoint == nil || record.VerificationCheckpoint.Cursor != cursor {
+					t.Fatalf("retry did not persist checkpoint %q: %+v", cursor, record.VerificationCheckpoint)
+				}
+			}
+			collect()
+			checkReceipt("first-pass")
+			collector = Consumer{Root: c.Root, CodeGraph: c.CodeGraph, Log: &log, retirementClock: fake}
+
+			t.Setenv("R8_DEADLINE_TEST_CURSOR", "second-pass")
+			fake.Advance(59*time.Minute + 59*time.Second)
+			collect()
+			checkReceipt("second-pass")
+			if strings.Contains(log.String(), "still pending past its retirement deadline") {
+				t.Fatalf("deadline reported before 2000-01-02T04:15:00Z: %s", &log)
+			}
+
+			fake.Advance(2 * time.Second)
+			collect()
+			if !strings.Contains(log.String(), "still pending past its retirement deadline 2000-01-02T04:15:00Z") {
+				t.Fatalf("overdue deadline did not report 2000-01-02T04:15:00Z: %s", &log)
+			}
+			checkReceipt("second-pass")
+			assertLegacyIndex(t, index, true)
+		})
 	}
-	pending := retirePendingFile(c, checkout)
-	record, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || record.EligibleAt.Before(before) || record.EligibleAt.After(time.Now()) ||
-		record.Deadline.Sub(record.EligibleAt) != time.Hour {
-		t.Errorf("first enqueue did not publish a one-hour deadline: eligible=%v, deadline=%v, err=%v",
-			record.EligibleAt, record.Deadline, err)
-	}
-	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
-		t.Fatal(err)
-	}
-	retry, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || !retry.EligibleAt.Equal(record.EligibleAt) || !retry.Deadline.Equal(record.Deadline) {
-		t.Fatalf("second enqueue moved the first deadline: before=%v, after=%v, err=%v", record.Deadline, retry.Deadline, err)
-	}
-	assertLegacyIndex(t, index, true)
 }
 
 func TestRetirementCompletesWitnessedSiblingWithoutDiscardingAnUnwitnessedTarget(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,15 +114,25 @@ case "$*" in
   *) exit 11 ;;
 esac
 `)
-			eligible := time.Now().Add(-2 * time.Hour)
-			c.retirementClock = clocktest.New(eligible)
+			eligible := time.Date(2000, 1, 2, 3, 0, 0, 0, time.UTC)
+			fake := clocktest.New(eligible)
+			c.retirementClock = fake
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			var logs bytes.Buffer
-			want := fmt.Sprintf("still pending past its retirement deadline %s", eligible.Add(time.Hour).UTC().Format(time.RFC3339))
+			const want = "still pending past its retirement deadline 2000-01-02T04:00:00Z"
+			pending := retirePendingFile(c, checkout)
+			advanced := false
 			c.Log = retirementDeadlineLog(func(body []byte) (int, error) {
-				if path == "owner" && bytes.Contains(body, []byte(want)) {
-					stop()
+				if path == "owner" {
+					if bytes.Contains(body, []byte(want)) {
+						stop()
+					} else if !advanced {
+						if record, err := readJSONFile[pendingIndexDeletion](pending); err == nil && !record.Deadline.IsZero() {
+							fake.Advance(time.Hour + time.Second)
+							advanced = true
+						}
+					}
 				}
 				return logs.Write(body)
 			})
@@ -151,7 +160,6 @@ esac
 					t.Fatal(err)
 				}
 			}
-			pending := retirePendingFile(c, checkout)
 			record, err := readJSONFile[pendingIndexDeletion](pending)
 			if err != nil || !record.EligibleAt.Equal(eligible) || !record.Deadline.Equal(eligible.Add(time.Hour)) {
 				t.Fatalf("expected the original one-hour deadline: got %+v, %v", record, err)
@@ -160,6 +168,7 @@ esac
 				t.Fatalf("new receipt version = %d, want 1", record.Version)
 			}
 			if path != "owner" {
+				fake.Advance(time.Hour + time.Second)
 				if err := collect(); err != nil {
 					t.Fatal(err)
 				}

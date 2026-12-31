@@ -1026,11 +1026,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		if !record.EligibleAt.IsZero() {
 			return false
 		}
-		attemptClock := c.retirementClock
-		if attemptClock == nil {
-			attemptClock = clock.Real()
-		}
-		record.EligibleAt = attemptClock.Now()
+		record.EligibleAt = c.retirementNow()
 		if record.Deadline.IsZero() {
 			record.Deadline = record.EligibleAt.Add(retirementDeadline)
 		}
@@ -1066,9 +1062,6 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			record.Removals[name] = removal
 			delete(record.RetryTargets, name)
-			if c.retirementEnqueueOnly && status.Mode == "shared" && status.State == "ready" {
-				startDeadline()
-			}
 			return rememberReceipt()
 		}
 		removal, recorded := record.Removals[name]
@@ -2901,13 +2894,20 @@ func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error
 		}
 		return a.modified.Compare(b.modified)
 	})
-	now := time.Now()
+	now := c.retirementNow()
 	for _, entry := range pending {
 		if !entry.deadline.IsZero() && !entry.deadline.After(now) {
 			c.log("retire-index %q: still pending past its retirement deadline %s", entry.checkout, entry.deadline.UTC().Format(time.RFC3339))
 		}
 	}
 	return pending, errors.Join(failures...)
+}
+
+func (c Consumer) retirementNow() time.Time {
+	if c.retirementClock != nil {
+		return c.retirementClock.Now()
+	}
+	return time.Now()
 }
 
 // All collectors for this queue share the same worker slots. The lock is
