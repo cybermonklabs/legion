@@ -28,13 +28,16 @@ import (
 // the list as of ID (itemSources), which an after read reaches with no window (Changes): it names
 // removed an item that list held whatever start the read's since gave its own list. Unsettled is
 // the oldest time from which the session's rows of event_recipients, of events the reader may
-// read, can still change below ID after the read took the position, zero where none can
-// (positionQuery): the outbox's lookup path and the catch-up pass write such a row after its
-// event, with no event that an after read walks. A post's own delivery intent adds or removes its
-// item only at events that name the post, its own and an attempt's receipt (pendingIntents), so no
-// intent keeps a position unsettled. A Retry in another mode of an attempt that names no session
-// yet changes that attempt in place, with no event: a full read shows the command outcome of the
-// new mode at once, and an after read once an event names the post, as the attempt's receipt does.
+// read, can still change below ID after the read took the position, but for one late write, zero
+// where none can (positionQuery): the outbox's lookup path and the catch-up pass write such a row
+// after its event, with no event that an after read walks. The late write is of a process that
+// could not record a session's copy in time: it names the session and writes its row once the event
+// is published (outbox's late_copies.go), and a position taken after the catch-up pass went by the
+// event does not show it. A post's own delivery intent adds or removes its item only at events that
+// name the post, its own and an attempt's receipt (pendingIntents), so no intent keeps a position
+// unsettled. A Retry in another mode of an attempt that names no session yet changes that attempt
+// in place, with no event: a full read shows the command outcome of the new mode at once, and an
+// after read once an event names the post, as the attempt's receipt does.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
@@ -475,7 +478,8 @@ var (
 // another created_at, one whose log after it reaches back before floor, which is no window the
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
-// position's Unsettled covers each row this read did not see settled.
+// position's Unsettled covers each row this read did not see settled, but for the one late write
+// that Position names.
 func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, floor time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
