@@ -868,12 +868,13 @@ for (const host of ["claude", "codex"] as const) {
   })
 }
 
-test("unreadable or unset take state excludes only targeted items, and old servers keep their entire list", async () => {
+test("unreadable or unset take state excludes only targeted items, a damaged file hides no other take, and old servers keep their entire list", async () => {
   const dispatch = standinDispatch()
   const { home, state } = await scratch()
   const pluginData = join(home, "plugin-data")
   const unrelated = targetedMessage("unrelated", { targeted: false })
-  const items = [targetedMessage("targeted"), unrelated]
+  const taken = targetedMessage("taken")
+  const items = [targetedMessage("targeted"), taken, unrelated]
   dispatch.route = { kind: "list", items }
   await answersRead(state, dispatch.base, items)
   const env = { HOME: home, DISPATCH_STATE_DIR: state, DISPATCH_URL: dispatch.base, DISPATCH_TOKEN }
@@ -882,19 +883,18 @@ test("unreadable or unset take state excludes only targeted items, and old serve
     "failure",
   )
   expect(unset.stderr).toContain("could not read message takes")
-  await mkdir(join(pluginData, "turns"), { recursive: true })
+  await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: taken.id })
   await writeFile(userTurnStateFile(pluginData, SESSION), "not JSON")
   const malformed = await runHook(
     { ...env, CLAUDE_PLUGIN_DATA: pluginData },
     sessionStart("resume", home),
   )
-  expect(allowedOutcome(contextOf(malformed, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
-    "failure",
-  )
-  expect(malformed.stderr).toContain("could not read message takes")
+  expect(
+    allowedOutcome(contextOf(malformed, "SessionStart"), [taken, unrelated], READ_MISSED),
+  ).not.toBe("failure")
+  expect(malformed.stderr).toContain(userTurnStateFile(pluginData, SESSION))
   await writeFile(userTurnStateFile(pluginData, SESSION), JSON.stringify({ rows: [] }))
   const markers = takenMessagesDirectory(pluginData, SESSION)
-  await mkdir(markers)
   await writeFile(join(markers, "unrelated-history.taken"), "never read")
   await writeFile(join(markers, "targeted.taken"), "malformed")
   const brokenMarker = await runHook(
@@ -902,9 +902,9 @@ test("unreadable or unset take state excludes only targeted items, and old serve
     sessionStart("resume", home),
   )
   expect(
-    allowedOutcome(contextOf(brokenMarker, "SessionStart"), [unrelated], READ_MISSED),
+    allowedOutcome(contextOf(brokenMarker, "SessionStart"), [taken, unrelated], READ_MISSED),
   ).not.toBe("failure")
-  expect(brokenMarker.stderr).toContain("could not read message takes")
+  expect(brokenMarker.stderr).toContain(join(markers, "targeted.taken"))
   const notDirectory = join(home, "not-a-directory")
   await writeFile(notDirectory, "")
   const unreadable = await runHook(
