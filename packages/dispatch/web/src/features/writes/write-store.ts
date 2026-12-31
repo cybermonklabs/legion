@@ -603,7 +603,7 @@ export class Writes {
     if (entry === undefined) return;
     const { status } = entry.write;
     if (status !== "sending" && status !== "late") {
-      this.#drop([entry], new WriteDiscardedError());
+      for (const target of this.#take([entry], new WriteDiscardedError())) this.#advance(target);
       return;
     }
     entry.outdated = true;
