@@ -48,7 +48,7 @@ func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateAssigneeProject(t, handler)
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "planner"}, "Bob")
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "planner"}, "Bob")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -413,54 +413,52 @@ func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
 	}).Wait)
-	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"users":[]}` {
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/users", nil, "alice")
+	if response.Code != http.StatusOK || string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["items"]) != "[]" {
 		t.Fatalf("list users with nobody signed in: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
-// GET /whoami tells a caller who the server takes it for: a human by lowercase email, whatever
-// casing the identity header carried, a personal token by its owner, the shared token by a null
-// owner.
+// GET /me tells a caller who the server takes it for: a human by lowercase email, whatever casing
+// the identity header carried, a personal token by its owner, the shared token by a null person.
 func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	type whoami struct {
-		Kind  string  `json:"kind"`
-		Login string  `json:"login"`
-		Owner *string `json:"owner"`
+		Kind   string  `json:"kind"`
+		Person *string `json:"person"`
 	}
-	human := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "Alice")
+	human := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "Alice")
 	if human.Code != http.StatusOK {
 		t.Fatalf("human whoami: status=%d body=%s", human.Code, human.Body.String())
 	}
-	if got := apitest.DecodeBody[whoami](t, human); got.Kind != "user" || got.Login != "alice" {
+	if got := apitest.DecodeBody[whoami](t, human); got.Kind != "user" || got.Person == nil || *got.Person != "alice" {
 		t.Fatalf("human whoami = %#v", got)
 	}
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "planner"}, "Bob")
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "planner"}, "Bob")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
-	personal := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
+	personal := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
 	if personal.Code != http.StatusOK {
 		t.Fatalf("personal whoami: status=%d body=%s", personal.Code, personal.Body.String())
 	}
-	if got := apitest.DecodeBody[whoami](t, personal); got.Kind != "agent" || got.Owner == nil || *got.Owner != "bob" {
+	if got := apitest.DecodeBody[whoami](t, personal); got.Kind != "agent" || got.Person == nil || *got.Person != "bob" {
 		t.Fatalf("personal-token whoami = %#v, want agent owned by bob", got)
 	}
-	shared := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token")
+	shared := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "agent-token")
 	if shared.Code != http.StatusOK {
 		t.Fatalf("shared whoami: status=%d body=%s", shared.Code, shared.Body.String())
 	}
-	if got := apitest.DecodeBody[whoami](t, shared); got.Kind != "agent" || got.Owner != nil {
-		t.Fatalf("shared-token whoami = %#v, want agent with null owner", got)
+	if got := apitest.DecodeBody[whoami](t, shared); got.Kind != "agent" || got.Person != nil {
+		t.Fatalf("shared-token whoami = %#v, want agent with null person", got)
 	}
-	if anonymous := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "wrong"); anonymous.Code != http.StatusUnauthorized {
+	if anonymous := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "wrong"); anonymous.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown bearer whoami: status=%d body=%s", anonymous.Code, anonymous.Body.String())
 	}
 }
 
-// GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
+// GET /me answers every caller the OAuth scopes its own credential holds, which is what
 // decides the routes it may call (the caller gate, gateCallerRule): every scope of a person's own
 // credential for a person at a browser, p0 among them, the set its own row names for a personal
 // token, p0 where its maker gave it, none at all for the two credentials a deployment configures
@@ -471,7 +469,7 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 // answer holds legion-status: Dispatch reads that scope only on a token scoped to one project. A
 // credential holding none is answered an empty array and never null, so a reader need not tell "this
 // credential holds no scope" from "this build does not say". A personal token holding the person
-// scope is still kind `agent`, since the kind names the credential and the owner names the person
+// scope is still kind `agent`, since the kind names the credential and person names the person
 // it acts for. Only an access token the secrets broker issued is answered a project_scope, its
 // own: the two broker rows answer named, and every other row answers none, which the dispatch
 // command reads as the credential carrying none. The server reads broker tokens through a stub
@@ -491,7 +489,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 		{
 			name: "a person signed in at a browser",
 			call: func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
+				return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "alice")
 			},
 			kind:   "user",
 			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate},
@@ -500,7 +498,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			name: "a personal token holding both scopes",
 			call: func() *httptest.ResponseRecorder {
 				token := testserver.PersonalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, token)
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopePerson, model.ScopeApprove},
@@ -509,7 +507,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			name: "a personal token holding the person scope alone",
 			call: func() *httptest.ResponseRecorder {
 				token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, token)
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopePerson},
@@ -518,7 +516,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			name: "a personal token holding p0 alone",
 			call: func() *httptest.ResponseRecorder {
 				token := testserver.PersonalTokenHolding(t, database, model.ScopeP0)
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, token)
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopeP0},
@@ -527,7 +525,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			name: "a personal token holding settings alone",
 			call: func() *httptest.ResponseRecorder {
 				token := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, token)
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopeSettings},
@@ -536,7 +534,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			name: "a personal token holding issue-create alone",
 			call: func() *httptest.ResponseRecorder {
 				token := testserver.PersonalTokenHolding(t, database, model.ScopeIssueCreate)
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, token)
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopeIssueCreate},
@@ -545,7 +543,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			name: "a personal token holding person, approve and p0",
 			call: func() *httptest.ResponseRecorder {
 				token := testserver.PersonalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, token)
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
@@ -553,7 +551,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 		{
 			name: "the deployment's shared token",
 			call: func() *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token")
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "agent-token")
 			},
 			kind:   "agent",
 			scopes: []string{},
@@ -561,7 +559,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 		{
 			name: "a verified service-account token",
 			call: func() *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
 			},
 			kind:   "agent",
 			scopes: []string{},
@@ -571,7 +569,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				caller := testserver.NewBrokerCaller(t)
 				rig.Broker.Says("the-daemon-token", testserver.LiveDaemonToken(caller.Jkt))
-				return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "the-daemon-token", nil))
+				return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "the-daemon-token", nil))
 			},
 			kind:         "agent",
 			scopes:       []string{"legion-status"},
@@ -584,7 +582,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				token := testserver.LiveDaemonToken(caller.Jkt)
 				token.Projects = nil
 				rig.Broker.Says("the-projectless-token", token)
-				return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "the-projectless-token", nil))
+				return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "the-projectless-token", nil))
 			},
 			kind:         "agent",
 			scopes:       []string{},
@@ -620,7 +618,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	}
 }
 
-// GET /whoami names read among the scopes of every read-only credential, read off the
+// GET /me names read among the scopes of every read-only credential, read off the
 // credential's read-only mark and never stored among the scopes it holds, and answers the cut it
 // reads at, null for none: the read entry's token, a token narrowed from each kind of trade the
 // broker narrows (the golden file the broker's own test holds its narrowed answers to), and among
@@ -633,7 +631,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 // a cut.
 //
 // Each token is sent through the mounted handler, as a client sends it: the read-only gate lets
-// every read-only token through to whoami, a token that carries a cut included, and the request
+// every read-only token through to GET /me, a token that carries a cut included, and the request
 // resolves its token once (decideBrokerToken), so the sign-in decision whoami answers reads the
 // same caller its scopes and cut are read from. A handler called with no such request would
 // resolve the token a second time on a spent proof and read no caller there at all.
@@ -682,11 +680,11 @@ func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			request := apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+row.bearer, "")
+			request := apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+row.bearer, "")
 			if row.bearer == "" {
 				token := "a-token-of-" + strings.ReplaceAll(row.name, " ", "-")
 				rig.Broker.Says(token, row.answer)
-				request = caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+				request = caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 			}
 			response := rig.Serve(request)
 			if response.Code != http.StatusOK {

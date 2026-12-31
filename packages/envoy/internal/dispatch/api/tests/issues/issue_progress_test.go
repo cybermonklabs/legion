@@ -325,7 +325,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "CUTP"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Counted at the cut", "spec": "- [x] one\n- [ ] two\n",
 	})

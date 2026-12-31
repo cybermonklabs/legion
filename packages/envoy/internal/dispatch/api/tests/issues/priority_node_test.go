@@ -413,7 +413,7 @@ func refuseScopedCredentials(t *testing.T) {
 
 	const scoped = "a-token-held-to-one-project"
 	rig.Broker.Says(scoped, apitest.LiveNamedToken(caller.Jkt))
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project the credential covers: status=%d body=%s", created.Code, created.Body.String())

@@ -257,7 +257,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 		createProject := func(key string) {
 			t.Helper()
-			response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key})
+			response := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": key})
 			if response.Code != http.StatusCreated {
 				t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
 			}
@@ -643,7 +643,7 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{DuplicateBound: apitest.NearCopyVerdictBound(t), Settle: time.Hour})
 			caller := testserver.NewBrokerCaller(t)
 			for _, project := range []string{"ALPHA", "BETA"} {
-				if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+				if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 					t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 				}
 			}
@@ -738,7 +738,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	rig := testserver.NewBrokerTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
@@ -797,7 +797,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())

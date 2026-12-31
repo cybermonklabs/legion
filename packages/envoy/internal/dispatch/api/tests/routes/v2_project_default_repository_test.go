@@ -148,11 +148,10 @@ func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment and is a setting on /api/v2 as on /api/v1
-// (TestTheDefaultRepositoryIsADeploymentWrite): a credential that may write one project holds no
-// settings scope, so a patch naming default_repository is refused 403 OAUTH_SCOPE_REQUIRED naming
-// settings and the member, though the path names that very project, and nothing is written. A token
-// holding the settings scope that names no project writes it.
+// The default belongs to the deployment and is a setting: a credential that may write one project
+// holds no settings scope, so a patch naming default_repository is refused 403 OAUTH_SCOPE_REQUIRED
+// naming settings and the member, though the path names that very project, and nothing is written. A
+// token holding the settings scope that names no project writes it.
 func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
