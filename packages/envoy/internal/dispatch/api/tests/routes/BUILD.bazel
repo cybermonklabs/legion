@@ -9,6 +9,7 @@ go_test(
     # keep
     srcs = [
         "api_codes_test.go",
+        "api_v1_left_test.go",
         "api_version_test.go",
         "as_of_answer_hooks_test.go",
         "as_of_answer_test.go",
@@ -214,6 +215,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going/agentwire",
@@ -280,6 +282,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",

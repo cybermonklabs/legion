@@ -17,11 +17,20 @@ type UserStateEventPayload struct {
 	Changed []string        `json:"changed"`
 }
 
+// UserStateUpdatedEventType is the type of the event of a person's marks on an issue.
+const UserStateUpdatedEventType = "user_state.updated"
+
 // UserStateUpdated binds user_state.updated writers and readers to its payload type.
-var UserStateUpdated = declareEventPayload[UserStateEventPayload]("user_state.updated")
+var UserStateUpdated = declareEventPayload[UserStateEventPayload](UserStateUpdatedEventType)
+
+// UserThreadStateUpdatedEventType is the type of the event of a person's reads of the Inbox's threads.
+const UserThreadStateUpdatedEventType = "user_thread_state.updated"
 
 // UserThreadStateUpdated binds user_thread_state.updated writers and readers to its payload type.
-var UserThreadStateUpdated = declareEventPayload[UserThreadStateEventPayload]("user_thread_state.updated")
+var UserThreadStateUpdated = declareEventPayload[UserThreadStateEventPayload](UserThreadStateUpdatedEventType)
+
+// UserAgentStateUpdatedEventType is the type of the event of a person's mark on an agent.
+const UserAgentStateUpdatedEventType = "user_agent_state.updated"
 
 // UserAgentStateUpdated binds user_agent_state.updated writers and readers to its payload type.
-var UserAgentStateUpdated = declareEventPayload[UserAgentStateEventPayload]("user_agent_state.updated")
+var UserAgentStateUpdated = declareEventPayload[UserAgentStateEventPayload](UserAgentStateUpdatedEventType)
