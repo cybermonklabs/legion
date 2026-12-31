@@ -41,16 +41,16 @@ func askFlowTourSteps() []TourStep {
 			},
 		}
 	}
-	written := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) { tour.questionBlock(t, issue) }
+	written := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) { tour.QuestionBlock(t, issue) }
 	decided := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
-		tour.Answer(t, tour.questionBlock(t, issue), "Left.")
+		tour.Answer(t, tour.QuestionBlock(t, issue), "Left.")
 		AwaitSettled(t, tour.Database, issue.Document)
 	}
 	insert := map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock}
 	remove := map[string]any{"op": "delete", "block": "tour-way"}
 	openAsks := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
 		tour.Ask(t, issue)
-		tour.questionBlock(t, issue)
+		tour.QuestionBlock(t, issue)
 		tour.ApprovalRequest(t, issue)
 	}
 	steps := []TourStep{
@@ -64,7 +64,7 @@ func askFlowTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: "the answer of a question block", Status: http.StatusOK, Missing: askMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"id": tour.questionBlock(t, tour.Issue(t))}, Body: map[string]any{
+				return TourRequest{Path: map[string]string{"id": tour.QuestionBlock(t, tour.Issue(t))}, Body: map[string]any{
 					"state": "answered", "selected": []string{"Left"}, "text": "West it is.", "expected_edited_at": nil,
 				}, As: alice}
 			},
@@ -193,7 +193,7 @@ func (tour *RouteTour) Answer(t *testing.T, ask, text string) {
 		map[string]any{"state": "answered", "text": text, "expected_edited_at": nil}, http.StatusOK)
 }
 
-func (tour *RouteTour) questionBlock(t *testing.T, issue apitest.TourIssue) string {
+func (tour *RouteTour) QuestionBlock(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
 	tour.Edit(t, issue, map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock})
 	id, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")
