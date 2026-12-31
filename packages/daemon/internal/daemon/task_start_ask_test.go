@@ -8,11 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // rosterAsks stands in for the task issue queue that the daemon's Deps.TaskStartDue (workflowRuntime.taskStartDue)
@@ -207,13 +212,49 @@ func retryStoppedTaskWorkerByRow(t *testing.T, rig *readyWorkerRig) {
 // itself is a task-only process, which that check refuses (TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacement).
 func TestATaskWorkerRetiredForPromptFailuresStartsAgainOnce(t *testing.T) {
 	t.Parallel()
-	rig, asks := newRosterAsksRig(t, true, func(deps *supervise.Deps) { deps.Timeouts.RPC = promptTurnWait })
+	promptRetirementStartsOnce(t, false, false)
+}
+
+// A task-only worker, whose claim the roster admitted itself and so is bound to no epoch of its tree's lifecycle, is
+// retired the same way when its prompts of an operator's task start no turn, and starts again exactly once
+// (INFRA-10393). The tree lifecycle's launch check refuses a task-only process on purpose: exact custody, not that
+// check, ends it (TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacement). So the retirement
+// first admits the claim to its tree's lifecycle, as an operator's retry admits it, and the check then reads a bound
+// claim. An open tree binds it, and one process starts. The control is a tree whose cleanup is reserved, so it is
+// closing: it refuses the admission as it refuses a bound worker's launch check, so the worker is not retired, its
+// process is not stopped, no process starts, and the only error logged is the tree's refusal, as for a bound worker.
+func TestATaskOnlyWorkerRetiredForPromptFailuresStartsAgainOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		closing bool
+	}{
+		{name: "its tree is open, so the tree binds it and one process starts"},
+		{name: "control: its tree's cleanup is reserved, so the tree refuses it as it refuses a bound worker and nothing starts", closing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			promptRetirementStartsOnce(t, true, tc.closing)
+		})
+	}
+}
+
+// promptRetirementStartsOnce sends the tester of newRosterAsksRig an operator's task, seeded unless taskOnly, whose
+// prompts start no turn until the daemon retires it. It wants one retirement that stopped the tester's process, and
+// exactly one process started after it, with no error logged from the operator's deliver to that start. When closing,
+// the tester's tree's cleanup is reserved before the last turn wait ends, and it wants what the tree's refusal of a
+// bound worker's launch check gives: no retirement, no stop and no start, at no tree epoch, with only that refusal
+// logged as an error.
+func promptRetirementStartsOnce(t *testing.T, taskOnly, closing bool) {
+	t.Helper()
+	rig, asks := newRosterAsksRig(t, !taskOnly, func(deps *supervise.Deps) { deps.Timeouts.RPC = promptTurnWait })
 	rig.workTheLaunch("completed")
 	rig.reportTheLaunch()
-	if c := rig.claim(); c.Pending != nil || c.Locator == nil || !c.ProcessEndedAt().IsZero() || c.TreeEpoch == 0 {
+	if c := rig.claim(); c.Pending != nil || c.Locator == nil || !c.ProcessEndedAt().IsZero() || (c.TreeEpoch == 0) != taskOnly {
 		t.Fatalf("the premise: after its reported task the tester holds %+v with process %+v (ended %+v) at tree epoch %d; "+
-			"want no task, a live process and a bound epoch", c.Pending, c.Locator, c.ProcessEnded, c.TreeEpoch)
+			"want no task and a live process, at an epoch bound unless the claim is task-only (%t)", c.Pending, c.Locator, c.ProcessEnded, c.TreeEpoch, taskOnly)
 	}
+	logged := asks.logs.Len()
 	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "Carry on with the plan.", Reason: "the operator's task"})
 	held := rig.claim().Pending
 	if held == nil || held.TaskLaunch != nil || held.Relaunch() {
@@ -223,6 +264,9 @@ func TestATaskWorkerRetiredForPromptFailuresStartsAgainOnce(t *testing.T) {
 	limit := rig.sup.deps.Limits.PromptFailures
 	for failure := 1; failure <= limit; failure++ {
 		sentPrompt(t, rig, held.ID, failure)
+		if closing && failure == limit {
+			reserveTreeCleanup(t, rig)
+		}
 		passTurnWait(t, rig)
 		if failure < limit {
 			if got := rig.claim().Budgets.PromptFailures; got != failure {
@@ -232,20 +276,44 @@ func TestATaskWorkerRetiredForPromptFailuresStartsAgainOnce(t *testing.T) {
 			rig.observe(runtime.Alive, false)
 		}
 	}
+	if closing {
+		testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return rig.starts() > before })
+		ran := asks.answer(rig, "after the refused retirement")
+		c, errs := rig.claim(), loggedErrors(asks.logs.String()[logged:])
+		refused := len(errs) > 0
+		for _, line := range errs {
+			refused = refused && strings.Contains(line, treelifecycle.ErrCleanupReserved.Error())
+		}
+		if rig.starts() != before || c.Budgets.PromptRetires != 0 || len(rig.rt.CallsOf("Stop")) != stops || c.TreeEpoch != 0 || !refused {
+			t.Fatalf("in a tree whose cleanup is reserved, after %d prompts that started no turn the tester made %d process starts (%d roster passes ran), "+
+				"has %d prompt retirements, its process had %d stops, it is %s at tree epoch %d, and its machine logged the errors below; want no start, "+
+				"no retirement and no stop, at no epoch, and only the tree's refusal (%q) logged as an error: the closing tree did not refuse the "+
+				"task-only worker's relaunch as it refuses a bound worker's\n%s\n%s", limit, rig.starts()-before, ran, c.Budgets.PromptRetires,
+				len(rig.rt.CallsOf("Stop"))-stops, c.State, c.TreeEpoch, treelifecycle.ErrCleanupReserved, strings.Join(errs, "\n"), asks.log())
+		}
+		return
+	}
 	retired := rig.claim()
 	if retired.Budgets.PromptRetires != 1 || len(rig.rt.CallsOf("Stop")) <= stops {
-		t.Fatalf("the premise: after %d prompts that started no turn the tester has %d prompt failures and %d prompt retirements, is %s, and its process had %d stops; "+
-			"want one retirement that stopped its process\n%s", limit, retired.Budgets.PromptFailures, retired.Budgets.PromptRetires, retired.State,
-			len(rig.rt.CallsOf("Stop"))-stops, asks.log())
+		what, why := "the premise: ", ""
+		if taskOnly {
+			what, why = "", ": a task-only worker whose prompts start no turn was never retired"
+		}
+		t.Fatalf("%safter %d prompts that started no turn the tester has %d prompt failures and %d prompt retirements, is %s, and its process had %d stops; "+
+			"want one retirement that stopped its process%s\n%s", what, limit, retired.Budgets.PromptFailures, retired.Budgets.PromptRetires, retired.State,
+			len(rig.rt.CallsOf("Stop"))-stops, why, asks.log())
 	}
-	testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return rig.starts() > before })
+	testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return rig.starts() > before+1 })
 	ran := asks.answer(rig, "after the retirement")
 	c := rig.claim()
-	t.Logf("after the retirement: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
-		asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending)
+	t.Logf("after the retirement: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d at tree epoch %d, process %+v (ended %+v), pending %+v",
+		asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.TreeEpoch, c.Locator, c.ProcessEnded, c.Pending)
 	if rig.starts() != before+1 {
 		t.Fatalf("after its retirement for prompt failures the tester made %d process starts (its machine asked the roster %d times); "+
 			"want exactly one: a task worker retired for prompt failures was not started again\n%s", rig.starts()-before, asks.count()-asked, asks.log())
+	}
+	if errs := loggedErrors(asks.logs.String()[logged:]); len(errs) != 0 {
+		t.Fatalf("from the operator's deliver to the restart the tester's machine logged %d errors, want none:\n%s", len(errs), strings.Join(errs, "\n"))
 	}
 	// Duplicates: the restarted tester is sent the operator's task again, and a later roster pass starts nothing more.
 	rig.boot()
@@ -255,6 +323,28 @@ func TestATaskWorkerRetiredForPromptFailuresStartsAgainOnce(t *testing.T) {
 	if starts := rig.starts(); starts != before+1 {
 		t.Fatalf("after the restarted tester was sent its task, %d processes in all started since the retirement; want exactly one\n%s", starts-before, asks.log())
 	}
+}
+
+// reserveTreeCleanup reserves the cleanup of the tester's tree, as a workflow close does, so the tree is closing.
+func reserveTreeCleanup(t *testing.T, rig *readyWorkerRig) {
+	t.Helper()
+	if err := store.TransactScoped(context.Background(), rig.pool, "close the tester's tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", rig.issue.Tree, treelifecycle.AuthorityWorkflow)
+		return err
+	}); err != nil {
+		t.Fatalf("reserve the cleanup of the tester's tree: %v", err)
+	}
+}
+
+// loggedErrors is each line of a JSON log at level ERROR.
+func loggedErrors(log string) []string {
+	var errs []string
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.Contains(line, `"level":"ERROR"`) {
+			errs = append(errs, line)
+		}
+	}
+	return errs
 }
 
 // A native task worker whose attempt's report Dispatch holds, and whose idle process the daemon ended, starts exactly
