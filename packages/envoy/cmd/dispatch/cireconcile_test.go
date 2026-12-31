@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -168,7 +167,7 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 	const windowApp = 4242
 	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
 	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp, nil,
-		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(os.Stderr), clocktest.TimeoutsAtGiveUp(t, clock.Real()), os.Stderr)
+		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
 	}
@@ -233,7 +232,7 @@ func TestTheCIReconcilerGetsTheVerificationApps(t *testing.T) {
 	boot := resolveWith(t, map[string]string{contracts.VerificationAppIDsSetting: " " + verificationApp + " "})
 	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.cireconcile", PEM: pemText}
 	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp, boot.VerificationAppIDs,
-		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(os.Stderr), clocktest.TimeoutsAtGiveUp(t, clock.Real()), os.Stderr)
+		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
 	}

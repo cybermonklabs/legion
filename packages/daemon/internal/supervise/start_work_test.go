@@ -707,13 +707,16 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 				return true, nil
 			}
 			released := queuedClaim()
-			released.Generation, released.Start = 1, startOfPhase
+			released.State, released.Generation, released.Start = StateLaunching, 1, startOfPhase
 			released.Start.Obligation = tc.identity
 			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			h.start(released)
 			h.restart()
+			if queued, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !queued {
+				t.Fatalf("requeue the unfinished start: queued = %t, error = %v", queued, err)
+			}
 			h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 
 			_ = h.handle(RequestSpawn{Claim: testToken, Unfinished: true})

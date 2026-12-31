@@ -40,7 +40,7 @@ func TestCIReconcileReadsUnderItsOwnUserAgent(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.reconcile", PEM: pemText}
 	reconciler, err := ciReconciler(natsClient, database, app, server, "", nil, time.Minute, &registeredInstance{},
-		githubrate.NewCounter(), nil, nil, clock.Real(), io.Discard)
+		githubrate.NewCounter(), nil, nil, clock.Real())
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)
 	}

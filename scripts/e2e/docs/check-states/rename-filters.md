@@ -38,12 +38,19 @@ In every row the stand-in's log holds no request attributable to state settlemen
 Each planted fault is run alone and changes no test file.
 
 1. Removing the listener's mark of Dispatch verification runs: `filter` finds the failed run of App 5341307 in the settlement's failed group, and fails at `verification-reddens-nothing`.
+
 2. Dropping `Legion merge order` runs of the window's App from the listener's record: the listener publishes no new settlement when the window's run completes, and `filter` fails at `window-wakes`.
+
 3. Accepting a `ci_check` that names `Dispatch verification`: `cyclic` fails at `cyclic-refused`.
+
 4. Letting a commit status of a check run's name stand in for it: `status-name` finds a check run or a yes of `k3` from the status, and fails.
+
 5. Passing no verification Apps to the writer of Dispatch's CI reconcile: `reconcile-mark` finds Dispatch's run unmarked, and fails at `reconcile-marks-own`.
+
 6. Letting the reconcile's writer keep a Dispatch verification run of another App: the record's `Dispatch verification` entry is then not Dispatch's marked run, and `reconcile-mark` fails at `reconcile-marks-own`, before it reads `reconcile-drops-other`.
+
 7. Letting a window run re-arm the head only when the record already holds that run, so a run posted finished re-arms nothing: `filter` fails at `window-pass-wakes`.
+
 8. Letting Dispatch's CI reconcile first-mark the window's runs: `reconcile-mark` fails at `reconcile-window-ordinary`.
 9. Letting the listener drop another App's `Dispatch verification` run only when the record already holds a run of that name: App 5341308's run, which comes first, stays in the record, and `other-first` fails at `other-first-dropped`.
 10. Letting Dispatch's CI reconcile record only finished runs: the record never holds Dispatch's run in progress, and `reconcile-running` fails at `reconcile-records-running`.

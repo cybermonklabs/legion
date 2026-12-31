@@ -19,11 +19,13 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	return routes
 }
 
-// TestEveryCreateStoresItsNode calls every composed POST route a declaration classes as a write
-// (everyCreateStoresItsNode).
-func TestEveryCreateStoresItsNode(t *testing.T) {
+// TestEveryEventStreamIsAskedForItsCaller holds each composed route that declares an event stream,
+// by its kind or by its content type, to a row of TestAnEventStreamEndsOnceItsCallersSignInDoes
+// (everyEventStreamIsAsked). A stream with no row there could go on after its caller's sign-in ends
+// with no test failing.
+func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 	t.Parallel()
-	EveryCreateStoresItsNode(t, composed(t))
+	EveryEventStreamIsAsked(t, composed(t))
 }
 
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at

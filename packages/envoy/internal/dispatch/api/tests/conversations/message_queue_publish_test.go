@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +40,7 @@ import (
 
 func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
 	t.Helper()
-	recorder, ok := deps.AgentPublisher.(*api.AgentPublishRecorder)
+	recorder, ok := deps.AgentPublisher.(*conversations.AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
@@ -120,8 +121,8 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 		"body": "Can you pick up the deploy?", "delivery": "steer",
 	}, "alice")
 	message := requireCreatedMessage(t, response)
-	if err := testserver.RelayOnce(t, exiting, database, message.ID); !errors.Is(err, api.ErrQueuedPublishNotStartedAtExitForTest) {
-		t.Fatalf("the exiting process's relay answered %v, want the exit cutoff %v", err, api.ErrQueuedPublishNotStartedAtExitForTest)
+	if err := testserver.RelayOnce(t, exiting, database, message.ID); !errors.Is(err, conversations.ErrQueuedPublishNotStartedAtExitForTest) {
+		t.Fatalf("the exiting process's relay answered %v, want the exit cutoff %v", err, conversations.ErrQueuedPublishNotStartedAtExitForTest)
 	}
 	if got := testserver.MessageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
 		got[0].State != model.DeliveryStatePending || got[0].SessionID != "ghost" || got[0].Error != nil ||
@@ -465,7 +466,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: apitest.NewFixedStartFake(), TakeoverWindow: time.Nanosecond, Relay: true,
+		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: time.Nanosecond, Relay: true,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, answerSend)
@@ -1043,5 +1044,46 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 	if settled, err := testserver.ReadDeliveryIntents(ctx, database.Pool, `post_id = $1::uuid`, message.ID); err != nil || len(settled) != 1 ||
 		settled[0].State != model.IntentFailed || core.DerefForTest(settled[0].LastError) != "no live session s1" {
 		t.Errorf("the message's delivery intents = %+v (%v), want its one intent failed with the listener's answer", settled, err)
+	}
+}
+
+func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
+	t.Parallel()
+	fake := apitest.NewFixedStartFake()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no live session ghost","state":"gone"}`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	var calls atomic.Int64
+	var bound time.Time
+	publisher := agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+		calls.Add(1)
+		fake.Set(bound.Add(time.Second))
+		return false, bus.ErrTooLarge
+	})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Clock: fake, TakeoverWindow: time.Nanosecond, AgentPublisher: publisher,
+	})
+	message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{"body": "Queue me", "delivery": "steer"}, "alice"))
+	intents, err := testserver.ReadDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid and state = 'pending'`, message.ID)
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("pending intents = %+v (%v)", intents, err)
+	}
+	bound = intents[0].CreatedAt.Add(model.IntentMaxRetryAge)
+	fake.Set(bound.Add(-time.Second))
+	if _, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intents[0], nil, model.Fence{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the queue made %d publishes, want only the original before the bound", got)
+	}
+	attempts := testserver.MessageAttempts(t, database, message.ID)
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(core.DerefForTest(attempts[0].Error), bus.ErrTooLarge.Error()) {
+		t.Errorf("attempts = %+v, want one failed attempt naming its size refusal", attempts)
+	}
+	settled, err := testserver.ReadDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid`, message.ID)
+	if err != nil || len(settled) != 1 || settled[0].State != model.IntentFailed {
+		t.Errorf("settled intents = %+v (%v), want one failed intent", settled, err)
 	}
 }
