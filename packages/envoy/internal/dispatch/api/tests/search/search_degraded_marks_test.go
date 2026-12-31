@@ -51,6 +51,18 @@ func searchDegradedCounts(t *testing.T, registry *metrics.Registry) map[string]i
 
 func searchRecordThroughAPI(t *testing.T, handler http.Handler, id string) search.SearchRecordReadForTest {
 	t.Helper()
+	records, body := searchRecordPage(t, handler)
+	for _, record := range records {
+		if record.ID == id {
+			return record
+		}
+	}
+	t.Fatalf("the search-records API returned no record of %s: %s", id, body)
+	return search.SearchRecordReadForTest{}
+}
+
+func searchRecordPage(t *testing.T, handler http.Handler) ([]search.SearchRecordReadForTest, []byte) {
+	t.Helper()
 	target := "/api/v2/search-records?" + url.Values{
 		"from": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)},
 		"to":   {time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)},
@@ -59,15 +71,9 @@ func searchRecordThroughAPI(t *testing.T, handler http.Handler, id string) searc
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the search records: %d %s", response.Code, response.Body.String())
 	}
-	for _, record := range apitest.DecodeBody[struct {
+	return apitest.DecodeBody[struct {
 		Items []search.SearchRecordReadForTest `json:"items"`
-	}](t, response).Items {
-		if record.ID == id {
-			return record
-		}
-	}
-	t.Fatalf("the search-records API returned no record of %s: %s", id, response.Body.String())
-	return search.SearchRecordReadForTest{}
+	}](t, response).Items, response.Body.Bytes()
 }
 
 func requireSearchDegradedCountChange(t *testing.T, registry *metrics.Registry, before map[string]int64, reason, cause string, rise int64) {

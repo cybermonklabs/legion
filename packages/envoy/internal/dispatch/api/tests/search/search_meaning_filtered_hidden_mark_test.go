@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -84,38 +85,68 @@ func (w *filteredWorld) takeAdded(t *testing.T) {
 	w.readRows(t)
 }
 
-func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
+type filteredMark struct {
+	id       string
+	degraded string
+	counted  []string
+}
+
+func (w *filteredWorld) searchMark(t *testing.T, of filteredSearchOf, login string) filteredMark {
 	t.Helper()
 	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
 	if err != nil {
 		t.Fatalf("resolve what %s may read: %v", login, err)
 	}
 	of.reader = &reader
-	got := w.search(t, of)
+	running, ran := w.runSearch(t, of, nil)
+	got, id := w.resultAndRecordID(t, running, ran)
 	if got.err != nil {
 		t.Fatalf("%s failed: %v", got.what, got.err)
 	}
-	var steps, counted []string
-	for _, step := range got.record.Steps {
-		if step.Name == core.SearchStepFilteredPassForTest || step.Name == core.SearchStepColdDroppedForTest {
-			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
-		}
-	}
+	var counted []string
 	for series, count := range searchDegradedCounts(t, w.registry) {
 		if rise := count - got.before[series]; rise != 0 {
 			counted = append(counted, fmt.Sprintf("%s +%d", series, rise))
 		}
 	}
 	slices.Sort(counted)
-	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
-		got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), counted, steps)
+	return filteredMark{id: id, degraded: got.answer.Degraded, counted: counted}
 }
 
-type filteredMarks struct {
-	form  string
-	first bool
-	of    filteredSearchOf
-	marks string
+func (mark filteredMark) withRecord(record search.SearchRecordReadForTest) string {
+	var steps []string
+	for _, step := range record.Steps {
+		if step.Name == core.SearchStepFilteredPassForTest || step.Name == core.SearchStepColdDroppedForTest {
+			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
+		}
+	}
+	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
+		mark.degraded, core.Deref(record.Degraded), core.Deref(record.DegradedCause), mark.counted, steps)
+}
+
+func (w *filteredWorld) markRecords(t *testing.T, ids []string) map[string]search.SearchRecordReadForTest {
+	t.Helper()
+	records, body := searchRecordPage(t, w.handler)
+	byID := make(map[string]search.SearchRecordReadForTest, len(records))
+	for _, record := range records {
+		byID[record.ID] = record
+	}
+	if len(ids) == 0 || len(records) != len(ids) || len(byID) != len(ids) {
+		t.Fatalf("the search-records API returned %d records with %d distinct IDs, want %d searches: %s",
+			len(records), len(byID), len(ids), body)
+	}
+	for _, id := range ids {
+		if _, ok := byID[id]; !ok {
+			t.Fatalf("the search-records API returned no record of %s: %s", id, body)
+		}
+	}
+	return byID
+}
+
+type filteredMarkForm struct {
+	name  string
+	cases []filteredSearchOf
+	marks []string
 }
 
 func (w *filteredWorld) forgetSearches(t *testing.T) {
@@ -123,9 +154,9 @@ func (w *filteredWorld) forgetSearches(t *testing.T) {
 	apitest.SeedExec(t, w.database, "forget the searches of the form before", `delete from search_records`)
 }
 
-func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
+func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarkForm {
 	t.Helper()
-	var each []filteredMarks
+	var each []filteredMarkForm
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
@@ -138,12 +169,15 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				filter filteredFilter
 			}{{"in every project", filter}, {"in two projects named", named}} {
 				w.forgetSearches(t)
-				form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
+				form := filteredMarkForm{name: fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)}
 				of := filteredSearchOf{kind: kind, filter: scope.filter}
-				first := true
+				var ids []string
+				var marks []filteredMark
 				mark := func() {
-					each = append(each, filteredMarks{form: form, first: first, of: of, marks: w.marksOf(t, of, login)})
-					first = false
+					got := w.searchMark(t, of, login)
+					form.cases = append(form.cases, of)
+					marks = append(marks, got)
+					ids = append(ids, got.id)
 				}
 				for _, of.exact = range []int64{1, 4} {
 					mark()
@@ -151,15 +185,25 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				completes := sort.Search(filteredRowsBound, func(rows int) bool {
 					bounded := of
 					bounded.rows = 1 + int64(rows)
-					got := w.search(t, bounded)
+					running, ran := w.runSearch(t, bounded, nil)
+					got, id := w.resultAndRecordID(t, running, ran)
+					if got.err != nil {
+						t.Fatalf("%s failed: %v", got.what, got.err)
+					}
+					ids = append(ids, id)
 					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredCompleteForTest
 				})
 				if completes == 0 || completes == filteredRowsBound {
-					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
+					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form.name, 1+completes, filteredRowsBound)
 				}
 				for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
 					mark()
 				}
+				records := w.markRecords(t, ids)
+				for _, mark := range marks {
+					form.marks = append(form.marks, mark.withRecord(records[mark.id]))
+				}
+				each = append(each, form)
 			}
 		}
 	}
@@ -216,21 +260,29 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				without = twin.marksOfEach(t, row.login)
 			}
 			compared, marked, differed := 0, 0, 0
-			for _, want := range without {
-				if want.first {
-					subject.forgetSearches(t)
+			for _, form := range without {
+				subject.forgetSearches(t)
+				marks := make([]filteredMark, len(form.cases))
+				ids := make([]string, len(form.cases))
+				for i, of := range form.cases {
+					marks[i] = subject.searchMark(t, of, row.login)
+					ids[i] = marks[i].id
 				}
-				got := subject.marksOf(t, want.of, row.login)
-				compared++
-				if strings.Contains(want.marks, core.SearchCauseFilterBudget) {
-					marked++
-				}
-				if got == want.marks {
-					continue
-				}
-				differed++
-				if !row.seen {
-					t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", want.form, want.of.exact, want.of.rows, got, want.marks)
+				records := subject.markRecords(t, ids)
+				for i, of := range form.cases {
+					want := form.marks[i]
+					got := marks[i].withRecord(records[marks[i].id])
+					compared++
+					if strings.Contains(want, core.SearchCauseFilterBudget) {
+						marked++
+					}
+					if got == want {
+						continue
+					}
+					differed++
+					if !row.seen {
+						t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", form.name, of.exact, of.rows, got, want)
+					}
 				}
 			}
 			if marked == 0 || marked == compared {
