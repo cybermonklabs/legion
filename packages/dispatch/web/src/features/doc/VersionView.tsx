@@ -158,6 +158,11 @@ export function VersionView({
       } else if (tree !== undefined) {
         editor.setDocumentJSON(tree);
       }
+      if (baseline !== undefined) {
+        await warmMarkdownRenderer().catch(() => undefined);
+        if (!mounted) return;
+        editor.setChangeDecorations(changeMarksAgainst(baseline, editor.view.state.doc));
+      }
       editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       setEditorHandle(editor);
@@ -167,10 +172,6 @@ export function VersionView({
           if (editor.focusMark(highlighted.id, { reveal: !found })) found = true;
         }, editor.view.dom);
       }
-      if (baseline === undefined) return;
-      await warmMarkdownRenderer().catch(() => undefined);
-      if (!mounted) return;
-      editor.setChangeDecorations(changeMarksAgainst(baseline, editor.view.state.doc));
     };
     mount().catch((error: unknown) => {
       handle?.destroy();
@@ -218,7 +219,7 @@ export function VersionView({
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
   }
-  if (versionQuery.isError || markdown === undefined) {
+  if (markdown === undefined) {
     return <p>Could not load this document version.</p>;
   }
 

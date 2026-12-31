@@ -781,7 +781,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	written := OwnerForArtifact(artifact).Event("", actor, nil)
+	written := OwnerForArtifact(artifact).Event(actor)
 	if created {
 		artifact.Versions = []model.Version{version}
 		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
@@ -1449,7 +1449,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		hash := sha256.Sum256([]byte(markdown))
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
-		reader := s.readVersionDisplayTrees(r.Context(), texttrees.Wanted(r), !options.Blocks)
+		reader := s.readVersionDisplayTrees(r.Context(), texttrees.Wanted(r))
 		version.Authors = VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
 		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.Text(&answer.MarkdownTree, markdown)
@@ -1514,7 +1514,7 @@ func (s *Server) CommitArtifactVersionEvent(
 	diff *string,
 ) (*model.Event, error) {
 	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
-		eventOwner.Event("", actor, nil), actor,
+		eventOwner.Event(actor), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {

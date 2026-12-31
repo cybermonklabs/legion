@@ -747,8 +747,8 @@ func TestSavedQuoteSourceResolvesFrontMatter(t *testing.T) {
 		t.Fatalf("opened version 1 tree = %s, want its front matter %q", tree, front)
 	}
 	id, _ := root.Content[0].Attrs["blockId"].(string)
-	if !pmdoc.IsSavedQuoteBlockID(id) {
-		t.Fatalf("opened version 1 front matter has blockId %q, want a saved quote source ID", id)
+	if id == "" {
+		t.Fatalf("opened version 1 front matter has no blockId: %s", tree)
 	}
 	block := refs.BlockRef("dispatch://"+issue+"/artifact/"+doc.Slug, id)
 	source := block + "@v1"

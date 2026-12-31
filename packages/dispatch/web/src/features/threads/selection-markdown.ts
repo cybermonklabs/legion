@@ -338,7 +338,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
       (authored || anchor.getAttribute("href") || reference || "");
     const target = linked !== null && authored === null ? (reference ?? address) : address;
     const href = linked === null && target.startsWith("/") ? target : readerAddress(target, anchor);
-    const image = linked === null || linked.matches("img") ? linked : linked.querySelector("img");
+    const image = linked?.hasChildNodes() ? linked.querySelector("img") : linked;
     if (linked !== null && image !== null && range.intersectsNode(image)) {
       const source =
         linked.getAttribute("data-dispatch-picture") ??

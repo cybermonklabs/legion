@@ -54,12 +54,8 @@ func (s *Server) ReadDisplayTrees(ctx context.Context, trees bool) *texttrees.Re
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayLatest, trees)
 }
 
-func (s *Server) readVersionDisplayTrees(ctx context.Context, trees, quoteSources bool) *texttrees.Reader {
-	mode := pmdoc.DisplayVersion
-	if quoteSources {
-		mode = pmdoc.DisplayQuoteVersion
-	}
-	return s.readDisplayTreesIn(ctx, mode, trees)
+func (s *Server) readVersionDisplayTrees(ctx context.Context, trees bool) *texttrees.Reader {
+	return s.readDisplayTreesIn(ctx, pmdoc.DisplayVersion, trees)
 }
 
 func (s *Server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode, trees bool) *texttrees.Reader {

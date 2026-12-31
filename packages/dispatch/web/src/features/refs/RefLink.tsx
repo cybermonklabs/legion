@@ -18,7 +18,12 @@ import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { showReferenceEllipsis } from "./reference-punctuation";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
+import {
+  useOpensVersion,
+  useReferenceHref,
+  useReferenceLabel,
+  useReferenceTarget,
+} from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -95,7 +100,11 @@ export function RefLink({
 }): ReactNode {
   const held = useContext(ReferenceReadsHeld);
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing, picture, status, title } = target;
+  const { known, picture, status, title } = target;
+  const opensVersion = useOpensVersion(
+    target.missing && reads === "words" && !holdsPicture ? route : undefined
+  );
+  const missing = target.missing && !opensVersion;
   const documentBlock = isDocumentBlock(route);
   const label = useReferenceLabel(
     holdsPicture || (reads === "words" && !documentBlock) ? undefined : route,
@@ -585,10 +594,13 @@ export function collectReferenceAnchors(
     const holdsPicture =
       anchor.querySelector("img, [data-dispatch-picture], [data-dispatch-doc-picture]") !== null;
     const textUrl = wordsAreAddress(text, href);
+    // The relative address of a word link names no page, whichever page shows it.
+    const base =
+      holdsPicture || href.startsWith("/") || URL.canParse(href) ? anchor.baseURI : appOrigins[0];
     const route =
       textUrl && !holdsPicture
         ? referenceRouteFromHref(href, appOrigins)
-        : nodeRouteFromHref(href, appOrigins, anchor.baseURI);
+        : nodeRouteFromHref(href, appOrigins, base);
     if (route === undefined) {
       if (href.startsWith("dispatch://")) {
         anchor.replaceWith(...anchor.childNodes);
@@ -621,7 +633,7 @@ export function collectReferenceAnchors(
     }
     let authoredDestination: URL | undefined;
     if (path !== undefined && reads === "words" && !href.startsWith("dispatch://")) {
-      const authored = new URL(href, anchor.baseURI);
+      const authored = new URL(href, base);
       const rendered = new URL(path, anchor.baseURI);
       if (authored.search !== rendered.search || authored.hash !== rendered.hash) {
         authoredDestination = authored;
@@ -657,7 +669,7 @@ export function collectReferenceAnchors(
           authoredDestination?.href ??
           (canonicalRoute !== undefined && referenceHref(canonicalRoute) === path
             ? reference
-            : new URL(href, anchor.baseURI).href);
+            : new URL(href, base).href);
         anchor.setAttribute("data-dispatch-authored-link", quoteHref);
       } else {
         anchor.removeAttribute("data-dispatch-authored-link");

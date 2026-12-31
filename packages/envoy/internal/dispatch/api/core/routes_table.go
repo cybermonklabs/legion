@@ -35,6 +35,7 @@ const (
 
 type IDRoute struct {
 	Kind            string
+	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code
@@ -200,6 +201,8 @@ func SearchOwnWindowBudgetDescription() string {
 		searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows)
 }
 
+const BlockRangeAnchorDescription = "A comment may set anchor.block_range to a block ID, an exact range within that block, and the quote at that range. If the live document no longer holds that quote at that range in that block, the server refuses the comment with 409 ANCHOR_ORPHANED. "
+
 const CommentPartiesDescription = "A comment delivers dispatch://agent/<session id> and dispatch://role/<token> references in parsed prose or table cells outside blockquotes, code, and footnote definitions to the named sessions and roles. References in blockquotes are citations. " +
 	"Delivery is btw, aside or steer (the default). An inline [@Name](dispatch://person/<login>) link in the same eligible text or an explicit person:<login> target adds the thread to the named person's Inbox if they can read its project and did not write the comment. " +
 	"A person citation without @ does not notify anyone. The response's people field lists the people reached. People do not count toward the limit of 10 session and role targets. A malformed target or an explicit person target whose login has never signed in is refused with 400 MENTION_INPUT."
@@ -260,4 +263,8 @@ func byPatternThenMethod(left, right RouteDecl) int {
 
 func ByRowPatternThenMethod(left, right RouteRow) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
+}
+
+func (s *Server) bound(handler func(*Server, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { handler(s, w, r) }
 }

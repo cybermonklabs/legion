@@ -970,6 +970,16 @@ export function useBlockDocument(
   }
 }
 
+// A saved version is there to open also where the read of its block finds none.
+export function useOpensVersion(route: DispatchReferenceRoute | undefined): boolean {
+  const pin =
+    route !== undefined && "block" in route && isDocumentBlock(route)
+      ? route.block?.pin
+      : undefined;
+  const document = useBlockDocument(pin === undefined ? undefined : route);
+  return pin !== undefined && Number(pin) <= (document?.latest_version ?? 0);
+}
+
 export function blockText(node: GraphReferences["node"]): string | undefined {
   return node.pin === undefined ? node.text : node.pin.text;
 }

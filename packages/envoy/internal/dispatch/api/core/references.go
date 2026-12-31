@@ -194,17 +194,16 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 	}
 	if ref.Pin != 0 {
-		if ref.Pin <= math.MaxInt32 && pmdoc.IsSavedQuoteBlockID(ref.Block) {
-			saved, err := s.savedQuoteBlockNode(ctx, document, query.ID, ref)
-			if err != nil || saved.Pin != nil {
-				return saved, err
-			}
-		}
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		pinned, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		var refusal *apicode.Refused
+		if current || !errors.As(err, &refusal) || refusal.Code != apicode.NotFound {
+			return pinned, err
+		}
+		return s.versionTextBlockNode(ctx, who, document, query.ID, ref, refusal)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil || current {
@@ -213,18 +212,34 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
-func (s *Server) savedQuoteBlockNode(ctx context.Context, document model.GraphNode, nodeID string, ref text.Ref) (model.GraphNode, error) {
+// versionTextBlockNode answers a block by the id that a read of its version derives from the
+// version's text (pmdoc.StampVersionBlockIDs), which no block index holds. It answers refusal,
+// which the index gave, where that text has no such block.
+func (s *Server) versionTextBlockNode(ctx context.Context, who model.Actor, document model.GraphNode, nodeID string, ref text.Ref, refusal *apicode.Refused) (model.GraphNode, error) {
+	if ref.Pin > math.MaxInt32 {
+		return model.GraphNode{}, refusal
+	}
 	pool := s.Deps.Store.Pool
+	hidden, err := hidesBlock(ctx, pool, who, nodeID)
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	if hidden {
+		return model.GraphNode{}, refusal
+	}
 	_, stored, err := s.LoadVersion(ctx, pool, document.ID, ref.Pin)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.GraphNode{}, nil
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && stored == nil {
+		return model.GraphNode{}, refusal
 	}
-	if err != nil || stored == nil {
+	if err != nil {
 		return model.GraphNode{}, err
 	}
-	body, found, err := pmdoc.SavedQuoteBlockText(stored.Text, ref.Block)
-	if err != nil || !found {
+	body, found, err := pmdoc.VersionBlockText(document.ID, stored.Text, ref.Block)
+	if err != nil {
 		return model.GraphNode{}, err
+	}
+	if !found {
+		return model.GraphNode{}, refusal
 	}
 	address := refs.BlockRef(document.Ref, ref.Block) + "@v" + strconv.Itoa(ref.Pin)
 	return model.GraphNode{

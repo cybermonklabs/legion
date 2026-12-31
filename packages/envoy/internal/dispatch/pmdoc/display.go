@@ -1,11 +1,9 @@
 package pmdoc
 
 import (
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,10 +27,6 @@ const (
 	// DisplayAnswer reads the answer of a short card, whose page draws each single line break in a
 	// paragraph as a break where every other mode reads a space.
 	DisplayAnswer
-	// DisplayQuoteVersion adds source addresses to the saved reading tree.
-	// The ordinal distinguishes repeated prose, and the digest keeps changed words from inheriting an address.
-	// Front matter uses ordinal zero to preserve the addresses of the blocks that follow it.
-	DisplayQuoteVersion
 )
 
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
@@ -40,67 +34,13 @@ func ReadForDisplay(markdown string, mode DisplayMode) *Node {
 }
 
 func displayModeSteps(doc *Node, mode DisplayMode) *Node {
-	if mode == DisplayQuoteVersion {
-		nameSavedQuoteBlocks(doc, "")
-	} else if mode != DisplayVersion {
+	if mode != DisplayVersion {
 		StripServerOwnedAttrs(doc)
 	}
 	if mode == DisplayBody {
 		readAsBody(doc)
 	}
 	return doc
-}
-
-const savedQuoteBlockPrefix = "saved-quote-"
-
-func IsSavedQuoteBlockID(id string) bool {
-	digest, ok := strings.CutPrefix(id, savedQuoteBlockPrefix)
-	if !ok || len(digest) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(digest)
-	return err == nil
-}
-
-func nameSavedQuoteBlocks(doc *Node, target string) (found *Node) {
-	used := make(map[string]bool)
-	Walk(doc, func(node *Node) bool {
-		if id := node.ID(); id != "" {
-			used[id] = true
-		}
-		return true
-	})
-	ordinal := 0
-	Walk(doc, func(node *Node) bool {
-		if isTextblock(node.Type) {
-			ordinal++
-		} else if node.Type != "frontmatter" {
-			return true
-		}
-		words := TextContent(node)
-		if node.ID() == "" && strings.TrimSpace(words) != "" {
-			digest := TextSum(strconv.Itoa(ordinal) + "\x00" + node.Type + "\x00" + words)
-			id := savedQuoteBlockPrefix + hex.EncodeToString(digest[:])
-			if !used[id] {
-				node.SetID(id)
-				if id == target {
-					found = node
-				}
-			}
-		}
-		return found == nil
-	})
-	return found
-}
-
-func SavedQuoteBlockText(markdown, id string) (string, bool, error) {
-	doc := ReadForDisplay(markdown, DisplayVersion)
-	found := nameSavedQuoteBlocks(doc, id)
-	if found == nil {
-		return "", false, nil
-	}
-	body, err := Render(&Node{Type: "doc", Children: []*Node{found}})
-	return strings.TrimSuffix(body, "\n"), true, err
 }
 
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {

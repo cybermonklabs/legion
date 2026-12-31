@@ -28,6 +28,7 @@ const FIRST = "The harbour crane lifts every crate before the tide turns.";
 const SECOND = "A tally clerk counts the boxes on the quay.";
 const THIRD = "The night pilot steers the barge past the breakwater.";
 const LATER = "A later version.";
+const REPLY = "The tally clerk, until the pilot leaves.";
 
 const WORDS_AT_KEY = "harbour crane";
 const WORDS_AFTER_KEY = "night pilot";
@@ -93,7 +94,7 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
-      await expect(editor.locator("[data-inbox-thread-turn]").first()).toBeVisible();
+      await expect(editor.locator("[data-inbox-thread-turn]").getByText(REPLY)).toBeVisible();
       await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
       return editor;
     },
@@ -160,11 +161,7 @@ async function seed(): Promise<Seeded> {
     anchor: { artifact: "spec", quote: SECOND },
     body: "Who counts the boxes at night?",
   });
-  await createComment(
-    issue.key,
-    { body: "The tally clerk, until the pilot leaves.", reply_to: thread.id },
-    AGENT
-  );
+  await createComment(issue.key, { body: REPLY, reply_to: thread.id }, AGENT);
   await setModelRules([defineRule("the selected words", "What the reader asked about.", [])]);
   return { artifactId: issue.primary_artifact_id, key: issue.key, threadId: thread.id };
 }

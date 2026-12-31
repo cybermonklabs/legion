@@ -76,9 +76,7 @@ export function useDocumentQuoteReply(
       range?.block_id ??
       host?.getAttribute(BLOCK_ID_ATTRIBUTE);
     const block =
-      id == null || (version !== undefined && !/^saved-quote-[0-9a-f]{64}$/u.test(id))
-        ? undefined
-        : withBlock(documentRoute(artifact), id, version?.toString());
+      id == null ? undefined : withBlock(documentRoute(artifact), id, version?.toString());
     const source = buildDispatchReference(block ?? route);
     const quoteBlocks = [...blocks, `[Source document](${source})`];
     if (key !== null) {

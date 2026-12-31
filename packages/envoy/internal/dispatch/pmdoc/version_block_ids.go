@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -162,4 +163,32 @@ func VersionDisplayTree(artifactID string, encoded []byte) ([]byte, error) {
 		return nil, fmt.Errorf("pmdoc: encode the stamped display tree: %w", err)
 	}
 	return stamped, nil
+}
+
+// VersionBlockText returns the Markdown of the text block or front matter that VersionDisplayTree
+// gives id in a version whose text is markdown.
+func VersionBlockText(artifactID, markdown, id string) (string, bool, error) {
+	encoded := DisplayJSON(markdown, DisplayVersion)
+	if encoded == nil {
+		return "", false, nil
+	}
+	tree, err := DecodeDisplayTree(encoded)
+	if err != nil {
+		return "", false, err
+	}
+	if err := StampVersionBlockIDs(artifactID, tree); err != nil {
+		return "", false, err
+	}
+	var block *Node
+	Walk(tree, func(node *Node) bool {
+		if (isTextblock(node.Type) || node.Type == "frontmatter") && node.ID() == id {
+			block = node
+		}
+		return block == nil
+	})
+	if block == nil {
+		return "", false, nil
+	}
+	body, err := Render(&Node{Type: "doc", Children: []*Node{block}})
+	return strings.TrimSuffix(body, "\n"), err == nil, err
 }

@@ -253,11 +253,11 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 		t.Fatalf("the version read answered no markdown:\n\t%s", first.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, served)
-	stored, held := testserver.StoredTreeIn(t, database, pmdoc.DisplayQuoteVersion, version.Markdown)
+	stored, held := testserver.StoredTreeIn(t, database, pmdoc.DisplayVersion, version.Markdown)
 	if !held {
 		t.Fatalf("the first read of the version stored no tree of %q", version.Markdown)
 	}
-	if want := apitest.SameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayQuoteVersion)); !bytes.Equal(apitest.SameShape(t, stored), want) {
+	if want := apitest.SameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(apitest.SameShape(t, stored), want) {
 		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
 	}
 }
