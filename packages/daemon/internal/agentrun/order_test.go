@@ -177,6 +177,30 @@ func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
 	}
 }
 
+// After a stop and a later message, the turn for the end of a job gets its new try. Told only to go on with its work, Claude
+// Haiku 5.5 then carried out what the person had stopped.
+func TestANewTrySaysThatAStoppedRequestIsOver(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				return turn.Hold()
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+		pass(time.Second)
+		r.turn("m-2", "How much is 6 times 7?").next()
+		pass(time.Second)
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "How much is 6 times 7?", "A request that a person stopped is over: do not go on with it.")
+	})
+}
+
 // A client that got no answer to its stop sends it again. That is the same stop: it does not stop the turn for a job that
 // ended after the first one.
 func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
