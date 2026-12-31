@@ -579,7 +579,7 @@ func TestTheLastConflictResultEndsWhereGitHubGivesNoNewOne(t *testing.T) {
 	fake.pulls = []map[string]any{pull}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	primeReadiness(t, r)
-	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	answer := func(mergeable, base string) {
 		t.Helper()
@@ -645,6 +645,23 @@ func TestTheLastConflictResultEndsWhereGitHubGivesNoNewOne(t *testing.T) {
 	}
 	push("base-4", "base-5")
 	sweep("an UNKNOWN after that answer", true)
+
+	answer("MERGEABLE", "base-5")
+	sweep("GitHub's second answer", true)
+	if tag, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}',
+		to_jsonb((github_readiness->>'read_at')::timestamptz - $1::float8 * interval '1 second'))
+		where repo = 'acme/widgets' and number = 7`, mergewindow.ConflictAnswerLimit.Seconds()); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("setup: age the second answer: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "edited", "pr.7", "pull_request",
+		windowPullRequestBody("edited", 7, "head-7", "2026-09-03T12:03:00Z", 1, 2, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if stored := readGitHubReadinessTest(t, r); stored["last_conflict"] == nil || stored["unknown_since"] != nil {
+		t.Fatalf("an edit must drop the old answer, keep it as the last one and start no time: %v", stored)
+	}
+	answer("UNKNOWN", "base-5")
+	sweep("the first UNKNOWN after an edit dropped an old answer", true)
 }
 
 // A landing's member is read again after windowWakeGap while GitHub computes its conflict result, but
