@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
+import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
   bootSubagent,
@@ -13,11 +15,13 @@ import {
   type RecordedHostOptions,
   sessionMail,
 } from "../test/confirmed-host";
-import { rowProbe, settle } from "../test/extension-harness";
+import { rowProbe, settle, useListenerRetryDelay } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   HOUR,
+  MINUTE,
   passFollowLimit,
+  type RecordedTestHost,
   settlement,
   shownByEarlierBuild,
   useRecordedRows,
@@ -155,6 +159,46 @@ describe("a start keeps what the session follows", () => {
       await host.beat();
       await host.beat();
       expect(host.listed(topic)).toBe(true);
+    })
+  );
+
+  test(
+    "a role followed later than the last saved claim still shows the posts stored before the start, and none stored after it",
+    inRow(async () => {
+      const topic = "notifications.team.alerts";
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "ops-owner": [topic] });
+      const now = Date.now();
+      const held = [
+        ...history(),
+        earlierRow(
+          "custom",
+          {
+            customType: "envoy-role-claim",
+            data: {
+              role: "ops-second",
+              session_id: RECORDED_SESSION,
+              client_instance_id: "earlier-process",
+            },
+          },
+          now - 3 * HOUR
+        ),
+        earlierRow("custom", {
+          customType: "envoy-consumer-state",
+          data: { session_id: RECORDED_SESSION, follows: { [topic]: now - 2 * HOUR } },
+        }),
+      ];
+      const host = await bootRecordedHost("unsaved-claim", new ConfirmedJournal(held), {
+        followedAtListener: [RECORDED_AGENT, topic],
+      });
+      const shows = async (sequence: number, words: string, storedAt: number) => {
+        const post = sessionMail(words, { topic });
+        const inbox = host.relay(sequence, post, { subject: topic, storedAt });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        return host.shown(`words ${words}`).length;
+      };
+      expect(await shows(1, "owed post", now - HOUR)).toBe(1);
+      expect(await shows(2, "late post", Date.now() + MINUTE)).toBe(0);
     })
   );
 
@@ -417,6 +461,356 @@ describe("a topic that a role left and a subagent follows", () => {
       expect(await shows("later post", Date.now())).toEqual({ session: 1, subagent: 1 });
     })
   );
+});
+
+describe("the topics of a role asked for just before a kill", () => {
+  useListenerRetryDelay(0);
+
+  const HELD = "ops-owner";
+  const ASKED = "ops-reviewer";
+  const OTHER = "ses_other";
+  const HELD_TOPIC = "notifications.team.owner";
+  const ASKED_TOPIC = "notifications.team.reviewer";
+  const CLAIM = "/v1/roles/set";
+  const REGISTER = "/v1/interests/subscribe";
+
+  const claimedIn = (row: JournalRow): unknown[] =>
+    row.customType === "envoy-role-claim" ? [(row.data as { readonly role: unknown }).role] : [];
+  const roleOf = (host: RecordedTestHost): unknown => host.journal().rows.flatMap(claimedIn).at(-1);
+  const savesStart = (row: JournalRow): boolean =>
+    positionsIn([row]).some(
+      ({ follows }) => typeof follows === "object" && follows !== null && ASKED_TOPIC in follows
+    );
+  const heldByOther = () =>
+    Response.json({ error: "held", role: ASKED, holder: OTHER }, { status: 409 });
+  const unanswered = () => Response.json({ error: "the claims cannot be read" }, { status: 500 });
+  const nameTopics = (): void => {
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({
+      [HELD]: [HELD_TOPIC],
+      [ASKED]: [ASKED_TOPIC],
+    });
+  };
+
+  interface KillMoment {
+    readonly unanswered?: string;
+    readonly unsaved?: (row: JournalRow) => boolean;
+  }
+  const UNANSWERED: KillMoment = { unanswered: CLAIM };
+  const UNSAVED: KillMoment = { unsaved: (row) => claimedIn(row).includes(ASKED) };
+  const UNSTARTED: KillMoment = { unsaved: savesStart };
+  const UNREGISTERED: KillMoment = { unanswered: REGISTER };
+
+  async function killedWhileAsking(
+    label: string,
+    { unanswered: waiting, unsaved }: KillMoment = UNANSWERED,
+    earlierRoles?: readonly string[]
+  ) {
+    nameTopics();
+    const askedAt = Date.now() - HOUR;
+    setSystemTime(new Date(askedAt));
+    const arrived = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<Response>();
+    const journal = new ConfirmedJournal();
+    let isAsking = false;
+    const host = await bootRecordedHost(`${label}-killed`, journal, {
+      meets: (path, { role, topics }) => {
+        if (!isAsking || (role !== ASKED && topics?.includes(ASKED_TOPIC) !== true)) {
+          return undefined;
+        }
+        if (path === CLAIM) setSystemTime(new Date(askedAt + 10 * MINUTE));
+        if (path !== waiting) return undefined;
+        arrived.resolve();
+        return answer.promise;
+      },
+    });
+    for (const role of earlierRoles ?? [HELD]) await host.takeRole(role);
+    isAsking = true;
+    if (unsaved !== undefined) journal.hold(unsaved);
+    const asking = host.takeRole(ASKED);
+    if (waiting !== undefined) {
+      await settled(`the listener to have the request ${waiting}`, arrived.promise);
+    } else {
+      await until(
+        "a save after the listener's answer to wait",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+    }
+    const kept = journal.reopened();
+    const killed = host.kill();
+    answer.resolve(heldByOther());
+    await settled("the killed process to end", Promise.allSettled([asking, killed]));
+    setSystemTime();
+    return { askedAt, kept };
+  }
+
+  async function nextStart(label: string, kept: ConfirmedJournal, options: RecordedHostOptions) {
+    const host = await bootRecordedHost(`${label}-next`, kept, options);
+    let posted = 0;
+    const post = (words: string, topic: string, storedAt: number) => {
+      posted += 1;
+      const sequence = posted;
+      const raw = sessionMail(words, { topic });
+      let delivered = 0;
+      return async () => {
+        delivered += 1;
+        const inbox = host.relay(sequence, raw, { subject: topic, storedAt, delivered });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        return host.shown(`words ${words}`).length;
+      };
+    };
+    return { host, post };
+  }
+
+  async function unansweredStart(
+    label: string,
+    kill?: KillMoment,
+    atListener: readonly string[] = [RECORDED_AGENT, HELD_TOPIC],
+    earlierRoles?: readonly string[]
+  ) {
+    const { askedAt, kept } = await killedWhileAsking(label, kill, earlierRoles);
+    let isAnswered = false;
+    const { host, post } = await nextStart(label, kept, {
+      followedAtListener: atListener,
+      meets: async (path, { role }) =>
+        path === CLAIM && role === ASKED && !isAnswered ? unanswered() : undefined,
+    });
+    const grant = async (): Promise<void> => {
+      isAnswered = true;
+      await host.beat();
+      await until(
+        "the asked role to be granted",
+        rowProbe(() => roleOf(host) === ASKED)
+      );
+      await settle();
+    };
+    return { askedAt, host, post, grant };
+  }
+
+  for (const { moment, label, kill, atListener } of [
+    {
+      moment: "before the listener has the claim",
+      label: "unclaimed",
+      kill: UNANSWERED,
+      atListener: [RECORDED_AGENT, HELD_TOPIC],
+    },
+    {
+      moment: "after the listener has the claim and before its answer is saved",
+      label: "unsaved",
+      kill: UNSAVED,
+      atListener: [RECORDED_AGENT, HELD_TOPIC, ASKED_TOPIC],
+    },
+  ]) {
+    test(
+      `a kill ${moment} keeps their start time, and the older role with its own until the claim is granted`,
+      inRow(async () => {
+        const { askedAt, host, post, grant } = await unansweredStart(label, kill, atListener);
+        expect(roleOf(host)).toBe(HELD);
+        const owed = post("owed post", ASKED_TOPIC, askedAt + MINUTE);
+        expect(await owed()).toBe(1);
+        expect(await post("post before the ask", ASKED_TOPIC, askedAt - MINUTE)()).toBe(0);
+        expect(await post("post of the older role", HELD_TOPIC, Date.now() + MINUTE)()).toBe(1);
+
+        await grant();
+        expect(await owed()).toBe(1);
+        expect(await post("post after the grant", ASKED_TOPIC, Date.now() + MINUTE)()).toBe(1);
+        expect(await post("post of the left role", HELD_TOPIC, Date.now() + MINUTE)()).toBe(0);
+      })
+    );
+
+    test(
+      `a kill ${moment} leaves none of them once another session holds the role, and the older role stays`,
+      inRow(async () => {
+        const { askedAt, kept } = await killedWhileAsking(`${label}-refused`, kill);
+        const { host, post } = await nextStart(`${label}-refused`, kept, {
+          followedAtListener: atListener,
+          meets: async (path, { role }) =>
+            path === CLAIM && role === ASKED ? heldByOther() : undefined,
+        });
+        await until(
+          "the agent to be told who holds the role",
+          rowProbe(() => host.shown(`${OTHER} holds it`).length > 0)
+        );
+        expect(roleOf(host)).toBe(HELD);
+        expect(await post("owed post", ASKED_TOPIC, askedAt + MINUTE)()).toBe(1);
+        expect(await post("post after the refusal", ASKED_TOPIC, Date.now() + MINUTE)()).toBe(0);
+        expect(await post("post of the older role", HELD_TOPIC, Date.now() + MINUTE)()).toBe(1);
+      })
+    );
+  }
+
+  for (const { moment, label, kill } of [
+    {
+      moment: "after the claim is saved and before their start time is",
+      label: "unstarted",
+      kill: UNSTARTED,
+    },
+    {
+      moment: "while the listener registers them",
+      label: "unregistered",
+      kill: UNREGISTERED,
+    },
+  ]) {
+    test(
+      `a kill ${moment} keeps the time of the ask`,
+      inRow(async () => {
+        const { askedAt, kept } = await killedWhileAsking(label, kill);
+        const { host, post } = await nextStart(label, kept, {
+          followedAtListener: [RECORDED_AGENT, HELD_TOPIC],
+        });
+        expect(roleOf(host)).toBe(ASKED);
+        expect(await post("owed post", ASKED_TOPIC, askedAt + MINUTE)()).toBe(1);
+        expect(await post("post before the ask", ASKED_TOPIC, askedAt - MINUTE)()).toBe(0);
+      })
+    );
+  }
+
+  test(
+    "a role that the session had left before it asked again gets the posts stored since the ask",
+    inRow(async () => {
+      const atListener = [RECORDED_AGENT, HELD_TOPIC, ASKED_TOPIC];
+      const earlierRoles = [ASKED, HELD];
+      const { askedAt, post } = await unansweredStart("left", UNANSWERED, atListener, earlierRoles);
+      expect(await post("owed post", ASKED_TOPIC, askedAt + MINUTE)()).toBe(1);
+    })
+  );
+
+  test(
+    "their owed posts reach the session also while a subagent follows a topic",
+    inRow(async () => {
+      const { askedAt, post, grant } = await unansweredStart("with-subagent");
+      const relay = resolveSubagentTopicRelay(
+        `/sessions/${RECORDED_SESSION}/Scout.jsonl`,
+        "ses_child"
+      );
+      if (relay === undefined) throw new Error("the session has no relay for its subagents");
+      const child: SubagentTopicTarget = {
+        topics: new Map(),
+        open: () => true,
+        deliver: () => undefined,
+      };
+      await relay.subscribe(child, ["notifications.team.child"]);
+      expect(await post("owed post", ASKED_TOPIC, askedAt + MINUTE)()).toBe(1);
+
+      await grant();
+      expect(await post("second owed post", ASKED_TOPIC, askedAt + 2 * MINUTE)()).toBe(1);
+    })
+  );
+
+  test(
+    "a start that cannot read the branch opens the relay at once and keeps their start time",
+    inRow(async () => {
+      const { askedAt, kept } = await killedWhileAsking("unreadable-branch");
+      kept.failReads(() => {
+        kept.failBranch(new Error("the session store is closed"));
+        return false;
+      });
+      const { host, post } = await nextStart("unreadable-branch", kept, {
+        followedAtListener: [RECORDED_AGENT, HELD_TOPIC, ASKED_TOPIC],
+        meets: async (path, { role }) =>
+          path === CLAIM && role === ASKED ? unanswered() : undefined,
+      });
+      kept.failReads(undefined);
+      expect(() => kept.readBranch()).toThrow("the session store is closed");
+      expect(await post("post before the ask", ASKED_TOPIC, askedAt - MINUTE)()).toBe(0);
+
+      kept.failBranch(undefined);
+      await host.beat();
+      const owed = post("owed post", ASKED_TOPIC, askedAt + MINUTE);
+      expect(await owed()).toBe(1);
+      expect(await owed()).toBe(1);
+    })
+  );
+
+  test(
+    "none of them is left once the conversation goes back to before the ask",
+    inRow(async () => {
+      const { host, post } = await unansweredStart("left-branch");
+      host.journal().leaveBranch();
+      await host.beat();
+      await host.beat();
+      expect(await post("late post", ASKED_TOPIC, Date.now() + MINUTE)()).toBe(0);
+    })
+  );
+
+  test(
+    "a listener that refuses them for this session's projects is not asked for them again",
+    inRow(async () => {
+      const { kept } = await killedWhileAsking("not-in-project");
+      let refusals = 0;
+      const { host } = await nextStart("not-in-project", kept, {
+        followedAtListener: [RECORDED_AGENT, HELD_TOPIC],
+        meets: async (path, { role, topics }) => {
+          if (path === CLAIM && role === ASKED) return heldByOther();
+          if (path !== REGISTER || topics?.includes(ASKED_TOPIC) !== true) return undefined;
+          refusals += 1;
+          const refusal = projectRefusal([ASKED_TOPIC], "topic_not_in_project");
+          return Response.json(refusal, { status: 403 });
+        },
+      });
+      const registered = host.registrations.length;
+      await host.beat();
+      await host.beat();
+      expect(host.registrations.length).toBeGreaterThan(registered);
+      expect(refusals).toBe(1);
+    })
+  );
+
+  for (const { by, label, takes } of [
+    {
+      by: "the agent asks for",
+      label: "agent",
+      takes: async (booting: Promise<RecordedTestHost>) => {
+        await (await booting).takeRole(ASKED);
+      },
+    },
+    {
+      by: "Legion claims",
+      label: "legion",
+      takes: async (booting: Promise<RecordedTestHost>) => {
+        await booting;
+        await claimEnvoyRole(RECORDED_SESSION, ASKED);
+      },
+    },
+    {
+      by: "the launch names",
+      label: "launch",
+      takes: async (booting: Promise<RecordedTestHost>) => {
+        await booting;
+      },
+    },
+  ]) {
+    test(
+      `a registration names the topic of a role that ${by} only once the topic's start time is saved`,
+      inRow(async () => {
+        nameTopics();
+        if (label === "launch") {
+          process.env.ENVOY_SESSION_ROLE = ASKED;
+          process.env.ENVOY_SESSION_ROLE_SESSION = RECORDED_SESSION;
+        }
+        const journal = new ConfirmedJournal();
+        journal.hold(savesStart);
+        let isNamed = false;
+        const booting = bootRecordedHost(`named-${label}`, journal, {
+          meets: (path, { topics }) => {
+            if (path === REGISTER && topics?.includes(ASKED_TOPIC)) isNamed = true;
+            return undefined;
+          },
+        });
+        const taking = takes(booting);
+        await until(
+          "the start time to wait for its save",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        await settle();
+        expect(isNamed).toBe(false);
+
+        journal.release();
+        await settled("the role to be taken", taking);
+        expect(isNamed).toBe(true);
+      })
+    );
+  }
 });
 
 test(
