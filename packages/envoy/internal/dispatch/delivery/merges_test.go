@@ -142,7 +142,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
 	check := func(t *testing.T, ctx context.Context, pool *store.Pool, issue string) {
 		t.Helper()
-		merged, err := NewAttributor().MergeOfIssue(ctx, pool, issue, HeadAnswers{})
+		merged, err := NewAttributor().MergeOfIssue(ctx, pool, issue, store.RepositoryWalk{}, HeadAnswers{})
 		if err != nil {
 			t.Fatalf("MergeOfIssue(%s): %v", issue, err)
 		}
@@ -398,11 +398,23 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	}); err != nil {
 		t.Fatalf("store acme/widgets-renamed#11: %v", err)
 	}
-	if byID, err := LandingOf(ctx, pool, "acme/widgets", branch, 41, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byID), []int{11, 6, 5, 7}) {
+	if byID, err := LandingOf(ctx, pool, store.RepositoryWalk{Source: "acme/widgets", Expected: 41}, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byID), []int{11, 6, 5, 7}) {
 		t.Fatalf("LandingOf(%s) with the repository's GitHub id = %v, %v; want #11, #6, #5, #7", branch, numbersOf(byID), err)
 	}
+	// Once a walk has crossed to another name, a landing without an id may be a pull request of a
+	// repository that took the old name, so the walk takes only the landing that carries its id.
+	crossed := store.RepositoryWalk{Source: "acme/widgets", Expected: 41, Crossed: true}
+	if byID, err := LandingOf(ctx, pool, crossed, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byID), []int{11}) {
+		t.Fatalf("LandingOf(%s) for a walk at %+v = %v, %v; want #11 alone", branch, crossed, numbersOf(byID), err)
+	}
+	// A walk that expects another id takes no landing of this one, and, before any crossing, each
+	// landing without an id under its name.
+	another := store.RepositoryWalk{Source: "acme/widgets", Expected: 42}
+	if byName, err := LandingOf(ctx, pool, another, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byName), []int{6, 5, 7}) {
+		t.Fatalf("LandingOf(%s) for a walk at %+v = %v, %v; want #6, #5, #7", branch, another, numbersOf(byName), err)
+	}
 
-	landed, err := LandingOf(ctx, pool, "acme/widgets", branch, 0, HeadAnswers{})
+	landed, err := LandingOf(ctx, pool, store.RepositoryWalk{Source: "acme/widgets"}, branch, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("LandingOf(%s): %v", branch, err)
 	}
@@ -440,7 +452,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
-	linked, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/tools", HeadAnswers{})
+	linked, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/tools", store.RepositoryWalk{}, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("MergeIn(%s, acme/tools): %v", issue, err)
 	}
@@ -450,7 +462,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	if linked[0].MergeCommitSHA != mergeOfFive || linked[0].BaseRef != "main" || linked[0].HeadSHA != headOfFive {
 		t.Fatalf("MergeIn(%s, acme/tools)[0] = %+v, want #9's merge commit, base and final head", issue, linked[0])
 	}
-	own, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
+	own, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/widgets", store.RepositoryWalk{}, HeadAnswers{})
 	if err != nil || len(own) != 0 {
 		t.Fatalf("MergeIn(%s, acme/widgets) = %v, %v; want none: it is the issue's own repository", issue, numbersOf(own), err)
 	}
@@ -529,7 +541,7 @@ func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
 		if err != nil || !found || newest != (NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen}) {
 			t.Errorf("%s: NewestPullRequestHead(%s) = %+v, %t, %v; want acme/a#70 at %s", plan, issue, newest, found, err, headOfTen)
 		}
-		pulls, err := NewAttributor().MergeOfIssue(ctx, q, issue, HeadAnswers{})
+		pulls, err := NewAttributor().MergeOfIssue(ctx, q, issue, store.RepositoryWalk{}, HeadAnswers{})
 		if err != nil || len(pulls) != 2 || pulls[0].Repo != "acme/a" || pulls[1].Repo != "acme/z" {
 			t.Errorf("%s: MergeOfIssue(%s) = %+v, %v; want acme/a#70 then acme/z#70", plan, issue, pulls, err)
 		}
@@ -562,7 +574,7 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 		}
 	}
-	pull, found, err := MergedPullRequestOf(ctx, pool, "Acme/Widgets", 5, HeadAnswers{})
+	pull, found, err := MergedPullRequestOf(ctx, pool, "Acme/Widgets", 5, store.RepositoryWalk{}, HeadAnswers{})
 	if err != nil || !found {
 		t.Fatalf("MergedPullRequestOf(Acme/Widgets, 5) = %+v, %v, %v; want acme/widgets#5", pull, found, err)
 	}
@@ -574,7 +586,7 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 		repo   string
 		number int
 	}{{"acme/widgets", 6}, {"acme/widgets", 7}, {"acme/tools", 5}} {
-		if pull, found, err := MergedPullRequestOf(ctx, pool, none.repo, none.number, HeadAnswers{}); err != nil || found {
+		if pull, found, err := MergedPullRequestOf(ctx, pool, none.repo, none.number, store.RepositoryWalk{}, HeadAnswers{}); err != nil || found {
 			t.Fatalf("MergedPullRequestOf(%s, %d) = %+v, %v, %v; want no merged pull request", none.repo, none.number, pull, found, err)
 		}
 	}
@@ -629,7 +641,7 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 					t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 				}
 			}
-			pull, found, err := MergedPullRequestOf(ctx, pool, "acme/widgets", 70, HeadAnswers{})
+			pull, found, err := MergedPullRequestOf(ctx, pool, "acme/widgets", 70, store.RepositoryWalk{}, HeadAnswers{})
 			if err != nil || !found {
 				t.Fatalf("MergedPullRequestOf(acme/widgets, 70) = %+v, %t, %v; want acme/widgets#70", pull, found, err)
 			}
@@ -653,7 +665,10 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 // joiners whose known id is the one it expects: a joiner without an id under the old name may be a
 // pull request of the repository that took the name, so it lands no merge. Before any such hop, a
 // joiner without an id is followed by its name, as before, and a joiner of another id is refused.
-// The landed merge carries the id its own row holds.
+// A read that starts its walk where an earlier walk stood (store.RepositoryWalk) has crossed at a
+// merge stored under another name than the walk's source, so it follows no joiner without an id
+// from there. The landed merge carries the id its own row holds, and the read says where the walk
+// stands once it has taken it.
 func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 	t.Parallel()
 	const (
@@ -663,9 +678,11 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		source     string
+		from       store.RepositoryWalk
 		rows       []PullRequestHead
 		wantNumber int
 		wantID     int64
+		wantWalk   store.RepositoryWalk
 	}{{
 		name:   "after a hop to the old name by the id, through a joiner without an id to one of another id",
 		source: "acme/widgets-renamed",
@@ -676,6 +693,7 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
 		},
 		wantNumber: 80, wantID: own,
+		wantWalk: store.RepositoryWalk{Source: "acme/widgets-renamed", Expected: own, Crossed: true},
 	}, {
 		name:   "after a hop to the old name by the id, a last joiner without an id",
 		source: "acme/widgets-renamed",
@@ -685,6 +703,7 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			{Repo: "acme/widgets", Number: 90},
 		},
 		wantNumber: 80, wantID: own,
+		wantWalk: store.RepositoryWalk{Source: "acme/widgets-renamed", Expected: own, Crossed: true},
 	}, {
 		name:   "every row under the old name",
 		source: "acme/widgets",
@@ -694,6 +713,26 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
 		},
 		wantNumber: 90,
+		wantWalk:   store.RepositoryWalk{Source: "acme/widgets", Expected: own},
+	}, {
+		name:   "a walk from the old name reads a merge under the new name, whose joiner carries no id",
+		source: "acme/widgets-renamed",
+		from:   store.RepositoryWalk{Source: "acme/widgets", Expected: own},
+		rows: []PullRequestHead{
+			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
+			{Repo: "acme/widgets-renamed", Number: 80},
+		},
+		wantNumber: 70, wantID: own,
+		wantWalk: store.RepositoryWalk{Source: "acme/widgets", Expected: own, Crossed: true},
+	}, {
+		name:   "a walk that starts at the merge under the new name follows its joiner without an id",
+		source: "acme/widgets-renamed",
+		rows: []PullRequestHead{
+			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
+			{Repo: "acme/widgets-renamed", Number: 80},
+		},
+		wantNumber: 80,
+		wantWalk:   store.RepositoryWalk{Source: "acme/widgets-renamed", Expected: own},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -711,14 +750,73 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 				}
 				head = row.MergeCommitSHA
 			}
-			pull, found, err := MergedPullRequestOf(ctx, pool, tc.source, 70, HeadAnswers{})
+			pull, found, err := MergedPullRequestOf(ctx, pool, tc.source, 70, tc.from, HeadAnswers{})
 			if err != nil || !found {
 				t.Fatalf("MergedPullRequestOf(%s, 70) = %+v, %t, %v; want %s#70", tc.source, pull, found, err, tc.source)
 			}
 			wantMerge := fmt.Sprintf("%040d", tc.wantNumber)
-			if landed, known := pull.LandedMerge(); !pull.MergedThrough || !known || landed.Number != tc.wantNumber || landed.MergeCommitSHA != wantMerge || landed.RepositoryID != tc.wantID {
-				t.Errorf("%s#70 merged through %t, landed at %s#%d's merge %s with the repository id %d (known %t); want #%d's merge with the id %d",
-					tc.source, pull.MergedThrough, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, tc.wantNumber, tc.wantID)
+			wantThrough := tc.wantNumber != 70
+			if landed, known := pull.LandedMerge(); pull.MergedThrough != wantThrough || !known || landed.Number != tc.wantNumber || landed.MergeCommitSHA != wantMerge || landed.RepositoryID != tc.wantID {
+				t.Errorf("%s#70 merged through %t, landed at %s#%d's merge %s with the repository id %d (known %t); want merged through %t, #%d's merge with the id %d",
+					tc.source, pull.MergedThrough, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, wantThrough, tc.wantNumber, tc.wantID)
+			}
+			if pull.Walk != tc.wantWalk {
+				t.Errorf("the walk stands at %+v once it has taken %s#70 and what it merged through, want %+v", pull.Walk, tc.source, tc.wantWalk)
+			}
+		})
+	}
+}
+
+// The attributed walk (store.AttributedPullRequestMergeTargetJoin) follows only joiners that carry
+// the attributed pull request's repository id and a pull request id of their own, and asks whether
+// its last pull request merged through one more by the condition every walk takes rows by
+// (store.RepositoryWalk): before the walk has crossed to another name, a joiner without an id under
+// the attributed pull request's name counts, so the last merge is not the delivered one; once the
+// walk has crossed, a joiner without an id counts for nothing, and the last merge is delivered.
+func TestTheAttributedWalkTakesAJoinerWithoutAGitHubIDOnlyBeforeACrossing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		joinedAs   string
+		wantLanded bool
+	}{
+		{name: "the joiners are stored under the new name", joinedAs: "acme/widgets-renamed", wantLanded: true},
+		{name: "every row is stored under the attributed pull request's name", joinedAs: deliveryRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 61)
+			head := strings.Repeat("a", 40)
+			for k, number := range []int{70, 80, 90} {
+				row := attributedHeadRow(number, &issue, sourceTitleBody)
+				at := mergeTestTime(t, fmt.Sprintf("2026-03-0%dT10:00:00Z", k+1))
+				row.State, row.HeadSHA, row.MergeCommitSHA, row.EventAt, row.MergedAt = "merged", head, fmt.Sprintf("%040d", number), &at, &at
+				if number != 70 {
+					row.Repo = tc.joinedAs
+				}
+				if number == 90 {
+					row.PullRepositoryID, row.PullRequestID = 0, 0
+				}
+				if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+					t.Fatalf("store %s#%d: %v", row.Repo, number, err)
+				}
+				head = row.MergeCommitSHA
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_complete = true
+				where number in (70, 80) and pull_repository_id is not null`, issue); err != nil {
+				t.Fatalf("credit #70 and #80 to %s: %v", issue, err)
+			}
+			var landed int
+			var merge string
+			err := pool.QueryRow(ctx, `select landed.number, landed.merge_commit_sha from pull_request_heads h
+				`+store.AttributedPullRequestMergeTargetJoin+`
+				where h.repo = $1 and h.number = 70`, deliveryRepo).Scan(&landed, &merge)
+			switch {
+			case tc.wantLanded && (err != nil || landed != 80 || merge != fmt.Sprintf("%040d", 80)):
+				t.Errorf("the attributed walk from #70 landed at #%d's merge %s, %v; want #80's: #90 carries no id and the walk crossed to %s", landed, merge, err, tc.joinedAs)
+			case !tc.wantLanded && !errors.Is(err, pgx.ErrNoRows):
+				t.Errorf("the attributed walk from #70 landed at #%d's merge %s, %v; want no delivered merge: #80 merged through #90 under its own name", landed, merge, err)
 			}
 		})
 	}

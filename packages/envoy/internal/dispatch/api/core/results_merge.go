@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -33,7 +34,8 @@ type mergeAnswer struct {
 }
 
 type mergeTimeFills struct {
-	refreshed  map[mergeRow]refreshedMerge
+	refreshed  map[mergeRow]bool
+	learned    map[refreshedRead]refreshedMerge
 	readOnly   bool
 	answers    *delivery.HeadAnswers
 	messages   *delivery.CommitMessageReads
@@ -43,6 +45,13 @@ type mergeTimeFills struct {
 type mergeRow struct {
 	repo   string
 	number int
+}
+
+// refreshedRead is a refreshed row as a read takes it from a walk (delivery.MergedPullRequestOf),
+// with the walk's source without case.
+type refreshedRead struct {
+	row  mergeRow
+	from store.RepositoryWalk
 }
 
 type refreshedMerge struct {
@@ -57,8 +66,8 @@ func (s *Server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows
 	for index := range rows {
 		row := &rows[index]
 		if row.MergedAt == nil {
-			if _, refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]; refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
-				row.MergedAt = s.refreshMerge(ctx, fills, row.Repo, row.Number).pull.MergedAt
+			if refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]; refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
+				row.MergedAt = s.refreshMerge(ctx, fills, row.Repo, row.Number, store.RepositoryWalk{}).pull.MergedAt
 			}
 		}
 		if row.MergedAt == nil {
@@ -72,34 +81,44 @@ func mergeRowOf(repo string, number int) mergeRow {
 	return mergeRow{repo: strings.ToLower(repo), number: number}
 }
 
-func (s *Server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
+// refreshMerge refreshes repo's pull request number once a read, and reads it as a walk that stood
+// at from before it took the row takes it and the pull requests it merged through.
+func (s *Server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int, from store.RepositoryWalk) refreshedMerge {
 	key := mergeRowOf(repo, number)
-	if learned, refreshed := fills.refreshed[key]; refreshed {
+	from.Source = strings.ToLower(from.Source)
+	read := refreshedRead{row: key, from: from}
+	if learned, held := fills.learned[read]; held {
 		return learned
 	}
-	var refreshErr error
-	if fills.readOnly {
-		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), fills.messages, repo, number, s.ResultsNow(), *fills.answers)
-		fills.answers.Add(pulls)
-		refreshErr = err
-	} else {
-		refreshErr = s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, fills.messages, repo, number, s.ResultsNow())
-	}
-	if refreshErr != nil {
-		slog.Warn("dispatch: refresh a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(refreshErr)...)...)
+	if !fills.refreshed[key] {
+		var refreshErr error
+		if fills.readOnly {
+			pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), fills.messages, repo, number, s.ResultsNow(), *fills.answers)
+			fills.answers.Add(pulls)
+			refreshErr = err
+		} else {
+			refreshErr = s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, fills.messages, repo, number, s.ResultsNow())
+		}
+		if refreshErr != nil {
+			slog.Warn("dispatch: refresh a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(refreshErr)...)...)
+		}
+		if fills.refreshed == nil {
+			fills.refreshed = map[mergeRow]bool{}
+		}
+		fills.refreshed[key] = true
+		fills.generation++
 	}
 	var learned refreshedMerge
-	pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, *fills.answers)
+	pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, from, *fills.answers)
 	if err != nil {
 		slog.Warn("dispatch: read a refreshed merged pull request", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(err)...)...)
 	} else {
 		learned = refreshedMerge{pull: pull, found: found}
 	}
-	if fills.refreshed == nil {
-		fills.refreshed = map[mergeRow]refreshedMerge{}
+	if fills.learned == nil {
+		fills.learned = map[refreshedRead]refreshedMerge{}
 	}
-	fills.refreshed[key] = learned
-	fills.generation++
+	fills.learned[read] = learned
 	return learned
 }
 
@@ -145,17 +164,23 @@ func mergeRepoKey(repo string, linked bool) string {
 	return strings.ToLower(repo)
 }
 
+// mergesIn is issueKey's merges in repo, each with the pull requests it merged through as a walk that
+// starts at the repository a read takes the merges in (mergeRepository.walk) takes them. Where the
+// store did not answer GitHub's id of the repository, the walk starts by the name alone, and the
+// read that takes a merge in the repository answers unknown (mergeTargetOf).
 func (c *ComparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
 		return set
 	}
+	id, _ := c.mergeRepositoryID(ctx, issueKey, linked)
+	walk := mergeRepository{name: repo, id: id}.walk()
 	var pulls []delivery.MergedPullRequest
 	var err error
 	if linked {
-		pulls, err = c.server.Deps.Attributor.MergeIn(ctx, c.server.Deps.Store.Pool, issueKey, repo, c.answers)
+		pulls, err = c.server.Deps.Attributor.MergeIn(ctx, c.server.Deps.Store.Pool, issueKey, repo, walk, c.answers)
 	} else {
-		pulls, err = c.server.Deps.Attributor.MergeOfIssue(ctx, c.server.Deps.Store.Pool, issueKey, c.answers)
+		pulls, err = c.server.Deps.Attributor.MergeOfIssue(ctx, c.server.Deps.Store.Pool, issueKey, walk, c.answers)
 	}
 	set := mergeSet{read: err == nil}
 	if err != nil {
@@ -240,6 +265,12 @@ func (c *ComparisonReader) mergeRepositoryOf(ctx context.Context, issueKey, repo
 	return mergeRepository{name: repo, walked: walkedRepository(repo, id, pulls), id: id}, read
 }
 
+// walk is where a walk of at's merges to their landings starts (store.RepositoryWalk): under the
+// issue's name for at, expecting at's GitHub id where the read knows it.
+func (at mergeRepository) walk() store.RepositoryWalk {
+	return store.RepositoryWalk{Source: at.name, Expected: at.id}
+}
+
 // renamed is at's walked name where it is not at's own name, and "" otherwise.
 func (at mergeRepository) renamed() string {
 	if at.walked == at.name {
@@ -283,9 +314,10 @@ func (c *ComparisonReader) mergeTargetOf(ctx context.Context, issueKey, repo str
 }
 
 // mergeRows is pulls, with, for each that merged in target's repository, the merge it merged through
-// and, where it merged into another branch than target's default branch, the landings of its branch
-// (landingsFrom): the rows whose names tell what GitHub calls the repository now. The walk that
-// follows reads the same landings first, so they cost it no query.
+// and, where it merged into another branch than target's default branch, the landings of that branch
+// that the walk takes (landingsFrom): the rows whose names tell what GitHub calls the repository now.
+// A pull request and the one it merged through merged into one branch, and the walk that follows
+// reads the same landings first, so they cost it no query.
 func (c *ComparisonReader) mergeRows(ctx context.Context, target mergeTarget, pulls []delivery.MergedPullRequest) []delivery.MergedPullRequest {
 	if target.at.id <= 0 {
 		return pulls
@@ -295,33 +327,31 @@ func (c *ComparisonReader) mergeRows(ctx context.Context, target mergeTarget, pu
 		if !mergedIn(pull, target.at) {
 			continue
 		}
-		sources := []delivery.MergedPullRequest{pull}
 		if landed, known := pull.LandedMerge(); known && pull.MergedThrough {
 			rows = append(rows, landed)
-			sources = append(sources, landed)
 		}
-		for _, source := range sources {
-			if source.BaseRef != noMergedBranch && source.BaseRef != target.branch {
-				rows = append(rows, c.landingsFrom(ctx, source.Repo, source.BaseRef, target.at.id).pulls...)
-			}
+		if pull.BaseRef != noMergedBranch && pull.BaseRef != target.branch {
+			rows = append(rows, c.landingsFrom(ctx, pull.Walk, pull.BaseRef).pulls...)
 		}
 	}
 	return rows
 }
 
 // walkedRepository is the name a read asks GitHub about the repository named name, whose GitHub id
-// is id, under: the name the newest merge of rows that carries that id and is stored under another
-// name is stored under, which is the name of a repository that GitHub renamed, and else name. A
-// repository that later takes the old name has another id, and GitHub answers for it under that
-// name, so the read does not ask about the renamed repository's branches and commits there.
+// is id, under: the name the newest merge of rows that a walk starting at the repository takes under
+// another name is stored under (mergedIn, which takes such a row only by that id), which is the name
+// of a repository that GitHub renamed, and else name. A repository that later takes the old name has
+// another id, and GitHub answers for it under that name, so the read does not ask about the renamed
+// repository's branches and commits there.
 func walkedRepository(name string, id int64, rows []delivery.MergedPullRequest) string {
 	walked, found := name, false
 	var newest *time.Time
 	if id <= 0 {
 		return name
 	}
+	at := mergeRepository{name: name, id: id}
 	for _, row := range rows {
-		if row.RepositoryID != id || strings.EqualFold(row.Repo, name) {
+		if strings.EqualFold(row.Repo, name) || !mergedIn(row, at) {
 			continue
 		}
 		if !found || row.MergedAt != nil && (newest == nil || row.MergedAt.After(*newest)) {
@@ -331,18 +361,15 @@ func walkedRepository(name string, id int64, rows []delivery.MergedPullRequest) 
 	return walked
 }
 
-// mergedIn answers whether pull merged in at, the repository a read takes merges in. Where the read
-// knows GitHub's id of it and pull's row carries its own, the ids decide: GitHub keeps a
-// repository's id across a rename, so a merge stored under the new name is at's, and a repository
-// that later takes the old name has another id, so its merge is not. Where either id is missing, as
-// on a row written before Dispatch kept GitHub's ids, the names decide, so such a row under at's name
-// counts even where a repository that later took the name wrote it: no record of Dispatch tells the
-// two apart.
+// mergedIn answers whether pull merged in at, the repository a read takes merges in: whether a walk
+// that starts at at takes pull's row (store.RepositoryWalk.Takes). Where the read knows GitHub's id
+// of at and pull's row carries its own, the ids decide: GitHub keeps a repository's id across a
+// rename, so a merge stored under the new name is at's, and a repository that later takes the old
+// name has another id, so its merge is not. Where either id is missing, as on a row written before
+// Dispatch kept GitHub's ids, the names decide, so such a row under at's name counts even where a
+// repository that later took the name wrote it: no record of Dispatch tells the two apart.
 func mergedIn(pull delivery.MergedPullRequest, at mergeRepository) bool {
-	if at.id > 0 && pull.RepositoryID > 0 {
-		return pull.RepositoryID == at.id
-	}
-	return strings.EqualFold(pull.Repo, at.name)
+	return at.walk().Takes(pull.Repo, pull.RepositoryID)
 }
 
 // childContainingMerges is the protected merges of issue's parent that carry issue's work in
@@ -371,11 +398,17 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 	if len(candidates) == 0 {
 		return nil, ""
 	}
+	id, idRead := c.ownRepositoryID(ctx, issue)
+	if !idRead {
+		return nil, model.ReasonReadFailed
+	}
+	walk := mergeRepository{name: repo, id: id}.walk()
 	var pulls []delivery.MergedPullRequest
 	for _, candidate := range candidates {
 		// The merge is read under the name its finalization holds, which is the new one for a merge in
-		// a renamed repository.
-		pull, held, err := delivery.MergedPullRequestOf(ctx, q, cmp.Or(candidate.Finalized.Repository, repo), candidate.Pull, c.answers)
+		// a renamed repository, with the pull requests it merged through as a walk that starts at the
+		// issue's repository takes them.
+		pull, held, err := delivery.MergedPullRequestOf(ctx, q, cmp.Or(candidate.Finalized.Repository, repo), candidate.Pull, walk, c.answers)
 		if err != nil || !held || pull.HeadSHA != candidate.Head || pull.MergeCommitSHA != candidate.Finalized.Revision {
 			return nil, model.ReasonReadFailed
 		}
@@ -477,11 +510,13 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRep
 	return candidates[0], mergeHeld
 }
 
+// afterMergePullBase is pull with the branch it merged into, refreshed from GitHub where its row
+// names none, and read again as the walk that read it took it (MergedPullRequest.ReadFrom).
 func (c *ComparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
 	if pull.BaseRef != noMergedBranch {
 		return pull, true
 	}
-	learned := c.server.refreshMerge(ctx, &c.fills, pull.Repo, pull.Number)
+	learned := c.server.refreshMerge(ctx, &c.fills, pull.Repo, pull.Number, pull.ReadFrom)
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
@@ -495,8 +530,8 @@ func (c *ComparisonReader) afterMergeLandings(ctx context.Context, at mergeRepos
 	}
 	for index := 0; index < len(queue); index++ {
 		step := &queue[index]
-		// Under the name the merge is stored under and by the GitHub id, as landingOf reads them.
-		set := c.landingsFrom(ctx, step.pull.Repo, step.pull.BaseRef, at.id)
+		// The landings the walk takes where it stands once it has taken the merge, as landingOf reads them.
+		set := c.landingsFrom(ctx, step.pull.Walk, step.pull.BaseRef)
 		if !set.read {
 			return nil, false
 		}
@@ -595,12 +630,13 @@ func (c *ComparisonReader) followMerge(ctx context.Context, at mergeRepository, 
 }
 
 // landingOf is the newest pull request that landed pull's base branch with a head that holds pull's
-// merge, in at: a merge and its landing are in one repository. The landings are read under the name
-// pull's row is stored under and by at's GitHub id (landingsFrom), so one stored under either name
-// of a repository that GitHub renamed counts, and one that carries another id does not (mergedIn);
-// whether a head holds the merge is asked under at's walked name (walkedRepository).
+// merge, in at: a merge and its landing are in one repository. The landings are the ones the walk
+// takes where it stands once it has taken pull (landingsFrom), so one stored under either name of a
+// repository that GitHub renamed counts by its id, one that carries another id does not, and once the
+// walk has crossed to another name, one without an id does not either; whether a head holds the
+// merge is asked under at's walked name (walkedRepository).
 func (c *ComparisonReader) landingOf(ctx context.Context, at mergeRepository, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
-	set := c.landingsFrom(ctx, pull.Repo, pull.BaseRef, at.id)
+	set := c.landingsFrom(ctx, pull.Walk, pull.BaseRef)
 	pulls := set.pulls
 	if !set.read || !c.inMergeOrder(ctx, pulls) {
 		return delivery.MergedPullRequest{}, mergeUnknown
@@ -617,33 +653,33 @@ func (c *ComparisonReader) landingOf(ctx context.Context, at mergeRepository, pu
 }
 
 type landingKey struct {
-	repo, branch string
-	id           int64
+	walk   store.RepositoryWalk
+	branch string
 }
 
-// landingsFrom is every merged pull request whose head was branch in repo or in the repository
-// whose GitHub id is id (delivery.LandingOf), less each whose row carries another id, which is a
-// repository that took repo's name after a rename.
-func (c *ComparisonReader) landingsFrom(ctx context.Context, repo, branch string, id int64) mergeSet {
-	key := landingKey{repo: strings.ToLower(repo), branch: branch, id: id}
+// landingsFrom is every merged pull request whose head was branch that a walk standing at walk takes
+// (delivery.LandingOf).
+func (c *ComparisonReader) landingsFrom(ctx context.Context, walk store.RepositoryWalk, branch string) mergeSet {
+	walk.Source = strings.ToLower(walk.Source)
+	key := landingKey{walk: walk, branch: branch}
 	if set, ok := c.landingSets[key]; ok {
 		return set
 	}
-	pulls, err := delivery.LandingOf(ctx, c.server.Deps.Store.Pool, repo, branch, id, c.answers)
+	pulls, err := delivery.LandingOf(ctx, c.server.Deps.Store.Pool, walk, branch, c.answers)
 	if err != nil {
-		slog.Warn("dispatch: read the landing of a branch", append([]any{"repo", repo, "branch", branch}, apirefusal.LogFields(err)...)...)
+		slog.Warn("dispatch: read the landing of a branch", append([]any{"repo", walk.Source, "branch", branch}, apirefusal.LogFields(err)...)...)
 	}
-	pulls = slices.DeleteFunc(pulls, func(pull delivery.MergedPullRequest) bool {
-		return id > 0 && pull.RepositoryID > 0 && pull.RepositoryID != id
-	})
 	set := mergeSet{pulls: pulls, read: err == nil}
 	c.landingSets[key] = set
 	return set
 }
 
+// mergeCommitOf is the merge that landed pull's work on its base (MergedPullRequest.LandedMerge),
+// with pull refreshed from GitHub first where its row carries no merge commit, and read again as the
+// walk that read it took it.
 func (c *ComparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
 	if pull.MergeCommitSHA == "" {
-		learned := c.server.refreshMerge(ctx, &c.fills, pull.Repo, pull.Number)
+		learned := c.server.refreshMerge(ctx, &c.fills, pull.Repo, pull.Number, pull.ReadFrom)
 		if !learned.found || learned.pull.MergeCommitSHA == "" {
 			return delivery.MergedPullRequest{}, false
 		}

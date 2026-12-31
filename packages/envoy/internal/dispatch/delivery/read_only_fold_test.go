@@ -667,10 +667,10 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
 		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
 	case "mergeOfIssueQuery":
-		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
+		merged, err := attributor.MergeOfIssue(ctx, q, args[0], store.RepositoryWalk{}, answers)
 		return fmt.Sprintf("%+v", merged), err
 	case "mergeInQuery":
-		merged, err := attributor.MergeIn(ctx, q, args[0], args[1], answers)
+		merged, err := attributor.MergeIn(ctx, q, args[0], args[1], store.RepositoryWalk{}, answers)
 		return fmt.Sprintf("%+v", merged), err
 	case "NewestPullRequestHead":
 		head, found, err := NewestPullRequestHead(ctx, q, args[0], answers)
@@ -680,14 +680,14 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		if _, err := fmt.Sscan(args[2], &repositoryID); err != nil {
 			return "", err
 		}
-		merged, err := LandingOf(ctx, q, args[0], args[1], repositoryID, answers)
+		merged, err := LandingOf(ctx, q, store.RepositoryWalk{Source: args[0], Expected: repositoryID}, args[1], answers)
 		return fmt.Sprintf("%+v", merged), err
 	case "MergedPullRequestOf":
 		var number int
 		if _, err := fmt.Sscan(args[1], &number); err != nil {
 			return "", err
 		}
-		merged, found, err := MergedPullRequestOf(ctx, q, args[0], number, answers)
+		merged, found, err := MergedPullRequestOf(ctx, q, args[0], number, store.RepositoryWalk{}, answers)
 		return fmt.Sprintf("%+v, %t", merged, found), err
 	case "headForRefresh":
 		var number int

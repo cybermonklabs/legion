@@ -484,7 +484,7 @@ const taskPullUnownedJoin = `proof.own and exists (
 // ids then reach the issue's attributed observations under another name (a rename). Each stored row
 // is one observation; DeliveryPull and PullRequestsForClose decide which observations are one pull by
 // their ids (pull_repository_id, pull_request_id).
-const taskPullEvidenceQuery = `
+var taskPullEvidenceQuery = `
 	with known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound
 		from workflow_task_pull_requests b where b.issue_key = $1
@@ -581,7 +581,7 @@ const taskPullEvidenceQuery = `
 // current ones ($2, $3) that share a lowercased name ($4, $5) or both immutable IDs ($6, $7). Only
 // an occurrence whose repository is proven carries a delivering merge, its own or a joined one;
 // its head and merge still count against a conflicting occurrence of the same pull.
-const taskPullOtherObservationsQuery = `
+var taskPullOtherObservationsQuery = `
 	select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
 	       proof.own and coalesce(` + store.ProtectedPullRequestMerge + `, false),
 	       case when proof.own then coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref
