@@ -130,6 +130,63 @@ func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
 	}
 }
 
+func TestFreshJoinedTesterRefusesMovedPullWhenNumberIsOmitted(t *testing.T) {
+	r := newJoinedInputRig(t)
+	const pull, branch = 70, "joined"
+	left := r.Commit(t, r.base, "Left work", map[string]string{"left.txt": "left\n"})
+	right := r.Commit(t, r.base, "Right work", map[string]string{"right.txt": "right\n"})
+	joined := r.Commit(t, left, "Join left and right", map[string]string{"right.txt": "right\n"})
+	moved := r.Commit(t, joined, "Update the joining pull", map[string]string{"later.txt": "later\n"})
+	r.Open(t, pull, branch, joined)
+	r.SetPlan(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{"left", "right"}, "merges": false},
+		map[string]any{"id": "before", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"join"}},
+		map[string]any{"id": "after", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"join"}},
+	)
+	r.Run(t, "left", "session-moved-pull-left", left, 0, "{}")
+	r.Run(t, "right", "session-moved-pull-right", right, 0, "{}")
+	join := r.Run(t, "join", "session-moved-pull-join", joined, pull, "{}")
+	before := r.Take(t, "before", r.Team)
+	control := report.Binding{
+		Session: r.Worker(t, "session-moved-pull-control").Token, TeamRun: r.Team, BindingID: uuid.NewString(),
+		Repository: mergewindowtest.Repo, Revision: left, ReadinessRevision: r.LaunchRevision(t, before),
+	}
+	path := "/runs/" + before + "/launches/1" + apitest.DurableReportBind
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "bind to the unchanged joining pull with its number omitted",
+		r.Call(t, http.MethodPut, path, r.Daemon, control), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.Revision != joined || p.PullRequest != pull ||
+		p.RepositoryID != mergewindowtest.RepositoryID || p.PullID != mergewindowtest.PullRequestID(pull) {
+		t.Fatalf("the unchanged pull control did not normalize the original input revision to the join: %+v", p)
+	}
+
+	after := r.Take(t, "after", r.Team)
+	worker := r.Worker(t, "session-moved-pull-tester")
+	r.git(t, "push", "--quiet", "origin", moved+":refs/heads/"+branch)
+	r.writeFact(t, pull, branch, moved, "open", "")
+	snapshot := r.Workflow(t)
+	if !slices.ContainsFunc(snapshot.PullRequests, func(p report.TaskPull) bool {
+		return p.Repository == mergewindowtest.Repo && p.Number == pull && p.Head == moved && p.State == "open"
+	}) {
+		t.Fatalf("the workflow did not observe the same pull at its new head: %+v", snapshot.PullRequests)
+	}
+	if got := apitest.TaskAttemptIn(t, snapshot, after); got.LatestLaunch() != nil || got.JoinedInputAttempt != join.Run {
+		t.Fatalf("the fresh attempt did not still select the original joining report: %+v", got)
+	}
+	path = "/runs/" + after + "/launches/1" + apitest.DurableReportBind
+	request := report.Binding{Session: worker.Token, TeamRun: r.Team, BindingID: uuid.NewString(),
+		Repository: mergewindowtest.Repo, Revision: joined, PullRequest: pull, ReadinessRevision: r.LaunchRevision(t, after)}
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path, r.Daemon, request), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	request.PullRequest = 0
+	reply := r.Call(t, http.MethodPut, path, r.Daemon, request)
+	if got := apitest.TaskAttemptIn(t, r.Workflow(t), after); got.LatestLaunch() != nil {
+		t.Fatalf("the request with pull_request omitted returned HTTP %d and persisted a launch at the old head %s while the pull was at %s: %+v",
+			reply.Code, joined, moved, got.LatestLaunch())
+	}
+	apitest.RequireRefused(t, reply, http.StatusConflict, "RUN_REPORT_CONFLICT")
+}
+
 func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
 	t.Run("only the selected joining pull", func(t *testing.T) { checkReviewOnJoiningPull(t, false) })
 	t.Run("another pull merges one input", func(t *testing.T) { checkReviewOnJoiningPull(t, true) })

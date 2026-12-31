@@ -627,11 +627,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		if joined != nil {
 			basis = workflowstore.JoinedLaunchBasis{Attempt: joined.ID, Pull: workflow.JoinedReportPull(joined, place.Repository)}.WithRequest(request)
-			if input.PullRequest != 0 {
+			if basis.Pull != nil || input.PullRequest != 0 {
 				pull := workflow.ObservedJoinedPull(basis.Pull)
-				if pull == nil || pull.Number != input.PullRequest || pull.Head != joined.Report.Commit ||
+				if pull == nil || pull.Head != joined.Report.Commit ||
 					!strings.EqualFold(pull.HeadRepository, place.Repository) || pull.State != "open" && pull.State != "merged" ||
-					input.Revision != "" && input.Revision != pull.Head {
+					input.PullRequest != 0 && (pull.Number != input.PullRequest || input.Revision != "" && input.Revision != pull.Head) {
 					return nil, core.ErrReportStale
 				}
 			}
