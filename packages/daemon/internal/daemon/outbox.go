@@ -1135,6 +1135,17 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 		return nil
 	}
 	target := runtime.GatewayClassTarget(payload)
+	if target.Issue != "" && target.SandboxUID != "" && r.supervisor != nil {
+		for token, managed := range r.supervisor.everyMember {
+			c := managed.machine.Claim()
+			if c.Issue != target.Issue || c.State != supervise.StateWorking {
+				continue
+			}
+			if err := managed.machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+				return fmt.Errorf("end the turn of %s before its gateway-class mark: %w", token, err)
+			}
+		}
+	}
 	write, err := r.marks.WriteGatewayClass(ctx, target)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)
