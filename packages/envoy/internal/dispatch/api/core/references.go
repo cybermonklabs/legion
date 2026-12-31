@@ -170,10 +170,9 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		return model.GraphNode{}, Errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
 	if document.DeletedAt != nil {
-		var hidden bool
-		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		hidden, err := hidesBlock(ctx, pool, who, query.ID)
+		if err != nil {
+			return model.GraphNode{}, err
 		}
 		if hidden {
 			if ref.Pin == 0 {
@@ -255,6 +254,15 @@ func (s *Server) owedBlockText(ctx context.Context, artifactID string, version i
 	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
 }
 
+func hidesBlock(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (hidden bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+		nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+	}
+	return hidden, nil
+}
+
 func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
@@ -262,9 +270,8 @@ func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	hidden := false
 	if !current && at.Text != nil {
-		if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+		if hidden, err = hidesBlock(ctx, q, who, nodeID); err != nil {
+			return model.GraphNode{}, err
 		}
 	}
 	switch {

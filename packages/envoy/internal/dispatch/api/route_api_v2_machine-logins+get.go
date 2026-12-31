@@ -25,8 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"scope. " + core.BrokerPageText + ". " + core.BrokerRelayText + ".",
 		Handler:  (&server{Server: s}).listMachineLoginsV2,
 		Resource: "machine-logins", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:    core.BrokerListV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.LauncherCredentialResp]{}, Refusals: core.BrokerRefusalAnswers(brokerMachineLoginsCall)},
-		Refusals: core.ListRefusals(core.BrokerRefusals(nil, brokerMachineLoginsCall)...),
+		Query:       core.BrokerListV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.LauncherCredentialResp]{}, Refusals: core.BrokerRefusalAnswers(brokerMachineLoginsCall)},
+		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerMachineLoginsCall)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
