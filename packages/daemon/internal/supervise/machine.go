@@ -2712,6 +2712,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.relaunchAtProbe(l)
 		return errors.Join(err, m.persist(ctx))
 	}
+	release := l.release
 	for {
 		if l.releaseRestart {
 			if !l.custodyRead {
@@ -2719,7 +2720,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 					if granted != nil {
 						m.podStartFailed(granted.hold)
 					}
-					return m.yieldReleaseRestart(starting, err, retry, l.release)
+					return m.yieldReleaseRestart(starting, err, retry, release)
 				}
 			}
 			l.custodyRead, l.release = false, nil
@@ -2801,7 +2802,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		m.podStartFailed(hold)
 		if l.releaseRestart && errors.Is(err, ErrReleasedArchitectLeft) {
-			return m.yieldReleaseRestart(starting, err, retry, l.release)
+			return m.yieldReleaseRestart(starting, err, retry, release)
 		}
 		if starting.Err() != nil {
 			if !stopAsked {
