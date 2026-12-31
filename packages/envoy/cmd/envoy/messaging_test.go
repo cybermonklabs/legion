@@ -306,7 +306,7 @@ func TestCommandGoHarnessWrites(t *testing.T) {
 	}{
 		{"a publish under a topic grant", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, topicGrant)}, publish, false, "", topicKey, 1},
 		{"a publish with another key", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, topicGrant)}, append(publish, "--idempotency-key", "other-key"), false, "refused", "", 0},
-		{"a broadcast in a message turn", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, sendGrant)}, []string{"session", "broadcast", "--message-file", "-", "--json"}, false, "BROADCAST_INCOMPLETE", "", 0},
+		{"a broadcast in a message turn", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, sendGrant)}, []string{"session", "broadcast", "--message-file", "-", "--json"}, false, "BROADCAST_INCOMPLETE", commandGrantKey(t, "r-1", "d-1", "envoy.send", sessionB), 1},
 		{"a send whose turn ends after the first read", []agentsockettest.Answer{assigned, over}, []string{"session", "send", sessionB, "--message-file", "-", "--json"}, false, "turn_over", "", 0},
 		{"a publish whose turn ends after the first read", []agentsockettest.Answer{assigned, over}, publish, false, "turn_over", "", 0},
 		{"a publish that ended", []agentsockettest.Answer{over}, publish, false, "turn_over", "", 0},
@@ -332,7 +332,11 @@ func TestCommandGoHarnessWrites(t *testing.T) {
 			if posts != tc.posts {
 				t.Errorf("%d messages posted; want %d", posts, tc.posts)
 			}
-			if tc.key != "" {
+			if sends := r.Requests("/v1/messages/send"); tc.key != "" && len(sends) == 1 {
+				if body := requestBody(t, sends[0].Body); body["idempotency_key"] != tc.key || body["target_session"] != sessionB {
+					t.Errorf("send body %v; want the send grant's destination %s and key %s", body, sessionB, tc.key)
+				}
+			} else if tc.key != "" {
 				if body := requestBody(t, r.Requests("/v1/messages/publish")[0].Body); body["idempotency_key"] != tc.key || body["topic"] != topic {
 					t.Errorf("publish body %v; want the topic grant's key %s", body, tc.key)
 				}
