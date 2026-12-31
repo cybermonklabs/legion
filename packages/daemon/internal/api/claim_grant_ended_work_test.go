@@ -136,3 +136,45 @@ func TestTheRetroOfAClosedIssueGetsItsGrant(t *testing.T) {
 		})
 	}
 }
+
+// A worker on a task of an issue that left its tree keeps its claim in the old tree until its turn ends. Its grant
+// follows the tree that the issue is in: what ends the old tree ends nothing of it.
+func TestAWorkerOnATaskOfAnIssueThatLeftItsTreeKeepsItsGrant(t *testing.T) {
+	t.Parallel()
+	const lingers = ", linger_until = now() + interval '1 hour'"
+	const done, stopped = "phase = 'done', status = 'done', dispatch_status = 'done'" + lingers,
+		"phase = 'done', status = 'backlog', dispatch_status = 'backlog', stopped_by = '" + statusRoot + "'" + lingers
+	for _, tc := range []struct {
+		name, root, launch string
+		stays, refused     bool
+	}{
+		{name: "the old root closed done", root: done},
+		{name: "the old root was stopped", root: stopped},
+		{name: "the issue is still in the tree whose root closed done", root: done, stays: true, refused: true},
+		{name: "the task's launch ended", root: done, launch: "ended_at = now()", refused: true},
+		{name: "an earlier process of the worker ran the task", root: done, launch: "process_generation = process_generation - 1", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := statusHarness(t)
+			worker := newLiveClaimIn(t, h, statusRoot, statusChild, claim.RoleImplementer)
+			bindTask(t, h, worker, "build")
+			setIssueColumns(t, h, statusRoot, tc.root)
+			if !tc.stays {
+				setIssueColumns(t, h, statusChild, "tree = key, parent = null")
+			}
+			if tc.launch != "" {
+				if _, err := h.store.Pool().Exec(t.Context(), "update task_agent_launches set "+tc.launch+" where issue = $1", statusChild); err != nil {
+					t.Fatal(err)
+				}
+			}
+			minted := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+				SessionID: worker.session, Secret: worker.secret, Tree: worker.tree, Issue: worker.issue}, nil)
+			if tc.refused {
+				refused(t, minted, http.StatusForbidden, "INVALID_SESSION_SECRET")
+			} else if minted.Code != http.StatusOK {
+				t.Fatalf("the grant of the worker = %d %s, want 200: its issue runs in its own tree", minted.Code, minted.Body)
+			}
+		})
+	}
+}

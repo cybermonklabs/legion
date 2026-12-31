@@ -26,9 +26,10 @@ func (s *placedClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 	return s.outboxClaimStore.AdmitClaim(ctx, c)
 }
 
-// TestALateStopOfTheTreeAnIssueLeftLeavesTheTurnInItsNewTree lets another stop end the worker in the old tree, and
-// the worker start its next turn in another tree, between the first checks of a late stop and what it ends.
-func TestALateStopOfTheTreeAnIssueLeftLeavesTheTurnInItsNewTree(t *testing.T) {
+// TestALateStopOfTheTreeAnIssueLeftLeavesTheWorkerInItsNewTree lets another stop end the worker in the old tree, and
+// the worker start again in another tree, between the first checks of a late stop and what it ends. The worker is in
+// no turn there, so only its tree keeps the late stop from it.
+func TestALateStopOfTheTreeAnIssueLeftLeavesTheWorkerInItsNewTree(t *testing.T) {
 	t.Parallel()
 	const oldTree, key, thirdTree = "LEGION-207", "LEGION-208", "LEGION-300"
 	senders := []struct {
@@ -47,8 +48,8 @@ func TestALateStopOfTheTreeAnIssueLeftLeavesTheTurnInItsNewTree(t *testing.T) {
 		name, tree string
 		waits      bool
 	}{
-		{"it works in the issue's tree", key, false},
-		{"the issue moved twice, and it works in a third tree", thirdTree, true},
+		{"it is in the issue's tree", key, false},
+		{"the issue moved twice, and it is in a third tree", thirdTree, true},
 	}
 	for _, sender := range senders {
 		for _, move := range moves {
@@ -80,10 +81,6 @@ func TestALateStopOfTheTreeAnIssueLeftLeavesTheTurnInItsNewTree(t *testing.T) {
 						return
 					}
 					readyClaimAs(t, sup, token, claim.RoleImplementer, "ses-"+string(claim.RoleImplementer))
-					if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-						t.Errorf("start the worker's turn in tree %s: %v", move.tree, err)
-						return
-					}
 					before, moved = ends(), true
 				}
 				launchedClaim(t, sup, oldTree, key, claim.RoleImplementer)
@@ -99,8 +96,8 @@ func TestALateStopOfTheTreeAnIssueLeftLeavesTheTurnInItsNewTree(t *testing.T) {
 				if waits := errors.Is(err, wait.ErrWaiting); waits != move.waits || err != nil && !waits {
 					t.Fatalf("the late stop = %v, want waiting for the worker %t", err, move.waits)
 				}
-				if c := machine.Claim(); c.State != supervise.StateWorking || c.Generation != 2 || c.Tree != move.tree || ends() != before {
-					t.Fatalf("the worker is %s at generation %d in tree %s after %d more stops or releases, want its turn at generation 2 in tree %s going on",
+				if c := machine.Claim(); c.State != supervise.StateReady || c.Generation != 2 || c.Tree != move.tree || ends() != before {
+					t.Fatalf("the worker is %s at generation %d in tree %s after %d more stops or releases, want it ready at generation 2 in tree %s",
 						c.State, c.Generation, c.Tree, ends()-before, move.tree)
 				}
 			})

@@ -310,10 +310,11 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 
 func (p *pacedLaunchRig) whileTheCloseIsHeld(read func()) {
 	p.t.Helper()
-	if _, err := p.st.Pool().Exec(p.ctx, `with held as (
-			update issues set phase = 'verifying', status = 'testing', dispatch_status = 'testing' where key = $1 returning key, generation)
-		insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
-		select key, generation, 'unmerged_head', 'task t passed at ' || $2::text, $2::text, now(), generation, now() from held`,
+	verifying := *readIssue(p.t, p.st.Pool(), p.issue)
+	verifying.Phase, verifying.Status, verifying.DispatchStatus = phase.Verifying, "testing", "testing"
+	putOutboxIssue(p.t, p.st.Pool(), p.w.records, verifying)
+	if _, err := p.st.Pool().Exec(p.ctx, `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
+		select key, generation, 'unmerged_head', 'task t passed at ' || $2::text, $2::text, now(), generation, now() from issues where key = $1`,
 		p.issue, pacedLaunchNextHead); err != nil {
 		p.t.Fatal(err)
 	}
@@ -598,10 +599,10 @@ func TestTheCloseSparesARunningRetro(t *testing.T) {
 		root, tree string
 		kind       closeKind
 	}{
-		"of a child, stored under its root's key": {root: closedRetroRoot, tree: closedRetroRoot, kind: verifiedClose},
-		"of a child, stored under its own key":    {root: closedRetroRoot, tree: custodyTestIssue, kind: verifiedClose},
-		"of a root whose done was held":           {tree: custodyTestIssue, kind: heldClose},
-		"of an issue that left the tree it is in": {tree: closedRetroRoot, kind: verifiedClose},
+		"of a child, stored under its root's key":  {root: closedRetroRoot, tree: closedRetroRoot, kind: verifiedClose},
+		"of a child, stored under its own key":     {root: closedRetroRoot, tree: custodyTestIssue, kind: verifiedClose},
+		"of a root whose done was held":            {tree: custodyTestIssue, kind: heldClose},
+		"of a root, stored under the tree it left": {tree: closedRetroRoot, kind: verifiedClose},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
