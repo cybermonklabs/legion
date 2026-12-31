@@ -2236,7 +2236,7 @@
       "event_type": "comment.deleted",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/comment_delete.go",
-      "source_symbol": "server.deleteCommentAttempt",
+      "source_symbol": "server.deleteCommentAs",
       "source_commit": "1ccb1ca16d70"
     },
     {
@@ -2244,7 +2244,7 @@
       "event_type": "comment.deleted",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/comment_delete.go",
-      "source_symbol": "server.deleteCommentAttempt",
+      "source_symbol": "server.deleteCommentAs",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/api/comment_projection.go",

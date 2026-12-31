@@ -193,8 +193,6 @@ func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) strin
 	return rig.baseMessage(t, session, model.Message{Body: body}, nil)
 }
 
-// baseMessage writes alice's message to session as the build before release 1 does: the message with its event, then
-// attempt 1 with its intent, in one transaction.
 func (rig *relayRig) baseMessage(t *testing.T, session string, message model.Message, quote *string) string {
 	t.Helper()
 	ctx := context.Background()
