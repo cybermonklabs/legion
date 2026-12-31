@@ -31,10 +31,10 @@ func asLimitedLogin(t *testing.T, system *Store, request *Pool) *Pool {
 	execFixture(t, ctx, system, "make a login", `create role `+login+` nologin nosuperuser`)
 	t.Cleanup(func() { execFixture(t, ctx, system, "drop the login", `drop role `+login) })
 	execFixture(t, ctx, system, "let the login take the request role", `grant dispatch_app to `+login+` with set true, inherit false`)
-	return asLogin(t, request, login)
+	return poolAsLogin(t, request, login)
 }
 
-func asLogin(t *testing.T, request *Pool, login string) *Pool {
+func poolAsLogin(t *testing.T, request *Pool, login string) *Pool {
 	t.Helper()
 	config := request.pool.Config()
 	connected := config.AfterConnect
