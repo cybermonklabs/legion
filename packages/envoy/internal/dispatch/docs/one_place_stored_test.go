@@ -289,7 +289,7 @@ func TestAPagesFirstEditDoesNotWaitForTheCloseOfItsOwnRoom(t *testing.T) {
 }
 
 func TestZZFirstEditOfAStoredDocument(t *testing.T) {
-	const comments, samples = 100, 2
+	const comments, samples = 1000, 2
 	var text strings.Builder
 	commented := func() {
 		for index := range comments {
@@ -297,7 +297,8 @@ func TestZZFirstEditOfAStoredDocument(t *testing.T) {
 		}
 	}
 	commented()
-	for index := 0; text.Len() < pmdoc.MaxDocumentBytes-40<<10; index++ {
+	again := text.Len()
+	for index := 0; text.Len() < pmdoc.MaxDocumentBytes-again-40<<10; index++ {
 		fmt.Fprintf(&text, "Paragraph %d names [a page](https://a.example/page/%d) and goes on.%s\n\n", index, index, strings.Repeat(" It has more plain words, as a long paragraph of a document does.", 14))
 	}
 	commented()
