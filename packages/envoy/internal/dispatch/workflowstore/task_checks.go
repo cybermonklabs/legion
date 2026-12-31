@@ -127,25 +127,26 @@ type protectedTestEvidence struct {
 	Inputs          []protectedTestInput
 }
 
-func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence, *TaskAttempt) {
+func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence, *TaskPull, *TaskAttempt) {
 	launch := a.LatestLaunch()
 	if w.byAttempt[a.ID].decision != report.TaskPass || a.CheckSerial <= 0 || a.Report == nil || launch == nil ||
 		launch.Placement == nil || launch.Retired || launch.Agent == "" ||
 		!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) ||
 		w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
-		return protectedTestEvidence{}, nil
+		return protectedTestEvidence{}, nil, nil
 	}
 	placement := launch.Placement
 	head := testedHead(a, placement)
 	if head == "" {
-		return protectedTestEvidence{}, nil
+		return protectedTestEvidence{}, nil, nil
 	}
 	basis := protectedTestEvidence{Serial: a.CheckSerial, Agent: launch.Agent, Session: launch.Session}
 	var delivered *TaskAttempt
+	var deliveredPull *TaskPull
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
 		if input == nil || input.Report == nil || w.TaskResultAttempt(w.Slot(input.TaskKey)) != input {
-			return protectedTestEvidence{}, nil
+			return protectedTestEvidence{}, nil, nil
 		}
 		basis.Inputs = append(basis.Inputs, protectedTestInput{Attempt: edge.Attempt, Receipt: input.Report.ID, Attests: edge.Attests})
 		if !edge.Attests {
@@ -158,22 +159,33 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 			(placement.PullRequest > 0 && (!strings.EqualFold(pull.Repository, placement.Repository) || placement.PullRequest != pull.Number)) ||
 			(placement.PullRequest == 0 && !strings.EqualFold(pull.Repository, placement.Repository) &&
 				!strings.EqualFold(w.pullCheckRepository(pull), placement.Repository)) {
-			return protectedTestEvidence{}, nil
+			return protectedTestEvidence{}, nil, nil
 		}
 		merge := protectedTestDelivery{Repository: strings.ToLower(pull.Repository), Head: pull.Head,
 			Base: pull.Base, Merge: pull.Merge, Number: pull.Number}
 		if delivered != nil && merge != basis.Delivery {
-			return protectedTestEvidence{}, nil
+			return protectedTestEvidence{}, nil, nil
 		}
-		basis.Delivery, delivered = merge, input
+		basis.Delivery, delivered, deliveredPull = merge, input, pull
 		basis.CheckRepository = strings.ToLower(w.pullCheckRepository(pull))
 	}
-	return basis, delivered
+	if delivered == nil {
+		pull := w.OpeningTaskPull()
+		if pull == nil || pull.State != "merged" || pull.Merge == "" || !pull.Protected || pull.Head != head ||
+			placement.PullRequest != pull.Number || !strings.EqualFold(placement.Repository, pull.Repository) {
+			return protectedTestEvidence{}, nil, nil
+		}
+		basis.Delivery = protectedTestDelivery{Repository: strings.ToLower(pull.Repository), Head: pull.Head,
+			Base: pull.Base, Merge: pull.Merge, Number: pull.Number}
+		basis.CheckRepository = strings.ToLower(w.pullCheckRepository(pull))
+		deliveredPull = pull
+	}
+	return basis, deliveredPull, delivered
 }
 
 func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
-	basis, delivered := w.protectedTestBasis(a)
-	if delivered == nil {
+	basis, pull, _ := w.protectedTestBasis(a)
+	if pull == nil {
 		return false
 	}
 	set := w.checkSet(basis.CheckRepository, basis.Delivery.Head)
@@ -181,7 +193,7 @@ func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
 	if saved == nil {
 		// A delivered subject can still have its old set while the pruning wake
 		// is pending. Only a previously settled pass on that delivery can stand.
-		return set != nil && w.checkFacts(set).scopePending && w.protectedTestChecksStand(basis, delivered, set)
+		return set != nil && w.checkFacts(set).scopePending && w.protectedTestChecksStand(basis, pull, set)
 	}
 	return set == nil && saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
 		basis.Delivery == saved.Delivery && basis.Serial == saved.Serial &&
@@ -195,7 +207,7 @@ func (basis protectedTestEvidence) checkRepository() string {
 	return basis.Delivery.Repository
 }
 
-func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, delivered *TaskAttempt, set *TaskCheckSet) bool {
+func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pull *TaskPull, set *TaskCheckSet) bool {
 	if set == nil || set.Serial != basis.Serial {
 		return false
 	}
@@ -208,7 +220,7 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, del
 	// current Verification version and exact pull scope must still match.
 	pruning := facts
 	pruning.scopePending = false
-	ids, known := w.taskPullChecks(set, pruning, w.ReportedPull(delivered), basis.Delivery.Number)
+	ids, known := w.taskPullChecks(set, pruning, pull, basis.Delivery.Number)
 	if !known {
 		return false
 	}
@@ -237,16 +249,22 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 		if !a.PassStands {
 			continue
 		}
-		basis, delivered := w.protectedTestBasis(a)
-		if delivered == nil || keepsSet(basis.CheckRepository, basis.Delivery.Head) {
+		basis, pull, delivered := w.protectedTestBasis(a)
+		if pull == nil || keepsSet(basis.CheckRepository, basis.Delivery.Head) {
 			continue
 		}
 		set := w.checkSet(basis.CheckRepository, basis.Delivery.Head)
-		if !w.protectedTestChecksStand(basis, delivered, set) {
+		if !w.protectedTestChecksStand(basis, pull, set) {
 			continue
 		}
 		reader := &dependencyResultsReader{q: tx}
-		delivery, err := reader.protectedTaskFinalization(ctx, w, delivered)
+		var delivery *protectedTaskDelivery
+		var err error
+		if delivered != nil {
+			delivery, err = reader.protectedTaskFinalization(ctx, w, delivered)
+		} else {
+			delivery, err = reader.protectedPullFinalization(ctx, w, pull)
+		}
 		if err != nil {
 			return err
 		}
