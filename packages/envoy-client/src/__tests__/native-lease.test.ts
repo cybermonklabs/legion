@@ -270,10 +270,10 @@ describe("a claim", () => {
   });
 
   test("K4: without an epoch it does not go again by itself, but reads the holder first", () => {
-    const desk = new Desk().someone("s2").silent("claim");
+    const desk = new Desk().silent("claim");
     desk.lease = take(desk.lease, desk.now, undefined);
     desk.run().silent().someone("s3").repeat();
-    expect(desk.calls).toEqual(["claim hard", "read"]);
+    expect(desk.calls).toEqual(["read", "claim hard", "read"]);
     expect([desk.held?.session, desk.told]).toEqual(["s3", ["lost s3"]]);
   });
 
@@ -657,25 +657,24 @@ describe("new rights while a call has no answer", () => {
     expect(changed(desk)).toEqual(["claim soft", "read"]);
   });
 
-  for (const [what, seen] of [
-    ["an epoch", 1n],
-    ["no epoch", undefined],
+  for (const [what, seen, calls, end] of [
+    ["an epoch goes", 1n, ["claim hard if 1"], ["lost s2", "held"]],
+    ["no epoch is over", undefined, ["read"], ["lost s2"]],
   ] as const) {
-    test(`a claim by force that saw ${what} still goes after the refusal of an earlier claim, also under new rights`, () => {
+    test(`a claim by force that saw ${what} after the refusal of an earlier claim, also under new rights`, () => {
       const late = new Desk().someone("s2").silent("claim").start();
       late.lease = take(late.lease, late.now, seen);
       late.since();
       late.silent().answer().run();
-      const hard = seen === undefined ? "claim hard" : `claim hard if ${seen}`;
-      expect(late.since()).toEqual([hard]);
-      expect(late.told).toEqual(["lost s2", "held"]);
+      expect(late.since()).toEqual([...calls]);
+      expect(late.told).toEqual([...end]);
 
       const rights = new Desk().someone("s2").silent("claim").start();
       rights.lease = take(rights.lease, rights.now, seen);
       rights.lease = rightsChanged(rights.lease, rights.now);
       rights.since();
-      expect(rights.silent().run().since()).toEqual([hard]);
-      expect(rights.told.at(-1)).toBe("held");
+      expect(rights.silent().run().since()).toEqual([...calls]);
+      expect(rights.told.at(-1)).toBe(end.at(-1));
     });
   }
 
@@ -690,10 +689,19 @@ describe("new rights while a call has no answer", () => {
     }
   });
 
-  test("K4: a claim by force that saw no epoch does not go again", () => {
-    const desk = new Desk().someone("s2").silent("claim");
+  test("K4: a claim by force that saw no epoch looks again where the connection changes after the look", () => {
+    const desk = new Desk().silent("read", "claim");
     desk.lease = take(desk.lease, desk.now, undefined);
-    expect(changed(desk.run())).toEqual(["claim hard", "read"]);
+    desk.run().answer();
+    desk.lease = connected(desk.lease, desk.now);
+    expect(desk.run().since()).toEqual(["read", "read"]);
+    expect(desk.answer().run().since()).toEqual(["claim hard"]);
+  });
+
+  test("K4: a claim by force that saw no epoch does not go again", () => {
+    const desk = new Desk().silent("claim");
+    desk.lease = take(desk.lease, desk.now, undefined);
+    expect(changed(desk.run().someone("s2"))).toEqual(["read", "claim hard", "read"]);
     expect(desk.told).toEqual(["lost s2"]);
   });
 
@@ -824,8 +832,8 @@ describe("the host's request", () => {
   test("K4: new rights while the holder is read for a claim by force without an epoch read it again", () => {
     const desk = new Desk().someone("s2").silent("claim", "read");
     desk.lease = take(desk.lease, desk.now, undefined);
-    desk.run().repeat().lease = rightsChanged(desk.lease, desk.now);
-    expect(desk.run().calls).toEqual(["claim hard", "read", "read"]);
+    desk.run().lease = rightsChanged(desk.lease, desk.now);
+    expect(desk.run().calls).toEqual(["read", "read"]);
   });
 
   test("K10: the claims of a pending role do not lengthen the waits after lost leases", () => {
@@ -876,13 +884,14 @@ describe("the host's request", () => {
   });
 
   test("a release of an epoch that is gone meanwhile does not go again", () => {
-    const desk = new Desk().start().silent("release");
+    const desk = new Desk().start().silent("release", "read");
     desk.lease = giveUp(desk.lease, desk.now, "release");
     desk
       .run()
       .take(superseded(desk.lease, desk.page(), desk.now, least))
       .run();
-    expect(nextOf(desk.lease, desk.now)).toEqual({});
+    expect(desk.since()).toEqual(["claim soft", "release 1", "read"]);
+    expect(desk.repeat().since()).toEqual(["read"]);
   });
 
   test("K10: a second word of the same loss does not start the growing waits again", () => {
@@ -972,11 +981,14 @@ describe("the host's request", () => {
   });
 
   test("a lease that is gone needs no release", () => {
-    for (const gone of [claimAgain, superseded]) {
-      const desk = new Desk().start();
+    for (const [gone, looks] of [
+      [claimAgain, []],
+      [superseded, ["read"]],
+    ] as const) {
+      const desk = new Desk().start().silent("read");
       desk.lease = giveUp(desk.lease, desk.now, "release");
       desk.take(gone(desk.lease, desk.page(), desk.now, least)).run();
-      expect(desk.since()).toEqual(["claim soft"]);
+      expect(desk.since()).toEqual(["claim soft", ...looks]);
     }
   });
 

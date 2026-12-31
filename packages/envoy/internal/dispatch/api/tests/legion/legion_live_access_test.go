@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sync"
 	"testing"
@@ -12,9 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -93,7 +97,7 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 			world.recordPhase(t, "reviewing")
 			requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 			world.hub.Settle(t)
-			world.bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+			world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
 			world.bob.Refusal(t, "", "INVALID_FRAME")
 		})
 	}
@@ -101,7 +105,8 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 
 // TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect: bob sees LIVE-1 through
 // a group, and the process's shared connection to Postgres is lost. The group is written without him, and
-// its notification reaches no one: the hub takes the event of the group's change and sends bob nothing.
+// its notification reaches no one. The process's own read of the event log, which needs no such
+// connection, wakes the hub: it takes the event of the group's change and sends bob nothing.
 // The connection comes back and he is refused NOT_FOUND. Control: leave AccessWake nil and he is sent
 // nothing.
 func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect(t *testing.T) {
@@ -113,6 +118,7 @@ func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnec
 
 	redial := world.notices.Drop(t)
 	world.writeGroup(t)
+	world.notices.Hub.Signal(events.EventsChannel)
 	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "the group's change")
 	world.bob.SentNothingUnread(t, "the group lost bob while nothing listened")
 	redial()
@@ -123,7 +129,7 @@ func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnec
 // which neither view shows, changes its owner. The hub is held as it begins the check that this change
 // owes, and OTHER changes its owner ten times more. While it is held the hub still takes the event of
 // each change. Released, it ends that check and runs one more for the ten, and each check reads the
-// projects of its two callers once. Control: call recheckLegionViews from receive as well and the hub
+// projects of its two callers once. Control: call recheckViews from receive as well and the hub
 // reads them once more for each event.
 func TestABurstOfAccessChangesOwesTheHubOneMoreCheck(t *testing.T) {
 	t.Parallel()
@@ -174,8 +180,8 @@ func TestABurstOfAccessChangesOwesTheHubOneMoreCheck(t *testing.T) {
 // TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails: bob sees LIVE-1 through a group
 // that is written without him, and the check that this change owes loses its database connection. No
 // event marks his view, so only the failed check can have it read again: once the view's quiet period has
-// passed, its own check refuses him NOT_FOUND. Control: drop recheckLegionViews's call of
-// dirtyLegionViews and he is sent nothing.
+// passed, its own check refuses him NOT_FOUND. Control: drop recheckViews's call of
+// dirtyAllLocked and he is sent nothing.
 func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()
@@ -185,11 +191,7 @@ func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *tes
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
 	world.hub.Settle(t)
 
-	lost := make(chan struct{})
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
-		_ = conn.Close(ctx)
-		close(lost)
-	})
+	lost := testserver.LoseNextAccessCheck(gate)
 	mark := world.hub.Mark()
 	world.writeGroup(t)
 	testwait.Receive(t, "the check to lose its connection", lost)
@@ -202,7 +204,7 @@ func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *tes
 // TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject: bob's live view of VAULT's board
 // is refused LEGION_NOT_CONFIGURED, since VAULT names no daemon, and stays subscribed. The board is read
 // again with the same answer, which he is not told twice. VAULT becomes private, and his next frame is
-// PROJECT_NOT_FOUND. Control: have holdLegionSubsLocked send a refusal only to a subscriber who was told
+// PROJECT_NOT_FOUND. Control: have holdSubsLocked send a refusal only to a subscriber who was told
 // none and he is sent nothing.
 func TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject(t *testing.T) {
 	t.Parallel()
@@ -211,11 +213,42 @@ func TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject(t *tes
 	bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
 	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
 	bob.Refusal(t, "board", "LEGION_NOT_CONFIGURED")
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	world.hide(t, "VAULT")
 	bob.Refusal(t, "board", "PROJECT_NOT_FOUND")
+}
+
+func TestAPrivateProjectsBoardOpensForAMemberItListsAndNotForAnother(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@example.com"
+	world := newIssueViewWorld(t)
+	apitest.NameLegionDaemon(t, world.rig.Handler, "VAULT", "http://legion-vault.invalid:13370")
+	apitest.SeedLegionObservation(t, world.rig.Database, "VAULT", "VAULT-1", legion.FieldPhase, `"planning"`, world.hub.Clock.Now())
+	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, carol, "full", "VAULT")
+	world.hide(t, "VAULT")
+	world.notices.Run(t)
+
+	bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
+	bob.Send(t, testserver.DeliverySubscribe("missing", testserver.LegionView("NOWHERE")))
+	missing := bob.Refusal(t, "missing", "PROJECT_NOT_FOUND")
+	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
+	if hidden := bob.Refusal(t, "board", "PROJECT_NOT_FOUND"); hidden.Message != missing.Message {
+		t.Errorf("bob's view of the hidden VAULT's board is refused with %q, want the missing NOWHERE's %q", hidden.Message, missing.Message)
+	}
+
+	listed := world.rig.DialBuild(t, "dev", apitest.AsUser(carol))
+	listed.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
+	var board core.LegionBoardResponseForTest
+	if body := listed.Snapshot(t, "board").Body; json.Unmarshal(body, &board) != nil {
+		t.Fatalf("carol's snapshot of VAULT's board is %s, want a board", body)
+	}
+	if card := testserver.LegionCard(t, board, "VAULT-1"); card.Title != issueViewBlockerTitle {
+		t.Errorf("carol's card for VAULT-1 has the title %q, want %q", card.Title, issueViewBlockerTitle)
+	}
+	bob.Send(t, testserver.DeliverySubscribe("next", testserver.LegionView("NOWHERE")))
+	bob.Refusal(t, "next", "PROJECT_NOT_FOUND")
 }
 
 // TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach: VAULT is private and hidden from bob, so his
@@ -250,6 +283,7 @@ func TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach(t *testing.T) {
 func TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce(t *testing.T) {
 	t.Parallel()
 	world := newIssueViewWorld(t)
+	world.notices.Run(t)
 	open := func(login string) *testserver.SocketClient {
 		client := world.rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.Send(t, testserver.DeliverySubscribe("issue", legionIssueSubscription("LIVE-1")))
@@ -257,7 +291,7 @@ func TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce(t *testing.T) {
 	}
 	alice := open(issueViewAlice)
 	alice.Snapshot(t, "issue")
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	world.markPhase(t, "reviewing")
@@ -294,7 +328,7 @@ func TestAnIssuesViewOpenedAfterALossIsReadWithThePresentAccess(t *testing.T) {
 	world.hide(t, "VAULT")
 	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, issueViewBob, "full", "VAULT")
 	bob := world.open(t, issueViewBob)
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	takeOffUnheard(t, world.rig.Database, "VAULT", issueViewBob)
@@ -313,7 +347,7 @@ func TestASubscriptionThatMissedTheCheckOfALossIsRefused(t *testing.T) {
 	world.notices.Run(t)
 	world.open(t, issueViewAlice)
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	frame, mark := world.takeFrame(t, issueViewBob), world.hub.Mark()
@@ -339,7 +373,7 @@ func TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess(t *testi
 	world.notices.Run(t)
 	world.open(t, issueViewAlice)
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	frame := world.takeFrame(t, issueViewBob)
@@ -359,7 +393,7 @@ func TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess(t *testi
 // TestASlowCheckKeepsAReaderWhoHasTheProjectAgain: bob and carol see LIVE-1 through a group. The group is
 // written without them, and the check that this change owes is held once it has read that the first of
 // the two sees LIVE no more. The group is written with both again. Released, the check refuses neither:
-// LIVE-1 changes its phase and each is sent it. Control: have legionViewers return its first answer and
+// LIVE-1 changes its phase and each is sent it. Control: have subViewers return its first answer and
 // the one who was read first is refused NOT_FOUND.
 func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 	t.Parallel()
@@ -371,7 +405,7 @@ func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 	world.notices.Run(t)
 	readers := map[string]*testserver.SocketClient{"bob": world.open(t, issueViewBob), "carol": world.open(t, carol)}
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	reads, reached, released := 0, make(chan struct{}), make(chan struct{})
@@ -409,8 +443,8 @@ func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 // that he sees LIVE no more. He is then named on LIVE by a statement that is not announced, as where the
 // notification is still on its way, and his second tab opens the same view with the access that he has
 // now. Released, the check says nothing to the second tab and has the view read again for it, and the
-// tab is sent LIVE-1's next phase. Controls: have holdLegionSubsLocked take the answer of any listed
-// subscription of the same caller and the second tab is refused NOT_FOUND; drop holdLegionSubs's call of
+// tab is sent LIVE-1's next phase. Controls: have holdSubsLocked take the answer of any listed
+// subscription of the same caller and the second tab is refused NOT_FOUND; drop holdSubs's call of
 // joinedUncheckedLocked and the view is not read again.
 func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	t.Parallel()
@@ -420,7 +454,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	world.notices.Run(t)
 	world.open(t, issueViewBob)
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 
 	held.Armed.Store(true)
@@ -436,7 +470,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	mark := world.hub.Mark()
 	held.Let()
 	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
-	second.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
 	second.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")
@@ -449,7 +483,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 // TestALossIsToldWhileAccessKeepsChanging: bob sees LIVE-1 through a group that is written without him,
 // and access changes again during each read of a caller's projects, so no answer of the check is still
 // the present one when it ends. Bob is refused NOT_FOUND all the same. Control: drop the bound of
-// legionViewers and the check never ends, so he is sent nothing.
+// subViewers and the check never ends, so he is sent nothing.
 func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()
@@ -474,7 +508,7 @@ func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 // LIVE-1 is refused NOT_FOUND. His event feed is open, and he is given LIVE: its access list names him, or
 // a group that it names gets him as a member. The feed sends him the event of that change, which is all
 // that tells his page to ask again, and the same subscription, sent again, is answered a snapshot. Control:
-// have eventVisible withhold the event and he hears nothing.
+// have seesEvent withhold the event and he hears nothing.
 func TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed(t *testing.T) {
 	t.Parallel()
 	for event, give := range map[string]func(t *testing.T, world *issueViewWorld){

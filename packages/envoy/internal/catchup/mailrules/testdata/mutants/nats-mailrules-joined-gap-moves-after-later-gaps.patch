@@ -1,0 +1,12 @@
+# nats-mailrules-joined-gap-moves-after-later-gaps: overflow moves the joined loss behind later gaps.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAJoinedGapStaysAtTheLaterMembersPlace
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -128,3 +128,5 @@
+-			out[newer] = joinLostGaps(out[older], out[newer], joinedID)
++			joined := joinLostGaps(out[older], out[newer], joinedID)
++			out = slices.Delete(out, newer, newer+1)
+ 			out = slices.Delete(out, older, older+1)
++			out = append(out, joined)
+ 			return GapDecision{Gaps: out, Write: true}
