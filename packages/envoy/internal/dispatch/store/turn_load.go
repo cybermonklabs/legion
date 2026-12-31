@@ -22,9 +22,10 @@ type TurnLoad struct {
 // lock. The write waits for load.Owner from its arrival, and its opening locks that owner. When it may
 // go, it loads once, however often its opening then runs, and goes on in the place that it had.
 //
-// Writes that load one Key go one at a time, in their order, from the start of the load to the end of
-// the turn. While one loads, neither it nor one that waits for it holds up any other write of the
-// owner. A load is no wait: no limit ends it, and it counts toward none. Its error ends the write.
+// Writes that load or claim one Key (ClaimDocument) go one at a time, in their order, from the start of
+// the load to the end of the turn. While one loads, neither it nor one that waits for it holds up any
+// other write of the owner. A load is no wait: no limit ends it, and it counts toward none. Its error
+// ends the write.
 func (p *Pool) BeginInTurnLoading(ctx context.Context, load TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	return p.beginInTurn(ctx, turnWriter{load: &load, opening: opening})
 }
@@ -63,15 +64,21 @@ func (q *turnQueue) startLoad(t *turn) {
 	t.state = turnLoading
 	clear(t.claims)
 	t.claims[t.load] = turnExclusive
-	q.loads[t.load] = true
 	for _, lock := range t.order {
 		t.waits[lock] = true
 	}
+	q.holdAside(t, t.load)
+}
+
+func (q *turnQueue) holdAside(t *turn, documents ...turnLock) {
 	var passed []turnLock
-	for _, behind := range q.byLock[t.load] {
-		for _, lock := range behind.order {
-			if !slices.Contains(passed, lock) {
-				passed = append(passed, lock)
+	for _, document := range documents {
+		q.loads[document] = t
+		for _, behind := range q.byLock[document] {
+			for _, lock := range behind.order {
+				if !slices.Contains(passed, lock) {
+					passed = append(passed, lock)
+				}
 			}
 		}
 	}
@@ -79,5 +86,56 @@ func (q *turnQueue) startLoad(t *turn) {
 }
 
 func (q *turnQueue) standsAside(t *turn, lock turnLock) bool {
-	return lock != t.load && q.loads[t.load]
+	return len(q.loads) > 0 && slices.ContainsFunc(t.order, func(known turnLock) bool {
+		return known.load != "" && known != lock && q.loads[known] != nil
+	})
+}
+
+func (q *turnQueue) leaveOwners(t *turn) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !t.ended || t.holds != 1 {
+		return
+	}
+	var documents, left []turnLock
+	for _, lock := range t.order {
+		if lock.load != "" {
+			documents = append(documents, lock)
+		} else {
+			left = append(left, lock)
+		}
+	}
+	t.order = documents
+	q.leave(t, left)
+	q.holdAside(t, documents...)
+	q.wakeOn(left)
+}
+
+// ClaimDocument claims a document of owner for a write that changes it, in the opening of the write's
+// transaction (Pool.BeginInTurn). The claim is in this process's memory alone. It lasts as long as the
+// write's turn, also past LeaveOwners, and it is the claim of the TurnLoad with the same Owner and Key.
+// Outside an opening it does nothing.
+func ClaimDocument(tx pgx.Tx, owner Owner, document string) error {
+	turn := openingTurn(tx)
+	switch {
+	case turn == nil:
+		return nil
+	case turn.busy:
+		return errTurnBusy
+	case !turn.writer.queue.claim(turn.writer.turn, []turnLock{{owner: owner, load: document}}, turnExclusive, turn.reached):
+		turn.busy = true
+		return errTurnBusy
+	}
+	return nil
+}
+
+// LeaveOwners gives back each lock of the turn of tx's write but the documents that it claimed
+// (ClaimDocument). A write calls it once its transaction has ended and it has published what it
+// changed, and then reads its documents again. While it does, neither it nor a write that waits for
+// one of them holds up any other write of the owner. It does nothing where more than one HoldTurn
+// keeps the turn.
+func LeaveOwners(tx pgx.Tx) {
+	if turn := turnOf(tx); turn != nil {
+		turn.writer.queue.leaveOwners(turn.writer.turn)
+	}
 }
