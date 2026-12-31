@@ -866,11 +866,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if answer.IssueKey == nil {
-			reads, err := core.DirectMessageReadable(r.Context(), tx, answer.ID)
-			if err == nil && !reads {
-				err = core.ErrMessageMissing
-			}
-			if err != nil {
+			if err := core.RefuseUnreadDirectMessage(r.Context(), tx, answer.ID, core.ErrMessageMissing); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}

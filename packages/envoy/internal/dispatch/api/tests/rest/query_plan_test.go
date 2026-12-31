@@ -91,7 +91,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	alice := model.Actor{ID: "alice", Kind: "user"}
+	alice := model.Actor{ID: "alice", Kind: "user", Credential: &model.Credential{}}
 	credential, err := access.CredentialArgument(alice)
 	if err != nil {
 		t.Fatal(err)

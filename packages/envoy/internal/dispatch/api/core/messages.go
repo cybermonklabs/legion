@@ -201,12 +201,8 @@ func (s *Server) PrepareStoredMessage(
 		return nil, err
 	}
 	if _, _, admitted := AdmittedCallerIn(ctx); admitted && issueKey == nil && parent.ID != "" {
-		reads, err := DirectMessageReadable(ctx, tx, parent.ID)
-		if err != nil {
+		if err := RefuseUnreadDirectMessage(ctx, tx, parent.ID, errNoConversationMessage); err != nil {
 			return nil, err
-		}
-		if !reads {
-			return nil, errNoConversationMessage
 		}
 	}
 	if err := WithdrawnMessageRefusal(parent.Deleted); err != nil {
@@ -482,18 +478,21 @@ func WithdrawnMessageRefusal(deleted bool) error {
 
 var errNoConversationMessage = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
 
-// DirectMessageReadable is whether the admitted caller may read the direct message id. While no project is private, everybody
-// may who reaches the question.
-func DirectMessageReadable(ctx context.Context, q Queryer, id string) (bool, error) {
+// RefuseUnreadDirectMessage answers hidden where the admitted caller may not read the direct message id. While no project is
+// private, everybody may who reaches the question.
+func RefuseUnreadDirectMessage(ctx context.Context, q Queryer, id string, hidden error) error {
 	credential, err := replyReader(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	var reads bool
 	if err := q.QueryRow(ctx, directMessageReadableQuery, id, credential).Scan(&reads); err != nil {
-		return false, fmt.Errorf("read whether the caller may read direct message %s: %w", id, err)
+		return fmt.Errorf("read whether the caller may read direct message %s: %w", id, err)
 	}
-	return reads, nil
+	if !reads {
+		return hidden
+	}
+	return nil
 }
 
 func LoadMessageReplyParent(

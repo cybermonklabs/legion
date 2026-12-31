@@ -227,6 +227,10 @@ func (s *Server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		}
 		return
 	}
+	if err == nil && status == http.StatusOK && reply.IssueKey == nil {
+		// A repeated report of a delivery gives out the answer that another agent can have written.
+		err = core.RefuseUnreadDirectMessage(r.Context(), s.Deps.Store.Pool, reply.ID, core.ErrMessageMissing)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -335,11 +339,7 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		return messageRead{}, false
 	}
 	if root.IssueKey == nil && root.ID != id {
-		reads, err := core.DirectMessageReadable(ctx, s.Deps.Store.Pool, root.ID)
-		if err == nil && !reads {
-			err = missing
-		}
-		if err != nil {
+		if err := core.RefuseUnreadDirectMessage(ctx, s.Deps.Store.Pool, root.ID, missing); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}

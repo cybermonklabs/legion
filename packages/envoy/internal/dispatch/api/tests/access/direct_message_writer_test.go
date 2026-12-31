@@ -309,11 +309,14 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	}
 	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the member's question for the visible one",
 		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, asked, joined)
-	reportAgain := func() *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/messages/"+asked+"/reply",
-			map[string]any{"actor": map[string]any{"kind": "session", "id": visibleAgent}, "attempt": 1, "body": "Heard."})
+	reportAgain := func(key string) *httptest.ResponseRecorder {
+		request := apitest.JsonRequest(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply",
+			map[string]any{"actor": map[string]any{"kind": "session", "id": visibleAgent}, "attempt": 1, "body": "Heard."}, nil)
+		request.Header.Set("Authorization", "Bearer agent-token")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return serve(request)
 	}
-	if response := reportAgain(); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {
+	if response := reportAgain("while-hidden-is-private"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("a repeated report of the delivery that the hidden agent answered gets %d %s, want 404", response.Code, response.Body.String())
 	}
 
@@ -340,7 +343,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	if response := answerTo(joined); response.Code != http.StatusCreated {
 		t.Errorf("control: once HIDDEN is public, an outsider's answer to the hidden agent's message gets %d %s, want 201", response.Code, response.Body.String())
 	}
-	if response := reportAgain(); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {
+	if response := reportAgain("while-hidden-is-public"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, a repeated report of that delivery gets %d %s, want the answer", response.Code, response.Body.String())
 	}
 	post(hidden, visibleAgent, "While all is public: hiddenwordnine.", asked)
@@ -366,6 +369,9 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		if response, missing := readOwn(version, ownAnswer), readOwn(version, uuid.NewString()); response.Code != missing.Code || response.Body.String() != missing.Body.String() {
 			t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation by %s: %d %s, want %d %s", version, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 		}
+	}
+	if response := reportAgain("while-hidden-is-public"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {
+		t.Errorf("HIDDEN is private again: a report repeated under its key from before gets %d %s, want 404", response.Code, response.Body.String())
 	}
 	readAnswers("HIDDEN is private again", false, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
 }
