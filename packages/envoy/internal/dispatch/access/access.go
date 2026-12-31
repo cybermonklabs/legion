@@ -232,6 +232,11 @@ func SeesEveryRow(viewer model.Viewer) bool {
 	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
+// EveryRowSeen is SeesEveryRow of the viewer that viewerParam binds.
+func EveryRowSeen(viewerParam string) string {
+	return `(` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "open") + ` and not ` + ViewerFlag(viewerParam, "private") + `)`
+}
+
 // ProjectClause passes a row of the project projectExpr names when the viewer sees that project.
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
@@ -467,7 +472,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
 // every party is a session, and every session party passes both SessionClause and
-// SessionContentClause. Every such conversation is a session's content: a file of its conversation
+// SessionContentClause. A party "reader:session:<id>" excuses that session from seeing the others
+// (MessagePartiesSQL); it is no party itself, and the session's person is not excused.
+// Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
 // what it wrote bounds, so each session party is held to the rule the live agent view keeps for the
@@ -497,11 +504,13 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				or (%[3]s and (not %[6]s or coalesce(cardinality(%[1]s), 0) > 0))
 				or (not %[3]s and coalesce(cardinality(%[1]s), 0) > 0 and not exists (
 					select 1 from unnest(%[1]s) party
-					where party not like 'session:%%'
+					where party not like 'session:%%' and party not like 'reader:%%'
 					offset 0)))
 			and not exists (
 				select 1 from unnest(%[1]s) party
-				where party like 'session:%%' and not (%[5]s and %[7]s)
+				where party like 'session:%%'
+					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('reader:session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
+					and not (%[5]s and %[7]s)
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),
@@ -564,7 +573,7 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // every viewer that is not a restricted member's.
 // What a broker token that names one project writes, CredentialCovers states: every project's
 // objects that a credential naming no project may write, but for a private project that the token
-// does not name. Each write check of internal/dispatch/api asks it with the visibility of the
+// does not name or that the person it acts for does not see. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
 //
 // Under a context that carries a span (WithSpan), the call is inside it, refused or not.
