@@ -1870,6 +1870,27 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
   expect(problems).toEqual([]);
 });
 
+test("after a press on its title the keys still work in the Open agents sheet, below xl", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const close = (name: string) => sheet.getByRole("button", { exact: true, name: `Close ${name}` });
+  await expect(close("open agents")).toBeFocused();
+  for (const [key, control] of [
+    ["Tab", close("open agents")],
+    ["Shift+Tab", close(first.name)],
+    ["j", openRow(sheet, first)],
+  ] as const) {
+    await sheet.getByRole("heading", { name: "Open agents", exact: true }).click();
+    await page.keyboard.press(key);
+    await expect.soft(control, `${key} after a press on the sheet's title`).toBeFocused();
+  }
+});
+
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
 test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
   page,
