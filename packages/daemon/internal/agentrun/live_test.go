@@ -279,10 +279,10 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	time.Sleep(quiet)
 	eventually(t, 2*time.Minute, "a second turn did not end", free)
-	if longest := gap(); longest > 100*time.Millisecond {
+	if longest, reads := gap(); longest > 100*time.Millisecond {
 		t.Errorf("for %s the journal had neither a turn nor a job, and then a turn with the result came", longest)
 	} else {
-		t.Logf("the longest time without a turn or a job in the journal, before the last turn: %s", longest)
+		t.Logf("the longest time in which the journal had neither a turn nor a job before the last turn: %s, in %d reads", longest, reads)
 	}
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
@@ -442,23 +442,23 @@ func given(t *testing.T, rows []codexRow, output string) []codexRow {
 	return got
 }
 
-// longestGap reads the journal's file every few milliseconds until the case is over. It gives the longest time in
-// which the file had neither an open turn nor a job, between two moments when it had one.
-func longestGap(t *testing.T, file string) func() time.Duration {
+// longestGap reads the journal's file every few milliseconds until the case is over. It gives the longest time from
+// one read with an open turn or a job to the next one, where a read between the two had neither, and the number of
+// all reads that had one.
+func longestGap(t *testing.T, file string) func() (time.Duration, int) {
 	t.Helper()
-	over, longest := make(chan struct{}), make(chan time.Duration)
+	over, ended := make(chan struct{}), make(chan struct{})
 	stop := sync.OnceFunc(func() { close(over) })
 	t.Cleanup(stop)
+	var most time.Duration
+	reads := 0
 	go func() {
-		defer close(longest)
+		defer close(ended)
 		var last time.Time
-		var most time.Duration
+		missed := false
 		for {
 			select {
 			case <-over:
-				longest <- most
-				return
-			case <-t.Context().Done():
 				return
 			case <-time.After(3 * time.Millisecond):
 			}
@@ -468,17 +468,20 @@ func longestGap(t *testing.T, file string) func() time.Duration {
 			}
 			at := time.Now()
 			if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &kept) != nil || kept.Open == nil && len(kept.Held) == 0 {
+				missed = true
 				continue
 			}
-			if !last.IsZero() {
+			if missed && !last.IsZero() {
 				most = max(most, at.Sub(last))
 			}
-			last = at
+			last, missed = at, false
+			reads++
 		}
 	}()
-	return func() time.Duration {
+	return func() (time.Duration, int) {
 		stop()
-		return <-longest
+		<-ended
+		return most, reads
 	}
 }
 
