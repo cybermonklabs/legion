@@ -812,6 +812,7 @@ tool_harness_test(
         "//packages/claude-envoy:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",
+        "//packages/legion-cli:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
         "//plugins/pi-dispatch:changelog",
@@ -853,7 +854,12 @@ _RELEASE_PROGRAMS = {
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/merge-bot-check",
     ],
+    "legion_cli": [],
 }
+
+_LEGION_CLI_RELEASE_PACKAGES = [
+    ":legion_cli_release_packages",
+] if _RELEASE_PROGRAMS["legion_cli"] else []
 
 # keep
 [
@@ -867,6 +873,7 @@ _RELEASE_PROGRAMS = {
         scope = programs,
     )
     for family, programs in _RELEASE_PROGRAMS.items()
+    if programs
 ]
 
 # keep
@@ -879,6 +886,8 @@ harness_test(
         "release_paths_test",
     ],
     data = [
+        ".github/legion-cli.json",
+        "BUILD.bazel",
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
         ".github/scripts/release-build-legion.sh",
@@ -893,6 +902,62 @@ harness_test(
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
+    ] + _LEGION_CLI_RELEASE_PACKAGES,
+)
+
+# keep
+tool_harness_test(
+    name = "release_build_legion_cli_test",
+    size = "small",
+    src = ".github/scripts/release-build-legion-cli.test.sh",
+    data = [
+        ".bun-version",
+        ".github/scripts/release-build-legion-cli.sh",
+        ".github/scripts/testdata/legion-cli/go",
+        ".github/scripts/testdata/legion-cli/main.go.txt",
+        ".github/scripts/testdata/legion-cli/two.json",
+        "LICENSE",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_legion_cli_ship_check_test",
+    size = "small",
+    src = ".github/scripts/release-legion-cli-ship-check.test.sh",
+    data = [
+        ".github/scripts/release-legion-cli-ship-check.sh",
+        ".github/scripts/testdata/legion-cli/two.json",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_carry_legion_cli_test",
+    size = "small",
+    src = ".github/scripts/release-carry-legion-cli.test.sh",
+    data = [
+        ".github/scripts/release-carry-legion-cli.sh",
+        ".github/scripts/release-check-packed-legion-cli.sh",
+        "//packages/legion-cli:carry.ts",
+        "//packages/legion-cli:launcher.js",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "jq",
+        "tar",
     ],
 )
 
@@ -948,6 +1013,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-bump.sh",
+    ".github/scripts/release-carry-legion-cli.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
     ".github/scripts/release-npm-package-exists.sh",
@@ -960,6 +1026,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/release-envoy-infra.yaml",
+    ".github/workflows/release-legion-cli.yaml",
     ".github/workflows/release-envoy-listener.yaml",
     ".github/workflows/worker-image.yaml",
 ]

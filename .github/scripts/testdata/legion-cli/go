@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $1 == build && $2 == -trimpath && $3 == -buildvcs=false ]]
+shift 3
+flags=
+if [[ $1 == -ldflags ]]; then
+  flags=$2
+  shift 2
+fi
+[[ $# == 3 && $1 == -o && -f go.mod && -f $3/main.go ]]
+printf '%s %s/%s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "${PWD##*/}" "$3" "$flags" > "$2"

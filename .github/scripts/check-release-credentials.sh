@@ -170,6 +170,7 @@ def _mapping_with_line(loader, node):
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
+CLI = Path(".github/workflows/release-legion-cli.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
@@ -232,7 +233,7 @@ NOT_DEPENDENCY_SCRIPTS = (
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
+WORKFLOWS = [RELEASE, CLI, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -971,7 +972,7 @@ for path in WORKFLOWS:
             continue
         check_job(
             path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc,
-            path == RELEASE and name in CREDENTIAL_FREE_BUILDS,
+            (path == RELEASE and name in CREDENTIAL_FREE_BUILDS) or path == CLI,
         )
 
 
@@ -1158,7 +1159,7 @@ def check_postgres_signer() -> None:
 
 
 SIGNER_PREFIXES = {
-    WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
+    WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v", "legion-cli-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
 LEGION_QUEUE = "release-publish-legion"
@@ -1289,7 +1290,10 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
         output = "current"
         if path == WORKER:
             run = str(step.get("run", ""))
+            if step.get("id") == "legion_cli_attest":
+                output = "legion_cli"
             for markers, family in (
+                (("@sjawhar/legion-cli-", "legion-cli-v"), "legion_cli"),
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
                 (("@sjawhar/pi-legion", "pi-legion-v"), "pi_legion"),
                 (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
@@ -1312,7 +1316,7 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
 
 def check_release_calls() -> None:
     shapes = {
-        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
+        "publish": (WORKER, ["legion_cli_build", "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
         "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
@@ -1343,6 +1347,7 @@ def check_production() -> None:
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     signer_label = {LISTENER: "Listener", WORKER: "worker"}
     for path, events in {
+        CLI: {"workflow_call", "pull_request"},
         RELEASE: {"push", "workflow_dispatch"},
         LISTENER: {"workflow_call", "workflow_run"},
         INFRA: {"workflow_call"},

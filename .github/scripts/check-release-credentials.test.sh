@@ -116,6 +116,7 @@ LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 PROVIDER=.github/workflows/aws-provider.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
+CLI=.github/workflows/release-legion-cli.yaml
 
 write_green() {
   local dir=$1
@@ -261,8 +262,16 @@ jobs:
         with:
           persist-credentials: false
       - run: echo hello
+  legion_cli_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_cli_state == 'reserved'
+    uses: ./.github/workflows/release-legion-cli.yaml
+    permissions:
+      contents: read
+    with:
+      version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_cli.version }}
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_cli_build, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
@@ -703,7 +712,11 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-dispatch-v --tag "pi-dispatch-v$PI_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-envoy-v --tag "claude-envoy-v$CLAUDE"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-cli-v --tag "legion-cli-v$LEGION_CLI"
           printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
+      - name: Publish Legion CLI
+        if: steps.source.outcome == 'success' && steps.source.outputs.legion_cli == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-cli-v$LEGION_CLI" notes SHA256SUMS'
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
@@ -972,6 +985,31 @@ ln -s "$script_dir/shell_commands.py" "$green/.github/scripts/shell_commands.py"
 ln -s "$script_dir/workflow_conditions.py" "$green/.github/scripts/workflow_conditions.py"
 write_green "$green/.github/workflows"
 printf 'jobs: {}\n' > "$green/.github/workflows/dispatch-ci-inputs.yaml"
+cat > "$green/$CLI" <<'YAML'
+name: Check Legion CLI
+on:
+  workflow_call:
+  pull_request:
+jobs:
+  build:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/release-build-legion-cli.sh --version 1.2.3 --out out
+      - run: .github/scripts/release-push.sh no-credential
+  ship_check:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/release-legion-cli-ship-check.sh assets 1.2.3
+      - run: .github/scripts/release-push.sh no-credential
+YAML
 
 echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
@@ -986,6 +1024,12 @@ refuses() {
   check "$2 in $1: exits 1" "$(is "$status" 1)"
   check "$2 in $1: names the problem" "$(contains "$out" "^::error::$1:[0-9]*: $5")"
 }
+refuses "$CLI" cli-ship-without-tripwire $'      - run: .github/scripts/release-push.sh no-credential\n' '' \
+  "job 'ship_check' runs dependency code (.*), so its last step must be the tripwire" 2
+refuses "$WORKER" cli-unguarded 'steps.source.outputs.legion_cli == '\''true'\''' "steps.source.outputs.current == 'true'" \
+  "job 'publish' step 'Publish Legion CLI' must follow the source guard"
+refuses "$WORKER" cli-no-exact-tag 'release-current-source.sh" legion-cli-v --tag' 'release-current-source.sh" legion-v --tag' \
+  "job 'publish' step 'source' must run the checkout's read-only exact-tag guard"
 reserve_line=$'          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$TAG")\n'
 for row in "$BACKFILL reserve_releases" "$PROVIDER reserve"; do
   read -r workflow job <<< "$row"
@@ -2655,7 +2699,7 @@ refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests
 refuses "$LISTENER" listener-unqueued-latest '"$IMAGE" amd64.oci.tar' '"$IMAGE:latest" amd64.oci.tar' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
 refuses "$WORKER" worker-unqueued-unguarded "steps.source.outcome == 'success' && " '' \
-  "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 6
+  "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 7
 refuses "$WORKER" worker-unqueued-family 'release-current-source.sh" legion-v --tag "legion-v$LEGION"' \
   'release-current-source.sh" pi-envoy-v --tag "pi-envoy-v$PI_ENVOY"' \
   "job 'publish_worker' step 'source' must run the checkout's read-only exact-tag guard" 2
