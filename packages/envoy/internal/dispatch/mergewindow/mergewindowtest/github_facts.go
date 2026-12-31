@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -47,12 +48,8 @@ func dispatchVerificationRun(app int64) mergewindow.GitHubCheckEvidence {
 // fake GitHub applies by default (ci-ok pinned to RequiredCheckApp, one approval), their Version
 // included.
 func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
-	rules := &mergewindow.GitHubReadinessRules{
-		Ref: p.BaseRef, Required: []string{"ci-ok"},
-		Checks:  mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}}},
-		Reviews: mergewindow.ReviewRules{Approvals: 1},
-	}
-	rules.Checks.Version = RulesVersion(*rules)
+	rules := gitHubInputsRules(p.BaseRef)
+	rules.Checks.Version = gitHubInputsVersion()
 	p.GitHubReadiness = &mergewindow.GitHubReadiness{
 		Head: p.Head, BaseRef: p.BaseRef, Base: base, Review: "APPROVED", Conflict: "MERGEABLE",
 		Rules: rules,
@@ -63,6 +60,16 @@ func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
 		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
 	}
 }
+
+func gitHubInputsRules(ref string) *mergewindow.GitHubReadinessRules {
+	return &mergewindow.GitHubReadinessRules{
+		Ref: ref, Required: []string{"ci-ok"},
+		Checks:  mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}}},
+		Reviews: mergewindow.ReviewRules{Approvals: 1},
+	}
+}
+
+var gitHubInputsVersion = sync.OnceValue(func() string { return RulesVersion(*gitHubInputsRules("")) })
 
 // RulesVersion is the Version a read of GitHub's rules endpoint gives where it answers the rules
 // that rules describe (githubapp.BranchRulesOf): a fixture whose facts change the rules they were
