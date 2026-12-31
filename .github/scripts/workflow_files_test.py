@@ -104,6 +104,15 @@ class WorkflowFilesTest(unittest.TestCase):
                         )
         self.assertGreater(checked, 0, f"no workflow steps use {flag}")
 
+    def test_prepare_packages_checkouts_do_not_keep_credentials(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        steps = workflow["jobs"]["prepare-packages"]["steps"]
+        checkouts = [step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+        self.assertTrue(checkouts, "prepare-packages has no checkout steps")
+        for settings in checkouts:
+            with self.subTest(path=settings.get("path")):
+                self.assertTrue(settings.get("persist-credentials") is False, "checkout must disable credential persistence")
+
     def test_stalled_checkouts_return_to_the_action_for_retry(self):
         for filename in ("ci.yaml", "main-cache.yaml"):
             workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
