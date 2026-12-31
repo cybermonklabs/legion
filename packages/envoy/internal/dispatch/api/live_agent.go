@@ -82,18 +82,18 @@ func (s *server) serveAgentView(ctx context.Context, stream core.LiveStreamer, s
 	}
 	viewCtx, stop := context.WithCancel(ctx)
 	ended := make(chan string, 1)
-	go func() {
+	var relaying duty.Work
+	relaying.Go(func() {
 		defer close(ended)
 		if seen {
 			ended <- s.relayAgentConversation(viewCtx, stream, sub, sessionID)
 		} else {
 			holdUnseenAgentView(viewCtx, stream, sub)
 		}
-	}()
+	})
 	defer func() {
 		stop()
-		for range ended {
-		}
+		relaying.Wait()
 	}()
 	for {
 		var reason string
