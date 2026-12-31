@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -938,4 +939,26 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 			records.requireHeld(t, privIntruder, "after the registration", map[string]bool{holdingProcess: !superseded})
 		})
 	}
+}
+
+func TestARegistrationThatCannotReadTheListOfPrivateProjectsAsksAgain(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	counted := countsRefusals(c.rig.deps)
+	c.registerForProof(t, "INFRA", "PRIV")
+	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("INFRA", "PRIV"), accessSession), http.StatusOK, "the session's claim")
+	list := &c.private.private.view
+	readable := list.Swap(nil)
+	stopKnownRecord(t, c.private, accessSession, func(context.Context, int) error {
+		list.Store(readable)
+		return nil
+	})
+	register := func() *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...)
+	}
+
+	requirePrivateListOutage(t, register(), "the registration that could not read the list at first")
+	counted(t, refusal.PrivateProjectsUnknown, 1)
+	requireStatus(t, register(), http.StatusForbidden, "the registration made again")
+	c.requireHolder(t, accessRole, "")
 }

@@ -224,7 +224,7 @@ func TestARefusedPrivateRegistrationChecksContinuityBeforeCleanup(t *testing.T) 
 				answer := call(http.MethodPost, subscribeRoute, body)
 				requireStatus(t, answer, http.StatusForbidden, name)
 				refused++
-				counted(t, refusal.RegistrationContinuity, refused)
+				counted(t, refusal.RegistrationNotProven, refused)
 				if holder := rig.holder(t, privRole); holder != privOwner {
 					t.Errorf("%s released the private role: holder %q", name, holder)
 				}
@@ -414,11 +414,12 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
 				want, retry := http.StatusServiceUnavailable, "1"
 				if !asked.entryUnread && (unopened || asked.blind) {
-					want, retry, cause = http.StatusForbidden, "", refusal.RegistrationContinuity
+					want, retry, cause = http.StatusForbidden, "", refusal.RegistrationNotProven
 				}
 				requireStatus(t, answer, want, "cleanup with unread registration authority")
 				if asked.entryUnread {
 					cause = refusal.PrivateProjectsUnknown
+					requirePrivateListOutage(t, answer, "cleanup with neither the list nor the entry read")
 					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
 					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
 						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
@@ -1089,7 +1090,7 @@ func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *te
 			counted := countsRefusals(rig.deps)
 			answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", "notifications.team.authorization"))
 			requireStatus(t, answer, http.StatusForbidden, "replace a broker entry whose known record is missing or damaged")
-			counted(t, refusal.RegistrationContinuity, 1)
+			counted(t, refusal.RegistrationNotProven, 1)
 			if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 				t.Errorf("the public registration changed the broker session: before %+v, after %+v", before, after)
 			}
