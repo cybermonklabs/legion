@@ -577,7 +577,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 		t.Run(mode.name+"/two records of one comment", func(t *testing.T) {
 			id := "c-records-" + mode.name
 			if err := joinedWrite(service, func(ctx context.Context) error {
-				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: id, By: reuseAlice}, fmt.Sprintf("Step %d one is taken first", section+6), nil)
+				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: id, By: reuseAlice}, fmt.Sprintf("Step %d two is taken next", section+1), nil)
 				return err
 			}); err != nil {
 				t.Fatalf("anchor the comment: %v", err)
