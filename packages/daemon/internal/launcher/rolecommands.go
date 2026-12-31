@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -155,34 +156,25 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	process.output = []io.Writer{stdout, stderr}
 	process.cmd.Dir = command.Directory
 	process.cmd.WaitDelay = roleCommandDrain
-	started, err := m.startHeld(process.cmd)
+	started, space, unheld, err := m.startInSpace(ctx, process.cmd)
 	_ = process.write.Close()
 	if err != nil {
 		_ = process.status.Close()
 		return fmt.Errorf("start %s for role %s: %w", command.Argv[0], m.role, err)
 	}
-	defer started()
-	roleInit := process.cmd.Process
-	var user *os.File
-	if m.cfg.MicroVM {
-		if user, err = holdRoleNamespace(roleInit.Pid); err != nil {
-			_ = roleInit.Kill()
-			_ = process.status.Close()
-			_ = process.cmd.Wait()
-			return fmt.Errorf("hold the user namespace the role's command runs in, which the launcher ends it by: %w", err)
-		}
-		defer func() { _ = user.Close() }()
+	if unheld != nil {
+		cancel()
 	}
 	wait := func() error {
+		m.awaitHold(space)
 		raw, _ := io.ReadAll(process.status)
 		_ = process.status.Close()
 		reported := parseStatus(raw)
 		waitErr := process.cmd.Wait()
+		started()
 		flushRoleOutput(process.output)
-		if user != nil {
-			if swept := sweepUserNamespace(user); swept != nil {
-				return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
-			}
+		if swept := m.endSpaces(space); swept != nil && !m.letGoOfEnded(space, process.cmd.ProcessState) {
+			return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
 		}
 		switch {
 		case reported != nil:
@@ -192,12 +184,10 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
-	return awaitRoleCommand(ctx, command, wait, func() {
-		_ = roleInit.Kill()
-		if user != nil {
-			_ = sweepUserNamespace(user)
-		}
-	})
+	return cmp.Or(unheld, awaitRoleCommand(ctx, command, wait, func() {
+		_ = process.cmd.Process.Kill()
+		_ = m.endSpaces(space)
+	}))
 }
 
 func (m *manager) roleOutput() (stdout, stderr io.Writer) {
@@ -208,7 +198,7 @@ func (m *manager) roleOutput() (stdout, stderr io.Writer) {
 }
 
 func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
-	cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
+	cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = command.Env, command.Stdout, command.Stderr
 	cmd.Dir = command.Directory
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -265,11 +255,25 @@ func (m *manager) startHeld(cmd *exec.Cmd) (func(), error) {
 		}
 		return func() {}, nil
 	}
-	pid, err := m.guard.start(cmd)
+	pid, err := m.guard.startOfRun(cmd)
 	if err != nil {
 		return nil, err
 	}
 	return func() { m.guard.done(pid) }, nil
+}
+
+// startInSpace starts the role-init of a command unless the end of its run came first. In a microVM it
+// also holds its namespace, or says why not.
+func (m *manager) startInSpace(ctx context.Context, cmd *exec.Cmd) (started func(), space *roleSpace, unheld, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if started, err = m.startHeld(cmd); err == nil && m.cfg.MicroVM {
+		space, unheld = m.holdLocked(cmd.Process.Pid)
+	}
+	return started, space, unheld, err
 }
 
 func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() error, end func()) error {
@@ -323,6 +327,14 @@ func (m *manager) releaseRoleCommand(hold *roleCommandHold) {
 }
 
 func (m *manager) endRoleCommands(generation uint64) {
+	for _, hold := range m.cancelRoleCommands(generation) {
+		<-hold.done
+	}
+}
+
+// cancelRoleCommands ends the commands of generation and lets no other one start. It returns the ones
+// it has cancelled and waits for none.
+func (m *manager) cancelRoleCommands(generation uint64) []*roleCommandHold {
 	m.mu.Lock()
 	if m.commandsEnded == nil {
 		m.commandsEnded = map[uint64]bool{}
@@ -338,7 +350,5 @@ func (m *manager) endRoleCommands(generation uint64) {
 	for _, hold := range holds {
 		hold.cancel()
 	}
-	for _, hold := range holds {
-		<-hold.done
-	}
+	return holds
 }

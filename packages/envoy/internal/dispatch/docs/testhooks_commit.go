@@ -19,6 +19,8 @@ type commitHooks struct {
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
+	beforeWriteSchemaCheck     atomic.Pointer[func()]
+	beforeWriteStep            atomic.Pointer[func(*Ledger)]
 }
 
 type commitNotes [][]byte
@@ -82,6 +84,18 @@ func (h *commitHooks) storedTextCounts(room string) {
 	}
 }
 
+func (h *commitHooks) writeSchemaCheck() {
+	if hook := h.beforeWriteSchemaCheck.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
+func (h *commitHooks) writeStep(ledger *Ledger) {
+	if hook := h.beforeWriteStep.Load(); hook != nil {
+		(*hook)(ledger)
+	}
+}
+
 func (v schemaVerdict) String() string {
 	switch v {
 	case verdictInsideSchema:
@@ -109,9 +123,11 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`
 	}
-	asks := make([]string, 0, len(n.asks))
-	for id := range n.asks {
-		asks = append(asks, id)
+	asks := make([]string, 0, len(n.asks.ids))
+	if n.verdict == verdictInsideSchema {
+		for id := range n.asks.ids {
+			asks = append(asks, id)
+		}
 	}
 	slices.Sort(asks)
 	touched := make([]touchedJSON, len(n.touched))

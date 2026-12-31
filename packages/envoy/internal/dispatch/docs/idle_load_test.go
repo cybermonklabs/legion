@@ -494,7 +494,7 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 			model.EditOp{Op: "replace", Find: "Charlie paragraph.", With: "Foxtrot paragraph.[^1]\n\n[^1]: A note."},
 			"Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.[^1]\n\n[^1]: A note.\n", 9, unguarded,
 		},
-		{"with block preconditions, which run the edits a second time", last, stored, 9, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
+		{"with block preconditions", last, stored, 6, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
 			blocks, err := service.Blocks(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the blocks' tokens: %v", err)
@@ -617,7 +617,7 @@ func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
 				return err
 			}
 		}},
-		{"an upload over the document", "Before.\n", 3, 3, func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
+		{"an upload over the document", "Before.\n", 4, 5, func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
 			precondition, err := replacementPrecondition(context.Background(), service, artifactID)
 			if err != nil {
 				t.Fatal(err)
@@ -650,7 +650,7 @@ func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
 				t.Fatalf("the write = %v, want it taken, and its transaction free to sit idle", err)
 			}
 			if steps != write.steps {
-				t.Errorf("the write said %d times that it still computes, want %d: before the first reading, and between each two steps over the whole text without its links", steps, write.steps)
+				t.Errorf("the write said %d times that it still computes, want %d: before and after each reading, between each two steps over the whole text without its links, and before the write", steps, write.steps)
 			}
 		})
 		t.Run(write.name+" that loses its session", func(t *testing.T) {
@@ -692,6 +692,40 @@ func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
 			if stored, err := service.Text(context.Background(), artifactID); err != nil || stored != write.before {
 				t.Errorf("after the lost write the document reads %d bytes (%v), want its %d from before", len(stored), err, len(write.before))
 			}
+		})
+	}
+}
+
+func TestAnUploadSaysThatItStillComputesAfterEachStepOverTheWholeText(t *testing.T) {
+	t.Parallel()
+	const bound = 5 * time.Second
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for at, long := range []string{"its reading", "the placing of its anchors", "the marking of its anchors"} {
+		t.Run("after "+long, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newImpatientDocument(t, bound, "Alpha paragraph.\n\nBravo paragraph.\n")
+			insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000002", "Bravo")
+			steps := 0
+			service.whileComputing = func() {
+				if steps++; steps == at+2 {
+					testwait.Span(t, stillWorkingEvery, "the upload says that it still computes only once this time has passed")
+				}
+			}
+			const uploaded = "Charlie paragraph.\n\nBravo paragraph.\n"
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				precondition, err := replacementPrecondition(ctx, service, artifactID)
+				if err != nil {
+					return err
+				}
+				_, err = service.ReplaceText(ctx, artifactID, uploaded, alice, precondition)
+				return errors.Join(err, requireIdleBound(ctx, "75s"))
+			}); err != nil {
+				t.Fatalf("the upload that computed for long in %s: %v, want it taken, and its transaction free to sit idle", long, err)
+			}
+			if steps != 4 {
+				t.Errorf("the upload said %d times that it still computes, want 4: before its reading, and after its reading, its placing and its marking", steps)
+			}
+			waitForDocumentText(t, service, artifactID, uploaded)
 		})
 	}
 }
