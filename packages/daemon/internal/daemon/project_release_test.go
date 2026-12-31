@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -158,10 +159,15 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 // TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection runs the release over the three pods an earlier
 // release read: LEGION-208, whose implementer it read through its shim; LEGION-209, where only a reviewer runs, and
 // LEGION-210, where no role runs, both of which it read through the pod's launcher. Neither the dry run nor the
-// authorized release may call either reader, and each pod is deleted with no count, reason or asked role.
+// authorized release may call either reader, and each pod is deleted with no count, reason or asked role. A fourth
+// pod, LEGION-211, is in use: its implementer reports a running subagent, so the release keeps it while it deletes
+// the eligible three, and takes it once that work ends. Each claim the release stops keeps its recorded session for
+// the next boot.
 func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.T) {
 	t.Parallel()
 	issues := []string{"LEGION-208", "LEGION-209", "LEGION-210"}
+	const busy = "LEGION-211"
+	all := append(slices.Clone(issues), busy)
 	claimOf := func(issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 		token := mustClaimToken(t, issue, role)
 		c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role, Generation: 1,
@@ -171,11 +177,14 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 		}
 		return c
 	}
+	working := claimOf(busy, claim.RoleImplementer, supervise.StateIdle)
+	working.ActivityBackground, working.ActivityKinds = true, []string{"subagent"}
 	claims := []supervise.Claim{
 		claimOf("LEGION-208", claim.RoleImplementer, supervise.StateReady),
 		claimOf("LEGION-208", claim.RoleReviewer, supervise.StateReady),
 		claimOf("LEGION-209", claim.RoleReviewer, supervise.StateReady),
 		claimOf("LEGION-210", claim.RoleImplementer, supervise.StateQueued),
+		working,
 	}
 	setup := func(t *testing.T) (*supervisor, *fake.Runtime, *releaseRecord, *releasePods) {
 		t.Helper()
@@ -190,7 +199,7 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 			}
 		}
 		pods := &releasePods{}
-		for _, issue := range issues {
+		for _, issue := range all {
 			pods.sandboxes = append(pods.sandboxes, runtime.ProjectSandbox{Name: "legion-legion-" + strings.ToLower(issue),
 				Kind: runtime.ProjectSandboxIssue, Issue: issue, Tree: issue, PodUID: "uid-" + issue, ConfiguredImage: true})
 		}
@@ -199,7 +208,7 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 	}
 	inspectedNothing := func(t *testing.T, result api.ProjectReleaseResult, rt *fake.Runtime, pods *releasePods) {
 		t.Helper()
-		for _, issue := range issues {
+		for _, issue := range all {
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-"+strings.ToLower(issue))
 			if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.WorkingCopyChanged != nil || line.Refusal != "" ||
 				line.Reason != "" || len(line.Asked) != 0 {
@@ -215,6 +224,13 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 		if reads := len(rt.CallsOf("WorkspaceWork")) + len(rt.CallsOf("PodWorkspaceWork")); reads != 0 {
 			t.Errorf("the release read a workspace %d times through the supervisor's runtime, want no read", reads)
 		}
+	}
+	deletedPods := func(pods *releasePods) []string {
+		pods.mu.Lock()
+		defer pods.mu.Unlock()
+		deleted := slices.Clone(pods.deleted)
+		slices.Sort(deleted)
+		return deleted
 	}
 
 	t.Run("the dry run", func(t *testing.T) {
@@ -236,14 +252,59 @@ func TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection(t *testing.
 
 	t.Run("the authorized release", func(t *testing.T) {
 		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
 		sup, rt, records, pods := setup(t)
-		inspectedNothing(t, runRelease(t, records, sup, pods), rt, pods)
-		pods.mu.Lock()
-		deleted := slices.Clone(pods.deleted)
-		pods.mu.Unlock()
-		slices.Sort(deleted)
-		if !slices.Equal(deleted, issues) {
-			t.Errorf("the release deleted the pods of %v, want those of %v", deleted, issues)
+		var busyReads atomic.Int64
+		records.activityRead = func(token claim.Token) {
+			if token == working.Token {
+				busyReads.Add(1)
+			}
+		}
+		r := testReleaser(ctx, &projectRelease{}, records, sup, pods)
+		r.reread = reportReleaseReread
+		view, started, err := r.Start(ctx, time.Minute, false)
+		if err != nil || !started {
+			t.Fatalf("Start = started %v, %v; want the release started", started, err)
+		}
+
+		testwait.Eventually(t, "the eligible pods deleted, or the release's finish", func() bool {
+			return slices.Equal(deletedPods(pods), issues) || records.finishWrites() != 0
+		})
+		from := busyReads.Load()
+		testwait.Eventually(t, "three more reads of "+busy+"'s activity report, or the release's finish", func() bool {
+			return busyReads.Load() >= from+3 || records.finishWrites() != 0
+		})
+		if deleted, finishes := deletedPods(pods), records.finishWrites(); !slices.Equal(deleted, issues) || finishes != 0 {
+			t.Fatalf("while %s's implementer reports a running subagent the release deleted the pods of %v and wrote its finish %d times, want those of %v deleted and %s kept",
+				busy, deleted, finishes, issues, busy)
+		}
+
+		reportOf(t, sup, working.Token, time.Now())
+		var result api.ProjectReleaseResult
+		if err := json.Unmarshal(testwait.Receive(t, "the release's finish", records.finished), &result); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(view.BoundAt) {
+			t.Errorf("the release finished after its bound %s, want it finished once %s's background work ended", view.BoundAt.Format(time.RFC3339Nano), busy)
+		}
+		inspectedNothing(t, result, rt, pods)
+		if deleted := deletedPods(pods); !slices.Equal(deleted, all) {
+			t.Errorf("the release deleted the pods of %v, want those of %v", deleted, all)
+		}
+		for _, c := range claims {
+			if c.State == supervise.StateQueued {
+				continue
+			}
+			line := releaseClaimLine(t, api.ProjectReleaseResponse{Result: result}, c.Token)
+			if line.Session != c.Session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
+				t.Errorf("the release's line of %s is %+v, want its recorded session %q, ended project_release, which the next boot starts", c.Token, line, c.Session)
+			}
+			stored, ok, err := records.ReadClaim(ctx, c.Token)
+			if err != nil || !ok || stored.Session != c.Session || stored.Generation != c.Generation || !stored.ProjectReleased() {
+				t.Errorf("%s is stored %s on session %q generation %d with the release mark %t (%t, %v), want queued with the release mark and its recorded session %q generation %d",
+					c.Token, stored.State, stored.Session, stored.Generation, stored.ProjectReleaseStopped, ok, err, c.Session, c.Generation)
+			}
 		}
 	})
 }
