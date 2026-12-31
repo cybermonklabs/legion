@@ -13,7 +13,7 @@ type stagingQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-const stagingHoldMatch = `select u.base_sha from merge_bot_stagings u
+const stagingHoldMatch = `select 1 from merge_bot_stagings u
  where u.repo=$1 and u.verdict='unknown'
  and jsonb_path_query_array(u.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(u.members,'$[*].head')=to_jsonb($3::text[])
@@ -33,15 +33,11 @@ func readStagingHold(ctx context.Context, q stagingQuerier, repo string, numbers
 	if err != nil {
 		return mergebot.StagingHold{}, err
 	}
-	bases, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	found, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
 		return mergebot.StagingHold{}, err
 	}
-	h := mergebot.StagingHold{Count: len(bases)}
-	if len(bases) > 0 {
-		h.BaseSHA = bases[0]
-	}
-	return h, nil
+	return mergebot.StagingHold{Count: len(found)}, nil
 }
 func stagingHeadKeys(members []mergebot.Member) ([]int, []string) {
 	numbers := make([]int, len(members))

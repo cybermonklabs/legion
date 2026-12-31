@@ -95,31 +95,8 @@ func splitByStagingHolds(members []Member, holds []StagingMemberHold) ([]Member,
 	if len(holds) == 0 {
 		return members, nil
 	}
-	for _, h := range holds {
-		if h.Whole && h.Cooldown.Active && sameStagingMembers(h.Members, members) {
-			blocked := make(map[int]StagingMemberHold, len(members))
-			for _, m := range members {
-				blocked[m.Number] = h
-			}
-			return nil, blocked
-		}
-	}
 	blocked := map[int]StagingMemberHold{}
-	for _, unit := range StagingUnits(members) {
-		for _, h := range holds {
-			if h.OneMember || !h.Cooldown.Active || !h.prefixOf(unit) {
-				continue
-			}
-			for _, m := range unit {
-				blocked[m.Number] = h
-			}
-			break
-		}
-	}
 	for _, m := range members {
-		if _, held := blocked[m.Number]; held {
-			continue
-		}
 		i := slices.IndexFunc(holds, func(h StagingMemberHold) bool {
 			return h.OneMember && h.Cooldown.Active && sameStagingMembers(h.Members, []Member{m})
 		})

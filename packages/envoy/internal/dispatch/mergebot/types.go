@@ -399,8 +399,7 @@ type Staging struct {
 // StagingHold is the bounded history of unknown results for one unit's exact heads since a run
 // that held all those heads last passed.
 type StagingHold struct {
-	BaseSHA string
-	Count   int
+	Count int
 }
 
 // StagingCooldown is a retry deadline and its database-time eligibility result.
