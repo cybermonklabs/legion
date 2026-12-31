@@ -17,10 +17,6 @@ body: |-
   `409 STALE_EPOCH`, whose text named the daemon's project and epoch. Dispatch runs the sync again
   for that caller. This holds for a push and for the five-minute import too.
 
-  A keyed run report whose GitHub call meets a rate limit no longer loses its `Idempotency-Key`. The
-  record of the limit marked the key committed, so a repeat after the limit answered
-  `409 KEY_COMMITTED`. The repeat now runs the request.
-
   When the Legion fence refuses a daemon's close of an issue, a document at its item limit keeps the
   time of its next settlement. The refused close moved it by ten minutes.
 time: 2026-12-29T08:30:00Z
