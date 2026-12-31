@@ -340,6 +340,8 @@ func nearCopyReadStage(err error) string {
 	return NearCopyStageScore
 }
 
+type fixtureNearCopyKey struct{}
+
 func (s *Server) readDuplicateCandidates(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 	bound time.Duration, floor float64,
@@ -379,6 +381,18 @@ func (s *Server) readDuplicateCandidates(
 		return nil, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = NearCopyStageTerms
+	if observed, fixture := ctx.Value(fixtureNearCopyKey{}).(func(bool)); fixture {
+		var hasCandidates bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select from issues where project_key = $1 and status <> 'done')
+		`, project).Scan(&hasCandidates); err != nil {
+			return nil, fmt.Errorf("read whether the fixture project has open issues: %w", err)
+		}
+		observed(!hasCandidates)
+		if !hasCandidates {
+			return nil, nil
+		}
+	}
 	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)
 	if err != nil {
 		return nil, err

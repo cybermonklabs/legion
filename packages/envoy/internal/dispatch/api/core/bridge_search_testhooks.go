@@ -17,6 +17,10 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+func WithFixtureNearCopyCheck(ctx context.Context, observed func(bool)) context.Context {
+	return context.WithValue(ctx, fixtureNearCopyKey{}, observed)
+}
+
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
 const CrossProjectGraceForTest = crossProjectGrace
