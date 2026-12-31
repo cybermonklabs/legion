@@ -46,6 +46,10 @@ const (
 	containerName   = "builder"
 )
 
+// JobMemory is the memory request and limit of every builder Job. The builder derives the
+// engine's Node heap limit from it when the Job's cgroup memory limit cannot be read.
+const JobMemory = "16Gi"
+
 // Options selects the Job's identity, placement, disk profile, and builder input.
 // Set Name for scheduler adoption or GenerateName for a session submission.
 // The request supplies the builder's input, while Kubernetes supplies the actual Job name.
@@ -156,7 +160,7 @@ func Render(opts Options) (*batchv1.Job, error) {
 
 	requests := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("4"),
-		corev1.ResourceMemory:           resource.MustParse("16Gi"),
+		corev1.ResourceMemory:           resource.MustParse(JobMemory),
 		corev1.ResourceEphemeralStorage: *resource.NewQuantity(opts.DiskProfile.RequestBytes, resource.DecimalSI),
 	}
 	limits := requests.DeepCopy()

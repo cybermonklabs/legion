@@ -2,8 +2,10 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +14,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+// The Job process's cgroup file system and its cgroup membership.
+const (
+	jobCgroupRoot       = "/sys/fs/cgroup"
+	jobCgroupMembership = "/proc/self/cgroup"
+)
+
+// nodeHeapSourceJobMemory is the heap limit's source when it derives from jobspec.JobMemory.
+const nodeHeapSourceJobMemory = "job-memory"
+
+// cgroupV1Unlimited is the smallest value that cgroup v1's memory.limit_in_bytes holds for a
+// group with no limit: the largest whole number of pages in an int64, for pages up to 64 KiB.
+const cgroupV1Unlimited = math.MaxInt64 &^ (64<<10 - 1)
 
 type measurementReport struct {
 	Compression         []compressionRow `json:"compression"`
@@ -20,6 +36,8 @@ type measurementReport struct {
 	CgroupPeakBytes     *int64           `json:"cgroupPeakBytes"`
 	CgroupFile          string           `json:"cgroupFile"`
 	CgroupError         string           `json:"cgroupError,omitempty"`
+	NodeHeapLimitBytes  int64            `json:"nodeHeapLimitBytes"`
+	NodeHeapLimitSource string           `json:"nodeHeapLimitSource"`
 }
 
 type compressionRow struct {
@@ -44,7 +62,10 @@ func (report *measurementReport) addCompression(values []CompressionMeasurement)
 	}
 }
 
-func (report *measurementReport) readMemory(cgroupMount string, membership []byte) {
+// cgroupMemoryFile returns the path of a memory controller file of the cgroup that membership,
+// the text of /proc/<pid>/cgroup, names: v1File under a cgroup v1 memory controller when
+// membership names one, else v2File in the cgroup v2 group.
+func cgroupMemoryFile(cgroupMount string, membership []byte, v2File, v1File string) (string, error) {
 	var group, file string
 	var legacy bool
 	for line := range strings.SplitSeq(string(membership), "\n") {
@@ -54,21 +75,28 @@ func (report *measurementReport) readMemory(cgroupMount string, membership []byt
 			continue
 		}
 		if slices.Contains(strings.Split(controllers, ","), "memory") {
-			group, file, legacy = member, "memory.max_usage_in_bytes", true
+			group, file, legacy = member, v1File, true
 			break
 		}
 		if hierarchy == "0" && controllers == "" {
-			group, file = member, "memory.peak"
+			group, file = member, v2File
 		}
 	}
 	if !filepath.IsAbs(group) {
-		report.CgroupError = "the Job's process does not name a cgroup memory membership"
-		return
+		return "", errors.New("the Job's process does not name a cgroup memory membership")
 	}
 	if legacy {
 		cgroupMount = filepath.Join(cgroupMount, "memory")
 	}
-	path := filepath.Join(cgroupMount, filepath.Clean(group), file)
+	return filepath.Join(cgroupMount, filepath.Clean(group), file), nil
+}
+
+func (report *measurementReport) readMemory(cgroupMount string, membership []byte) {
+	path, err := cgroupMemoryFile(cgroupMount, membership, "memory.peak", "memory.max_usage_in_bytes")
+	if err != nil {
+		report.CgroupError = err.Error()
+		return
+	}
 	body, err := os.ReadFile(path)
 	report.CgroupFile = path
 	if err != nil {
@@ -77,19 +105,42 @@ func (report *measurementReport) readMemory(cgroupMount string, membership []byt
 	}
 	peak, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
 	if err != nil || peak <= 0 {
-		report.CgroupError = file + " did not contain a positive byte count"
+		report.CgroupError = filepath.Base(path) + " did not contain a positive byte count"
 		return
 	}
 	report.CgroupPeakBytes = &peak
 }
 
+// nodeHeapLimit returns the old-space limit that the builder gives the engine's Node, in bytes,
+// and the source of the memory limit it derives from (ruling 191 item 7: a base build ran out of
+// Node's default heap). The heap limit is three quarters of the Job's memory limit, rounded down
+// to whole MiB. The memory limit is that of the cgroup that membership names: cgroup v2
+// memory.max, or cgroup v1 memory.limit_in_bytes, and the source is that file's path. When the
+// file cannot be read or sets no limit, it is jobspec.JobMemory, and the source is "job-memory".
+func nodeHeapLimit(cgroupMount string, membership []byte) (int64, string) {
+	jobMemory := resource.MustParse(jobspec.JobMemory)
+	limit, source := jobMemory.Value(), nodeHeapSourceJobMemory
+	if path, err := cgroupMemoryFile(cgroupMount, membership, "memory.max", "memory.limit_in_bytes"); err == nil {
+		if body, err := os.ReadFile(path); err == nil {
+			value, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
+			if err == nil && value > 0 && value < cgroupV1Unlimited {
+				limit, source = value, path
+			}
+		}
+	}
+	const mebibyte = 1 << 20
+	// floor(3 × limit / 4 MiB), split so that 3 × limit cannot overflow.
+	quarters, rest := limit/(4*mebibyte), limit%(4*mebibyte)
+	return (3*quarters + 3*rest/(4*mebibyte)) * mebibyte, source
+}
+
 func (report *measurementReport) measureJobMemory() {
-	body, err := os.ReadFile("/proc/self/cgroup")
+	body, err := os.ReadFile(jobCgroupMembership)
 	if err != nil {
 		report.CgroupError = err.Error()
 		return
 	}
-	report.readMemory("/sys/fs/cgroup", body)
+	report.readMemory(jobCgroupRoot, body)
 }
 
 func writeMeasurements(ctx context.Context, store *codegraphbases.Store, bucket, repo string, repositoryID int64, engine, job, generation string, report measurementReport) error {

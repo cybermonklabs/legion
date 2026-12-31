@@ -3,6 +3,7 @@ package builder
 import (
 	"archive/tar"
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -60,6 +61,8 @@ type BuildInputs struct {
 	TracePath    string
 	RepositoryID int64
 	observePhase func(context.Context, enginePhase) error
+	// cgroupRoot and cgroupMembership replace /sys/fs/cgroup and /proc/self/cgroup in tests.
+	cgroupRoot, cgroupMembership string
 }
 
 type BuildOutput struct {
@@ -69,6 +72,9 @@ type BuildOutput struct {
 	LeasePath    string
 	PeakRSSBytes int64
 	WriteBytes   *int64
+	// NodeHeapLimitBytes is the old-space limit the engine ran with, from NodeHeapLimitSource.
+	NodeHeapLimitBytes  int64
+	NodeHeapLimitSource string
 }
 
 type InvariantError struct {
@@ -331,10 +337,13 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 	if in.Parent != "" {
 		verb, flag, rev = "update", "--parent", in.Parent
 	}
+	// Unreadable membership leaves nodeHeapLimit with the Job's rendered memory limit.
+	membership, _ := os.ReadFile(cmp.Or(in.cgroupMembership, jobCgroupMembership))
+	heapLimit, heapSource := nodeHeapLimit(cmp.Or(in.cgroupRoot, jobCgroupRoot), membership)
 	cmd := builderCommand(ctx, c.launcher, "base", verb, "--repo", in.Repo, flag, rev, "--generation", in.Generation)
 	cmd.Dir = private
 	cmd.Env = append(builderProcessEnv(private), c.settings...)
-	cmd.Env = append(cmd.Env, "CODEGRAPH_SHARED_CONFIG="+config)
+	cmd.Env = append(cmd.Env, "CODEGRAPH_SHARED_CONFIG="+config, "NODE_OPTIONS=--max-old-space-size="+strconv.FormatInt(heapLimit>>20, 10))
 	if in.TracePath != "" {
 		if !filepath.IsAbs(in.TracePath) {
 			return BuildOutput{}, errors.New("CODEGRAPH_TRACE_PARSE path must be absolute")
@@ -401,10 +410,12 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		return BuildOutput{}, fmt.Errorf("read codegraph base %s manifest report: %w", verb, err)
 	}
 	out := BuildOutput{
-		Generation:   in.Generation,
-		ManifestPath: filepath.Join(generationDir, "manifest.json"),
-		DatabasePath: filepath.Join(generationDir, "codegraph.db"),
-		LeasePath:    filepath.Join(generationDir, "lease"),
+		Generation:          in.Generation,
+		ManifestPath:        filepath.Join(generationDir, "manifest.json"),
+		DatabasePath:        filepath.Join(generationDir, "codegraph.db"),
+		LeasePath:           filepath.Join(generationDir, "lease"),
+		NodeHeapLimitBytes:  heapLimit,
+		NodeHeapLimitSource: heapSource,
 	}
 	for _, file := range []string{out.ManifestPath, out.DatabasePath, out.LeasePath} {
 		info, err := os.Lstat(file)

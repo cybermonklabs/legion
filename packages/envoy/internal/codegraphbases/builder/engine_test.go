@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,13 +30,13 @@ const (
 
 // fixtureEngine stands in for the companion engine's Node runtime. It appends its verb and its
 // whole environment to <engine directory>/invocations for each command, for fixtureInvocations.
-// NODE_OPTIONS may only be the builder's heap limit for build and update: an ambient value fails.
+// Build and update must run with the builder's heap limit in NODE_OPTIONS and engine-id with none.
 const fixtureEngine = `#!/bin/sh
 set -eu
 { printf 'invocation %s\n' "$3"; env; printf 'end\n'; } >> "$1/../invocations"
 [ -z "${CODEGRAPH_INHERITED_TEST+x}${CODEGRAPH_SHARED_DIR+x}" ]
 case "$3:${NODE_OPTIONS-unset}" in
-  engine-id:unset|build:unset|update:unset) ;;
+  engine-id:unset) ;;
   build:--max-old-space-size=*|update:--max-old-space-size=*)
     case "${NODE_OPTIONS#--max-old-space-size=}" in ''|0*|*[!0-9]*) exit 1 ;; esac ;;
   *) exit 1 ;;
@@ -214,21 +213,35 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 }
 
 // Ruling 191 item 7: `codegraph base build` ran out of Node's default heap. Build and update
-// run with the builder's heap limit; engine-id runs with none, and the builder's own
-// NODE_OPTIONS never reaches the engine.
+// run with the heap limit that the builder derives from the Job's cgroup memory limit;
+// engine-id runs with none, and the builder's own NODE_OPTIONS never reaches the engine.
 func TestCodegraphBuildSetsTheNodeHeapLimit(t *testing.T) {
 	t.Setenv("NODE_OPTIONS", "--wrong-option")
+	const limit = 8<<30 + 3
+	root := t.TempDir()
+	limitFile := filepath.Join(root, "kube", "builder", "memory.max")
+	writeCgroupFile(t, limitFile, strconv.Itoa(limit)+"\n")
+	membership := filepath.Join(t.TempDir(), "cgroup")
+	writeCgroupFile(t, membership, "0::/kube/builder\n")
+	want := threeQuartersMiB(limit)
+	wantOption := "--max-old-space-size=" + strconv.FormatInt(want/(1<<20), 10)
+
 	cg := prepareEngineFixture(t)
-	full := buildFixtureInputs(t)
-	if _, err := cg.Build(t.Context(), full); err != nil {
-		t.Fatal(err)
+	for _, update := range []bool{false, true} {
+		in := buildFixtureInputs(t)
+		in.cgroupRoot, in.cgroupMembership = root, membership
+		if update {
+			in.Parent, in.TracePath = fixtureParent, filepath.Join(t.TempDir(), "parse.trace")
+		}
+		out, err := cg.Build(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.NodeHeapLimitBytes != want || out.NodeHeapLimitSource != limitFile {
+			t.Errorf("update=%t: build reported a heap limit of %d bytes from %q, want %d bytes from %q",
+				update, out.NodeHeapLimitBytes, out.NodeHeapLimitSource, want, limitFile)
+		}
 	}
-	update := buildFixtureInputs(t)
-	update.Parent, update.TracePath = fixtureParent, filepath.Join(t.TempDir(), "parse.trace")
-	if _, err := cg.Build(t.Context(), update); err != nil {
-		t.Fatal(err)
-	}
-	heapOption := regexp.MustCompile(`^--max-old-space-size=[1-9][0-9]*$`)
 	var verbs []string
 	for _, invocation := range fixtureInvocations(t, filepath.Join(cg.workDir, "invocations")) {
 		verbs = append(verbs, invocation.verb)
@@ -237,8 +250,8 @@ func TestCodegraphBuildSetsTheNodeHeapLimit(t *testing.T) {
 			if len(got) != 0 {
 				t.Errorf("codegraph base engine-id ran with NODE_OPTIONS %q, want none", got)
 			}
-		} else if len(got) != 1 || !heapOption.MatchString(got[0]) {
-			t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want one --max-old-space-size=<MiB>", invocation.verb, got)
+		} else if !slices.Equal(got, []string{wantOption}) {
+			t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want exactly [%q]", invocation.verb, got, wantOption)
 		}
 	}
 	if want := []string{"engine-id", "build", "update"}; !slices.Equal(verbs, want) {
