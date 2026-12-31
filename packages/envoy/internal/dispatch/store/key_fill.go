@@ -398,7 +398,7 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	}
 	var left []string
 	if err := q.QueryRow(ctx, statement, keyFillSteps()).Scan(&left); err != nil {
-		return nil, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
+		return nil, fmt.Errorf("read whether the key fills are done: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil
 }
@@ -571,7 +571,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		peek = func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1`, progress).
 				Scan(&place.next, &place.stale, &place.done, &place.filled)
-			return place, progressRowGone(ErrKeyFillsGone, err)
+			return place, ProgressRowGone(ErrKeyFillsGone, err)
 		}
 		prepare = func(ctx context.Context, tx pgx.Tx, first, past string) error {
 			var sessions []string
@@ -603,7 +603,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled, coalesce(unsourced, 0) from key_fills where table_name = $1 for update`, progress).
 				Scan(&place.next, &place.stale, &place.done, &place.filled, &place.unsourced)
-			return place, progressRowGone(ErrKeyFillsGone, err)
+			return place, ProgressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
 			if fill.places != "" {
@@ -690,7 +690,7 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		var marked, finished bool
 		if err := s.Pool.QueryRow(ctx, `select (select count(*) from key_fills where table_name = any($1::text[]) and started_at is not null) = cardinality($1::text[]),
 			exists (select from key_fills where table_name = $2 and done_at is not null)`, marks, progress).Scan(&marked, &finished); err != nil {
-			return false, progressRowGone(ErrKeyFillsGone, err)
+			return false, ProgressRowGone(ErrKeyFillsGone, err)
 		}
 		if marked && finished {
 			return true, nil
@@ -698,7 +698,7 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		if !marked {
 			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select mark, now() from unnest($1::text[]) mark
 				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks); err != nil {
-				return false, progressRowGone(ErrKeyFillsGone, err)
+				return false, ProgressRowGone(ErrKeyFillsGone, err)
 			}
 		}
 		return false, s.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&own)

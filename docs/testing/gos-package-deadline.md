@@ -10,7 +10,7 @@ Every command that runs one of these packages whole, by name or in a pattern, pa
 
 ```sh
 cd packages/envoy
-go test -tags testhooks -timeout 20m ./internal/dispatch/api/...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/api/...
 ```
 
 Every test file of these packages has the `testhooks` build tag.
@@ -19,11 +19,11 @@ In any other package it leaves out the tests in the files that this tag constrai
 
 A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs each of these packages under `-race` as a test binary of its own, in the `test-arm64` legs.
+CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
 Each of these shards has a 300-second deadline, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
-the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own in the same legs.
-`docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own.
+`docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
 together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
@@ -112,7 +112,7 @@ and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
@@ -172,7 +172,7 @@ without them each of those tests fails naming the services and the variables:
 ```sh
 cd packages/daemon
 LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
-  go test -race -timeout 30m ./internal/daemon/
+  go test $(../envoy/scripts/nats-server-stamp.sh) -race -timeout 30m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

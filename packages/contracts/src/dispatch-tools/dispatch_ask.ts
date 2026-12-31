@@ -1,5 +1,6 @@
 import { ASK_URGENCIES } from "../dispatch-tools-constants";
 import {
+  ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
@@ -27,7 +28,8 @@ export function dispatch_ask() {
     description:
       "Ask a person for an action, permission, or a choice that needs their judgment. " +
       `Ask another agent through Envoy or in an issue comment. ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
-      "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval. " +
+      "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval.\n\n" +
+      `${ASK_BLOCK_FORM}\n\n` +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
       "Use dispatch comment --mention-person <login> for information a person needs now. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +

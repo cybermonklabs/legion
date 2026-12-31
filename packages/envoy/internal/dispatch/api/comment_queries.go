@@ -333,7 +333,8 @@ func (s *server) loadCommentMentions(ctx context.Context, q core.Queryer, commen
 	return mentions, rows.Err()
 }
 
-func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment) (model.Comment, error) {
+func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, comment model.Comment) (model.Comment, error) {
+	comment.Anchor = core.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	comments, err := s.HydrateCommentSideTables(ctx, tx, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err

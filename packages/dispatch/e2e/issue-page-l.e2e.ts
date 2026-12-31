@@ -99,7 +99,7 @@ import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
 
-const LINE_AT_REST = 26;
+const LINE_AT_REST = 24;
 const LINE_AT_MOST = 150;
 
 const CONTROL_LEAST = 24;

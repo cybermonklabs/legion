@@ -2,7 +2,7 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
 load("@tar.bzl", "tar")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 alias(
     name = "nats_server",
@@ -64,7 +64,7 @@ tree_files(
     ],
 )
 
-harness_test(
+tool_harness_test(
     name = "nats_hub_image_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -76,6 +76,7 @@ harness_test(
         "nats_hub_image_test.py",
         ":nats-hub",
         ":nats_hub_go_modules",
+        "//bazel/go:nats_server_stamp.bzl",
         "@ci_nats_2_15_4_alpine",
     ],
     env = {
@@ -83,6 +84,7 @@ harness_test(
         "NATS_HUB_IMAGE": "$(rlocationpath :nats-hub)",
     },
     tags = ["block-network"],
+    tools = ["go_sdk"],
 )
 
 all_files()

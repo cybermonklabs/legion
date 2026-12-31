@@ -63,14 +63,14 @@ Keep several comments, ask replies and ask followers in that fixture, so that a 
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
 Check the response bodies of the same requests, except the four Inbox reads and the `send-at-commit` form of the Send, against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
 
 To refresh the baseline after a change that moves an answer on purpose, run the check from `packages/envoy/internal/dispatch/api` with `-args -expert-press-update <head>`: it rewrites in `testdata/expert_press_baseline.json` only the cases whose bytes differ, recording `<head>` for each, and its diff is what to read before keeping it.

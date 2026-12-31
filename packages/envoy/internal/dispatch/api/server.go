@@ -128,7 +128,7 @@ type DepsInput struct {
 	EnvoyToken string
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
-	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
+	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
 	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
@@ -530,9 +530,9 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and if so has each socket read its reader
-	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
-	// on a server registered with a Store.
+	// live socket is open, whether anything is restricted, and has each socket read its reader again
+	// if something is or was at the check before. It ends with the server's lifetime. Each process
+	// that serves live sockets calls it once, on a server registered with a Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -633,7 +633,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
-	routes := s.routes()
+	routes, brokerRoutes := s.routesWithBrokerReplays()
+	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
 	s.ApproveRefusal = approveOnlyRefusalFor(routes)
@@ -924,14 +925,8 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 	return s.liveSocketViewerOf(r)
 }
 
-// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted: what a request with the same credential is answered where the check
-// judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
-// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
-// same cause to reconnect instead (whileCallerResolves).
-func socketCheckRefusal(ended error) error {
-	if refusal, refused := core.BrokerTokenRefusal(ended); refused {
+func (s *server) socketCheckRefusal(r *http.Request, ended error) error {
+	if refusal, refused := s.BrokerTokenRefusal(r, ended); refused {
 		return refusal
 	}
 	return ended
@@ -942,7 +937,7 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.WriteAuthenticationError(w, r, s.socketCheckRefusal(r, ended))
 	return true
 }
 

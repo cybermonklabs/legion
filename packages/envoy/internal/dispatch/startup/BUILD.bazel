@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "startup_test",
     srcs = [
+        "agreed_undone_test.go",
         "delivery_rank_cutover_test.go",
         "reads_no_message_table_test.go",
         "session_registry_test.go",

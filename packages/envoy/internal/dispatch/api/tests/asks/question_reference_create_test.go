@@ -3,7 +3,6 @@
 package asks_test
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
@@ -26,18 +25,6 @@ func settledQuestionFixture(t *testing.T, title string) (http.Handler, *store.St
 	return handler, database, issue, apitest.BlockAskID(t, handler, issue.Key, "q1")
 }
 
-func questionEdges(t *testing.T, database *store.Store, fromKind, fromID, askID string) int {
-	t.Helper()
-	var edges int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
-		where from_kind = $1 and from_id = $2 and to_kind = 'ask' and to_id = $3
-	`, fromKind, fromID, askID).Scan(&edges); err != nil {
-		t.Fatalf("count the `#q1` edges of %s %s: %v", fromKind, fromID, err)
-	}
-	return edges
-}
-
 func TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new ask citing a question")
@@ -51,7 +38,7 @@ func TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	ask := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created)
-	if edges := questionEdges(t, database, "ask", ask.ID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "ask", ask.ID, question); edges != 1 {
 		t.Fatalf("the new ask's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }
@@ -69,7 +56,7 @@ func TestANewCommentsQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T)
 	comment := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created)
-	if edges := questionEdges(t, database, "comment", comment.ID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "comment", comment.ID, question); edges != 1 {
 		t.Fatalf("the new comment's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }
@@ -96,7 +83,7 @@ func TestANewReplysQuestionReferenceResolvesAgainstItsThreadsDocument(t *testing
 	reply := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created)
-	if edges := questionEdges(t, database, "comment", reply.ID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "comment", reply.ID, question); edges != 1 {
 		t.Fatalf("the new reply's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }
@@ -106,7 +93,7 @@ func TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec(t *testi
 	handler, database, issue, question := settledQuestionFixture(t, "A new message citing a question")
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Answered by #q1."}, "alice")
-	if edges := questionEdges(t, database, "comment", message.ID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "comment", message.ID, question); edges != 1 {
 		t.Fatalf("the new message's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }
@@ -126,7 +113,7 @@ func TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec(t *te
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, requested)
-	if edges := questionEdges(t, database, "ask", request.Ask.ID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "ask", request.Ask.ID, question); edges != 1 {
 		t.Fatalf("the approval request's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }
@@ -137,10 +124,10 @@ func TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument(t *testing.
 
 	apitest.AddAskBlock(t, handler, issue.PrimaryArtifactID, "q2", "Does #q1 settle this?")
 	citing := apitest.BlockAskID(t, handler, issue.Key, "q2")
-	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
 		t.Fatalf("the spec's `#q1` edges to %s = %d, want 1: the block's question is the document's", question, edges)
 	}
-	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
+	if edges := apitest.QuestionEdges(t, database, "ask", citing, question); edges != 0 {
 		t.Fatalf("the new ask block's `#q1` edges to %s = %d, want 0: its block holds its question, which the document indexes", question, edges)
 	}
 }
@@ -174,17 +161,17 @@ func sameEditQuestions(t *testing.T, title string) (http.Handler, *store.Store, 
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()
 	_, database, documentService, issue, question, citing := sameEditQuestions(t, "Two question blocks in one edit")
-	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
+	if edges := apitest.QuestionEdges(t, database, "ask", citing, question); edges != 0 {
 		t.Fatalf("the second new ask block's `#q2` edges to %s = %d at its settlement, want 0: its block holds its question", question, edges)
 	}
-	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
 		t.Fatalf("the spec's `#q2` edges to %s = %d once the settlement opened the asks, want 1: the second block's question is the document's", question, edges)
 	}
 	drainBlockIndexes(t, database, documentService)
-	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
 		t.Fatalf("the spec's `#q2` edges to %s = %d after the block index drained the settlement's scope, want 1: the second block's question is the document's", question, edges)
 	}
-	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
+	if edges := apitest.QuestionEdges(t, database, "ask", citing, question); edges != 0 {
 		t.Fatalf("the second new ask block's `#q2` edges to %s = %d after the drain, want 0: its block holds its question", question, edges)
 	}
 }
@@ -194,7 +181,7 @@ func TestANewAskBlocksOpenedEventNamesNoReferenceItsBlockHolds(t *testing.T) {
 	handler, database, documentService, issue, question, citing := sameEditQuestions(t, "An event of a question citing one of the same edit")
 	apitest.RequireReferencesChanged(t, handler, issue.Key, "ask.opened", citing, nil)
 	drainBlockIndexes(t, database, documentService)
-	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
 		t.Fatalf("the spec's `#q2` edges to %s = %d after the drain, want 1", question, edges)
 	}
 }

@@ -34,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
-			core.ActingSessionMismatchRefusal,
+			core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

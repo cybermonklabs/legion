@@ -29,12 +29,3 @@ type replyRowPlan struct {
 	write       writequeue.Step
 	refusal     error
 }
-
-func deleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
-	if block == nil {
-		return nil
-	}
-	carried := *block
-	carried.Text, carried.Quote, carried.Occurrence = "", nil, nil
-	return &carried
-}

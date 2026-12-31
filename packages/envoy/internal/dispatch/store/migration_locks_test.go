@@ -152,6 +152,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210232943_check_results_id_text": {
 			"check_results": {"ShareUpdateExclusiveLock"},
 		},
+		"20261227145205_asks_anchor_cleared": {
+			"asks": {"ShareUpdateExclusiveLock"},
+		},
+		"20261227145824_comments_anchor_cleared": {
+			"comments": {"ShareUpdateExclusiveLock"},
+		},
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
@@ -263,9 +269,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 	}
 
-	wantAboveAccessRead["20261230170000_comments_direct_posts"] = map[string][]string{
-		"comments": {"AccessExclusiveLock"},
-	}
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"ShareRowExclusiveLock"},

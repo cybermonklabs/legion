@@ -150,6 +150,8 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
       })
       .readonly()
       .optional(),
+    cleared_block_id: z.string().optional(),
+    orphaned_before: z.boolean().optional(),
     ...referenceChangesFields,
     ...threadLoginsFields,
     ...carriedBodyFields,

@@ -683,7 +683,6 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	PresentSearchTxForTest                   = presentSearchTx
-	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery

@@ -998,7 +998,7 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
 		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
-		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
+		Body: route.Body.Kind, BodyNamesWriter: bodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
@@ -1008,17 +1008,6 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		_, facts.Offset = query.Field("offset")
 	}
 	return facts
-}
-
-func bodyNamesWriter(body core.RequestBodyForAPI) bool {
-	actor := reflect.TypeFor[*model.Actor]()
-	return slices.ContainsFunc(core.BodyTypes(body), func(typ reflect.Type) bool {
-		if typ.Kind() != reflect.Struct {
-			return false
-		}
-		field, found := typ.FieldByName("Actor")
-		return found && field.Type == actor
-	})
 }
 
 func CodeStatus(code apicode.Code) any {

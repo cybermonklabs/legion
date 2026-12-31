@@ -774,6 +774,9 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 		"  Many \t spaces\nand\u00a0lines ": "many spaces and lines",
 		"__--..":                            "",
 		"ÉTÉ-Plan":                          "été plan",
+		"Dispatch/Legion/Envoy":             "dispatch legion envoy",
+		"/cmd//dispatch/ main.go /":         "cmd dispatch main go",
+		"//":                                "",
 	} {
 		if got := SearchNameWords(text); got != want {
 			t.Errorf("SearchNameWords(%q) = %q, want %q", text, got, want)
@@ -790,6 +793,9 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 		{"notes.abcdefghijk", "notes-abcdefghijk", "notes abcdefghijk"},
 		{"Design notes.md", "plan", "design notes plan"},
 		{"spec.md", "spec", "spec"},
+		{"plans/rollout.md", "plans-rollout-md", "plans rollout"},
+		{"plans/rollout.md", "plan", "plans rollout plan"},
+		{"/.md", "md", "md"},
 	} {
 		if got := SearchNameOfDocument(row.name, row.slug); got != row.want {
 			t.Errorf("SearchNameOfDocument(%q, %q) = %q, want %q", row.name, row.slug, got, row.want)
@@ -801,5 +807,8 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 	}
 	if got := SearchNameOfIssue("ACME-7142", "Dispatch keeps a keyword search_table"); got != "acme 7142 dispatch keeps a keyword search table" {
 		t.Errorf("SearchNameOfIssue = %q, want its key's and its title's words", got)
+	}
+	if got := SearchNameOfIssue("INFRA-3577", `Write "The Spec" for Dispatch/Legion/Envoy`); got != `infra 3577 write "the spec" for dispatch legion envoy` {
+		t.Errorf("SearchNameOfIssue = %q, want each word of Dispatch/Legion/Envoy apart", got)
 	}
 }

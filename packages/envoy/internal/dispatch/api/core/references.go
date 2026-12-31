@@ -194,39 +194,13 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		answer, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		pinned := answer.Pin.Text
-		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		if answer.Text == pinned {
-			answer.Text = answer.Pin.Text
-		} else {
-			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
-			if err != nil {
-				return model.GraphNode{}, err
-			}
-		}
-		return answer, nil
+		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
-	if err != nil {
+	if err != nil || current {
 		return node, err
 	}
-	if !current {
-		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
-		if err != nil {
-			return node, err
-		}
-	}
-	if _, documentBlock := refs.GraphDocumentBlock(node, ""); documentBlock {
-		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
-	}
-	return node, err
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {

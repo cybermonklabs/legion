@@ -810,15 +810,8 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 	})
 }
 
-// A search that runs its meaning statement draws a plan's snippet from the text that its reader may
-// read, as a search by keywords alone does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding),
-// and so does a related check whose meaning stage answered: a need of an issue in a project made
-// private is gone from the snippet and its tree for a reader outside that project, and stays for a
-// reader inside. Control: the same answer holds an issue that shares no word with the query, so the
-// meaning statement drew the page.
-//
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestASearchByMeaningKeepsANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	const query, meant = "orrery", "Lantern keeping"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -850,19 +843,15 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 		apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
 		return response
 	}
-	check := func(t *testing.T, token string, seesPrivate bool) {
+	check := func(t *testing.T, token string) {
 		t.Helper()
 		requireSnippet := func(name, snippet, tree string) {
 			t.Helper()
 			for part, text := range map[string]string{"snippet": snippet, "snippet tree": tree} {
-				if !strings.Contains(text, prose) || !strings.Contains(text, publicRef) {
-					t.Errorf("%s: the %s lost the plan's prose or its visible need %q: %s", name, part, publicRef, text)
-				}
-				if seesPrivate && !strings.Contains(text, privateRef) {
-					t.Errorf("%s: the %s lost the need %q that its reader may read: %s", name, part, privateRef, text)
-				}
-				if !seesPrivate && (strings.Contains(text, producer) || strings.Contains(text, "hidden-input")) {
-					t.Errorf("%s: the %s names the need of a now private issue, %q: %s", name, part, privateRef, text)
+				for _, typed := range []string{prose, publicRef, privateRef} {
+					if !strings.Contains(text, typed) {
+						t.Errorf("%s: the %s lost %q, which the plan's author typed: %s", name, part, typed, text)
+					}
 				}
 			}
 		}
@@ -884,9 +873,9 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 		}
 		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))
 	}
-	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, true) })
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 	rig.MakePrivate(t)
 	testserver.SettleServed(t, rig.Served)
-	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken, true) })
-	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, false) })
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 }

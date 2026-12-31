@@ -1178,6 +1178,50 @@ func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 	}
 }
 
+// A create dates the first version with the start of its transaction, and the document's own row with
+// a later reading of the clock (docs.QueueNewArtifact). The row's time alone would leave the document
+// out at the very time that its first version names.
+func TestADocumentIsReadFromTheTimeOfItsFirstVersion(t *testing.T) {
+	w := newWorld(t)
+	w.project("ASFV", "carol", when(t, "2026-11-10T08:00:00Z"))
+	first := when(t, "2026-11-10T09:00:00.5Z")
+	created := first.Add(94 * time.Millisecond)
+	for _, document := range []struct {
+		slug     string
+		versions int
+		from     time.Time
+	}{
+		{"written-with-its-first-version", 2, first},
+		{"without-a-version", 0, created},
+	} {
+		t.Run(document.slug, func(t *testing.T) {
+			var id string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				values ('ASFV', $1, $1, 'doc', $2, $3) returning id::text`, document.slug, w.encode(alice), created).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			for number := range document.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A text.', $3)`,
+					id, number+1, first.Add(time.Duration(number)*time.Hour))
+			}
+			for _, row := range []struct {
+				cut  time.Time
+				want int
+			}{{document.from.Add(-time.Microsecond), 0}, {document.from, 1}, {created, 1}} {
+				var found int
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut.Format(time.RFC3339Nano)),
+					`select count(*) from artifacts where id = $1`, id).Scan(&found); err != nil {
+					t.Fatal(err)
+				}
+				if found != row.want {
+					t.Errorf("the read at %s finds the document %d times, want %d", row.cut.Format(time.RFC3339Nano), found, row.want)
+				}
+			}
+		})
+	}
+}
+
 func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()

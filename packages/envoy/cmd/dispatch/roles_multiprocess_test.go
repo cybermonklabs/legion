@@ -1192,6 +1192,7 @@ var workerTakeovers = []workerTakeover{
 				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
 	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) > 0 and bool_and(done_at is not null) from key_fills`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
+	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
 	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
@@ -1219,9 +1220,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
-	{name: "delivery-consumer-" + consumernames.DispatchJobDurable},
-	{name: "delivery-intake-" + consumernames.DispatchJobDurable, durable: consumernames.DispatchJobDurable,
-		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
 	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
@@ -1740,14 +1738,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
 	seedMergedPullRequestSettings(t, r.database)
 	seedCIReconcileHead(t, r.database)
-	now := time.Now().UTC()
-	if err := delivery.UpsertRun(testwait.Context(t), r.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 500, Kind: delivery.DeliveryRunKindDeploy,
-		HeadSHA: strings.Repeat("1", 40), HeadCommitAt: now, StartedAt: now, CreatedAt: &now,
-		URL: "https://github.com/acme/deploy/actions/runs/500",
-	}); err != nil {
-		t.Fatalf("seed the tracked deploy run: %v", err)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /legion/v1/state", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1761,6 +1751,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	tx := r.begin()
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+	r.exec(tx, `update anchor_artifact_spelling_fill set done = false, started_at = null`)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
@@ -1997,8 +1988,6 @@ func (r *workerTakeoverRig) verified(revision uint64) bool {
 func (r *workerTakeoverRig) publishIntakes() {
 	r.t.Helper()
 	publishMergedPullRequests(r.t, r.js, "takeover", 9, 1, 0)
-	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "takeover-job",
-		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 	publishEnvelope(r.t, r.js, "agent", contracts.LegionStateSubject("take"), "takeover-state", fmt.Sprintf(
 		`{"project":"TAKE","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
@@ -2066,10 +2055,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 			rate.serve(w, req)
 		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
 			ciProxy.ServeHTTP(w, req)
-		case path == "/repos/acme/deploy/actions/runs/500/jobs":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9001,"name":"production","status":"completed","conclusion":"success",
-				"started_at":"2026-11-29T12:00:00Z","completed_at":"2026-11-29T12:02:00Z"}]}`)
 		case req.Method == http.MethodPost && path == "/graphql":
 			body, err := io.ReadAll(req.Body)
 			if err != nil {
@@ -2129,6 +2114,7 @@ var workerAloneWork = []workerAloneRow{
 		and exists (select from search_items_bm25_terms where kind = 'comment' and id = '` + bm25OwedItem + `')
 		and exists (select from search_word_projects where project_key = 'ACME' and not listed)
 		and exists (select from search_word_counts where project_key = 'ACME' and word = 'zqxpl')`)},
+	{job: jobAnchorArtifactSpellingFill, seed: (*workerAloneRig).seedAnchorArtifactSpellingFill, check: workerAloneSQL(`select done from anchor_artifact_spelling_fill`)},
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
@@ -2197,7 +2183,7 @@ var workerAloneWork = []workerAloneRow{
 			and payload->>'repo' = 'acme/fan-out' and payload->>'program' = 'worker-alone') = 1
 		and exists (select from deploys where repo = 'acme/fan-out' and program = 'worker-alone'
 			and fanned_out_at is not null and fan_out_cursor is null)`)},
-	{job: jobDeliveryIntakes, wait: 5 * time.Second, seed: (*workerAloneRig).seedDeliveryRun,
+	{job: jobDeliveryIntakes, wait: 5 * time.Second,
 		after: (*workerAloneRig).publishDelivery, check: (*workerAloneRig).checkDeliveryIntakes},
 	{job: jobLegionIntake, wait: 5 * time.Second, seed: (*workerAloneRig).seedLegionIntake,
 		after: (*workerAloneRig).publishLegion, check: (*workerAloneRig).checkLegionIntake},
@@ -2656,6 +2642,10 @@ func (r *workerAloneRig) seedSessionTuples() {
 
 func (r *workerAloneRig) seedMeaningVectorsFill() {
 	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+}
+
+func (r *workerAloneRig) seedAnchorArtifactSpellingFill() {
+	r.exec(`update anchor_artifact_spelling_fill set done = false, started_at = null`)
 }
 
 func (r *workerAloneRig) seedCheckStates() {
@@ -3390,21 +3380,8 @@ func (r *workerAloneRig) seedDeployFanOut() {
 	}
 }
 
-func (r *workerAloneRig) seedDeliveryRun() {
-	now := time.Now().UTC()
-	if err := delivery.UpsertRun(r.ctx, r.db.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 500, Kind: delivery.DeliveryRunKindDeploy,
-		HeadSHA: strings.Repeat("1", 40), HeadCommitAt: now, StartedAt: now, CreatedAt: &now,
-		URL: "https://github.com/acme/deploy/actions/runs/500",
-	}); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
 func (r *workerAloneRig) publishDelivery() {
 	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
-	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
-		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 }
 
 func (r *workerAloneRig) checkHorizonObserver() {
@@ -3415,12 +3392,11 @@ func (r *workerAloneRig) checkHorizonObserver() {
 
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
-	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
-		return r.hasIntakeHold(reading, consumernames.DispatchDeliveryDurable) && r.hasIntakeHold(reading, consumernames.DispatchJobDurable) &&
+	r.waitFor("the live delivery-intake hold and a fetch of pull request 9 by the worker", func() bool {
+		return r.hasIntakeHold(reading, consumernames.DispatchDeliveryDurable) &&
 			slices.ContainsFunc(r.pulls.handled()[9], func(h pullRequestHandling) bool { return h.process == "worker" })
 	})
-	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
-		and exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`)
+	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`)
 	r.waitWebhookTime("pr", "head")
 }
 

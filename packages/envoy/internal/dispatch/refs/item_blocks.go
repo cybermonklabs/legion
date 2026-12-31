@@ -1372,8 +1372,8 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 
 // LockItemOwner takes the lock of the owner of comment or ask itemID - its issue, or
 // the document a comment or an ask on a document hangs on - which every writer of the item
-// takes, and reports whether the item is still there: one deleted since it was listed took its
-// state row with it (on delete cascade), so nothing is owed of it. A direct post, whose
+// takes, and returns it with whether the item is still there: one deleted since it was listed took
+// its state row with it (on delete cascade), so nothing is owed of it. A direct post, whose
 // conversation is no owner, has none: it takes the post's row instead (LockCommentOwners), the
 // lock its drains (readSourceUnderOwner) and its api writers (lockDirectPost) take.
 //
@@ -1411,21 +1411,23 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // writer holds the owner this takes, by taking it itself or through the lock its caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
-// store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as this function,
-// api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take it, and then
-// reads in the statement after it. Where it opens its own transaction, it goes on the lock table.
-func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
+// store.HoldOwner or store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as
+// this function, api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take
+// it, and then reads in the statement after it. Where it opens its own transaction, it goes on
+// the lock table.
+func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (store.OwnerLock, bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
 	if err != nil || !found {
-		return false, err
+		return store.OwnerLock{}, false, err
 	}
 	if owner == nil {
 		if kind != ItemComment {
-			return true, nil
+			return store.OwnerLock{}, true, nil
 		}
-		return true, LockCommentOwners(ctx, tx, []string{itemID})
+		return store.OwnerLock{}, true, LockCommentOwners(ctx, tx, []string{itemID})
 	}
-	return true, store.LockOwner(ctx, tx, *owner)
+	lock, err := store.HoldOwner(ctx, tx, *owner)
+	return lock, true, err
 }
 
 // WriteItemWindows writes the windows of comment or ask itemID's blocks, and nothing
@@ -1460,7 +1462,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil {
 		return false, err
 	}
-	found, err := LockItemOwner(ctx, tx, kind, itemID)
+	_, found, err := LockItemOwner(ctx, tx, kind, itemID)
 	if err != nil || !found {
 		return false, err
 	}

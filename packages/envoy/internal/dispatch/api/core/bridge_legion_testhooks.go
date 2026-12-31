@@ -22,12 +22,6 @@ type CheckStateCIFieldsForTest struct {
 	Result *displaymodel.CheckResult
 }
 
-type CheckStateSubjectFieldsForTest struct {
-	Head         string
-	PullRequests []checkStatePullRequest
-	Repo         string
-}
-
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
 const DelegationIssueCommentForTest = DelegationIssueCommentForAPI
@@ -48,12 +42,10 @@ func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
 
 const KindComputationForTest = KindComputationForAPI
 
+type GoingMutationKeyForTest = goingMutationKey
+
 func NewCheckStateCIForTest(f CheckStateCIFieldsForTest) *CheckStateCI {
 	return &CheckStateCI{Ci: f.Ci, Result: f.Result}
-}
-
-func NewCheckStateSubjectForTest(f CheckStateSubjectFieldsForTest) *CheckStateSubject {
-	return &CheckStateSubject{Head: f.Head, PullRequests: f.PullRequests, Repo: f.Repo}
 }
 
 var ReadTaskPlanHolderForTest = ReadTaskPlanHolder

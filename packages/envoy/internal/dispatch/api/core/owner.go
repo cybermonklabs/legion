@@ -245,13 +245,15 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
-// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
-// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
+// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal that the locked
+// check would give, before a comment's mentions are resolved or an upload's file is stored. The
+// locked check still decides, since the owner can close in between.
 func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return Errorf(apicode.DatabaseUnavailable, "database unavailable")
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
 	}
-	return OpenOwnerRefusal(ctx, s.Deps.Store.Pool, owner, write)
+	return OpenOwnerRefusal(ctx, pool, owner, write)
 }
 
 func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {

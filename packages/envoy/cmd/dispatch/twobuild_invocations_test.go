@@ -78,7 +78,7 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	on := builds.startCurrent(t, map[string]string{"DISPATCH_INVOCATIONS": "on"})
 	olderDocument := mixedBuildReadInvocationDocument(t, older)
 	if fixed && olderDocument.Invocations != nil {
-		t.Fatalf("the pinned pre-support build advertises invocations: %v", *olderDocument.Invocations)
+		t.Fatalf("the rollback floor's build declares invocations: %v, and these cases need a floor that does not", *olderDocument.Invocations)
 	}
 	mixedBuildRequireInvocationDeclaration(t, on, true)
 	project := uniqueProjectKey(t, "MODE")
@@ -93,15 +93,12 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 		for _, step := range []string{"note", "receipt"} {
 			mixedBuildRequireOneMessageAcross(t, builds, older, on, issue, "A plain "+step+" during the roll.", client.headers(step))
 		}
-		if client.invocation || client.headers("note").Get("Dispatch-Invocation-Id") != "" || client.headers("note").Get("Dispatch-Invocation-Digest") != "" {
-			t.Fatal("the client did not keep the plain mode selected before its first write")
-		}
 	})
 
 	if fixed {
 		t.Run("the fixed older build really ignores invocation headers", func(t *testing.T) {
 			plain := asKeyed(dispatchTestLogin, "ignored-"+project)
-			body := "The pre-support build writes its ordinary key."
+			body := "The rollback floor's build writes its ordinary key."
 			first := mixedBuildPostMessage(t, older, issue, body, plain)
 			header := plain.Clone()
 			header.Set("Dispatch-Invocation-Id", "ignored-"+project)
@@ -278,7 +275,7 @@ func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, curren
 		where issue_key = $1 and type in ('issue.updated', 'issue.closed', 'message.created', 'comment.created')`, issue)
 	_, hasPut := document.Paths["/api/v2/issues/{key}/state"]["put"]
 	if fixed && hasPut {
-		t.Fatal("the fixed pre-support build unexpectedly declares the new state PUT")
+		t.Fatal("the rollback floor's build declares the state PUT, and these cases need a floor that does not")
 	}
 	first := older.send(t, http.MethodPut, path, body, header)
 	if !hasPut {

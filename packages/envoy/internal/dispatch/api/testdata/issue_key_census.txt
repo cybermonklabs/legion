@@ -681,6 +681,7 @@ api.createProjectInput actor.service none
 api.createProjectInput default_assignee none
 api.createProjectInput key none
 api.createProjectInput name none
+api.createStagedInput image_links_only none
 api.createStagedInput on none
 core.CreateVersionInput actor.act.agent none
 core.CreateVersionInput actor.act.run none
