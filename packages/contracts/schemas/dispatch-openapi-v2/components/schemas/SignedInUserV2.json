@@ -3,10 +3,17 @@
   "properties": {
     "login": {
       "type": "string"
+    },
+    "name": {
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [
-    "login"
+    "login",
+    "name"
   ],
   "type": "object"
 }
