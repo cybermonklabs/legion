@@ -4,10 +4,10 @@ package access_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -31,7 +31,6 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 		public, private = apitest.BrokerTestProject, apitest.PrivateTestProject
 		member          = "member@example.com"
 		agentsPerson    = "agents-person@example.com"
-		fileName        = "shot.png"
 	)
 	worked := []workedAgent{
 		{name: "worked in the public project alone", session: "ses_public_0001", issues: []string{public}, seen: true},
@@ -90,8 +89,6 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 				proved := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 				proved.Session, proved.Person = agent.session, agentsPerson
 				rig.Broker.Says(token, proved)
-				apitest.RequireTaken(t, agent.session+"'s file in its conversation", rig.Serve(rig.Caller.PresentingUpload(t,
-					"/api/v1/agents/"+agent.session+"/artifacts", token, fileName, "image/png", apitest.PngBytes("a shot"))), http.StatusCreated)
 				for _, project := range agent.issues {
 					apitest.RequireTaken(t, agent.session+"'s comment in "+project,
 						rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+issues[project]+"/comments", map[string]any{"body": "Done."}), http.StatusCreated)
@@ -105,6 +102,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 				records.after(t, rig.Database)
 			}
 
+			uploads := 0
 			requireSeen := func(when, login string, sees func(workedAgent) bool) {
 				t.Helper()
 				list := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents", nil, login)
@@ -122,9 +120,15 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 					if got := slices.Contains(ids, agent.session); got != (want && !agent.ended) {
 						t.Errorf("%s, %s's list holds the agent that %s: %t, want %t", when, login, agent.name, got, want && !agent.ended)
 					}
-					files := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+agent.session+"/artifacts", nil, login)
-					if got := strings.Contains(files.Body.String(), fileName); files.Code != http.StatusOK || got != want {
-						t.Errorf("%s, %s reads the file in the conversation of the agent that %s: %t (%d), want %t", when, login, agent.name, got, files.Code, want)
+					uploads++
+					name := fmt.Sprintf("shot-%d.png", uploads)
+					opened := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent.session+"/artifacts", map[string]string{"name": name}, name, "image/png", apitest.PngBytes(name), login)
+					status := http.StatusNotFound
+					if want {
+						status = http.StatusCreated
+					}
+					if opened.Code != status {
+						t.Errorf("%s, %s's upload into the conversation of the agent that %s: %d %s, want %d", when, login, agent.name, opened.Code, opened.Body, status)
 					}
 				}
 			}
