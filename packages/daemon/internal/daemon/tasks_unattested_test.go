@@ -75,11 +75,6 @@ Integrate the work.
 
 func newTypedPlanRig(t *testing.T, configure ...func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
-	return newConfiguredTypedPlanRig(t, nil)
-}
-
-func newConfiguredTypedPlanRig(t *testing.T, configure func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
-	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
@@ -91,9 +86,6 @@ func newConfiguredTypedPlanRig(t *testing.T, configure func(*tasksRig)) (*tasksR
 		setup(r)
 	}
 	client := typedPlanDispatchClient(t, r.cfg)
-	if configure != nil {
-		configure(r)
-	}
 	r.boot()
 	r.registerArchitects()
 	return r, client
