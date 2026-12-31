@@ -263,7 +263,6 @@
     "DeliveryRunProduction": "type",
     "DeliverySessionGroup": "type",
     "DeliverySettings": "type",
-    "DeliverySettingsInput": "type",
     "DeliveryShippedPRView": "type",
     "DeliverySpread": "type",
     "DeliveryTargets": "type",

@@ -230,10 +230,7 @@ func personRaise(t *testing.T, project string, epoch int64, login string) *http.
 
 func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, session, key string) *http.Request {
 	t.Helper()
-	path := "/api/v1/issues/" + rig.issues[project] + "/role-holders"
-	if key != "" {
-		path = "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
-	}
+	path := "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
 	request := rig.caller.Presenting(t, http.MethodPut, path, fenceDaemonTokenOf(project), map[string]any{
 		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: session}},
 	})
@@ -1389,7 +1386,7 @@ type fenceRouteWrite struct {
 // its own: every row DatabaseFingerprint reads, request_keys among them, is as it stood once the
 // raise had answered. The table leaves out the /api/v2 close, plan, task, run and workflow writes
 // of the daemon's client.
-// The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
+// The other scenarios retain the per-role publication, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
 // the primary's join that opens one, send an acceptance PATCH at /api/v1, the by-session
@@ -1458,7 +1455,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		{route: "POST /api/v2/issues/{key}/status-writes", request: func(t *testing.T) *http.Request {
 			current := apitest.ReadMarkedIssueState(t, rig.Database, issue.Key)
 			writeID := uuid.NewString()
-			request := rig.daemonWrite(t, http.MethodPost, apitest.MarkedStatusWritePath("v2", issue.Key), 2, map[string]any{
+			request := rig.daemonWrite(t, http.MethodPost, apitest.MarkedStatusWritePath(issue.Key), 2, map[string]any{
 				"status": "in_progress", "expected_sequence": current.LastSeq, "write_id": writeID, "actor": daemon,
 			})
 			request.Header.Set(contracts.IdempotencyKeyHeader, apitest.MarkedStatusWriteKey(writeID, current.LastSeq, 0))
@@ -1470,12 +1467,12 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		}, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/gated-steps", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/gated-steps",
 			map[string]any{"steps": []string{"spec"}, "actor": daemon})},
-		{route: "PUT /api/v1/projects/{key}/controller", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/controller",
+		{route: "PUT /api/v2/projects/{key}/controller", request: write(http.MethodPut, "/api/v2/projects/"+fenceTestProject+"/controller",
 			map[string]any{"session": "ses-a-deposed-controller", "revision": 1, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/design-gates", request: write(http.MethodPut, issuePath+"/design-gates",
 			map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}}, "actor": daemon})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", request: publishSessionSet},
-		{route: "PUT /api/v1/issues/{key}/role-holders", also: "the per-role v1 publication", request: write(http.MethodPut, issuePath+"/role-holders",
+		{route: "PUT /api/v2/issues/{key}/role-holder-set", request: write(http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-set",
 			map[string]any{"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString(), apitest.ImplementerStart(daemon))},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/rating",
@@ -1538,9 +1535,9 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			before: openOutage, request: write(http.MethodPost, outagePath, outageJoin(2, 2))},
 		{route: "POST /api/v2/projects/{key}/legion-outages", also: "an outage's end", key: "a-deposed-daemons-outage-end",
 			before: openOutage, request: write(http.MethodPost, outagePath, map[string]any{"action": "end", "item": 2, "effect": 3})},
-		{route: "POST /api/v1/issues/{key}/handoffs/{phase}", key: "a-deposed-daemons-handoff",
-			request: write(http.MethodPost, issuePath+"/handoffs/implement", map[string]any{
-				"body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
+		{route: "POST /api/v2/issues/{key}/handoffs", key: "a-deposed-daemons-handoff",
+			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/handoffs", map[string]any{
+				"phase": "implement", "body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
 			})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
@@ -1707,7 +1704,7 @@ func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 		}
 	}
 	want := map[string]any{
-		"route": "PUT /api/v1/issues/{key}/role-holders", "project": fenceTestProject, "epoch": float64(2), "named": true,
+		"route": "PUT /api/v2/issues/{key}/role-holder-set", "project": fenceTestProject, "epoch": float64(2), "named": true,
 		"fence": float64(3), "code": contracts.StaleEpochCode, "check": api.FenceCheckTransactionForTest,
 	}
 	if len(refusals) != 1 || refusals[0]["level"] != "INFO" {
@@ -2027,8 +2024,11 @@ func TestAStaleEpochAtCommitIsAnsweredOnce(t *testing.T) {
 	testwait.Receive(t, "the keyed write to pass the first check", reached)
 	requireFenceAnswer(t, "the raise to 3 while the keyed write is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	release()
-	requireFenceRefusal(t, "the keyed write once the fence stands at 3", testwait.Receive(t, "the keyed write", written),
-		http.StatusConflict, contracts.StaleEpochCode, "")
+	refused := testwait.Receive(t, "the keyed write", written)
+	requireFenceRefusal(t, "the keyed write once the fence stands at 3", refused, http.StatusConflict, contracts.StaleEpochCode, "")
+	if got := refused.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
+		t.Errorf("the refused keyed write answered Content-Type %q, want %q", got, apirefusal.ProblemContentType)
+	}
 	if got := rig.tester(t, fenceTestProject); got != "" {
 		t.Errorf("the refused keyed write stored the tester %q, want none", got)
 	}
@@ -2215,7 +2215,7 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 // pool hands out once the rig has filed its issues, since an issue's create runs triggers that take
 // only READ COMMITTED), with FENCEA's fence at 2 and every write at FENCEA/2:
 //
-//   - a write whose transaction names no level and writes (PUT /api/v1/issues/{key}/role-holders)
+//   - a write whose transaction names no level and writes (PUT /api/v2/issues/{key}/role-holder-set)
 //     is refused at its step: 500, counted isolation, and nothing of it stored;
 //   - a write whose transaction names no level and only reads (the release of a claim the issue
 //     does not hold, which commits a transaction that changed nothing) commits as it would with no
@@ -2702,101 +2702,36 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 	requirePublished("after the refused publication", 1)
 }
 
-func TestAFenceRefusalPastTheKeptSizeFreesItsKey(t *testing.T) {
+// A refused epoch holds for the write that named it, so no key keeps the refusal, in the plain form
+// or as an RFC 9457 problem. The keyed write reads a problem's code before it splits the problem to
+// store it, and reads an answer whole only once it passed the kept size.
+func TestAFenceRefusalFreesItsKey(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusConflict, core.ErrorBodyForTest{Code: contracts.StaleEpochCode, Error: strings.Repeat("x", core.KeyedAnswerKeptForTest)})
-	})
-	for run := int32(1); run <= 2; run++ {
-		answer := rig.Send(t, "a", nil, "alice", "large-refusal")
-		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode || apitest.Replayed(answer) || rig.Runs.Load() != run {
-			t.Fatalf("send %d: status=%d code=%s replayed=%v after %d runs, want 409 %s from a run of its own", run, answer.Code, code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode)
-		}
-		if rows := rig.Rows(t); rows != 0 {
-			t.Fatalf("send %d left %d rows of its key, want none", run, rows)
-		}
-	}
-}
-
-// A route in the RFC 9457 problem form refuses STALE_EPOCH with a problem body, which the keyed
-// write reads for its code before it splits the problem to store it, and reads whole only once the
-// answer passed the kept size: neither may keep the refusal under the key.
-func TestAFenceRefusalInTheProblemFormFreesItsKey(t *testing.T) {
-	t.Parallel()
-	for _, size := range []struct{ name, message string }{
-		{"within the kept size", "the write names epoch 1 and the fence stands at 2"},
-		{"past the kept size", strings.Repeat("x", core.KeyedAnswerKeptForTest)},
+	for _, row := range []struct {
+		name, contentType, message string
+		form                       apirefusal.Form
+	}{
+		{"plain, past the kept size", "application/json", strings.Repeat("x", core.KeyedAnswerKeptForTest), apirefusal.V2},
+		{"a problem within the kept size", apirefusal.ProblemContentType, "the write names epoch 1 and the fence stands at 2", apirefusal.V2Problem},
+		{"a problem past the kept size", apirefusal.ProblemContentType, strings.Repeat("x", core.KeyedAnswerKeptForTest), apirefusal.V2Problem},
 	} {
-		t.Run(size.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
-				apirefusal.Write(w, r, apirefusal.V2Problem, apicode.StaleEpoch, size.message)
+				apirefusal.Write(w, r, row.form, apicode.StaleEpoch, row.message)
 			})
 			for run := int32(1); run <= 2; run++ {
-				answer := rig.Send(t, "a", nil, "alice", "problem-refusal")
+				answer := rig.Send(t, "a", nil, "alice", "fence-refusal")
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode ||
-					answer.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
-					t.Fatalf("send %d: status=%d %s code=%s replayed=%v after %d runs, want a 409 %s problem from a run of its own",
-						run, answer.Code, answer.Header().Get("Content-Type"), code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode)
+					answer.Header().Get("Content-Type") != row.contentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
+					t.Fatalf("send %d: status=%d %s code=%s replayed=%v after %d runs, want a 409 %s under %s from a run of its own",
+						run, answer.Code, answer.Header().Get("Content-Type"), code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode, row.contentType)
 				}
 				if rows := rig.Rows(t); rows != 0 {
 					t.Fatalf("send %d left %d rows of its key, want none", run, rows)
 				}
 			}
 		})
-	}
-}
-
-// The fence passes a daemon write before its handler runs, so the STALE_EPOCH of a commit the fence
-// refuses is the handler's own answer: a route in the RFC 9457 problem form declares it for its
-// handler, and the refusal is a problem its document declares. Here a problem-form copy of PUT
-// /api/v2/issues/{key}/role-holder-set is held after the first check while the fence is raised
-// from 2 to 3.
-func TestAStaleEpochAtCommitIsDeclaredForTheHandlerOfAProblemFormRoute(t *testing.T) {
-	t.Parallel()
-	rig := newFenceRig(t)
-	routes := api.ServerRoutesForTest(rig.Served)
-	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodPut && route.Pattern == "/api/v2/issues/{key}/role-holder-set"
-	})
-	if index < 0 {
-		t.Fatal("the route table holds no PUT /api/v2/issues/{key}/role-holder-set")
-	}
-	route := routes[index]
-	route.RefusalForm = core.RefusalProblem
-	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contract, err := testserver.TourContractOf("https://dispatch.test/stale-epoch-at-commit.json", rendered)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
-	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-	checks := rig.checkCounts(t)
-	reached, release := rig.check.arm(t)
-	written := sentThrough(mux, rig.publishRequest(t, fenceTestProject, 2, "ses-problem-form-at-its-commit", "a-problem-form-write-refused-at-its-commit"))
-	testwait.Receive(t, "the problem-form write to pass the first check", reached)
-	requireFenceAnswer(t, "the raise to 3 while the problem-form write is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
-	release()
-	answer := testwait.Receive(t, "the problem-form write", written)
-	requireFenceRefusal(t, "the problem-form write once the fence stands at 3", answer, http.StatusConflict, contracts.StaleEpochCode, "")
-	rig.requireChecksCounted(t, "the problem-form write refused at its commit", checks,
-		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
-	if got := answer.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("the problem-form write answered Content-Type %q, want %q", got, apirefusal.ProblemContentType)
-	}
-	if violations := apitest.TakeRoutePolicyViolations(route.Method + " " + route.Pattern); len(violations) > 0 {
-		t.Errorf("the refused commit wrote a code its route does not declare: %+v", violations)
-	}
-	held := testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
-	if len(held) == 0 {
-		t.Fatal("the guard held no body of the problem-form copy")
-	}
-	if report, failed := testserver.HeldV2Report(held, func() (*testserver.TourContract, error) { return contract, nil }); failed {
-		t.Errorf("the refusal of the problem-form copy holds to no schema its document declares:\n%s", report)
 	}
 }
 
