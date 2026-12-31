@@ -72,7 +72,7 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
 
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
   "POST /api/v1/artifacts/doc-spec/edits": true,
-  "POST /api/v1/issues/DSP-42/artifacts": true,
+  "POST /api/v2/issues/DSP-42/artifacts": true,
   [`PATCH /api/v1/asks/${BLOCK_ASK}`]: true,
 };
 
@@ -159,9 +159,9 @@ function dispatch(
           offset: 0,
           total: 1,
         });
-      case "POST /api/v1/markdown/round-trip":
+      case "POST /api/v2/markdown-round-trips":
         return json({ markdown: JSON.parse(String(init.body)).markdown });
-      case "POST /api/v1/markdown/file-round-trip": {
+      case "POST /api/v2/markdown-file-round-trips": {
         const { file } = JSON.parse(String(init.body)) as { file: string };
         return json({ markdown: Buffer.from(file, "base64").toString("utf8") });
       }
@@ -172,16 +172,16 @@ function dispatch(
             token: "sha256:after-edit",
           })
         );
-      case "POST /api/v1/issues/DSP-42/artifacts":
+      case "POST /api/v2/issues/DSP-42/artifacts":
         return json(
-          routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+          routeAnswer("POST /api/v2/issues/{key}/artifacts", {
             artifact: { id: "doc-plan", issue_key: "DSP-42", name: "plan.md", slug: "plan-md" },
             version: { number: 2 },
           })
         );
-      case "POST /api/v1/projects/CORE/artifacts":
+      case "POST /api/v2/projects/CORE/artifacts":
         return json(
-          routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+          routeAnswer("POST /api/v2/projects/{key}/artifacts", {
             artifact: { id: "doc-guide", project: "CORE", name: "guide.md", slug: "guide-md" },
             version: { number: 2 },
           })
@@ -249,17 +249,17 @@ const WRITES: ContentWrite[] = [
     command: "artifact --force over an issue's document",
     tool: "dispatch_artifact",
     args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-    before: ["POST /api/v1/markdown/round-trip", "GET /api/v1/issues/DSP-42/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v1/issues/DSP-42/artifacts"],
     read: "GET /api/v1/artifacts/doc-plan/text",
-    write: "POST /api/v1/issues/DSP-42/artifacts",
+    write: "POST /api/v2/issues/DSP-42/artifacts",
   },
   {
     command: "artifact --force over a project's document",
     tool: "dispatch_artifact",
     args: { project: "CORE", name: "guide.md", content: "# Guide\n", force: true },
-    before: ["POST /api/v1/markdown/round-trip", "GET /api/v2/projects/CORE/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/projects/CORE/artifacts"],
     read: "GET /api/v1/artifacts/doc-guide/text",
-    write: "POST /api/v1/projects/CORE/artifacts",
+    write: "POST /api/v2/projects/CORE/artifacts",
   },
   {
     command: "edit-ask of an ask held in a document's block",
@@ -304,10 +304,10 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/file-round-trip",
+      "POST /api/v2/markdown-file-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
       "GET /api/v1/artifacts/doc-plan/text",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     const upload = sent.at(-1)?.init;
     const form = await new Response(upload?.body, {
@@ -326,11 +326,11 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("artifact --force of Markdown over a file the name holds reads no text and sends none", async () => {
@@ -343,11 +343,11 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("artifact --force over a document outside the Proof schema sends the count its refusal names", async () => {
@@ -368,7 +368,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts").delete_count).toBe(2);
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts").delete_count).toBe(2);
   });
 
   test("artifact --force over a document outside the Proof schema sends none where an older Dispatch's refusal names no count", async () => {
@@ -382,7 +382,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("a text read refused for another reason sends none, whatever count the refusal holds", async () => {
@@ -403,7 +403,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("a text read that something in Dispatch's place answers fails the call before it writes", async () => {
@@ -433,11 +433,11 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("edit-ask of an ask held in no block reads no text and sends none", async () => {
@@ -550,8 +550,8 @@ describe("a command that names the count its content was made at", () => {
       command: "artifact --force",
       tool: "dispatch_artifact",
       args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-      reads: ["POST /api/v1/markdown/round-trip"],
-      write: "POST /api/v1/issues/DSP-42/artifacts",
+      reads: ["POST /api/v2/markdown-round-trips"],
+      write: "POST /api/v2/issues/DSP-42/artifacts",
     },
     {
       command: "edit-ask",

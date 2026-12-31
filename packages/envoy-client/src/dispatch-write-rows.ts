@@ -469,9 +469,6 @@ export const WRITE_ROWS = {
       advice: caughtAdvice,
     })
   ),
-  nameArtifactVersion: /* @__PURE__ */ lazySchema("WRITE_ROWS.nameArtifactVersion", () =>
-    writeObject({})
-  ),
   renameArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.renameArtifact", () =>
     writeObject({
       id: artifactFields.id,

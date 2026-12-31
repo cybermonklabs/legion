@@ -353,6 +353,41 @@ describe("what is reported beside the clauses", () => {
       evidence: "the plan names FORMER9-1",
     });
   });
+
+  test("a plan write counts on either version of the document routes", () => {
+    const world = worldOf({});
+    const read = { method: "GET", path: `/api/v1/projects/${world.plansProject}/plans` };
+    const writes = [
+      ["POST", `/api/v1/issues/${G}/artifacts`],
+      ["POST", `/api/v2/issues/${G}/artifacts`],
+      ["POST", "/api/v1/artifacts/art-plan/edits"],
+      ["POST", "/api/v2/artifacts/art-plan/edits"],
+      ["PATCH", "/api/v1/artifacts/art-plan"],
+      ["PATCH", "/api/v2/artifacts/art-plan"],
+    ] as const;
+    for (const [method, route] of writes) {
+      const run = plant(fresh(), {
+        proxy: [read, { method, path: route, status: 201 }],
+        plan: planOf("implementer reviewer", "Finish the importer."),
+      });
+      const { clauses } = ownerWalk(run.dir, run.name, "head");
+      expect({ route, read: clauseOf(clauses, "read").counts }).toEqual({
+        route,
+        read: { reads: 1, readsBeforeWrite: 1, writes: 1 },
+      });
+    }
+    const other = plant(fresh(), {
+      proxy: [
+        read,
+        { method: "POST", path: "/api/v2/markdown-round-trips", status: 200 },
+        { method: "POST", path: `/api/v2/issues/${R}/artifacts`, status: 201 },
+      ],
+      plan: planOf("implementer reviewer", "Finish the importer."),
+    });
+    expect(() => ownerWalk(other.dir, other.name, "head")).toThrow(
+      "dispatch-proxy.jsonl holds no write of it"
+    );
+  });
 });
 
 function plantRow(runs: string, planted: Planted & { clauses: ScoreClause[] }): void {

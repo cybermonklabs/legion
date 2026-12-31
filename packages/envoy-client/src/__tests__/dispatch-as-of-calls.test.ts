@@ -520,7 +520,7 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references"], kind: "no history" },
   {
-    routes: ["GET /api/v1/artifacts/{id}/reviews"],
+    routes: ["GET /api/v2/artifacts/{id}/reviews"],
     kind: "no history",
     calledAtThePresentBy: ["doc-read: --version"],
   },
@@ -846,8 +846,10 @@ function answerFor(
       }
       return NOT_FOUND();
     }
-    case "GET /api/v1/artifacts/{id}/reviews":
-      return DOCUMENTS.has(id) ? Response.json([]) : NOT_FOUND();
+    case "GET /api/v2/artifacts/{id}/reviews":
+      return DOCUMENTS.has(id)
+        ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        : NOT_FOUND();
     case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
       return Response.json([SPEC_BLOCK]);
     case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
