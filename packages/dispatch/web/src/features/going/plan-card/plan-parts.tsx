@@ -9,7 +9,7 @@ import {
 } from "../../../theme/classes";
 import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../../theme/shell-classes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
-import type { Part, ValueChange } from "./plan-rows";
+import type { Part, PartMark, ValueChange } from "./plan-rows";
 
 export const CHIP = "inline-flex max-w-full items-center gap-1 rounded-full px-2 text-xs";
 
@@ -72,13 +72,17 @@ export function Spinner(): ReactNode {
   );
 }
 
-export function PartView({
-  part,
-  tone,
-}: {
-  readonly part: Part;
-  readonly tone?: string;
-}): ReactNode {
+const MARKED: Readonly<Record<PartMark, string>> = {
+  added: `${diffAddedBg} ${diffAddedText}`,
+  removed: `line-through ${diffRemovedBg} ${diffRemovedText}`,
+};
+
+const MARK_WORDS: Readonly<Record<PartMark, string>> = {
+  added: " (added)",
+  removed: " (removed)",
+};
+
+function PartWords({ part, tone }: { readonly part: Part; readonly tone?: string }): ReactNode {
   switch (part.kind) {
     case "text":
     case "none":
@@ -87,7 +91,11 @@ export function PartView({
       return <span className={QUIET_CHIP}>{part.text}</span>;
     case "label":
       return (
-        <span className={`${CHIP} font-medium ${badgeLow.bg} ${badgeLow.text}`}>{part.name}</span>
+        <span
+          className={`${CHIP} font-medium ${part.mark === undefined ? `${badgeLow.bg} ${badgeLow.text}` : MARKED[part.mark]}`}
+        >
+          {part.name}
+        </span>
       );
     case "issue":
       return (
@@ -110,6 +118,25 @@ export function PartView({
   }
 }
 
+export function PartView({
+  part,
+  tone,
+}: {
+  readonly part: Part;
+  readonly tone?: string;
+}): ReactNode {
+  if (part.mark === undefined) return <PartWords part={part} tone={tone} />;
+  return (
+    <span
+      className={part.kind === "label" ? undefined : `rounded-xs px-1 ${MARKED[part.mark]}`}
+      data-plan-part-mark={part.mark}
+    >
+      <PartWords part={part} tone={part.kind === "label" ? tone : undefined} />
+      <span className="sr-only">{MARK_WORDS[part.mark]}</span>
+    </span>
+  );
+}
+
 export function Parts({
   parts,
   tone,
@@ -126,7 +153,27 @@ export function Parts({
   ));
 }
 
+function listChange(change: ValueChange): boolean {
+  return [...change.before, ...change.after].some((part) => part.mark !== undefined);
+}
+
 export function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
+  if (listChange(change)) {
+    return (
+      <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className={textMutedOnSurfaceMuted}>{change.label}</span>
+        <span>
+          <Parts parts={change.before} />
+        </span>
+        <span aria-hidden="true" className={textMutedOnSurfaceMuted}>
+          →
+        </span>
+        <span>
+          <Parts parts={change.after} />
+        </span>
+      </span>
+    );
+  }
   return (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
       <span className={textMutedOnSurfaceMuted}>{change.label}</span>

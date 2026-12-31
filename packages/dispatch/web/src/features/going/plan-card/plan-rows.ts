@@ -20,7 +20,9 @@ import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
 export type { RowEdits } from "./plan-edits";
 
-export type Part =
+export type PartMark = "added" | "removed";
+
+export type Part = (
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "none"; readonly text: string }
   | { readonly kind: "label"; readonly name: string }
@@ -31,7 +33,8 @@ export type Part =
       readonly key: string | undefined;
       readonly row: number;
       readonly title: string;
-    };
+    }
+) & { readonly mark?: PartMark };
 
 export interface ValueChange {
   readonly after: readonly Part[];
@@ -221,6 +224,8 @@ export function planCount(rows: readonly PlanRow[]): string {
     : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
+const NO_ITEMS: Part = { kind: "none", text: NO_VALUE_WORD };
+
 const MESSAGE_PATH = /\/(?:messages|broadcasts)$/u;
 
 function isMessage(row: PlanRow): boolean {
@@ -260,6 +265,21 @@ export function planTitle(rows: readonly PlanRow[]): string {
   if (last === undefined) return "Plan";
   const said = parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
   return `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
+}
+
+const LEAD_SENTENCES = 3;
+
+export function specLead(spec: string): string {
+  const prose = spec
+    .split(/\n\s*\n/u)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph !== "" && !/^(?:#|[-*+] |\d+\. |>|```)/u.test(paragraph))
+    .join(" ")
+    .replace(/\s+/gu, " ");
+  return prose
+    .split(/(?<=[.!?])\s+/u)
+    .slice(0, LEAD_SENTENCES)
+    .join(" ");
 }
 
 function inheritedLevel(
@@ -385,15 +405,18 @@ class RowReader {
     if (LIST_FIELDS[field] !== undefined && listed(field, before, after)) {
       const was = words(before?.[field]);
       const now = words(after[field]);
+      if (before === null) {
+        return { after: this.listParts(field, now), before: [], field, label };
+      }
+      const side = (items: readonly string[], other: readonly string[], mark: PartMark) =>
+        items.length === 0
+          ? [NO_ITEMS]
+          : this.listParts(field, items).map((part, at) =>
+              other.includes(items[at] ?? "") ? part : { ...part, mark }
+            );
       return {
-        after: this.listParts(
-          field,
-          now.filter((item) => !was.includes(item))
-        ),
-        before: this.listParts(
-          field,
-          was.filter((item) => !now.includes(item))
-        ),
+        after: side(now, was, "added"),
+        before: side(was, now, "removed"),
         field,
         label,
       };
@@ -490,9 +513,15 @@ class RowReader {
   }
 }
 
+function markedCount(parts: readonly Part[], mark: PartMark): number {
+  return parts.filter((part) => part.mark === mark).length;
+}
+
 function fieldVerb(change: ValueChange): string {
-  const adds = change.after.length > 0;
-  const removes = change.before.length > 0;
+  const marks = markedCount(change.after, "added") + markedCount(change.before, "removed") > 0;
+  const removed = marks ? markedCount(change.before, "removed") : change.before.length;
+  const adds = marks ? markedCount(change.after, "added") > 0 : change.after.length > 0;
+  const removes = removed > 0;
   const cleared = change.after[0]?.kind === "none";
   switch (change.field) {
     case "parent":
@@ -506,7 +535,7 @@ function fieldVerb(change: ValueChange): string {
     case "labels":
       if (adds && removes) return "Change the labels of";
       if (adds) return "Label";
-      return change.before.length > 1 ? "Remove labels from" : "Remove a label from";
+      return removed > 1 ? "Remove labels from" : "Remove a label from";
     case "blocked_by":
       if (adds && removes) return "Change what blocks";
       return adds ? "Block" : "Unblock";
