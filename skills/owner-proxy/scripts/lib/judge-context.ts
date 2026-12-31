@@ -38,7 +38,7 @@ async function exactDecisions(
       .join(" ") ?? topic;
   if (!query) return [];
   const params = new URLSearchParams({ q: query, project: work.project, kind: "ask", limit: "20" });
-  const answer = await dispatchGet(`/api/v1/search?${params}`, cut);
+  const answer = await dispatchGet(`/api/v1/search/results?${params}`, cut);
   const results = field(answer, "results");
   if (!Array.isArray(results)) throw new Error("Dispatch search returned no result list");
   const exact: DecisionEvidence[] = [];

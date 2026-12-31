@@ -1,0 +1,158 @@
+import { expect, test } from "bun:test";
+import { withDailyLearningFixture } from "./fixtures/t7-daily-learning-native.ts";
+
+const spec = "891ed017-ac56-4ae6-9b40-65f4da98dd6b";
+const root = `/api/v1/artifacts/${spec}`;
+
+test("daily learning reads a truncated comment at the comment's own microsecond cut", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const commentAt = "2026-12-29T23:03:00.200001Z";
+    const text = "Keep a verified fallback. Restore it before switching traffic.";
+    const event = {
+      id: 14,
+      at: "2026-12-29T23:03:00.200002Z",
+      commentAt,
+      type: "comment.answered" as const,
+      text,
+      excerpt: "Keep a verified fallback.",
+    };
+    await fixture.update({ events: [event], modelFault: "empty" });
+    const result = await fixture.run();
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect((await fixture.read()).modelInputs).toEqual([[text]]);
+    expect((await fixture.read()).requests).toContainEqual({
+      argv: [
+        "dispatch",
+        "api",
+        "--path",
+        `/api/v1/comments/331ed017-ac56-4ae6-9b40-000000000014?as_of=${encodeURIComponent(commentAt)}`,
+      ],
+    });
+  });
+});
+
+test("daily fixture separates document metadata, numbered text and missing versions", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const version = {
+      number: 2,
+      markdown: "Read this text only through a text response.\n",
+      created_at: "2026-12-29T23:00:00.000002Z",
+    };
+    await fixture.update({
+      versions: [version],
+      events: [
+        { id: 12, at: "2026-12-29T23:00:00.000001Z", text: "Read the restore checks." },
+        {
+          id: 13,
+          at: "2026-12-29T23:00:00.000003Z",
+          text: "",
+          type: "artifact.version",
+          artifact: spec,
+          version: 2,
+        },
+      ],
+    });
+    for (const [path, status, code] of [
+      [`${root}/versions/0`, 400, "INVALID_VERSION"],
+      [`${root}/versions/1e0`, 400, "INVALID_VERSION"],
+      [`${root}/versions/3`, 404, "VERSION_NOT_FOUND"],
+      ["/api/v1/search?q=restore", 404, "NOT_FOUND"],
+      ["/api/v2/events?offset=-1", 400, "INVALID_OFFSET"],
+      ["/api/v2/events?limit=1001", 400, "INVALID_LIMIT"],
+      ["/api/v2/events?extra=1", 400, "QUERY_KEY_UNKNOWN"],
+    ] as const) {
+      expect(await fixture.request(path)).toMatchObject({ status, body: { code } });
+    }
+    const metadata = (await fixture.request(root)).body as { versions: unknown[] };
+    expect(metadata.versions).toEqual([
+      expect.objectContaining({ number: 1 }),
+      expect.objectContaining({ number: 2, created_at: version.created_at, summary: null }),
+    ]);
+    for (const point of metadata.versions) {
+      expect(point).not.toHaveProperty("markdown");
+      expect(point).not.toHaveProperty("blocks");
+    }
+    const event = await fixture.request("/api/v2/events?sort=id&limit=1000&offset=1");
+    expect(event).toMatchObject({
+      status: 200,
+      body: {
+        total: null,
+        limit: 1000,
+        offset: 1,
+        items: [{ id: 13, created_at: "2026-12-29T23:00:00.000003Z", notify: false }],
+      },
+    });
+    const { items } = event.body as { items: { payload: { version: unknown } }[] };
+    expect(items[0]?.payload.version).toEqual(metadata.versions[1]);
+    const text = await fixture.request(`${root}/versions/2`);
+    expect(text).toMatchObject({ status: 200, body: version });
+    expect(text.body).not.toHaveProperty("blocks");
+  });
+});
+
+test("daily fixture expires transport keys and retains the ask's logical marker", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const path = "/api/v1/issues/CASE-88/asks";
+    const key = `owner-proxy:${"a".repeat(64)}`;
+    const logical = `owner-proxy:${"b".repeat(64)}`;
+    for (const [summary, code] of [
+      [" ", "SUMMARY_INPUT"],
+      ["🌕".repeat(501), "CAP_EXCEEDED"],
+    ]) {
+      const rejected = await fixture.request(`${root}/approval-requests`, {
+        key,
+        body: { summary },
+      });
+      expect(rejected).toMatchObject({
+        status: 400,
+        exitCode: 1,
+        body: { status: "refused", code },
+      });
+    }
+    const body = {
+      asked_of: "owner@example.test",
+      question: `Which wording do you approve?\n\nOwner proxy request key: ${logical}`,
+      options: [{ label: "Edit 1", description: "Check the restore before switching traffic." }],
+      multiple: true,
+    };
+    expect(await fixture.request(path, { key, body: { ...body, question: "" } })).toMatchObject({
+      status: 400,
+      exitCode: 1,
+      body: { status: "refused", code: "INVALID_ASK" },
+    });
+    for (const invalid of [
+      { ...body, question: "🌕".repeat(501) },
+      { ...body, options: Array.from({ length: 9 }, (_, i) => ({ label: `Edit ${i + 1}` })) },
+      { ...body, options: [{ label: "Edit 1", description: "🌕".repeat(16_000) }] },
+    ]) {
+      expect(await fixture.request(path, { key, body: invalid })).toMatchObject({
+        status: 400,
+        exitCode: 1,
+        body: { status: "refused", code: "CAP_EXCEEDED" },
+      });
+    }
+    expect(await fixture.request(path, { key, body })).toMatchObject({
+      status: 201,
+      exitCode: 0,
+      body: { status: "created", receipt: { question: body.question } },
+    });
+    expect(await fixture.request(path, { key, body })).toMatchObject({
+      status: 201,
+      exitCode: 0,
+      body: { status: "replayed" },
+    });
+    expect((await fixture.read()).asks).toHaveLength(1);
+    await fixture.update({ keysExpired: true, faults: ["refused"] });
+    expect(await fixture.request(path, { key, body })).toMatchObject({
+      status: 409,
+      exitCode: 1,
+      body: { status: "refused", code: "ISSUE_CLOSED" },
+    });
+    expect(await fixture.request(path, { key, body })).toMatchObject({
+      status: 201,
+      exitCode: 0,
+      body: { status: "created", receipt: { question: body.question } },
+    });
+    expect((await fixture.read()).asks).toHaveLength(2);
+  });
+});

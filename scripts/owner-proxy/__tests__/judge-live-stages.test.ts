@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,6 +123,10 @@ test.each(fixtures)(
       await writeFile(
         join(directory, "dispatch"),
         `#!${process.execPath}
+if (Bun.argv[2] === "doc-read") {
+  await Bun.write(Bun.stdout, Bun.argv.includes("--as-of") ? "The previous build queue policy." : ${JSON.stringify(currentPrinciple)});
+  process.exit(0);
+}
 const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
 let result;
 if (url.pathname === "/api/v1/asks/${askId}") result = ${JSON.stringify(ask)};
@@ -132,10 +136,10 @@ else if (url.pathname === "/api/v1/issues/TEST-42") result = {
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") result = [];
 else if (url.pathname === "/api/v1/issues/TEST-43/artifacts/principles") result = { id: "fixture-principles" };
 else if (url.pathname === "/api/v1/artifacts/fixture-principles/text") result = {
-  version: 2,
-  markdown: ${JSON.stringify(currentPrinciple)},
+  version: url.searchParams.has("as_of") ? 1 : 2,
+  markdown: url.searchParams.has("as_of") ? "The previous build queue policy." : ${JSON.stringify(currentPrinciple)},
 };
-else if (url.pathname === "/api/v1/search") result = { results: [] };
+else if (url.pathname === "/api/v1/search/results") result = { results: [] };
 else throw new Error("Unexpected Dispatch route " + url.pathname);
 console.log(JSON.stringify(result));
 `,
@@ -298,3 +302,98 @@ try {
   },
   70_000
 );
+
+test("a parent code-owner review uses current guidance and stays in decide", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-review-guidance-"));
+  try {
+    const configPath = join(directory, "config.json");
+    const ledger = join(directory, "ledger.md");
+    const packetDir = join(directory, "packet");
+    await mkdir(packetDir);
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.test", github: "fixture-owner" },
+        ledger,
+        model: "fixture/model",
+        principles: { document: "dispatch://TEST-43/artifact/principles" },
+        kinds: {
+          approvals: "off",
+          questions: "off",
+          code_owner_reviews: "decide",
+          deployments: "off",
+        },
+      })
+    );
+    const document = "01222222-1111-4222-8333-000000000003";
+    const query = `?as_of=${encodeURIComponent(cut)}`;
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+case "$*" in
+  'api --path /api/v1/issues/TEST-43/artifacts/principles'|'api --path /api/v1/issues/TEST-43/artifacts/principles${query}')
+    printf '%s\\n' '{"id":"${document}","slug":"principles","issue_key":"TEST-43"}' ;;
+  'api --path /api/v1/artifacts/${document}/text')
+    printf '%s\\n' '{"version":2,"markdown":"${currentPrinciple}"}' ;;
+  'api --path /api/v1/artifacts/${document}/text${query}')
+    printf '%s\\n' '{"version":1,"markdown":"The previous build queue policy."}' ;;
+  *) exit 2 ;;
+esac
+`,
+      { mode: 0o700 }
+    );
+    const work = {
+      kind: "code_owner_reviews",
+      item: "https://github.com/example/service/pull/44",
+      project: "TEST",
+      revision: "0123456789abcdef0123456789abcdef01234567",
+      arrived,
+      entry_id: "queued-review",
+      free_at: arrived,
+      mode: "decide",
+      packetDir,
+    };
+    await writeFile(
+      join(packetDir, "facts.json"),
+      JSON.stringify({
+        item: { ...work, issue, evidence_at: cut },
+        facts: { subject: "Review the pull request.", evidence: [] },
+        withheld: [],
+      })
+    );
+    const code = `
+import { loadConfig } from ${JSON.stringify(join(lib, "config.ts"))};
+import { newEntry } from ${JSON.stringify(join(lib, "entry.ts"))};
+import { prepareJudgeInputs } from ${JSON.stringify(join(lib, "judge-files.ts"))};
+import { finalJudgeMode } from ${JSON.stringify(join(lib, "judge-instructions.ts"))};
+const config = loadConfig(${JSON.stringify(configPath)});
+config.changed_at = "2026-01-02T00:01:00Z";
+const work = ${JSON.stringify(work)};
+const job = { work, session: "fixture", configPath: config.path, ledger: config.ledger,
+  checkout: ${JSON.stringify(directory)}, standalone: false, started: work.arrived };
+const fields = { kind: work.kind, actor: "fixture", session: "fixture", at: work.arrived,
+  report: "dispatch://TEST-44" };
+const round = newEntry({ ...fields, type: "round", state: "met", measurement: "shadow", owner_answers: 40 });
+const rows = [round, newEntry({ ...fields, type: "shadow_report", round_id: round.id, answered_at: work.arrived })];
+const { instructionsRevision } = await prepareJudgeInputs(job.checkout, job, config, rows);
+const mode = await finalJudgeMode(config, work, rows, ${JSON.stringify(cut)}, instructionsRevision, instructionsRevision);
+const instructions = await Bun.file(job.checkout + "/instructions.json").json();
+const facts = await Bun.file(job.checkout + "/facts.json").json();
+console.log(JSON.stringify({ mode, guidance: instructions.principles.text, cut: facts.as_of }));
+`;
+    const child = Bun.spawn([process.execPath, "--eval", code], {
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, XDG_STATE_HOME: directory },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ mode: "decide", guidance: currentPrinciple, cut });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

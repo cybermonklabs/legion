@@ -60,10 +60,11 @@ export class LearningUnattributedError extends Error {}
 export async function postLearningCreate(
   parent: string,
   { key, ref }: LearningDispatchCreate,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  requestKey = key
 ): Promise<LearningCreateOutcome> {
   const options = { timeoutMs: 30_000, keyedOutcome: true } as const;
-  const result = await captureNonReportDispatchCreate(parent, key, body, options);
+  const result = await captureNonReportDispatchCreate(parent, requestKey, body, options);
   if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
 
   let outcome: Record<string, unknown> | null;

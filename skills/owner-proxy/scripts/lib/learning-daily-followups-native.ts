@@ -4,10 +4,19 @@ import { projectSpec } from "./learning-daily-documents.ts";
 import { getLearning } from "./learning-daily-events.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
-import { FollowupVersionChanged, type FollowupWrite } from "./learning-daily-followups-send.ts";
+import {
+  type FollowupEvent,
+  FollowupVersionChanged,
+  type FollowupWrite,
+} from "./learning-daily-followups-send.ts";
 import { learningWriter } from "./learning-dispatch-create.ts";
 
-export function approvalFollowupKey({ artifact, version }: AppliedSpecEdit) {
+type ApprovalTarget = Pick<AppliedSpecEdit, "artifact" | "project" | "version">;
+
+export function approvalFollowupKey({
+  artifact,
+  version,
+}: Pick<AppliedSpecEdit, "artifact" | "version">) {
   return dispatchCreateKey("learning-spec-approval", artifact, String(version));
 }
 
@@ -15,7 +24,7 @@ export function specRef({ project, slug }: AppliedSpecEdit) {
   return `dispatch://${project}/artifact/${slug}`;
 }
 
-function approvalAsk(value: unknown, edit: AppliedSpecEdit, message: string) {
+function approvalAsk(value: unknown, edit: ApprovalTarget) {
   const ask = asObject(value);
   const approval = asObject(ask?.approval);
   const documents = approval?.documents;
@@ -25,22 +34,39 @@ function approvalAsk(value: unknown, edit: AppliedSpecEdit, message: string) {
     ask.issue_key !== null ||
     typeof ask.id !== "string" ||
     !followupID.test(ask.id) ||
-    typeof ask.question !== "string" ||
-    !ask.question.endsWith(` ${message}`) ||
-    !Array.isArray(documents)
+    !Array.isArray(documents) ||
+    documents.length !== 1
   )
     return;
-  const named = documents.map(asObject).filter((doc) => doc?.artifact_id === edit.artifact);
+  const document = asObject(documents[0]);
   if (
-    named.length !== 1 ||
-    named[0]?.version !== edit.version ||
-    named[0].requested_version !== edit.version
+    document?.artifact_id !== edit.artifact ||
+    document.version !== edit.version ||
+    document.requested_version !== edit.version
   )
     return;
   return {
     id: ask.id,
     openedEvent: positiveFollowupNumber(ask.opened_event_id) ? ask.opened_event_id : undefined,
   };
+}
+
+export function approvalFollowupEvent(event: FollowupEvent, edit: ApprovalTarget, session: string) {
+  if (
+    event.artifact_id !== edit.artifact ||
+    event.issue_key !== null ||
+    event.project !== edit.project ||
+    (event.type !== "ask.opened" && event.type !== "ask.handed_back") ||
+    !learningWriter(event.actor, session)
+  )
+    return;
+  const payload = asObject(event.payload);
+  if (
+    payload?.restored === true ||
+    (event.type === "ask.opened" && !learningWriter(payload?.author, session))
+  )
+    return;
+  return approvalAsk(payload, edit)?.id;
 }
 
 export function specApproval(
@@ -70,6 +96,7 @@ export function specApproval(
           .trimEnd()}…`;
   return {
     write: { key, ref, operation: "learning_daily_approval" },
+    approvalVersion: edit.version,
     root,
     route: `${root}/approval-requests`,
     message: `${summary}\n\n${marker}`,
@@ -92,7 +119,7 @@ export function specApproval(
           `${ref} is at version ${latest}. The verified edit wrote version ${edit.version}.`
         );
     },
-    receipt(value, message) {
+    receipt(value) {
       const result = asObject(value);
       if (result?.artifact_id !== edit.artifact || result.version !== edit.version) return;
       const approval = asObject(result.approval);
@@ -102,23 +129,8 @@ export function specApproval(
         approval.latest_version === edit.version
       )
         return "already_approved";
-      return approvalAsk(result.ask, edit, message);
+      return approvalAsk(result.ask, edit);
     },
-    event(event, message, session) {
-      if (
-        event.artifact_id !== edit.artifact ||
-        event.issue_key !== null ||
-        event.project !== edit.project ||
-        (event.type !== "ask.opened" && event.type !== "ask.handed_back")
-      )
-        return;
-      const payload = asObject(event.payload);
-      if (
-        payload?.restored === true ||
-        (event.type === "ask.opened" && !learningWriter(payload?.author, session))
-      )
-        return;
-      return approvalAsk(payload, edit, message)?.id;
-    },
+    event: (event, _message, session) => approvalFollowupEvent(event, edit, session),
   };
 }

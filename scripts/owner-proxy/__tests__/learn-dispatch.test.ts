@@ -26,36 +26,59 @@ const sampleJournal = new URL(
   import.meta.url
 ).pathname;
 
-const dispatchFixture = `#!/usr/bin/env bun
-const args = process.argv.slice(2);
-const path = args[args.indexOf('--path') + 1];
-const state = await Bun.file(process.env.T7_DISPATCH_FIXTURE).json();
-const request = new URL(path, 'http://dispatch.fixture.invalid');
-const route = request.pathname;
-let answer;
-if (args[0] !== 'api') throw new Error('Unexpected Dispatch command ' + args[0]);
-if (args.includes('--method')) throw new Error('Unexpected Dispatch write ' + path);
-if (route === '/api/v1/events/log') {
-  answer = !state.empty && request.searchParams.get('after') === '10'
-    ? [{ id: 11, type: 'ask.answered', kind: 'question', project: 'SMOKE' }] : [];
-} else if (route === '/api/v2/events/11' && request.searchParams.get('assignee') === 'me' && request.searchParams.get('kind') === 'ask') {
-  answer = state;
-} else if (route === '/api/v1/issues/' + state.issue_key + '/events' && request.searchParams.get('ids') === '10') {
-  await Bun.write(process.env.T7_DISPATCH_FIXTURE + '.repair-read', path);
-  answer = [{
-    id: 10, type: 'ask.answered', issue_key: state.issue_key, project: state.project,
-    actor: { kind: 'user', id: state.payload.answer.user, proven: true, act: state.payload.previous_answer.act },
-    payload: { ...state.payload, answer: state.payload.previous_answer }
-  }];
-} else if (route === '/api/v1/inbox' && request.searchParams.get('kind') === 'ask' && request.searchParams.get('waiting_on') === 'human') {
-  answer = state.empty && request.searchParams.get('confirm_empty') === 'true' ? { status: 'none_waiting' } : [];
-} else if (route === '/api/v1/asks/' + state.payload.id) {
-  answer = { ask: state.payload };
-} else {
-  throw new Error('Unserved fixture request ' + path);
-}
-console.log(JSON.stringify(answer));
+const dispatchFixture = `#!/bin/sh
+if [ "$#" -ne 5 ] || [ "$1" != api ] || [ "$2" != --expect-owner ] ||
+   [ "$3" != '${owner}' ] || [ "$4" != --path ]; then
+  printf '%s\\n' 'Unexpected Dispatch command' >&2
+  exit 2
+fi
+case "$5" in
+  '/api/v1/events/log?view=ids&after=10&limit=1000') response=index ;;
+  '/api/v1/events/log?view=ids&after=11&limit=1000') printf '%s\\n' '[]'; exit 0 ;;
+  '/api/v2/events/11?assignee=me&kind=ask') response=event ;;
+  '/api/v1/issues/${issue}/events?ids=10')
+    printf '%s' "$5" > "$T7_DISPATCH_FIXTURE.repair-read"
+    response=repair
+    ;;
+  '/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&view=keys&confirm_empty=true'|\
+  '/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&confirm_empty=true') response=inbox ;;
+  '/api/v1/asks/${ask}') response=ask ;;
+  *) printf 'Unserved fixture request %s\\n' "$5" >&2; exit 2 ;;
+esac
+IFS= read -r body < "$T7_DISPATCH_FIXTURE.$response" || exit 2
+printf '%s\\n' "$body"
 `;
+
+test("the native answer fixture refuses unscoped reads and malformed event selectors", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-refusal-"));
+  try {
+    const dispatch = join(dir, "dispatch");
+    await executable(dispatch, dispatchFixture);
+    for (const path of [
+      "/api/v1/events/log?view=ids&after=-1&limit=1000",
+      "/api/v2/events/11?assignee=me&kind=approval",
+      `/api/v1/issues/${issue}/events?ids=ten`,
+      "/api/v1/inbox?assignee=me&kind=ask&waiting_on=robot&view=keys&confirm_empty=true",
+      "/api/v1/asks/invalid",
+    ]) {
+      const result = Bun.spawnSync([dispatch, "api", "--expect-owner", owner, "--path", path]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr.toString()).toContain(`Unserved fixture request ${path}`);
+    }
+    const accepted = Bun.spawnSync([
+      dispatch,
+      "api",
+      "--expect-owner",
+      owner,
+      "--path",
+      "/api/v1/events/log?view=ids&after=11&limit=1000",
+    ]);
+    expect(accepted.exitCode).toBe(0);
+    expect(JSON.parse(accepted.stdout.toString())).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 5_000);
 
 async function executable(path: string, content: string) {
   await writeFile(path, content);
@@ -77,7 +100,7 @@ test.each([
   "completion_only_repair",
   "native_repair_checkpoint_recovered",
 ] as const)(
-  "wake records native Dispatch answers and schedules eligible teaching for %s",
+  "wake records native Dispatch answers for %s",
   async (variant) => {
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
     try {
@@ -90,8 +113,8 @@ test.each([
         ),
       ]);
       const now = new Date();
-      const opened = new Date(now.getTime() - 500).toISOString();
-      const answered = now.toISOString();
+      const opened = new Date(now.getTime() - 500).toISOString().replace("Z", "123Z");
+      const answered = now.toISOString().replace("Z", "456Z");
       const answer = {
         id: "fd4ab8db-40b6-4653-abec-64071759f213",
         user: owner,
@@ -153,33 +176,62 @@ test.each([
       const config = join(dir, `${variant}.yaml`);
       const configText = `owner:\n  email: ${owner}\n  github: example-owner\nmodel: example/model\nledger: ${ledgerPath}\ncredentials:\n  dispatch: FIXTURE_READ\nprinciples:\n  text: Keep the rollout reversible.\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`;
       await writeFile(config, configText);
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          empty,
-          id: 11,
-          type: "ask.answered",
-          project: "SMOKE",
-          issue_key: issue,
-          created_at: answered,
-          actor: {
-            kind: "user",
-            id: owner,
-            proven: true,
-            ...(delegated && { act: tokenAct }),
-          },
-          payload: {
-            id: ask,
-            kind: "question",
-            issue_key: issue,
+      const actor = { kind: "user", id: owner, proven: true, ...(delegated && { act: tokenAct }) };
+      const payload = {
+        id: ask,
+        kind: "question",
+        issue_key: issue,
+        artifact_id: null,
+        created_at: opened,
+        edited_at: null,
+        state: "answered",
+        question: "When should the rollout remove the old replica?",
+        answer,
+      };
+      const event = {
+        id: 11,
+        type: "ask.answered",
+        project: "SMOKE",
+        issue_key: issue,
+        artifact_id: null,
+        seq: 4,
+        notify: false,
+        created_at: answered,
+        actor,
+        payload: {
+          ...payload,
+          ...(correcting && { previous_answer: predecessor }),
+        },
+      };
+      const responses = {
+        index: empty ? [] : [{ id: 11, type: "ask.answered", kind: "question", project: "SMOKE" }],
+        event,
+        inbox: empty ? { status: "none_waiting" } : [],
+        ask: {
+          ask: payload,
+          replies: [],
+          edits: [],
+          answers: [answer],
+          followers: [],
+          claimant: null,
+          route: null,
+          route_holder: null,
+        },
+        repair: [
+          {
+            ...event,
+            id: 10,
+            seq: 3,
             created_at: opened,
-            edited_at: null,
-            state: "answered",
-            question: "When should the rollout remove the old replica?",
-            answer,
-            ...(correcting && { previous_answer: predecessor }),
+            actor: { ...actor, act: predecessor.act },
+            payload: { ...payload, answer: predecessor },
           },
-        })
+        ],
+      };
+      await Promise.all(
+        Object.entries(responses).map(([route, response]) =>
+          writeFile(`${statePath}.${route}`, `${JSON.stringify(response)}\n`)
+        )
       );
       const ledger = openLedger(ledgerPath);
       await ledger.append(
@@ -323,7 +375,7 @@ test.each([
           env: {
             PATH: `${dir}:/usr/bin:/bin`,
             T7_DISPATCH_FIXTURE: statePath,
-            DISPATCH_URL: "http://dispatch.fixture.invalid",
+            DISPATCH_URL: "http://127.0.0.1:1",
             OMP_SESSION_ID: "fixture",
             XDG_STATE_HOME: dir,
             TMPDIR: dir,
@@ -421,6 +473,11 @@ test.each([
         ]);
       }
       let wake = await invoke("wake");
+      expect(wake.sources.questions).toMatchObject({
+        ok: true,
+        count: 0,
+        reconcile: { ok: true, count: 0 },
+      });
       if (seeded) {
         const entries = await ledger.readDays();
         expect(entries.filter((entry) => entry.type === "principle_line")).toEqual([seeded]);
@@ -439,6 +496,7 @@ test.each([
         );
         confirmed = await confirm();
         wake = await invoke("wake");
+        expect(wake.sources.questions).toMatchObject({ ok: true, count: 0 });
         expect(wake.cursor).toBe(11);
       }
       const afterWake = await ledger.readDays();
@@ -557,7 +615,7 @@ test.each([
       await rm(dir, { recursive: true, force: true });
     }
   },
-  35_000
+  5_000
 );
 
 test("an owner correction teaches from the Dispatch repair writer's fallback ID", () => {
@@ -739,5 +797,5 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
 }, 5_000);
 
 for (const { name, run } of t7AnswerRegressions) {
-  test(name, run);
+  test(name, run, 5_000);
 }

@@ -7,9 +7,10 @@ import {
   batchRows,
   type DailyPlan,
   dailyBatches,
+  dailyEditKey,
   needsProposalDocument,
 } from "./learning-daily-batches.ts";
-import { settleDraftEdits, settleRacedDraft } from "./learning-daily-drafts.ts";
+import { editResult, settleDraftEdits, settleRacedDraft } from "./learning-daily-drafts.ts";
 import {
   ensureFixedProposal,
   fixedProposalVersion,
@@ -22,13 +23,14 @@ export async function settleLearningBatches(
   journal: LearningJournal,
   plans: DailyPlan[],
   issue: string,
-  failed: (ref: string, error: unknown) => void
+  failed: (ref: string, error: unknown) => void,
+  blocked: ReadonlySet<string>
 ) {
   const { records, owner } = journal;
   let pending = 0;
   for (const plan of plans) {
     if (plan.issue !== issue) continue;
-    pending += await settleDraftEdits(journal, plan, failed);
+    pending += await settleDraftEdits(journal, plan, failed, blocked);
     let batches: Batch[] | undefined;
     try {
       for (const [index, edit] of plan.edits.entries()) {
@@ -43,24 +45,30 @@ export async function settleLearningBatches(
       pending++;
       continue;
     }
+    if (batches.every((batch) => batchRows(records, batch).length === 0)) {
+      batches.sort((left, right) => right.options.length - left.options.length);
+    }
     for (const batch of batches) {
       const { write } = batch;
-      if (!unfinishedBatch(records, write.key)) continue;
+      const rows = batchRows(records, batch);
+      if (rows.some(({ state }) => state === "refused")) continue;
+      const closed = !unfinishedBatch(records, write.key);
       try {
-        const rows = batchRows(records, batch);
         const opened =
-          rows.findLast(({ state }) => state === "open") ?? (await ensureDailyAsk(journal, batch));
+          rows.findLast(({ state }) => state === "open") ??
+          (closed ? undefined : await ensureDailyAsk(journal, batch));
         if (!opened) {
-          pending++;
+          if (!closed) pending++;
           continue;
         }
         const selected = await dailySelection(journal, batch, opened);
         if (!selected) {
-          pending++;
+          if (!closed) pending++;
           continue;
         }
         const savedAnswer = asObject(rows.findLast(({ state }) => state === "answer")?.answer);
-        if (!savedAnswer || savedAnswer.answer_event_id !== selected.answer_event_id) {
+        const changed = !savedAnswer || savedAnswer.answer_event_id !== selected.answer_event_id;
+        if (changed) {
           await journal.append({
             type: "learning_batch",
             batch_key: write.key,
@@ -73,12 +81,27 @@ export async function settleLearningBatches(
         for (const [index, edit] of batch.edits.entries()) {
           const option = batch.options[index].label;
           const ticked = selected.selected.includes(option);
-          if ((!ticked && !edit.keep) || selected.answer_event_id === null) continue;
+          if (selected.answer_event_id === null) continue;
+          const key = dailyEditKey(write.key, index);
+          const state = editResult(records, key)?.state;
+          const recover = !ticked && !edit.keep && (state === "sending" || state === "receipt");
+          if (!ticked && !edit.keep && !recover) continue;
+          if (state === "applied" || (closed && !changed && !recover)) continue;
+          if (blocked.has(edit.artifact)) {
+            unsettled = true;
+            continue;
+          }
           try {
+            if (recover) {
+              await applyDailyEdit(journal, write.key, edit, index, { recoveryOnly: true });
+              continue;
+            }
             const proposal = batch.proposals?.[index];
             if (proposal && !(await verifyFixedProposal(issue, proposal, edit)))
               throw new Error(
-                `The fixed proposal document no longer proves ${proposal.proposal_slug}@v${fixedProposalVersion}`
+                `The fixed proposal document no longer proves ${
+                  proposal.proposal_ref ?? `${proposal.proposal_slug}@v${fixedProposalVersion}`
+                }`
               );
             if (typeof opened.ask_ref !== "string")
               throw new Error("The selected edit lacks its attributable answer");
@@ -108,7 +131,7 @@ export async function settleLearningBatches(
           }
         }
         if (unsettled) pending++;
-        else
+        else if (!closed || changed)
           await journal.append({
             type: "learning_batch",
             batch_key: write.key,

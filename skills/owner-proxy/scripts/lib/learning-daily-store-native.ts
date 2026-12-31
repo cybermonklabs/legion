@@ -1,7 +1,7 @@
 import { askItem } from "../kinds/dispatch/shape.ts";
 import { PROJECT_KEY } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject, isStrings } from "./json.ts";
+import { asObject } from "./json.ts";
 import { getLearning } from "./learning-daily-events.ts";
 import { issueKey, uuid, verifiedOwnerActor } from "./learning-daily-store-identity.ts";
 import { dispatchAnswerText, dispatchLesson } from "./learning-records.ts";
@@ -84,8 +84,7 @@ export async function nativeDailyWords(
   owner: string,
   records: readonly ProxyEntry[],
   samples: LearningSamples,
-  excluded: { ask(ref: string): boolean; seen: ReadonlySet<string>; answers: ReadonlySet<number> },
-  recorded?: OwnerWords
+  excluded: { ask(ref: string): boolean; seen: ReadonlySet<string>; answers: ReadonlySet<number> }
 ): Promise<OwnerWords | undefined> {
   const { id: eventId, type, actor, project, issue_key, artifact_id, payload, created_at } = event;
   const body = asObject(payload);
@@ -146,12 +145,6 @@ export async function nativeDailyWords(
   const context = typeof body.question === "string" ? body.question : ref;
   const native = asObject(body.answer);
   const answerAt = sourceTime(native?.at) ?? at;
-  if (recorded?.project === project && recorded.link.split("#", 1)[0] === ref) {
-    const selected = isStrings(native?.selected) ? native.selected : [];
-    const text = dispatchAnswerText(native?.text) ?? selected.join(", ");
-    if (text) return { ...recorded, text, selected, context, at: answerAt, eventId };
-    return;
-  }
 
   const item = askItem({ ...body, project, issue_key, artifact_id }, body.kind);
   const kind = body.kind === "question" ? "questions" : "approvals";

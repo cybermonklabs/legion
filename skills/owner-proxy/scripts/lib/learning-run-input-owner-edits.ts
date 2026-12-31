@@ -21,13 +21,18 @@ interface SpecSnapshot {
 
 interface ImmutableSpecVersion {
   number: number;
-  at: string;
+  created_at: string;
   markdown: string;
   authors: unknown;
 }
 
-interface SpecReaders {
-  readSnapshot: (artifact: string, version: number) => Promise<SpecSnapshot>;
+export interface SpecReaders {
+  readSnapshot: (
+    artifact: string,
+    version: number,
+    immutable: ImmutableSpecVersion,
+    project: string
+  ) => Promise<SpecSnapshot>;
   readVersion?: (path: string) => Promise<unknown>;
 }
 
@@ -80,7 +85,12 @@ async function immutableSpecVersion(
   ) {
     throw new Error(`Dispatch did not return immutable version ${number} of the Spec`);
   }
-  return { number, at: version.created_at, markdown: version.markdown, authors: version.authors };
+  return {
+    number,
+    created_at: version.created_at,
+    markdown: version.markdown,
+    authors: version.authors,
+  };
 }
 
 async function exactBlocks(
@@ -88,7 +98,7 @@ async function exactBlocks(
   immutable: ImmutableSpecVersion,
   readSnapshot: SpecReaders["readSnapshot"]
 ) {
-  const snapshot = await readSnapshot(spec.artifact, immutable.number);
+  const snapshot = await readSnapshot(spec.artifact, immutable.number, immutable, spec.project);
   if (
     snapshot.version !== immutable.number ||
     snapshot.markdown.trimEnd() !== immutable.markdown.trimEnd()
@@ -103,7 +113,7 @@ export async function collectDirectSpecEdits(
   specs: readonly SpecIdentity[],
   owner: string,
   bounds: RunBounds,
-  unavailable: (project: string, ref: string, error: unknown) => void,
+  unavailable: (project: string, ref: string, error: unknown, artifact: string) => void,
   { readSnapshot, readVersion = getLearning }: SpecReaders
 ) {
   const byArtifact = new Map(specs.map((spec) => [spec.artifact, spec]));
@@ -134,7 +144,8 @@ export async function collectDirectSpecEdits(
       unavailable(
         spec.project,
         root,
-        new Error("Dispatch did not identify the owner's Spec version")
+        new Error("Dispatch did not identify the owner's Spec version"),
+        spec.artifact
       );
       continue;
     }
@@ -144,7 +155,7 @@ export async function collectDirectSpecEdits(
         throw new Error(`The current Spec snapshot does not include owner version ${number}`);
       }
       const after = await immutableSpecVersion(spec.artifact, number, readVersion);
-      if (after.at !== version?.created_at || !soleDirectAuthor(after.authors, ownerId)) {
+      if (after.created_at !== version?.created_at || !soleDirectAuthor(after.authors, ownerId)) {
         throw new Error(`Immutable Spec version ${number} disagrees with its owner event`);
       }
       const before = await immutableSpecVersion(spec.artifact, number - 1, readVersion);
@@ -187,7 +198,7 @@ export async function collectDirectSpecEdits(
         },
       });
     } catch (error) {
-      unavailable(spec.project, `${root}@v${number}`, error);
+      unavailable(spec.project, `${root}@v${number}`, error, spec.artifact);
     }
   }
   return { words, protectedBlocks };

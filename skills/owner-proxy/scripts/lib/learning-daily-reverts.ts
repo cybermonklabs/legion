@@ -1,0 +1,90 @@
+import type { ProxyEntry } from "./entry.ts";
+import { asObject, isStrings } from "./json.ts";
+import { batchRows, type DailyPlan, dailyBatches, dailyEditKey } from "./learning-daily-batches.ts";
+import { type DailyEdit, projectSpec, readSpecText } from "./learning-daily-documents.ts";
+import { editResult } from "./learning-daily-drafts.ts";
+import { getLearning } from "./learning-daily-events.ts";
+import { validVersion } from "./learning-public-receipt-format.ts";
+
+export async function planDeselectedLearningReverts(
+  records: readonly ProxyEntry[],
+  plans: readonly DailyPlan[],
+  owner: string,
+  issue: string | undefined,
+  day: string,
+  blocked: ReadonlySet<string>,
+  failed: (ref: string, error: unknown) => void
+): Promise<DailyEdit[]> {
+  if (!issue) return [];
+  const offered = new Set(plans.flatMap((plan) => plan.edits.map((edit) => edit.revert)));
+  const reverts: DailyEdit[] = [];
+  for (const plan of plans) {
+    if (plan.issue !== issue || plan.day >= day) continue;
+    for (const batch of dailyBatches(plan, owner, records) ?? []) {
+      const rows = batchRows(records, batch);
+      const source = rows.findLast(({ state }) => state === "open")?.ask_ref;
+      const answer = asObject(rows.findLast(({ state }) => state === "answer")?.answer);
+      if (
+        typeof source !== "string" ||
+        typeof answer?.answer_event_id !== "number" ||
+        !isStrings(answer.selected)
+      )
+        continue;
+      for (const [index, edit] of batch.edits.entries()) {
+        if (answer.selected.includes(batch.options[index].label) || blocked.has(edit.artifact))
+          continue;
+        const key = dailyEditKey(batch.write.key, index);
+        if (offered.has(key)) continue;
+        let receipt = editResult(records, key);
+        if (edit.keep) {
+          const race = edit.keep.key;
+          if (
+            !records.some(
+              (row) =>
+                row.type === "learning_draft_decision" &&
+                row.edit_key === race &&
+                row.decision_key === key &&
+                row.state === "kept"
+            )
+          )
+            continue;
+          receipt = editResult(records, race);
+        } else if (receipt?.state !== "applied") {
+          continue;
+        }
+        if (!receipt) continue;
+        const { version, block } = receipt;
+        if (!validVersion(version) || typeof block !== "string") continue;
+        const ref = `dispatch://${edit.project}/artifact/${edit.artifact}`;
+        try {
+          const spec = projectSpec(
+            await getLearning(`/api/v1/artifacts/${edit.artifact}`),
+            edit.project
+          );
+          if (spec?.artifact !== edit.artifact) continue;
+          const current = await readSpecText(edit.artifact);
+          if (current.version === null || current.version < version) continue;
+          if (
+            edit.text === ""
+              ? current.paragraphs.has(block)
+              : current.paragraphs.get(block) !== edit.text
+          )
+            continue;
+          reverts.push({
+            ...spec,
+            block: edit.text === "" ? null : block,
+            baseVersion: version,
+            old: edit.text || null,
+            text: edit.old ?? "",
+            source,
+            words: edit.words,
+            revert: key,
+          });
+        } catch (error) {
+          failed(ref, error);
+        }
+      }
+    }
+  }
+  return reverts;
+}

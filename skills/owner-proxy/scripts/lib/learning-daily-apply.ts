@@ -1,14 +1,10 @@
-import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { dailyEditKey } from "./learning-daily-batches.ts";
-import { type DailyEdit, projectSpec, readSpecText } from "./learning-daily-documents.ts";
-import {
-  type EditReceipt,
-  ownerHasRecentSpecEdit,
-  readWrittenSpecEdit,
-} from "./learning-daily-edit-receipt.ts";
-import { getLearning } from "./learning-daily-sources.ts";
+import type { DailyEdit } from "./learning-daily-documents.ts";
+import { readWrittenSpecEdit } from "./learning-daily-edit-receipt.ts";
+import { prepareDailyEditRevision } from "./learning-daily-edit-revision.ts";
+import { recordDailyWriteAttempt, recoverDailyWrite } from "./learning-daily-write-recovery.ts";
 import {
   attributeCommittedLearningCreate,
   type LearningDispatchCreate,
@@ -18,12 +14,10 @@ import {
 } from "./learning-dispatch-create.ts";
 import { hasOwnerSpecApproval, ownerApprovedBeforeDraftEdit } from "./learning-draft-history.ts";
 import {
-  guardedDraftReversal,
   type LandedDraftEdit,
   landedDraftEditFields,
 } from "./learning-draft-history-resolution.ts";
 import { encodePublicLearningVersionSummary } from "./learning-public-receipt.ts";
-import { removeParagraph, replaySpecEdit } from "./learning-version-replay.ts";
 
 export interface EditSelection {
   ask: string;
@@ -31,7 +25,11 @@ export interface EditSelection {
   answer_event_id: number;
 }
 
-type EditAuthority = { selection: EditSelection } | { draft: true } | { revert: LandedDraftEdit };
+type EditAuthority =
+  | { selection: EditSelection }
+  | { draft: true }
+  | { revert: LandedDraftEdit }
+  | { recoveryOnly: true };
 
 export async function applyDailyEdit(
   journal: LearningJournal,
@@ -46,14 +44,17 @@ export async function applyDailyEdit(
   const key = dailyEditKey(batchKey, index);
   const write: LearningDispatchCreate = { key, ref, operation: "learning_daily_edit" };
   const rows = records.filter((row) => row.type === "learning_edit" && row.edit_key === key);
-  const checkpoint = rows.find((row) => row.state === "sending");
+  const attempts = rows.filter(({ state }) => state === "sending");
+  const checkpoint = attempts[0];
   const draft = "draft" in authority;
-  const removing = "revert" in authority && edit.text === "";
+  const recoveryOnly = "recoveryOnly" in authority;
+  const removing = ("revert" in authority || edit.revert !== undefined) && edit.text === "";
   const selection = "selection" in authority ? authority.selection : undefined;
   const state = rows.at(-1)?.state;
   if (state === "applied" || state === "landed_after_approval" || state === "requires_approval")
     return true;
   if (state === "stale" || state === "refused") return false;
+  if (recoveryOnly && !checkpoint) return true;
   const save = (state: string, fields: Record<string, unknown> = {}) =>
     append({
       ...fields,
@@ -62,47 +63,17 @@ export async function applyDailyEdit(
       edit_key: key,
       state,
     });
-  let revision = asObject(checkpoint?.revision_read);
-  if (!revision) {
-    const metadata = asObject(await getLearning(root));
-    if (!projectSpec(metadata, edit.project)) {
-      await save("stale");
-      return false;
-    }
-    const current = await readSpecText(edit.artifact);
-    if (ownerHasRecentSpecEdit(metadata?.versions, current.version, journal.owner)) return;
-    if (
-      ("revert" in authority && !guardedDraftReversal(authority.revert, current)) ||
-      current.version === null ||
-      [...current.paragraphs.values()].includes(edit.text)
-    ) {
-      await save("stale");
-      return false;
-    }
-    if (
-      edit.block !== null &&
-      (current.paragraphs.get(edit.block) !== edit.old ||
-        !edit.old ||
-        current.markdown.indexOf(edit.old) !== current.markdown.lastIndexOf(edit.old))
-    ) {
-      await save("stale");
-      return false;
-    }
-    const markdown =
-      removing && edit.old
-        ? removeParagraph(current.markdown, edit.old)
-        : replaySpecEdit(current.markdown, edit.old, edit.text);
-    if (markdown === undefined) {
-      await save("stale");
-      return false;
-    }
-    revision = {
-      token: current.token,
-      delete_count: current.deleteCount,
-      version: current.version,
-      ...(edit.block === null && { block_ids: [...current.paragraphs.keys()] }),
-      expected: dispatchCreateKey("learning-markdown", markdown.trimEnd()),
-    };
+  const revision =
+    asObject(checkpoint?.revision_read) ??
+    (await prepareDailyEditRevision(
+      edit,
+      journal.owner,
+      "revert" in authority ? authority.revert : undefined
+    ));
+  if (revision === undefined) return;
+  if (revision === "stale") {
+    await save("stale");
+    return false;
   }
   const baseVersion = revision.version;
   if (typeof baseVersion !== "number")
@@ -122,66 +93,72 @@ export async function applyDailyEdit(
   const payload = { summary, precondition: { document: token }, delete_count, ops: [op] };
 
   const committed = savedLearningCommit(records, write);
-  const sessions = rows.filter(({ state }) => state === "sending").map(({ session }) => session);
+  const sessions = attempts.map(({ session }) => session);
   const lookup = (version?: unknown) =>
     readWrittenSpecEdit(edit, revision, payload.summary, sessions, version);
 
   let returned = rows.findLast(({ state }) => state === "receipt");
-  const readBack = () =>
-    returned?.version === null ? Promise.resolve(undefined) : lookup(returned?.version);
-  let receipt: EditReceipt;
-  if (committed || returned) {
-    receipt = await attributeCommittedLearningCreate(write, committed, readBack, append);
-  } else if (checkpoint && draft && (await hasOwnerSpecApproval(edit.artifact, journal.owner))) {
-    const existing = await lookup();
-    if (!existing) {
-      await save("requires_approval");
-      return true;
-    }
-    receipt = existing;
-  } else {
+  const readBack = () => lookup(returned?.version);
+  const recover = () => recoverDailyWrite(journal, write, lookup);
+  let receipt =
+    committed || returned
+      ? await attributeCommittedLearningCreate(write, committed, readBack, append)
+      : checkpoint
+        ? await recover()
+        : undefined;
+  if (!receipt) {
+    if (recoveryOnly) return true;
     await beforeWrite();
-    if (!sessions.includes(session)) {
-      await save("sending", { revision_read: revision, selection, summary });
-      sessions.push(session);
-    }
-    await beforeWrite();
+    const requestKey = await recordDailyWriteAttempt(write, attempts, session, (fields) =>
+      save("sending", { ...fields, revision_read: revision, selection, summary })
+    );
+    if (!sessions.includes(session)) sessions.push(session);
     await journal.verifyWriter();
     await beforeWrite();
     if (draft && (await hasOwnerSpecApproval(edit.artifact, journal.owner))) {
-      await save("requires_approval");
-      return true;
-    }
-    const outcome = await postLearningCreate(`${root}/edits`, write, payload).catch(
-      async (error) => {
-        if (!(error instanceof LearningWriteRefused)) throw error;
-        const stale =
-          error.code === "PRECONDITION_FAILED" || error.code === "EDIT_LOST_TO_CONCURRENT_CHANGE";
-        await save(stale ? "stale" : "refused", { code: error.code });
-        return false as const;
+      if (checkpoint) receipt = await recover();
+      if (!receipt) {
+        await save("requires_approval");
+        return true;
       }
-    );
-    if (outcome === false) return false;
-    if (outcome.status === "uncertain" || outcome.status === "in_flight") return;
-    const native = outcome.status === "receipt" ? asObject(outcome.receipt) : undefined;
-    if (Array.isArray(native?.lost_ops) && native.lost_ops.length > 0) {
-      await save("stale");
-      return false;
+    } else {
+      const outcome = await postLearningCreate(`${root}/edits`, write, payload, requestKey).catch(
+        async (error) => {
+          if (!(error instanceof LearningWriteRefused)) throw error;
+          const stale =
+            error.code === "PRECONDITION_FAILED" || error.code === "EDIT_LOST_TO_CONCURRENT_CHANGE";
+          if (checkpoint && error.code === "PRECONDITION_FAILED") {
+            const existing = await recover();
+            if (existing) return existing;
+          }
+          await save(stale ? "stale" : "refused", { code: error.code });
+          return false as const;
+        }
+      );
+      if (outcome === false) return false;
+      if ("version" in outcome) {
+        receipt = outcome;
+      } else {
+        if (outcome.status === "uncertain" || outcome.status === "in_flight") return;
+        const native = outcome.status === "receipt" ? asObject(outcome.receipt) : undefined;
+        if (Array.isArray(native?.lost_ops) && native.lost_ops.length > 0) {
+          await save("stale");
+          return false;
+        }
+        const version = asObject(native?.version)?.number;
+        returned = await save("receipt", {
+          version:
+            native?.applied === 1 &&
+            native.changed === true &&
+            typeof version === "number" &&
+            Number.isSafeInteger(version) &&
+            version > 0
+              ? version
+              : null,
+        });
+        receipt = await attributeCommittedLearningCreate(write, undefined, readBack, append);
+      }
     }
-    if (outcome.status === "receipt") {
-      const version = asObject(native?.version)?.number;
-      returned = await save("receipt", {
-        version:
-          native?.applied === 1 &&
-          native.changed === true &&
-          typeof version === "number" &&
-          Number.isSafeInteger(version) &&
-          version > 0
-            ? version
-            : null,
-      });
-    }
-    receipt = await attributeCommittedLearningCreate(write, undefined, readBack, append);
   }
   if (draft) {
     const history = await ownerApprovedBeforeDraftEdit(edit.artifact, journal.owner, {

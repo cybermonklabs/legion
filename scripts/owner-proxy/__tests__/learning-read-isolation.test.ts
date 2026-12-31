@@ -74,23 +74,32 @@ test("an unreadable owner review does not block an independent deployment decisi
       import { loadConfig } from ${JSON.stringify(configModule)};
       import { openLedger } from ${JSON.stringify(ledgerModule)};
       const spawn = Bun.spawn;
+      const reads = [];
       Bun.spawn = (options, ...args) => {
         if (Array.isArray(options) || options.cmd?.[0] !== 'gh') return spawn(options, ...args);
-        const cmd = options.cmd;
-        if (!cmd.includes('repos/example/service/pulls/7/reviews/9')) throw Error(cmd);
-        return { stdout: new Response('HTTP/2.0 403 Forbidden\r\n\r\n{}').body, stderr: new Response('').body, exited: Promise.resolve(1) };
+        if (options.cmd.join(' ') !== 'gh api --hostname github.com --include --method GET repos/example/service/pulls/7/reviews/9')
+          throw Error('Unexpected GitHub request: ' + options.cmd.join(' '));
+        reads.push(options.cmd.at(-1));
+        const body = JSON.stringify({ message: 'Resource not accessible by integration' });
+        return {
+          stdout: new Response('HTTP/2 403\r\nContent-Type: application/json\r\n\r\n' + body).body,
+          stderr: new Response('gh: Resource not accessible by integration (HTTP 403)\n').body,
+          exited: Promise.resolve(1),
+        };
       };
       const config = loadConfig(${JSON.stringify(config)});
       const ledger = openLedger(config.ledger);
       const work = await learningWake(config, ledger, new Date());
-      console.log(JSON.stringify({ work, rows: await ledger.readDays() }));
+      console.log(JSON.stringify({ work, rows: await ledger.readDays(), reads }));
     `;
     const result = Bun.spawnSync([process.execPath, "-e", probe], {
       env: { ...process.env, OMP_SESSION_ID: "fixture", XDG_STATE_HOME: dir },
+      timeout: 4_800,
     });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
-    const { work, rows } = JSON.parse(result.stdout.toString());
+    const { work, rows, reads } = JSON.parse(result.stdout.toString());
     expect(work).toEqual([]);
+    expect(reads).toEqual(["repos/example/service/pulls/7/reviews/9"]);
     expect(rows).toContainEqual(
       expect.objectContaining({
         type: "report",
@@ -108,4 +117,4 @@ test("an unreadable owner review does not block an independent deployment decisi
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 25_000);
+});

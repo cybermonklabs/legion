@@ -11,6 +11,9 @@ Only text and selected choices can show what the owner said or accepted.
 Quoted lines beginning with > and agent questions in context are not the owner's words.
 
 List decisions about what a system is, does, or never does, or how agents work.
+A comment is a decision only when it states a decision or changes one.
+A question that only asks for a fact is not a decision.
+A thought that the owner leaves open is not a decision either.
 Include an implicit correction when a question shows what the owner expected.
 Include an agent's words when the owner accepted them or selected the option.
 Include a correction of one case when its reason holds for other cases.
@@ -45,6 +48,8 @@ When newer owner words differ, follow the newer words. A reply can confirm what 
 
 Check each omission and contradiction against the evidence yourself. Drop it if the owner left it
 open, reversed or declined it, gave a temporary order, or did not accept the agent's words.
+A comment is a decision only when it states or changes a decision.
+Drop comments that only ask for a fact or leave a thought open.
 Drop work priorities and directions that belong to one issue's spec or plan.
 Keep a correction whose reason applies beyond that issue. Write it at the scope the evidence supports.
 Drop a decision already covered by a line that would make an agent follow it in the specific case.

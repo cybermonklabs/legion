@@ -42,7 +42,7 @@ interface ReaderHost {
 const skillPath =
   /^skill:\/\/((?:dispatch-decision-support|using-dispatch))(?:\/(SKILL\.md|references\/[a-z-]+\.md))?$/;
 const resource =
-  /^(?:\/me\/(?:answers|reviews)|\/search|\/issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:asks|comments|artifacts)(?:\/[a-zA-Z\d._-]+)?)?)?|\/(?:asks|comments|artifacts)\/[a-f\d-]{36}(?:\/(?:comments|versions)(?:\/\d+)?)?)$/;
+  /^(?:\/me\/(?:answers|reviews)|\/search\/results|\/issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:asks|comments|artifacts)(?:\/[a-zA-Z\d._-]+)?)?)?|\/(?:asks|comments|artifacts)\/[a-f\d-]{36}(?:\/(?:comments|versions)(?:\/\d+)?)?)$/;
 
 export function decisionReadPath(path: string, cut: string): string {
   const url = new URL(path, "http://localhost");
@@ -173,14 +173,14 @@ export default function readerTools(host: ReaderHost): void {
   );
   register(
     "decision_dispatch_read",
-    "Read a Dispatch API path at the fixed cutoff. Use /api/v1/issues/<KEY> for dispatch read, /api/v1/search?q=... for search, and the history routes in the skill for pages.",
+    "Read a Dispatch API path at the fixed cutoff. Use /api/v1/issues/<KEY> for dispatch read, /api/v1/search/results?q=... for search, and the history routes in the skill for pages.",
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
       const datedPath = decisionReadPath(path, cut);
       const evidence = filterDecisionRead(await dispatchGet(datedPath), qualification, cut);
       if (!askId) return evidence;
-      const visible = datedPath.startsWith("/api/v1/search?")
+      const visible = datedPath.startsWith("/api/v1/search/results?")
         ? await withoutAskSearchSnippets(evidence, askId, (id) =>
             dispatchGet(`/api/v1/comments/${id}`, cut)
           )

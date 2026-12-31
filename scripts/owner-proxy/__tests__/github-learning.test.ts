@@ -1,42 +1,60 @@
 import { expect, test } from "bun:test";
+import {
+  type DispatchItem,
+  dispatchFacts,
+} from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 
-const api = new URL(
-  "../../../skills/owner-proxy/scripts/lib/learning-github-api.ts",
-  import.meta.url
-);
+const askId = "139736cc-b6cf-47b5-91b1-45792f5318fa";
+const cut = "2026-01-02T11:00:00.000386Z";
+
+async function judgeIssue(issue: string, details?: { repo: string | null; resolved_repo: string }) {
+  const root = `/api/v1/issues/${issue}`;
+  const item: DispatchItem = {
+    id: askId,
+    item: `dispatch://${issue}/ask/${askId}`,
+    issue,
+    project: "SMOKE",
+    kind: "questions",
+    arrived: "2026-01-02T11:00:00.000387Z",
+    revision: null,
+    documents: [],
+  };
+  return dispatchFacts(item, "owner@example.test", {
+    ask: { id: askId, issue_key: issue, kind: "question" },
+    async read(path, asOf) {
+      if (asOf !== cut) throw new Error(`Unexpected evidence cut: ${asOf}`);
+      if (!details && path === root) throw new Error(`Could not read ${root} with Dispatch`);
+      if (details && path === root) {
+        return {
+          key: issue,
+          title: "Review the rollout",
+          status: "todo",
+          parent: null,
+          labels: [],
+          primary_artifact_id: "11111111-1111-4111-8111-111111111111",
+          ...details,
+        };
+      }
+      if (details && path === `${root}/comments`) return [];
+      throw new Error(`Unexpected Dispatch GET: ${path}`);
+    },
+  });
+}
 
 test("a Dispatch issue's resolved repository takes precedence over its project default", async () => {
-  const script = `
-    import { resolveItemRepository } from ${JSON.stringify(api.href)};
-    const spawn = Bun.spawn;
-    Bun.spawn = (options, ...args) => {
-      if (Array.isArray(options)) return spawn(options, ...args);
-      const cmd = options.cmd;
-      if (!Array.isArray(cmd) || cmd.join(' ') !== 'dispatch api --path /api/v1/projects')
-        throw new Error('Unexpected command: ' + cmd);
-      return { stdout: new Response('[{"key":"SMOKE","default_repo":"example/default"}]').body,
-        stderr: new Response('').body, exited: Promise.resolve(0) };
-    };
-    const issue = 'dispatch://SMOKE-297/ask/139736cc-b6cf-47b5-91b1-45792f5318fa';
-    const artifact = 'dispatch://SMOKE/artifact/policy-md/ask/139736cc-b6cf-47b5-91b1-45792f5318fa';
-    const resolved = await resolveItemRepository(issue, 'SMOKE', () => 'example/override');
-    const fallback = await resolveItemRepository(artifact, 'SMOKE');
-    let refused;
-    try {
-      await resolveItemRepository(issue, 'SMOKE', () => { throw new Error('Could not read SMOKE-297'); });
-    } catch (error) { refused = String(error); }
-    console.log(JSON.stringify({ resolved, fallback, refused }));
-  `;
-  const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
-  const [exit, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+  const [resolved, fallback, refused] = await Promise.all([
+    judgeIssue("SMOKE-297", { repo: "example/override", resolved_repo: "example/override" }),
+    judgeIssue("SMOKE-298", { repo: null, resolved_repo: "example/default" }),
+    judgeIssue("SMOKE-299"),
   ]);
-  expect(exit, stderr).toBe(0);
-  expect(JSON.parse(stdout)).toEqual({
-    resolved: "example/override",
-    fallback: "example/default",
-    refused: expect.stringContaining("SMOKE-297"),
-  });
+  expect(resolved.cannotRead).toBeUndefined();
+  expect(resolved.evidence).toHaveLength(1);
+  expect(resolved.evidence[0]?.link).toBe("dispatch://SMOKE-297");
+  expect(JSON.parse(resolved.evidence[0]?.text ?? "{}").resolved_repo).toBe("example/override");
+  expect(fallback.cannotRead).toBeUndefined();
+  expect(fallback.evidence).toHaveLength(1);
+  expect(fallback.evidence[0]?.link).toBe("dispatch://SMOKE-298");
+  expect(JSON.parse(fallback.evidence[0]?.text ?? "{}").resolved_repo).toBe("example/default");
+  expect(refused.cannotRead).toBe("Could not read /api/v1/issues/SMOKE-299 with Dispatch");
+  expect(refused.evidence).toEqual([]);
 });

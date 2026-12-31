@@ -1,20 +1,14 @@
 import { PROJECT_KEY, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { isStrings } from "./json.ts";
+import { asObject, isStrings } from "./json.ts";
 import { getLearning, learningEvents } from "./learning-daily-events.ts";
-import {
-  assertDailySourceCoverage,
-  dailySourceThrough,
-  readDailySourceStore,
-} from "./learning-daily-store.ts";
-import { answerEventId, proxyAnswerEvents } from "./learning-daily-store-identity.ts";
-import {
-  nativeAskRef,
-  nativeDailyWords,
-  type OwnerWords,
-  sourceTime,
-} from "./learning-daily-store-native.ts";
-import { admitsDispatchRepairCorrection, learningAnswer } from "./learning-records.ts";
+import { followupID } from "./learning-daily-followups-entries.ts";
+import { pendingSourceApprovals } from "./learning-daily-source-approvals.ts";
+import { verifyDailySourceCoverage } from "./learning-daily-source-coverage.ts";
+import { dailySourceThrough } from "./learning-daily-store.ts";
+import { proxyAnswerEvents } from "./learning-daily-store-identity.ts";
+import { nativeDailyWords, type OwnerWords, sourceTime } from "./learning-daily-store-native.ts";
+import { learningAnswer } from "./learning-records.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { withinDailyCut } from "./learning-run-input.ts";
 import {
@@ -28,7 +22,7 @@ export { uuid } from "./learning-daily-store-identity.ts";
 export type { OwnerWords } from "./learning-daily-store-native.ts";
 export { getLearning };
 
-const sourceLink = /^(?:dispatch:\/\/[\w@./#-]+|https:\/\/github\.com\/[\w@./#?=&%-]+)$/;
+const githubSourceLink = /^https:\/\/github\.com\/[\w@./#?=&%-]+$/;
 
 export async function ownerWords(
   config: ProxyConfig,
@@ -51,16 +45,31 @@ export async function ownerWords(
   const events = [];
   for await (const event of learningEvents(head, cursor, lower)) events.push(event);
   const through = dailySourceThrough(events, storeTo, head, cursor);
-  const byId = new Map(events.map((event) => [event.id, event]));
-  const bounds = { from: storeFrom, to: storeTo, owner, after, head };
-  try {
-    assertDailySourceCoverage(await readDailySourceStore(bounds), events, bounds);
-  } catch (error) {
-    unavailable("", "dispatch://owner-proxy/daily-learning", error);
-  }
+  const unread = await verifyDailySourceCoverage(
+    config,
+    events,
+    { from: storeFrom, to: storeTo, owner, after, head },
+    unavailable
+  );
   const proxyAnswers = proxyAnswerEvents(records);
-  const recorded = new Map<number, OwnerWords>();
-  const known = new Set(records.map(learningReviewAskId));
+  const sourceReceipts = records.filter(
+    ({ type }) => type !== "owner_answer" && type !== "review_comment_done"
+  );
+  const known = new Set(records.map(learningReviewAskId).filter((id) => id !== undefined));
+  const followupReceipts = new Set<string>();
+  for (const row of records) {
+    if (
+      row.type !== "learning_spec_followup" ||
+      (row.state !== "receipt" && row.state !== "delivered") ||
+      typeof row.receipt_id !== "string" ||
+      !followupID.test(row.receipt_id)
+    )
+      continue;
+    const id = row.receipt_id.toLowerCase();
+    followupReceipts.add(id);
+    if (row.write_operation !== "learning_daily_notice") known.add(id);
+  }
+  const isPendingApproval = pendingSourceApprovals(config, owner, records, known);
   const samples = await readLearningSamples(config, records);
   function ownAsk(value: unknown) {
     const ref = typeof value === "string" ? value.split("#")[0].toLowerCase() : "";
@@ -79,16 +88,16 @@ export async function ownerWords(
   };
   for (const row of records) {
     if (
+      row.source !== "github" ||
       row.trigger === "sampled_disagreement" ||
       !learningAnswer(row, owner) ||
-      !admitsDispatchRepairCorrection(row, records, owner) ||
       !admitsLearningSample(row, samples, records) ||
       ownAsk(row.item) ||
       ownAsk(row.link) ||
       !row.project ||
       !PROJECT_KEY.test(row.project) ||
       typeof row.link !== "string" ||
-      !sourceLink.test(row.link) ||
+      !githubSourceLink.test(row.link) ||
       typeof row.answer !== "string"
     )
       continue;
@@ -96,11 +105,7 @@ export async function ownerWords(
     if (typeof observed !== "string" || !withinDailyCut(observed, storeTo)) continue;
     const at = sourceTime(observed);
     if (!at) continue;
-    const eventId =
-      row.source === "dispatch" ? answerEventId(row.answer_event_id ?? row.event_id) : undefined;
-    if (row.source === "dispatch" && eventId === undefined) continue;
-    if (eventId !== undefined && (eventId > head || proxyAnswers.has(eventId))) continue;
-    const key = eventId === undefined ? row.link : `event:${eventId}`;
+    const key = row.link;
     if (seen.has(key)) continue;
     if (cursor === undefined && Date.parse(at) < +lower) {
       consumed.set(key, row.project);
@@ -111,17 +116,9 @@ export async function ownerWords(
       project: row.project,
       text: row.answer,
       at,
-      eventId,
       context: row.item,
       selected: isStrings(row.selected) ? row.selected : undefined,
     };
-    const native = eventId === undefined ? undefined : byId.get(eventId);
-    if (native && eventId !== undefined) {
-      const ref = nativeAskRef(native, owner);
-      if (native.project === row.project && ref === row.item && row.link.split("#", 1)[0] === ref)
-        recorded.set(eventId, decision);
-      continue;
-    }
     consumed.set(key, row.project);
     words.set(key, decision);
   }
@@ -151,15 +148,11 @@ export async function ownerWords(
     if (!withinDailyCut(event.created_at, storeTo)) continue;
     const key = `event:${id}`;
     if (seen.has(key) || typeof project !== "string" || !PROJECT_KEY.test(project)) continue;
+    const receiptId = asObject(event.payload)?.id;
+    if (typeof receiptId === "string" && followupReceipts.has(receiptId.toLowerCase())) continue;
     try {
-      const word = await nativeDailyWords(
-        event,
-        owner,
-        records,
-        samples,
-        excluded,
-        recorded.get(id)
-      );
+      if (await isPendingApproval(event, project)) continue;
+      const word = await nativeDailyWords(event, owner, sourceReceipts, samples, excluded);
       if (!word) continue;
       const receipt =
         event.type === "ask.answered" || event.type === "artifact.changes_requested"
@@ -174,14 +167,16 @@ export async function ownerWords(
     }
   }
   return {
-    words: [...words.values()].sort(
-      (a, b) =>
-        Date.parse(a.at ?? "") - Date.parse(b.at ?? "") ||
-        (a.eventId ?? 0) - (b.eventId ?? 0) ||
-        a.link.localeCompare(b.link)
-    ),
+    words: [...words.values()]
+      .filter(({ project }) => !unread.has("") && !unread.has(project))
+      .sort(
+        (a, b) =>
+          Date.parse(a.at ?? "") - Date.parse(b.at ?? "") ||
+          (a.eventId ?? 0) - (b.eventId ?? 0) ||
+          a.link.localeCompare(b.link)
+      ),
     consumed,
-    through,
+    through: unread.size === 0 ? through : cursor,
     events,
   };
 }

@@ -18,7 +18,7 @@ export async function partitionSpecEdits(
   const history = new Map<string, Promise<boolean>>();
   for (const edit of choices) {
     try {
-      if (edit.keep || edit.supersedes) {
+      if (edit.keep || edit.revert || edit.supersedes) {
         edits.push(edit);
         continue;
       }
@@ -49,13 +49,18 @@ export function pendingDraftEdits(records: readonly ProxyEntry[], plan: DailyPla
 export async function settleDraftEdits(
   journal: LearningJournal,
   plan: DailyPlan,
-  failed: (ref: string, error: unknown) => void
+  failed: (ref: string, error: unknown) => void,
+  blocked: ReadonlySet<string>
 ) {
   let pending = 0;
   const key = dailyDraftBatchKey(journal.owner, plan.day);
   for (const [index, edit] of plan.drafts.entries()) {
     const state = editResult(journal.records, dailyEditKey(key, index))?.state;
     if (state && state !== "sending" && state !== "receipt") continue;
+    if (blocked.has(edit.artifact)) {
+      pending++;
+      continue;
+    }
     try {
       const result = await applyDailyEdit(journal, key, edit, index, { draft: true });
       if (result === undefined) pending++;

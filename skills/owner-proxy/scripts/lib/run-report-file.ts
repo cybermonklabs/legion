@@ -7,10 +7,6 @@ import {
   withRunReport,
 } from "./run-report-storage.ts";
 
-export {
-  type DailyPublicationJournal,
-  withDailyPublicationDelivery,
-} from "./daily-publication-journal.ts";
 export { runReportPath } from "./run-report-storage.ts";
 
 export interface DailyRunReport {

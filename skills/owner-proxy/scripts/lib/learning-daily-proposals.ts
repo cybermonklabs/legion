@@ -6,6 +6,11 @@ import type { DailyEdit } from "./learning-daily-documents.ts";
 import { getLearning, scopedLearningEvents } from "./learning-daily-events.ts";
 import { uuid } from "./learning-daily-sources.ts";
 import {
+  dailyWriteEvents,
+  recordDailyWriteAttempt,
+  recoverDailyWrite,
+} from "./learning-daily-write-recovery.ts";
+import {
   attributeCommittedLearningCreate,
   type LearningDispatchCreate,
   LearningWriteRefused,
@@ -14,6 +19,7 @@ import {
   savedLearningCommit,
 } from "./learning-dispatch-create.ts";
 import { encodePublicLearningProposal } from "./learning-public-receipt.ts";
+import { publicLearningProposalRef } from "./learning-public-receipt-format.ts";
 
 export const fixedProposalVersion = 1;
 
@@ -24,7 +30,11 @@ export function learningTarget(edit: DailyEdit) {
 
 function proposalText(edit: DailyEdit) {
   if (edit.baseVersion !== undefined)
-    return encodePublicLearningProposal({ ...edit, baseVersion: edit.baseVersion });
+    return encodePublicLearningProposal({
+      ...edit,
+      baseVersion: edit.baseVersion,
+      revert: edit.revert !== undefined,
+    });
   const wording = {
     target: learningTarget(edit),
     source: edit.source,
@@ -53,11 +63,25 @@ export async function verifyFixedProposal(
   row: Record<string, unknown>,
   edit: DailyEdit
 ) {
-  const point = asObject(
-    await getLearning(
-      `/api/v1/issues/${issue}/artifacts/${row.proposal_slug}/versions/${fixedProposalVersion}`
-    )
-  );
+  const { proposal_id: id, proposal_slug: slug, proposal_ref: ref } = row;
+  if (typeof id !== "string" || !uuid.test(id)) return false;
+  const root = `/api/v1/artifacts/${id}`;
+  let metadataPath = root;
+  if (ref === undefined) {
+    if (typeof slug !== "string" || !/^[\w.-]+$/.test(slug)) return false;
+    metadataPath = `/api/v1/issues/${issue}/artifacts/${slug}`;
+  } else if (ref !== publicLearningProposalRef(id, fixedProposalVersion)) {
+    return false;
+  }
+  const resolved = asObject(await getLearning(metadataPath));
+  if (
+    resolved?.id !== id ||
+    resolved.issue_key !== issue ||
+    (ref === undefined && resolved.slug !== slug) ||
+    resolved.kind !== "doc"
+  )
+    return false;
+  const point = asObject(await getLearning(`${root}/versions/${fixedProposalVersion}`));
   return (
     point?.number === fixedProposalVersion &&
     point.summary === row.proposal_key &&
@@ -93,100 +117,106 @@ export async function ensureFixedProposal(
   const refused = rows.findLast(({ state }) => state === "refused");
   if (refused) throw new LearningWriteRefused(String(refused.code), write.ref);
   const committed = savedLearningCommit(records, write);
-  const sessions = rows.filter(({ state }) => state === "sending").map(({ session }) => session);
+  const attempts = rows.filter(({ state }) => state === "sending");
+  const sessions = attempts.map(({ session }) => session);
   const name = `learning-proposal-${key.slice("owner-proxy:".length)}.md`;
   const save = (state: string, fields: Record<string, unknown> = {}) =>
     append({ type: "learning_proposal", proposal_key: key, state, ...fields });
 
   let returned = rows.findLast(({ state }) => state === "receipt");
+  const recovered =
+    !committed && !returned && attempts.length
+      ? await recoverDailyWrite(journal, write, () => findProposal(true))
+      : undefined;
+  if (recovered) return save("fixed", recovered);
+
   if (!committed && !returned) {
     await beforeWrite();
-    if (!sessions.includes(session)) {
-      await save("sending");
-      sessions.push(session);
-    }
+    const requestKey = await recordDailyWriteAttempt(write, attempts, session, (fields) =>
+      save("sending", fields)
+    );
+    if (!sessions.includes(session)) sessions.push(session);
     await verifyWriter();
     await beforeWrite();
-    const outcome = await postLearningCreate(`${root}/artifacts`, write, {
-      name,
-      content: proposalText(edit),
-      summary: key,
-    }).catch(async (error) => {
+    const outcome = await postLearningCreate(
+      `${root}/artifacts`,
+      write,
+      { name, content: proposalText(edit), summary: key },
+      requestKey
+    ).catch(async (error) => {
       if (error instanceof LearningWriteRefused) await save("refused", { code: error.code });
       throw error;
     });
     if (outcome.status === "in_flight" || outcome.status === "uncertain") return;
-    if (outcome.status === "receipt") {
-      const receipt = asObject(outcome.receipt);
-      const artifact = asObject(receipt?.artifact);
-      const id = artifact?.id;
-      const valid =
-        artifact?.issue_key === issue &&
-        artifact.name === name &&
-        asObject(receipt?.version)?.number === fixedProposalVersion &&
-        typeof id === "string" &&
-        uuid.test(id);
-      returned = await save("receipt", { proposal_id: valid ? id : null });
-    }
+    const receipt = outcome.status === "receipt" ? asObject(outcome.receipt) : undefined;
+    const artifact = asObject(receipt?.artifact);
+    const id = artifact?.id;
+    const valid =
+      artifact?.issue_key === issue &&
+      artifact.name === name &&
+      asObject(receipt?.version)?.number === fixedProposalVersion &&
+      typeof id === "string" &&
+      uuid.test(id);
+    returned = await save("receipt", { proposal_id: valid ? id : null });
   }
 
-  const proven = await attributeCommittedLearningCreate(
-    write,
-    committed,
-    async () => {
-      if (returned?.proposal_id === null) return;
-      const matches = [];
-      for await (const event of scopedLearningEvents(root)) {
-        if (
-          event.type !== "artifact.created" ||
-          event.issue_key !== issue ||
-          event.artifact_id !== null
-        )
-          continue;
-        const artifact = asObject(asObject(event.payload)?.artifact);
-        if (
-          artifact?.issue_key !== issue ||
-          artifact.name !== name ||
-          artifact.kind !== "doc" ||
-          typeof artifact.id !== "string" ||
-          !uuid.test(artifact.id) ||
-          (returned && artifact.id !== returned.proposal_id) ||
-          typeof artifact.slug !== "string" ||
-          !/^[\w.-]+$/.test(artifact.slug) ||
-          !Array.isArray(artifact.versions) ||
-          artifact.versions.length !== 1
-        )
-          continue;
-        const version = asObject(artifact.versions[0]);
-        const authors = version?.authors;
-        if (
-          version?.number !== fixedProposalVersion ||
-          version.summary !== key ||
-          !Array.isArray(authors) ||
-          authors.length !== 1
-        )
-          continue;
-        const writer = sessions.find(
-          (session) =>
-            learningWriter(event.actor, session) &&
-            learningWriter(artifact.created_by, session) &&
-            learningWriter(authors[0], session)
-        );
-        if (!writer) continue;
-        matches.push({
-          proposal_id: artifact.id,
-          proposal_slug: artifact.slug,
-          proposal_writer: writer,
-        });
-      }
-      const [match] = matches;
-      if (
-        matches.length === 1 &&
-        (await verifyFixedProposal(issue, { ...match, proposal_key: key }, edit))
-      )
-        return match;
-    },
-    append
-  );
+  const proven = await attributeCommittedLearningCreate(write, committed, findProposal, append);
   return save("fixed", proven);
+
+  async function findProposal(complete = false) {
+    const invalid = `Dispatch did not prove the fixed proposal ${name} on ${write.ref}`;
+    const matches = [];
+    const events = complete ? dailyWriteEvents(root) : scopedLearningEvents(root);
+    for await (const event of events) {
+      if (event.type !== "artifact.created") continue;
+      const artifact = asObject(asObject(event.payload)?.artifact);
+      if (typeof artifact?.name !== "string") throw new Error(invalid);
+      if (artifact.name !== name) continue;
+      if (returned?.proposal_id != null && returned.proposal_id !== artifact.id)
+        throw new Error(invalid);
+      if (
+        event.issue_key !== issue ||
+        event.artifact_id !== null ||
+        artifact.issue_key !== issue ||
+        artifact.kind !== "doc" ||
+        typeof artifact.id !== "string" ||
+        !uuid.test(artifact.id) ||
+        typeof artifact.slug !== "string" ||
+        !/^[\w.-]+$/.test(artifact.slug) ||
+        !Array.isArray(artifact.versions) ||
+        artifact.versions.length !== 1
+      )
+        throw new Error(invalid);
+      const version = asObject(artifact.versions[0]);
+      const authors = version?.authors;
+      if (
+        version?.number !== fixedProposalVersion ||
+        version.summary !== key ||
+        !Array.isArray(authors) ||
+        authors.length !== 1
+      )
+        throw new Error(invalid);
+      const writer = sessions.find(
+        (session) =>
+          learningWriter(event.actor, session) &&
+          learningWriter(artifact.created_by, session) &&
+          learningWriter(authors[0], session)
+      );
+      if (!writer) throw new Error(invalid);
+      matches.push({
+        proposal_id: artifact.id,
+        proposal_slug: artifact.slug,
+        proposal_ref: publicLearningProposalRef(artifact.id, fixedProposalVersion),
+        proposal_writer: writer,
+      });
+    }
+    const [match] = matches;
+    if (!match) return;
+    if (
+      matches.length !== 1 ||
+      !(await verifyFixedProposal(issue, { ...match, proposal_key: key }, edit))
+    )
+      throw new Error(invalid);
+    return match;
+  }
 }

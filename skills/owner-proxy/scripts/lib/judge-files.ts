@@ -174,7 +174,13 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
+    writeJudgeInstructions(
+      directory,
+      config,
+      job.work.project,
+      records,
+      job.standalone ? item.evidence_at : undefined
+    ),
   ]);
   return { item, facts, instructionsRevision };
 }

@@ -1,9 +1,11 @@
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { isStrings } from "./json.ts";
+import { holdDailyApprovals } from "./learning-daily-approval-holds.ts";
 import { recoverDailyAsk } from "./learning-daily-asks.ts";
 import { batchRows, type DailyPlan, dailyBatches } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
+import { dailyPublications } from "./learning-daily-publication.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import type { Ledger } from "./ledger.ts";
 import type { WakeState } from "./wake-state.ts";
@@ -40,12 +42,13 @@ export function dayPlans(records: readonly ProxyEntry[], owner: string): DailyPl
 }
 
 export function unfinishedBatch(records: readonly ProxyEntry[], key: string) {
-  return !records.some(
+  const state = records.findLast(
     (row) =>
       row.type === "learning_batch" &&
       row.batch_key === key &&
-      ["closed", "refused"].includes(row.state ?? "")
-  );
+      (row.state === "closed" || row.state === "refused" || row.state === "answer")
+  )?.state;
+  return state !== "closed" && state !== "refused";
 }
 
 export async function* pendingDailyAsks(
@@ -108,8 +111,36 @@ export async function holdUnreceiptedLearningAsks(
   state: WakeState,
   item?: string
 ) {
+  await holdPendingDailyAsks(
+    config.owner.email.toLowerCase(),
+    await ledger.readDays(),
+    state,
+    item
+  );
+}
+
+export async function holdDailyLearningCards(
+  config: ProxyConfig,
+  ledger: Ledger,
+  state: WakeState
+) {
   const records = await ledger.readDays();
-  for await (const pending of pendingDailyAsks(records, config.owner.email.toLowerCase(), item)) {
+  const owner = config.owner.email.toLowerCase();
+  await holdPendingDailyAsks(owner, records, state);
+  await holdDailyApprovals(
+    records,
+    () => dailyPublications(records, owner, dayPlans(records, owner)),
+    state
+  );
+}
+
+async function holdPendingDailyAsks(
+  owner: string,
+  records: readonly ProxyEntry[],
+  state: WakeState,
+  item?: string
+) {
+  for await (const pending of pendingDailyAsks(records, owner, item)) {
     if ("error" in pending) {
       state.ownerHolds.push(
         (kind, ref) =>

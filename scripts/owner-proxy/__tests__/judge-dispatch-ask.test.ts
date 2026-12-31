@@ -21,6 +21,28 @@ const at = "2026-04-01T01:00:00Z";
 const askPath = `/api/v1/asks/${askId}`;
 const artifactPath = `/api/v1/artifacts/${artifact}`;
 const ask = { id: askId, kind: "question", created_at: at };
+const cutAt = "2026-04-01T00:59:59.999999Z";
+const versionOne = {
+  number: 1,
+  named: true,
+  summary: null,
+  authors: [{ kind: "user", id: "owner@example.test", proven: true }],
+  created_at: "2026-04-01T00:30:00.000123Z",
+};
+const versionTwo = { ...versionOne, number: 2, created_at: "2026-04-01T01:10:00.000345Z" };
+
+function askRead(value: Record<string, unknown>) {
+  return {
+    ask: { ...ask, state: "open", ...value },
+    replies: [],
+    edits: [],
+    answers: [],
+    followers: [],
+    claimant: null,
+    route: null,
+    route_holder: null,
+  };
+}
 
 test("the judge command leaves a saved learning ask with the owner under either reference", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-judge-learning-"));
@@ -88,13 +110,14 @@ test("the judge command leaves a saved learning ask with the owner under either 
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
-}, 20_000);
+}, 5_000);
 
 test("binds an issue ask to the issue and its project", async () => {
   const ref = `dispatch://${issue}/ask/${askId}`;
-  const get = async (path: string) => {
+  const get = async (path: string, cut?: string) => {
     expect(path).toBe(askPath);
-    return { ask: { ...ask, issue_key: issue } };
+    expect(cut).toBeUndefined();
+    return askRead({ issue_key: issue });
   };
   expect(dispatchAskTarget(ref)).toEqual({ issue, project, id: askId });
   expect(await describeDispatchItem(ref, get)).toMatchObject({ issue, project, item: ref });
@@ -111,35 +134,45 @@ test("binds an issue ask to the issue and its project", async () => {
 });
 
 test("binds a project-document ask to the artifact ID or slug within its project", async () => {
-  const get = async (path: string) => {
-    switch (path) {
-      case askPath:
-        return {
-          ask: {
-            ...ask,
+  function documentRead(anchor: number) {
+    return async (path: string, cut?: string) => {
+      switch (path) {
+        case askPath:
+          expect(cut).toBeUndefined();
+          return askRead({
             issue_key: null,
             artifact_id: artifact,
-            anchor: { version: 1 },
+            anchor: { version: anchor },
             question: "Publish these notes?",
-          },
-        };
-      case artifactPath:
-        return {
-          id: artifact,
-          project,
-          issue_key: null,
-          slug,
-          name: "notes.md",
-          versions: [{ number: 1 }, { number: 2 }],
-        };
-      case `${artifactPath}/versions/1`:
-        return { number: 1, markdown: "A fact from the anchored document." };
-      case `${artifactPath}/comments`:
-        return [];
-      default:
-        throw new Error(`Unexpected read ${path}`);
-    }
-  };
+          });
+        case artifactPath:
+          expect([undefined, cutAt]).toContain(cut);
+          return {
+            id: artifact,
+            project,
+            issue_key: null,
+            slug,
+            name: "notes.md",
+            versions: cut ? [versionOne] : [versionOne, versionTwo],
+          };
+        case `${artifactPath}/versions/1`:
+          expect(cut).toBe(cutAt);
+          return { ...versionOne, markdown: "A fact from the anchored document." };
+        case `${artifactPath}/versions/2`:
+          expect(cut).toBe(cutAt);
+          throw new Error("404 VERSION_NOT_FOUND: notes.md has no version 2 at the cutoff");
+        case `${artifactPath}/versions/3`:
+          expect(cut).toBe(cutAt);
+          throw new Error("404 VERSION_NOT_FOUND: notes.md has no version 3");
+        case `${artifactPath}/comments`:
+          expect(cut).toBe(cutAt);
+          return [];
+        default:
+          throw new Error(`Unexpected read ${path}`);
+      }
+    };
+  }
+  const get = documentRead(1);
   const ref = `dispatch://${project}/artifact/${artifact}/ask/${askId}`;
   expect(dispatchAskTarget(ref)).toEqual({ project, artifact, id: askId });
   const described = await describeDispatchItem(ref, get);
@@ -157,6 +190,21 @@ test("binds a project-document ask to the artifact ID or slug within its project
       },
     ],
   });
+  for (const [anchor, reason] of [
+    [2, "404 VERSION_NOT_FOUND: notes.md has no version 2 at the cutoff"],
+    [3, "404 VERSION_NOT_FOUND: notes.md has no version 3"],
+  ] as const) {
+    expect(await dispatchFacts(described, "owner", documentRead(anchor))).toEqual({
+      subject: "Answer the Dispatch question.",
+      evidence: [
+        {
+          link: `dispatch://${project}/artifact/${artifact}`,
+          text: JSON.stringify({ name: "notes.md", project, slug }),
+        },
+      ],
+      cannotRead: reason,
+    });
+  }
   const withoutHistory = async (path: string, cut?: string) => {
     if (path === artifactPath && cut)
       throw new Error("The document had no readable version at the cutoff");
@@ -191,18 +239,23 @@ test.each([
   "Which build should run? I would choose B because it is faster.",
 ])("withholds the entire free-text question before judgement: %s", async (question) => {
   const ref = `dispatch://${issue}/ask/${askId}`;
-  const get = async (path: string) => {
-    if (path === askPath)
-      return {
-        ask: {
-          ...ask,
-          issue_key: issue,
-          question,
-          options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
-        },
-      };
-    if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
-    if (path === `/api/v1/issues/${issue}/comments`) return [];
+  const get = async (path: string, cut?: string) => {
+    if (path === askPath) {
+      expect(cut).toBeUndefined();
+      return askRead({
+        issue_key: issue,
+        question,
+        options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
+      });
+    }
+    if (path === `/api/v1/issues/${issue}`) {
+      expect(cut).toBe(cutAt);
+      return { key: issue, project, title: "Build selection", status: "active", open_asks: [] };
+    }
+    if (path === `/api/v1/issues/${issue}/comments`) {
+      expect(cut).toBe(cutAt);
+      return [];
+    }
     throw new Error(`Unexpected read ${path}`);
   };
   const work = await describeDispatchItem(ref, get);

@@ -6,6 +6,7 @@ import { type Batch, batchRows } from "./learning-daily-batches.ts";
 import { getLearning, scopedLearningEvent, scopedLearningEvents } from "./learning-daily-events.ts";
 import { uuid } from "./learning-daily-sources.ts";
 import { learningWriter } from "./learning-dispatch-create.ts";
+import { learningAnswerHistory, nativeTime } from "./learning-public-receipt-ask.ts";
 
 function verifyChoices(value: unknown, batch: Batch) {
   if (!Array.isArray(value)) return false;
@@ -53,12 +54,14 @@ export async function dailySelection(
   if (ask.state === "open") return;
   const root = `/api/v1/issues/${issue}`;
   const opening = await scopedLearningEvent(root, eventId);
+  const openedAt = nativeTime(opening?.created_at);
   const sessions = batchRows(journal.records, batch)
     .filter((row) => row.state === "asking" && row.learning_issue === issue)
     .map(({ session }) => session);
   const opened = asObject(opening?.payload);
   if (
     opening?.type !== "ask.opened" ||
+    !openedAt ||
     opening.issue_key !== issue ||
     opening.artifact_id !== null ||
     opened?.id !== id ||
@@ -79,6 +82,7 @@ export async function dailySelection(
   const answer = asObject(ask.answer);
   if (ask.state === "resolved" && !answer) return { selected: [], answer_event_id: null };
   if (
+    ask.state !== "answered" ||
     !answer ||
     answer.act != null ||
     typeof answer.user !== "string" ||
@@ -90,16 +94,15 @@ export async function dailySelection(
   const choices = new Set(batch.options.map(({ label }) => label));
   if (!answer.selected.every((value) => choices.has(value)))
     throw new Error(`Dispatch returned an unknown choice for ${saved.ask_ref}`);
-  const selected = [...new Set(answer.selected)].sort();
-  const matches: number[] = [];
-  for await (const event of scopedLearningEvents(root, opening.seq)) {
-    if (event.type !== "ask.answered" || event.issue_key !== issue || event.artifact_id !== null)
-      continue;
-    const payload = asObject(event.payload);
-    const actor = asObject(event.actor);
-    const native = asObject(payload?.answer);
-    if (
-      payload?.id === id &&
+  const history = await learningAnswerHistory(
+    scopedLearningEvents(root, opening.seq),
+    id,
+    issue,
+    journal.owner,
+    opening.id,
+    answer,
+    choices,
+    (payload) =>
       payload.issue_key === issue &&
       payload.artifact_id === null &&
       payload.kind === "question" &&
@@ -108,24 +111,11 @@ export async function dailySelection(
       payload.opened_event_id === opening.id &&
       payload.multiple === true &&
       payload.restored !== true &&
-      payload.previous_answer == null &&
-      verifyChoices(payload.options, batch) &&
-      actor?.kind === "user" &&
-      actor.proven === true &&
-      actor.act == null &&
-      actor.id === journal.owner &&
-      native?.user === answer.user &&
-      native.act == null &&
-      native.at === answer.at &&
-      (native.text ?? null) === (answer.text ?? null) &&
-      isStrings(native.selected) &&
-      isDeepStrictEqual([...new Set(native.selected)].sort(), selected) &&
-      event.id > opening.id
-    ) {
-      matches.push(event.id);
-    }
-  }
-  if (matches.length !== 1)
+      verifyChoices(payload.options, batch)
+  );
+  const first = history?.[0];
+  const latest = history?.at(-1);
+  if (!first || !latest || first.answer.orderAt < openedAt)
     throw new Error(`Cannot attribute the owner's selection in ${saved.ask_ref}`);
-  return { selected, answer_event_id: matches[0] };
+  return { selected: [...latest.answer.selected].sort(), answer_event_id: latest.id };
 }

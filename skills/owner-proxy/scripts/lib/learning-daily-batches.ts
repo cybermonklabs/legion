@@ -13,6 +13,7 @@ import {
   encodePublicLearningKeepOption,
   encodePublicLearningOption,
 } from "./learning-public-receipt.ts";
+import { publicLearningProposalRef } from "./learning-public-receipt-format.ts";
 
 export interface DailyPlan {
   day: string;
@@ -37,7 +38,11 @@ function askQuestion(day: string, key: string) {
 
 function inlineDescription(edit: DailyEdit, proposal?: string) {
   if (edit.baseVersion !== undefined) {
-    const publicEdit = { ...edit, baseVersion: edit.baseVersion };
+    const publicEdit = {
+      ...edit,
+      baseVersion: edit.baseVersion,
+      revert: edit.revert !== undefined,
+    };
     return edit.keep
       ? encodePublicLearningKeepOption(publicEdit, edit.keep.version, edit.keep.block, proposal)
       : encodePublicLearningOption(publicEdit, proposal);
@@ -73,12 +78,17 @@ export function dailyBatches(plan: DailyPlan, owner: string, records: readonly P
       : undefined;
     if (oversized && !fixed) return;
     proposals.push(fixed);
-    descriptions.push(
-      inlineDescription(
-        edit,
-        fixed ? `${ref}/artifact/${fixed.proposal_slug}@v${fixedProposalVersion}` : undefined
-      )
-    );
+    const pin = fixed?.proposal_ref;
+    if (
+      pin !== undefined &&
+      (typeof fixed?.proposal_id !== "string" ||
+        pin !== publicLearningProposalRef(fixed.proposal_id, fixedProposalVersion))
+    )
+      throw new Error("The fixed proposal's version link does not identify its saved artifact");
+    const proposal = fixed
+      ? (pin ?? `${ref}/artifact/${fixed.proposal_slug}@v${fixedProposalVersion}`)
+      : undefined;
+    descriptions.push(inlineDescription(edit, proposal));
   }
   const capacity = MAX_ASK_WORDING - askQuestion(day, dailyAskKey(owner, day, 0)).length;
   const units = descriptions.map((description) => "Edit 1".length + description.length);

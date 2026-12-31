@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   entrySection,
@@ -14,6 +14,10 @@ import { attestDispatchFixture } from "./dispatch-attestation.ts";
 
 const cli = new URL("../../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
+const dailyWorker = new URL(
+  "../../../../skills/owner-proxy/scripts/lib/learning-daily-command.ts",
+  import.meta.url
+).pathname;
 const scheduling = new URL(
   "../../../../skills/owner-proxy/scripts/lib/learning-daily-schedule.ts",
   import.meta.url
@@ -56,6 +60,8 @@ type SourceEvent = {
   issue?: string | null;
   artifact?: string;
   ask?: string;
+  commentAt?: string;
+  privateProject?: boolean;
   excerpt?: string;
   version?: number;
 };
@@ -63,6 +69,7 @@ type NativeAnswer = { user: string; text: string; selected: string[]; at: string
 type FixtureVersion = {
   number: number;
   markdown: string;
+  summary?: string;
   created_at?: string;
   authors?: { kind: string; id: string; proven: boolean }[];
 };
@@ -76,16 +83,30 @@ type State = {
   edits: unknown[];
   days?: string[];
   modelFault?: string;
+  modelPhases?: string[];
+  keysExpired?: boolean;
+  editFaults?: string[];
+  approvalFaults?: string[];
+  noticeFaults?: string[];
+  noticeIssue?: string;
+  notices?: { id: string; body: string }[];
+  missingProposalCreator?: boolean;
+  proposalSlugMoves?: boolean;
   events?: SourceEvent[];
   eventsAfterHead?: SourceEvent[];
   truncateAscendingPage?: boolean;
   unreadableProject?: string;
   unreadableAsks?: string;
+  unavailableIssueEventHead?: string;
   modelInputs?: string[][];
   modelLinks?: string[][];
+  searchResults?: { kind: string; id: string; author?: unknown; ask?: unknown }[];
   answers?: Record<string, { answer: NativeAnswer; fault?: string }>;
+  previousAnswers?: Record<string, NativeAnswer[]>;
   laterOwnerText?: string;
   wrongHistoricalBlock?: boolean;
+  wrongHistoricalVersion?: boolean;
+  wrongHistoricalMarkdown?: string;
   historyReads?: string[];
   versions?: FixtureVersion[];
   proposalFaults?: string[];
@@ -96,19 +117,13 @@ type State = {
   approveOnEdit?: boolean;
   racedApproval?: boolean;
   truncateStore?: boolean;
+  omitStoreProject?: string;
   approvalRequests?: { summary: string; ask: NativeAsk }[];
   crossSpecFromOwner?: boolean;
 };
 
 const nativePreload = String.raw`import assert from 'node:assert/strict';
-const actualDate = Date;
-if (process.env.T7_DAILY_NOW) {
-  const now = actualDate.parse(process.env.T7_DAILY_NOW);
-  globalThis.Date = class FixtureDate extends actualDate {
-    constructor(...args) { super(...(args.length ? args : [now])); }
-    static now() { return now; }
-  };
-}
+import { fstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 const source = ${JSON.stringify(source)};
 const spec = ${JSON.stringify(spec)};
 const otherSpec = ${JSON.stringify(otherSpec)};
@@ -122,13 +137,40 @@ const nextText = (i) => [
   'Wait for a replica restore before deleting it.',
 ][i] ?? 'Verify restoration for replica group ' + i + '.';
 
-async function runNative(command, args, input, env) {
+export async function runNative(command, args, input, env, interrupt) {
+const stdin = input instanceof Blob ? await input.text() : undefined;
 const path = env.T7_DAILY_STATE;
-const state = await Bun.file(path).json();
-const save = () => Bun.write(path, JSON.stringify(state));
+const state = JSON.parse(readFileSync(path, 'utf8'));
+const save = () => writeFileSync(path, JSON.stringify(state));
 let stdout = '';
 const respond = (value) => { stdout = JSON.stringify(value); };
-const finish = (code) => ({ code, stdout, stderr: '' });
+const finish = (code, status = 200, stderr = '') => ({ code, status, stdout, stderr });
+const refuse = (status, code, error = code) => {
+  respond({ code, error });
+  return finish(1, status, 'dispatch: status: ' + status);
+};
+const bad = (condition, code = 'INVALID_QUERY') => {
+  if (!condition) throw Object.assign(new Error(code), { refusal: code });
+};
+const timestamp = (value) => Date.parse(value) * 1000 +
+  Number((/\.\d{3}(\d{1,3})(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? '').padEnd(3, '0'));
+const eventTime = (value, micros = 0) => value.replace(/(?:\.(\d{1,6}))?Z$/, (_, fraction = '') =>
+  '.' + (fraction ? fraction.padEnd(6, '0') : String(micros).padStart(6, '0')) + 'Z');
+const user = (id = owner) => ({ kind: 'user', id, proven: true });
+const actor = () => ({ kind: 'session', id: env.OMP_SESSION_ID, proven: true });
+const documentAt = '2026-12-29T21:00:00.000002Z';
+const versionAt = '2026-12-29T21:00:00.000001Z';
+const markdownNow = () => state.paragraphs.join('\n\n') + '\n';
+const versionPoint = ({ number, summary = null, authors = [], created_at }) => ({
+  number, named: false, summary, authors, created_at,
+});
+const baseline = () => ({ number: 1, created_at: versionAt,
+  markdown: state.baselineMarkdown ?? markdownNow() });
+const versions = () => {
+  const points = state.versions ?? [];
+  return (points.some(({ number }) => number === 1) ? points : [baseline(), ...points])
+    .slice().sort((left, right) => left.number - right.number);
+};
 const blocksFor = (markdown, historical) => {
   let offset = 0;
   return markdown.trimEnd().split('\n\n').map((text, i) => {
@@ -141,29 +183,38 @@ const blocksFor = (markdown, historical) => {
 };
 const defaults = (state.days ?? ['2026-12-30']).map((day) => ({
   id: day === '2026-12-31' ? 13 : 12,
-  at: new Date(Date.parse(day) - 3_600_000).toISOString(),
+  at: eventTime(new Date(Date.parse(day) - 3_600_000).toISOString().replace('.000Z', 'Z'), day === '2026-12-31' ? 13 : 12),
   text: 'Require restore checks before moving traffic or deleting a replica.',
 }));
+const allSources = () => state.events ?? defaults;
+const postOf = (event) => ({
+  id: sourceId(event.id), body: event.text, author: user(),
+  project: event.project ?? 'CASE',
+  issue_key: event.issue === undefined ? (event.project ?? 'CASE') + '-24' : event.issue,
+  artifact_id: event.artifact ?? null, created_at: event.commentAt ?? eventTime(event.at),
+  ...(event.ask && { ask_id: event.ask }),
+});
 if (command === 'tq') {
   assert.deepEqual(args.slice(0, 3), ['sql', '--format', 'JSONEachRow']);
   assert.equal(args.at(-1), '-');
-  const sql = await input.text();
+  const sql = stdin;
   assert.match(sql, /FROM events\.dispatch_events_public/i);
   const [, upper] = /issued_at (<|<=) \{to:/.exec(sql) ?? [];
   assert(upper, 'Missing event-store cutoff');
   const params = Object.fromEntries(args.filter((_, i) => args[i - 1] === '--param').map((value) => value.split('=')));
-  const from = Date.parse(params.from.replace(' ', 'T') + 'Z');
-  const to = Date.parse(params.to.replace(' ', 'T') + 'Z');
+  const from = timestamp(params.from.replace(' ', 'T') + 'Z');
+  const to = timestamp(params.to.replace(' ', 'T') + 'Z');
   state.calls.push('event store');
   (state.requests ??= []).push({ argv: [command, ...args] });
-  await save();
-  const rows = (state.truncateStore ? [] : state.events ?? defaults).filter((row) =>
-    !row.type && row.id > Number(params.after) && row.id <= Number(params.head) &&
-    (Number(params.after) > 0 || Date.parse(row.at) >= from) &&
-    (upper === '<=' ? Date.parse(row.at) <= to : Date.parse(row.at) < to))
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id)
+  save();
+  const rows = (state.truncateStore ? [] : allSources()).filter((row) =>
+    !row.type && !row.privateProject && (row.project ?? 'CASE') !== state.omitStoreProject &&
+    row.id > Number(params.after) && row.id <= Number(params.head) &&
+    (Number(params.after) > 0 || timestamp(row.at) >= from) &&
+    (upper === '<=' ? timestamp(row.at) <= to : timestamp(row.at) < to))
+    .sort((a, b) => timestamp(a.at) - timestamp(b.at) || a.id - b.id)
     .map((row) => ({
-      event_id: String(row.id), issued_at: new Date(Date.parse(row.at)).toISOString(),
+      event_id: String(row.id), issued_at: new Date(row.at).toISOString(),
       type: 'comment.created', project: row.project ?? 'CASE',
       issue_key: row.issue === undefined ? (row.project ?? 'CASE') + '-24' : row.issue ?? '',
       artifact_id: row.artifact ?? '', actor_kind: 'user', actor_id: owner, id: sourceId(row.id),
@@ -175,17 +226,18 @@ if (command === 'tq') {
 }
 if (command === 'gh') {
   state.calls.push('GitHub ' + args.join(' '));
-  await save();
+  save();
   return finish(76);
 }
 if (command === 'omp') {
   state.calls.push('model');
-  const data = JSON.parse((await input.text()).split('\n').at(-1));
+  const data = JSON.parse(stdin.split('\n').at(-1));
+  (state.modelPhases ??= []).push(data.phase);
   assert(data.sources.length > 0);
   if (data.phase === 'find') {
     (state.modelInputs ??= []).push(data.sources.map(({ text }) => text));
     (state.modelLinks ??= []).push(data.sources.map(({ link }) => link));
-    await save();
+    save();
     if (state.modelFault === 'malformed') stdout = 'almost json';
     else if (state.modelFault === 'refusal') return finish(1);
     else respond({
@@ -198,7 +250,8 @@ if (command === 'omp') {
   }
   assert.equal(data.phase, 'check');
   assert(data.citedContext.every(({ record }) => record.length > 0));
-  await save();
+  save();
+  if (state.modelFault === 'check refusal') return finish(7);
   const edits = data.documents.flatMap(({ artifact, project, paragraphs }) => {
     const source = state.crossSpecFromOwner
       ? data.sources.find((source) => source.specEdit)
@@ -223,111 +276,199 @@ if (args[0] === 'read') {
   return finish(0);
 }
 assert.equal(args[0], 'api');
-const arg = (name) => args[args.indexOf(name) + 1];
-const url = new URL(arg('--path'), 'http://fixture.invalid');
+const arg = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const method = arg('--method') ?? 'GET';
+const pathArg = arg('--path');
+if (!pathArg?.startsWith('/') || pathArg.startsWith('//')) return refuse(400, 'INVALID_QUERY');
+const url = new URL(pathArg, 'http://fixture.invalid');
 const route = url.pathname;
-const artifact = route.startsWith('/api/v1/artifacts/' + otherSpec) ? otherSpec : spec;
+const parts = route.split('/');
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const artifact = parts[3] === 'artifacts' ? parts[4] : undefined;
+const specArtifact = artifact === spec || artifact === otherSpec;
 const artifactProject = artifact === otherSpec ? 'OTHER' : 'CASE';
-const root = '/api/v1/artifacts/' + artifact;
-const issue = /^\/api\/v1\/issues\/([A-Z0-9]+-\d+)\/(?:asks|events|artifacts)(?:\/|$)/.exec(route)?.[1];
+const root = artifact && '/api/v1/artifacts/' + artifact;
+const issue = parts[3] === 'issues' ? parts[4] : undefined;
 const issueRoot = issue && '/api/v1/issues/' + issue;
-const fitsScope = (ask) => issue ? ask.issue_key === issue && ask.artifact_id === null : ask.artifact_id === artifact;
-const document = (project, id) => ({ id, kind: 'doc', name: 'spec-service.md', slug: 'spec-service-md', project, issue_key: null });
-const method = arg('--method');
-const stdin = input instanceof Blob ? await input.text() : undefined;
-state.calls.push((args.includes('--method') ? 'POST ' : 'GET ') + route);
+const knownIssue = issue && ['CASE-24', 'CASE-88', 'CASE-89', 'CASE-99', 'OTHER-24', state.noticeIssue]
+  .includes(issue) || allSources().some((event) => issue && postOf(event).issue_key === issue);
+const fitsScope = (ask) => issue ? ask.issue_key === issue : ask.artifact_id === artifact;
+const document = (project, id) => ({ id, kind: 'doc', name: 'spec-service.md',
+  slug: 'spec-service-md', project, issue_key: null, created_at: documentAt,
+  session_id: null, primary: false, ref_key: project + '/spec-service-md', created_by: user(),
+});
+const query = url.searchParams;
+const params = (names = '') => {
+  const allowed = names.split(' ');
+  for (const name of query.keys()) {
+    bad(allowed.includes(name));
+    if (name !== 'kind') bad(query.getAll(name).length === 1);
+  }
+  if (query.has('as_of')) bad(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(query.get('as_of')) &&
+    Number.isFinite(timestamp(query.get('as_of'))));
+  return query.get('as_of');
+};
+const integer = (name, fallback, min, max, code = 'INVALID_QUERY') => {
+  const value = query.get(name);
+  if (value === null) return fallback;
+  bad(/^\+?\d+$/.test(value) && Number(value) >= min && Number(value) <= max, code);
+  return Number(value);
+};
+const writeKey = /^owner-proxy:[a-f0-9]{64}$/;
+const markedKey = (text) => typeof text === 'string' &&
+  /(?:^|\n)(?:Owner proxy request key: |Write key: )(owner-proxy:[a-f0-9]{64})(?=\n|$)/.exec(text)?.[1];
+if (state.keysExpired) {
+  state.receiptCache = {};
+  delete state.keysExpired;
+}
+state.calls.push(method + ' ' + route);
 (state.requests ??= []).push({ argv: [command, ...args], stdin });
-await save();
-if (args.includes('--method')) {
-  assert.equal(method, 'POST');
+try {
+if (issue && !knownIssue) return refuse(404, 'ISSUE_NOT_FOUND');
+if (artifact && !uuid.test(artifact) && !route.endsWith('/edits'))
+  return refuse(404, route.endsWith('/text') ? 'ARTIFACT_TEXT_NOT_FOUND' : 'ARTIFACT_NOT_FOUND');
+if (method === 'POST') {
+  params();
   assert.equal(arg('--body-file'), '-');
   const key = arg('--idempotency-key');
-  assert.match(key, /^owner-proxy:[a-f0-9]{64}$/);
+  if (!writeKey.test(key)) {
+    respond({ status: 'refused', code: 'IDEMPOTENCY_KEY_INVALID' });
+    return finish(1, 400);
+  }
   assert(args.includes('--keyed-outcome'));
-  const body = JSON.parse(stdin);
-  if (route === root + '/asks' || (issue && route === issueRoot + '/asks')) {
-    state.posts.push(key);
-    const replay = state.asks.find((ask) => fitsScope(ask) && ask.question.endsWith(key));
-    if (replay) {
-      const { asked_of, question, options, multiple } = replay;
-      assert.deepEqual(body, { asked_of, question, options, multiple });
-      await save();
-      respond({ status: 'replayed', receipt: replay });
-      return finish(0);
+  let body;
+  try { body = JSON.parse(stdin); } catch { body = null; }
+  const rejected = (code, status = 400) => {
+    respond({ status: 'refused', code });
+    return finish(1, status);
+  };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return rejected('INVALID_JSON');
+  const isAsk = specArtifact && route === root + '/asks' || issue && route === issueRoot + '/asks';
+  const isProposal = issue && route === issueRoot + '/artifacts';
+  const isEdit = specArtifact && route === root + '/edits';
+  if (!isAsk && !isEdit && !isProposal &&
+      !(specArtifact && route === root + '/approval-requests') &&
+      !(issue && route === issueRoot + '/comments')) return refuse(404, 'NOT_FOUND');
+  if (isAsk) state.posts.push(key);
+  if (isProposal) (state.proposalPosts ??= []).push(key);
+  const cached = (state.receiptCache ??= {})[key];
+  if (cached) {
+    if (route !== cached.route || stdin !== cached.stdin) return rejected('IDEMPOTENCY_KEY_REUSED', 422);
+    if (cached.lostReceipt) {
+      respond({ status: 'committed_no_receipt' });
+      return finish(0, 409);
     }
-    const fault = state.faults.shift();
-    if (fault === 'in_flight' || fault === 'committed missing') {
-      await save();
-      respond({ status: fault === 'in_flight' ? 'in_flight' : 'committed_no_receipt' });
-      return finish(0);
+    respond({ status: 'replayed', receipt: cached.receipt });
+    return finish(0, isEdit ? 200 : 201);
+  }
+  const commit = (receipt, fault, visibleReceipt = receipt) => {
+    const lostReceipt = fault === 'committed recovered';
+    state.receiptCache[key] = { route, stdin, receipt, lostReceipt };
+    if (fault === 'commit then die') {
+      save();
+      interrupt();
+      return finish(1);
     }
+    respond(lostReceipt ? { status: 'committed_no_receipt' } : { status: 'created', receipt: visibleReceipt });
+    return finish(0, lostReceipt ? 409 : isEdit ? 200 : 201);
+  };
+  const pending = (status) => {
+    respond({ status });
+    return finish(0, 409);
+  };
+  if (isAsk) {
+    if (typeof body.question !== 'string') return rejected('INVALID_JSON');
+    if (body.question.length > 1000) return rejected('CAP_EXCEEDED');
+    if (!body.question.trim()) return rejected('INVALID_ASK');
+    const options = body.options ?? [];
+    if (!Array.isArray(options) || options.some((option) => !option ||
+        (option.label != null && typeof option.label !== 'string') ||
+        (option.description != null && typeof option.description !== 'string')))
+      return rejected('INVALID_JSON');
+    if (options.length > 8) return rejected('CAP_EXCEEDED');
+    const labels = options.map(({ label }) => label?.trim() ?? '');
+    if (labels.some((label) => !label) || new Set(labels).size !== labels.length)
+      return rejected('INVALID_ASK');
+    const lineFeeds = (text) => text.replace(/\r\n?/g, '\n');
+    const wording = options.reduce((units, option, index) =>
+      units + labels[index].length + lineFeeds(option.description ?? '').length, lineFeeds(body.question).length);
+    if (wording > 32000) return rejected('CAP_EXCEEDED');
+    const logical = markedKey(body.question);
+    assert(logical && body.question.endsWith(logical));
     assert.equal(body.asked_of, owner);
     assert.equal(body.multiple, true);
     assert.equal(body.anchor, undefined);
-    assert(body.question.length <= 1000);
-    assert(body.options.length <= 8);
-    assert(body.options.reduce((units, option) => units + option.label.length + option.description.length, body.question.length) <= 32000);
+    assert.deepEqual(Object.keys(body).sort(), ['asked_of', 'multiple', 'options', 'question']);
+    const fault = state.faults.shift();
+    if (fault === 'refused') return rejected('ISSUE_CLOSED', 409);
+    if (fault === 'in_flight' || fault === 'committed missing')
+      return pending(fault === 'in_flight' ? 'in_flight' : 'committed_no_receipt');
     const offset = state.asks.length;
     const ask = {
       ...body, id: '861ed017-ac56-4ae6-9b40-' + String(offset).padStart(12, '0'),
       kind: 'question', issue_key: issue ?? null, artifact_id: issue ? null : artifact,
-      opened_event_id: 341 + offset, seq: 2 + offset,
-      author: { kind: 'session', id: env.OMP_SESSION_ID, proven: true },
+      opened_event_id: 341 + offset, seq: 2 + offset, state: 'open', answer: null,
+      created_at: body.options.some(({ description }) => description.startsWith('Revert this previously applied edit.'))
+        ? '2027-01-01T00:10:00.000003Z'
+        : '2026-12-30T00:09:00.' + String(100001 + offset) + 'Z',
+      project: issue?.split('-')[0] ?? artifactProject, author: actor(),
     };
-    if (fault === 'wrong key') ask.question = ask.question.replace(key, key + '-foreign');
+    if (fault === 'wrong key') ask.question = ask.question.replace(logical, logical + '-foreign');
     if (fault === 'wrong session') ask.author.id = 'foreign-session';
     if (fault === 'delegated writer') ask.author.act = { session: env.OMP_SESSION_ID, session_proven: true, token_id: spec };
     if (fault === 'wrong receipt') ask.foreignReceipt = true;
     state.asks.push(ask);
-    await save();
-    if (fault === 'commit then die') {
-      process.kill(process.pid, 'SIGKILL');
-      return finish(1);
-    }
-    if (['wrong key', 'wrong session', 'delegated writer', 'committed recovered'].includes(fault)) {
-      respond({ status: 'committed_no_receipt' });
-    } else {
-      respond({ status: 'created', receipt: ask.foreignReceipt ? { ...ask, opened_event_id: 999 } : ask });
-    }
-  } else if (issue && route === issueRoot + '/artifacts') {
+    const receipt = fault === 'null receipt' ? { ...ask, id: null, opened_event_id: null } :
+      ask.foreignReceipt ? { ...ask, opened_event_id: 999 } : ask;
+    return commit(ask, ['wrong key', 'wrong session', 'delegated writer'].includes(fault)
+      ? 'committed recovered' : fault, receipt);
+  } else if (isProposal) {
+    if (typeof body.name !== 'string' || !body.name.trim() || typeof body.content !== 'string')
+      return rejected('INVALID_ARTIFACT');
     assert.deepEqual(Object.keys(body).sort(), ['content', 'name', 'summary']);
-    assert.equal(body.summary, key);
-    const proposals = state.proposals ??= [];
-    (state.proposalPosts ??= []).push(key);
+    assert.match(body.summary, writeKey);
+    assert.equal(body.name, 'learning-proposal-' + body.summary.slice('owner-proxy:'.length) + '.md');
     const fault = state.proposalFaults?.shift();
+    if (fault === 'refused') return rejected('ISSUE_CLOSED', 409);
+    if (fault === 'in_flight') return pending('in_flight');
+    const proposals = state.proposals ??= [];
+    const prior = proposals.findLast(({ issue: where, name }) => where === issue && name === body.name);
+    const proposal = {
+      id: prior?.id ?? '5a1dd790-448b-42b4-b63c-' + String(proposals.length).padStart(12, '0'),
+      slug: body.name.replace('.', '-'), name: body.name, issue,
+      version: (prior?.version ?? 0) + 1, summary: body.summary,
+      seq: 30 + proposals.length, event: 541 + proposals.length,
+      session: env.OMP_SESSION_ID, markdown: body.content,
+      created_at: '2026-12-30T00:09:00.' + String(200001 + proposals.length) + 'Z',
+    };
+    proposals.push(proposal);
+    const version = versionPoint({ ...proposal, number: proposal.version, authors: [actor()] });
+    const created = { id: proposal.id, kind: 'doc', issue_key: issue, slug: proposal.slug,
+      name: proposal.name, project: issue.split('-')[0], created_at: proposal.created_at,
+      created_by: actor(), versions: [version] };
+    return commit({ artifact: created, version }, fault);
+  } else if (specArtifact && route === root + '/edits') {
+    if (!Array.isArray(body.ops) || body.ops.length !== 1 ||
+        body.ops.some((op) => op?.op !== 'replace' || typeof op.find !== 'string' || typeof op.with !== 'string' ||
+          Object.keys(op).some((name) => !['op', 'find', 'with'].includes(name))))
+      return rejected('REPLACE_FIELDS');
+    const fault = state.editFaults?.shift();
+    if (fault === 'refused' || body.precondition?.document !== 'revision-' + state.edits.length)
+      return rejected('PRECONDITION_FAILED', 409);
+    const inFlight = state.inFlightEditWriters ??= {};
     if (fault === 'in_flight') {
-      await save();
-      respond({ status: 'in_flight' });
-      return finish(0);
+      inFlight[body.summary] = env.OMP_SESSION_ID;
+      return pending('in_flight');
     }
-    let proposal = proposals.find(({ summary }) => summary === key);
-    const replayed = !!proposal;
-    if (proposal) {
-      assert.equal(proposal.name, body.name);
-      assert.equal(proposal.markdown, body.content);
-    } else {
-      const id = '5a1dd790-448b-42b4-b63c-' + String(proposals.length).padStart(12, '0');
-      const slug = body.name.replace('.', '-');
-      proposal = { id, slug, name: body.name, issue, version: 1, summary: key,
-        seq: 30 + proposals.length, event: 541 + proposals.length,
-        session: env.OMP_SESSION_ID, markdown: body.content };
-      proposals.push(proposal);
-    }
-    await save();
-    if (fault === 'commit then die') {
-      process.kill(process.pid, 'SIGKILL');
-      return finish(1);
-    }
-    const version = { number: 1, summary: key, authors: [{ kind: 'session', id: proposal.session, proven: true }] };
-    const artifact = { id: proposal.id, kind: 'doc', issue_key: issue, slug: proposal.slug, name: proposal.name };
-    respond(fault === 'committed recovered' ? { status: 'committed_no_receipt' } :
-      { status: replayed ? 'replayed' : 'created', receipt: { artifact, version } });
-  } else if (route === root + '/edits') {
     const directDraft = state.draft && !state.racedApproval;
     const reversing = state.racedApproval && state.edits.length === 1 &&
       state.asks.some((ask) => ask.options.some(({ label, description }) =>
         description.startsWith('Select to keep this edit.') &&
         state.answers?.[ask.id] && !state.answers[ask.id].answer.selected.includes(label)));
+    const selectedRevert = state.asks.some((ask) => ask.options.some(({ label, description }) =>
+      description.startsWith('Revert this previously applied edit.') &&
+      state.answers?.[ask.id]?.answer.selected.includes(label) &&
+      body.summary.startsWith('Learning edit: dispatch://' + ask.issue_key + '/ask/' + ask.id + ' ' + label + '\n')));
     assert(directDraft || [...Object.values(state.answers ?? {})].some(({ answer }) => answer.user === owner && !answer.act));
     assert.deepEqual(body.precondition, { document: 'revision-' + state.edits.length });
     assert.equal(body.delete_count, 0);
@@ -335,39 +476,54 @@ if (args.includes('--method')) {
     const index = state.paragraphs.indexOf(operation.find);
     assert(index >= 0);
     assert.deepEqual(body.ops, [{ op: 'replace', find: state.paragraphs[index],
-      with: reversing ? ${JSON.stringify(initial)}[index] : nextText(index) }]);
-    if (directDraft || reversing) assert.equal(body.summary, key);
-    else assert(state.asks.some((ask) => ask.options.some(({ label, description }) => {
+      with: reversing || selectedRevert ? ${JSON.stringify(initial)}[index] : nextText(index) }]);
+    const logical = directDraft || reversing ? body.summary : markedKey(body.summary);
+    assert.match(logical, writeKey);
+    if (!directDraft && !reversing) assert(state.asks.some((ask) => ask.options.some(({ label, description }) => {
       if (!state.answers?.[ask.id]?.answer.selected.includes(label) ||
-          body.summary !== 'Learning edit: dispatch://' + ask.issue_key + '/ask/' + ask.id + ' ' + label + '\nWrite key: ' + key)
+          body.summary !== 'Learning edit: dispatch://' + ask.issue_key + '/ask/' + ask.id + ' ' + label + '\nWrite key: ' + logical)
         return false;
       const change = 'Old: ' + JSON.stringify(operation.find) + '\nNew: ' + JSON.stringify(operation.with);
       if (description.includes(change)) return true;
-      return (state.proposals ?? []).some(({ issue, slug, markdown }) =>
-        description.includes('dispatch://' + issue + '/artifact/' + slug + '@v1') && markdown.includes(change));
+      return (state.proposals ?? []).some(({ issue, id, slug, markdown }) =>
+        (description.includes('/api/v1/artifacts/' + id + '/versions/1?download=true') ||
+          description.includes('dispatch://' + issue + '/artifact/' + slug + '@v1')) &&
+        markdown.includes(change));
     })));
     if (directDraft && state.approveOnEdit) state.racedApproval = true;
+    state.baselineMarkdown ??= markdownNow();
+    const previousNumber = versions().at(-1).number;
     state.paragraphs[index] = operation.with;
     state.edits.push(operation);
-    const approved = { number: 1 + state.edits.length, summary: body.summary,
-      created_at: state.edits.length === 1 ? '2026-12-31T01:01:00Z' : '2026-12-31T01:03:00Z',
-      authors: [{ kind: 'session', id: env.OMP_SESSION_ID, proven: true }],
-      markdown: state.paragraphs.join('\n\n') + '\n', blocks: [],
+    const approved = { number: previousNumber + 1, summary: body.summary,
+      created_at: env.T7_DAILY_NOW?.startsWith('2027-01-01')
+        ? eventTime(env.T7_DAILY_NOW.replace(/\.\d+Z$/, 'Z'), state.edits.length)
+        : state.edits.length === 1 ? '2026-12-31T01:01:00.000001Z' : '2026-12-31T01:03:00.000001Z',
+      authors: [{ ...actor(), ...(fault === 'commit then refuse' && inFlight[body.summary] &&
+        { id: inFlight[body.summary] }) }],
+      markdown: markdownNow(),
     };
     (state.versions ??= []).push(approved);
     if (state.laterOwnerText) {
       state.paragraphs[index] = state.laterOwnerText;
-      state.versions.push({ number: approved.number + 1, created_at: '2026-12-31T01:02:00Z',
-        authors: [{ kind: 'user', id: owner, proven: true }],
-        markdown: state.paragraphs.join('\n\n') + '\n', blocks: [] });
+      state.versions.push({ number: approved.number + 1, created_at: '2026-12-31T01:02:00.000001Z',
+        authors: [user()], markdown: markdownNow() });
     }
-    await save();
-    respond({ status: 'created', receipt: { applied: 1, changed: true, lost_ops: [], version: approved } });
-  } else if (route === root + '/approval-requests') {
-    const version = state.versions?.at(-1)?.number;
-    assert(version);
-    assert(Object.keys(body).length === 1);
-    assert(body.summary.endsWith(key));
+    delete inFlight[body.summary];
+    if (fault === 'commit then refuse') return rejected('PRECONDITION_FAILED', 409);
+    return commit({ applied: 1, changed: true, lost_ops: [], unchanged_ops: [],
+      token: 'revision-' + state.edits.length, written: operation.with, version: versionPoint(approved) }, fault);
+  } else if (specArtifact && route === root + '/approval-requests') {
+    if (typeof body.summary !== 'string') return rejected('INVALID_JSON');
+    if (body.summary.length > 1000) return rejected('CAP_EXCEEDED');
+    if (!body.summary.trim()) return rejected('SUMMARY_INPUT');
+    const logical = markedKey(body.summary);
+    assert(logical && body.summary.endsWith(logical));
+    assert.deepEqual(Object.keys(body), ['summary']);
+    const fault = state.approvalFaults?.shift();
+    if (fault === 'refused') return rejected('NO_VERSION', 409);
+    if (fault === 'in_flight') return pending('in_flight');
+    const version = versions().at(-1).number;
     const requests = state.approvalRequests ??= [];
     const index = requests.length;
     const approvalAsk = {
@@ -375,129 +531,214 @@ if (args.includes('--method')) {
       opened_event_id: 900 + index,
       kind: 'approval', artifact_id: artifact, issue_key: null,
       question: 'Approve spec-service.md (version ' + version + ')? ' + body.summary,
-      author: { kind: 'session', id: env.OMP_SESSION_ID, proven: true },
+      project: artifactProject, author: actor(), state: 'open', answer: null,
       approval: { documents: [{ artifact_id: artifact, version, requested_version: version }] },
     };
     requests.push({ summary: body.summary, ask: approvalAsk });
-    await save();
-    respond({ status: 'created', receipt: { artifact_id: artifact, version, ask: approvalAsk } });
-  } else throw new Error('Unexpected write to ' + route);
+    return commit({ artifact_id: artifact, version, ask: approvalAsk, approval: approvalAsk.approval,
+      coverage: [] }, fault);
+  } else if (issue && route === issueRoot + '/comments') {
+    if (typeof body.body !== 'string' || !body.body.trim()) return rejected('INVALID_COMMENT');
+    assert(markedKey(body.body));
+    assert.deepEqual(body.mentions, [{ target: 'person:' + owner }]);
+    assert.deepEqual(Object.keys(body).sort(), ['body', 'mentions']);
+    const fault = state.noticeFaults?.shift();
+    if (fault === 'refused') return rejected('ISSUE_CLOSED', 409);
+    if (fault === 'in_flight') return pending('in_flight');
+    const notices = state.notices ??= [];
+    const notice = { id: sourceId(801 + notices.length), body: body.body, issue_key: issue,
+      artifact_id: null, author: actor(), created_at: '2026-12-31T01:04:00.' +
+        String(100001 + notices.length) + 'Z' };
+    notices.push(notice);
+    return commit(notice, fault);
+  } else return refuse(404, 'NOT_FOUND');
+} else if (method !== 'GET') {
+  return route.startsWith('/api/v1/') ? refuse(404, 'NOT_FOUND') : refuse(405, 'METHOD_NOT_ALLOWED');
 } else if (route === '/api/v1/whoami') {
+  params();
   if (state.faults[0] === 'before post') {
     state.faults.shift();
-    await save();
-    process.kill(process.pid, 'SIGKILL');
+    save();
+    interrupt();
     return finish(1);
   }
-  respond({ kind: 'agent', session: env.OMP_SESSION_ID, owner, scopes: ['person'] });
+  respond({ kind: 'agent', session: env.OMP_SESSION_ID, owner, scopes: ['person'],
+    cut: null, project: null, service: null, member_kind: 'full', sign_in_required: false });
+} else if (/^\/api\/v2\/projects\/[A-Z][A-Z0-9]*\/access$/.test(route)) {
+  params();
+  const project = route.split('/')[4];
+  const event = allSources().find((row) => (row.project ?? 'CASE') === project);
+  if (!event && project !== 'CASE') return refuse(404, 'NOT_FOUND');
+  respond({ project, owner, visibility: event?.privateProject ? 'private' : 'public', people: [] });
 } else if (route === '/api/v2/events') {
-  assert(!url.searchParams.has('as_of'));
-  const limit = Number(url.searchParams.get('limit') ?? 100);
-  const after = Number(url.searchParams.get('after') ?? 0);
-  const before = Number(url.searchParams.get('before') ?? Infinity);
-  const descending = url.searchParams.get('sort') === '-id';
-  const events = (state.events ?? defaults)
-    .filter(({ id }) => id > after && id < before)
+  const declared = ['after', 'before', 'limit', 'offset', 'session', 'sort'];
+  const unknown = [...query.keys()].sort().find((key) => !declared.includes(key));
+  if (unknown) {
+    respond({ code: 'QUERY_KEY_UNKNOWN', key: unknown, declared,
+      error: 'this route does not declare the query key ' + JSON.stringify(unknown) + '; it declares ' + declared.join(', ') });
+    return finish(1, 400);
+  }
+  params(declared.join(' '));
+  const limit = integer('limit', 1000, 1, 1000, 'INVALID_LIMIT');
+  const offset = integer('offset', 0, 0, Number.MAX_SAFE_INTEGER, 'INVALID_OFFSET');
+  const after = integer('after', 0, 0, Number.MAX_SAFE_INTEGER, 'POSITION_INVALID');
+  const before = integer('before', Infinity, 0, Number.MAX_SAFE_INTEGER, 'POSITION_INVALID');
+  const sort = query.get('sort') ?? (query.has('before') && !query.has('after') ? '-id' : 'id');
+  bad(sort === 'id' || sort === '-id');
+  const descending = sort === '-id';
+  const sources = allSources();
+  bad(after <= sources.reduce((highest, { id }) => Math.max(highest, id), 0), 'POSITION_INVALID');
+  const events = sources.filter(({ id }) => id > after && id < before)
     .sort((left, right) => descending ? right.id - left.id : left.id - right.id);
   if (descending && limit === 1 && state.eventsAfterHead) {
-    state.events = [...(state.events ?? defaults), ...state.eventsAfterHead];
+    state.events = [...sources, ...state.eventsAfterHead];
     delete state.eventsAfterHead;
-    await save();
   }
   const size = state.truncateAscendingPage && !descending ? 1 : limit;
-  const items = events.slice(0, size).map(({ id, at, text, project = 'CASE', issue = project + '-24', type = 'comment.created', excerpt, artifact, ask, version }) => ({
-    id, type, issue_key: issue, artifact_id: artifact ?? null, project, created_at: at,
-    actor: { kind: 'user', id: owner, proven: true },
-    payload: type === 'artifact.version'
-      ? { artifact_id: artifact, version: state.versions?.find((point) => point.number === version) }
-      : {
-      id: sourceId(id), issue_key: issue, created_at: at, body: excerpt ?? text,
-      ...(artifact && { artifact_id: artifact }),
-      ...(ask && { ask_id: ask }),
-      ...(excerpt && { body_truncated: true }),
-    },
-  }));
-  respond({ items, total: null, limit, offset: 0 });
-} else if (route === '/api/v1/search' || route === '/api/v1/search/results') {
-  assert.deepEqual(url.searchParams.getAll('kind'), ['comment', 'ask']);
-  assert(url.searchParams.get('q')?.trim());
-  assert.equal(url.searchParams.get('limit'), '20');
-  respond({ results: [] });
-} else if (route.startsWith('/api/v1/issues/') && route.includes('/messages/')) {
-  const reply = state.events?.find(({ id }) => route.endsWith('/' + sourceId(id)));
-  assert(reply);
-  const issue = reply.issue ?? (reply.project ?? 'CASE') + '-24';
-  assert.equal(route, '/api/v1/issues/' + issue + '/messages/' + sourceId(reply.id));
-  assert.equal(url.searchParams.get('as_of'), reply.at);
-  respond({ message: {
-    id: sourceId(reply.id), issue_key: issue, created_at: reply.at, body: reply.text,
-    author: { kind: 'user', id: owner, proven: true },
-  }, replies: [] });
+  const items = events.slice(offset, offset + size).map((event) => {
+    const post = postOf(event);
+    const point = event.type === 'artifact.version' && versions().find(({ number }) => number === event.version);
+    if (event.type === 'artifact.version') assert(point, 'Native event names a stored version');
+    return {
+      id: event.id, seq: event.id, type: event.type ?? 'comment.created',
+      issue_key: post.issue_key, artifact_id: post.artifact_id, project: post.project,
+      created_at: eventTime(event.at), actor: user(), notify: false,
+      payload: point ? { artifact_id: post.artifact_id, version: versionPoint(point) } :
+        { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) },
+    };
+  });
+  respond({ items, total: null, limit, offset });
+} else if (route === '/api/v1/search/results') {
+  params('q project number_project status author updated_since keywords_only limit offset kind as_of');
+  const q = query.get('q')?.trim() ?? '';
+  const kind = query.getAll('kind');
+  const filter = (key) => query.get(key) ?? '';
+  bad(Array.from(q).length >= 2 || /^\d+$/.test(q));
+  if (q.length > 1000) return refuse(400, 'CAP_EXCEEDED');
+  bad(kind.every((value) => ['issue', 'document', 'comment', 'ask', 'message'].includes(value)));
+  bad(!filter('project') || /^[A-Z][A-Z0-9]*$/.test(filter('project')), 'INVALID_PROJECT');
+  bad(!filter('number_project') || /^[A-Z][A-Z0-9]*$/.test(filter('number_project')), 'INVALID_NUMBER_PROJECT');
+  bad(!query.has('keywords_only') || ['true', 'false'].includes(filter('keywords_only')), 'INVALID_KEYWORDS_ONLY');
+  bad(!query.has('status') || ['triage', 'icebox', 'backlog', 'todo', 'in_progress',
+    'testing', 'needs_review', 'retro', 'done'].includes(filter('status').trim()), 'INVALID_STATUS');
+  bad(!query.has('author') || /^\S{1,320}$/.test(filter('author').trim()), 'INVALID_AUTHOR');
+  bad(!query.has('updated_since') || Number.isFinite(timestamp(filter('updated_since'))), 'INVALID_UPDATED_SINCE');
+  const limit = integer('limit', 20, 1, 50, 'INVALID_LIMIT');
+  const offset = integer('offset', 0, 0, Number.MAX_SAFE_INTEGER, 'INVALID_OFFSET');
+  const hits = (state.searchResults ?? []).filter((hit) => !kind.length || kind.includes(hit.kind));
+  respond({ results: hits.slice(offset, offset + limit), total: hits.length, reachable: hits.length,
+    limit, offset, took_ms: 0, query: { text: q }, filters: {} });
+} else if (/^\/api\/v1\/(?:comments\/[^/]+|issues\/[^/]+\/messages\/[^/]+)$/.test(route)) {
+  const kind = issue ? 'message' : 'comment';
+  const cut = params(issue ? 'as_of' : 'as_of delivery_session delivery_target delivery_attempt');
+  const id = parts.at(-1);
+  bad(uuid.test(id), kind.toUpperCase() + '_ID_INPUT');
+  const event = allSources().find((event) => sourceId(event.id) === id &&
+    (issue ? event.type === 'message.answered' && postOf(event).issue_key === issue :
+      !event.type || event.type === 'comment.answered'));
+  const post = event ? postOf(event) : !issue && state.notices?.find((notice) => notice.id === id);
+  if (!post || cut && timestamp(post.created_at) > timestamp(cut))
+    return refuse(404, kind === 'comment' ? 'COMMENT_NOT_FOUND' : 'MESSAGE_NOT_FOUND');
+  if (event?.excerpt !== undefined && cut) assert.equal(cut, post.created_at);
+  respond({ [kind]: post, replies: [] });
 } else if (route === '/api/v1/references') {
-  const match = /^dispatch:\/\/([A-Z]+)\/artifact\/spec-service-md#b-([\w-]+)$/.exec(url.searchParams.get('to'));
-  assert(match);
+  params('to from kind since limit offset dependency_kind');
+  const to = query.get('to');
+  const from = query.get('from');
+  bad(Boolean(to) !== Boolean(from), 'INVALID_REFERENCE');
+  const match = /^dispatch:\/\/([A-Z][A-Z0-9]*)\/artifact\/spec-service-md#b-([\w-]+)$/.exec(to ?? from);
+  if (!match) return refuse(400, 'INVALID_REFERENCE');
   const [, project, block] = match;
+  integer('since', 0, 0, Number.MAX_SAFE_INTEGER, 'INVALID_SINCE');
+  bad(!query.has('dependency_kind') || ['build', 'runtime'].includes(query.get('dependency_kind')));
+  if (!['CASE', 'OTHER'].includes(project) || !state.paragraphs.some((_, i) => block === blockId(i)))
+    return refuse(404, 'NOT_FOUND');
+  const edges = to && state.noticeIssue ? [{ direction: 'in', kind: 'mentions', node: {
+    kind: 'block', issue_key: state.noticeIssue, document: 'dispatch://' + state.noticeIssue + '/spec',
+    parent: { kind: 'artifact', id: otherSpec },
+  } }] : [];
+  const offset = integer('offset', 0, 0, Number.MAX_SAFE_INTEGER);
   respond({ node: { kind: 'block', project, block_id: block,
-    parent: { kind: 'artifact', id: project === 'OTHER' ? otherSpec : spec } }, edges: [] });
-} else if (route === '/api/v1/projects/CASE/artifacts' || route === '/api/v1/projects/OTHER/artifacts') {
-  const project = route.split('/')[4];
+    document: 'dispatch://' + project + '/artifact/spec-service-md',
+    parent: { kind: 'artifact', id: project === 'OTHER' ? otherSpec : spec } },
+    edges: edges.slice(offset, offset + integer('limit', 50, 1, 200)) });
+} else if (/^\/api\/v1\/projects\/[^/]+\/artifacts$/.test(route)) {
+  const cut = params('unlinked include_deleted as_of');
+  const project = parts[4];
+  if (!['CASE', 'OTHER'].includes(project)) return refuse(404, 'PROJECT_NOT_FOUND');
   if (state.unreadableProject === project) return finish(75);
-  assert.equal(url.searchParams.get('unlinked'), 'true');
-  respond([document(project, project === 'OTHER' ? otherSpec : spec)]);
-} else if (route === root + '/text') {
-  const cut = url.searchParams.get('as_of');
-  const historical = cut && (state.versions?.find(({ created_at }) => created_at === cut) ??
-    state.versions?.filter(({ created_at }) => Date.parse(created_at) <= Date.parse(cut))
-      .sort((left, right) => right.number - left.number)[0]);
-  const markdown = historical?.markdown ?? state.paragraphs.join('\n\n') + '\n';
+  bad(!query.has('include_deleted') || ['true', 'false'].includes(query.get('include_deleted')));
+  respond(cut && timestamp(cut) < timestamp(documentAt) ? [] :
+    [{ ...document(project, project === 'OTHER' ? otherSpec : spec),
+      versions: versions().filter((point) => !cut || timestamp(point.created_at) <= timestamp(cut)).map(versionPoint) }]);
+} else if (specArtifact && route === root + '/text') {
+  const cut = params('blocks as_of');
+  if (cut && timestamp(cut) < timestamp(documentAt)) return refuse(404, 'NOT_FOUND');
+  const point = cut && versions().findLast(({ created_at }) => timestamp(created_at) <= timestamp(cut));
+  let markdown = point?.markdown ?? markdownNow();
+  let number = point?.number ?? versions().at(-1).number;
   if (cut) {
-    assert(historical || cut.endsWith('T00:00:00.000Z'), 'Read the start of the day or an exact edit version');
-    (state.historyReads ??= []).push(cut);
-    await save();
+    (state.historyReads ??= []).push(point && state.versions?.some(({ number }) => number === point.number) ?
+      'version:' + point.number : cut);
+    if (point && point.number > 1 && timestamp(point.created_at) === timestamp(cut)) {
+      if (state.wrongHistoricalVersion) number = Math.max(1, number - 1);
+      if (state.wrongHistoricalMarkdown !== undefined) markdown = state.wrongHistoricalMarkdown;
+    }
   }
-  respond({ markdown, ...(!cut && { token: 'revision-' + state.edits.length, delete_count: 0 }),
-    version: historical?.number ?? (cut ? 1 : state.versions?.at(-1)?.number ?? 1),
-    blocks: blocksFor(markdown, Boolean(cut)) });
-} else if (route.startsWith(root + '/versions/')) {
-  const number = Number(route.split('/').at(-1));
-  const version = state.versions?.find((version) => version.number === number) ??
-    (number === 1 ? { number: 1, created_at: '2026-12-29T21:00:00Z',
-      markdown: ${JSON.stringify(`${initial.join("\n\n")}\n`)} } : undefined);
-  assert(version, 'An unknown numbered version was requested');
-  if (url.searchParams.get('blocks') === 'true') {
-    (state.historyReads ??= []).push('version:' + number);
-    await save();
-    respond({ ...version, blocks: blocksFor(version.markdown, true) });
-  } else {
-    respond(version);
-  }
-} else if (route === root + '/asks') {
+  respond({ markdown, token: 'revision-' + (cut ? Math.max(number - 1, 0) : state.edits.length),
+    delete_count: 0, version: number, ...(query.get('blocks') === 'true' &&
+      { blocks: blocksFor(markdown, Boolean(cut)) }) });
+} else if (specArtifact && route === root + '/asks') {
+  const cut = params('state as_of');
+  const filter = query.get('state') ?? 'all';
+  bad(['all', 'open', 'answered'].includes(filter), 'INVALID_ASK_STATE');
   if (state.unreadableAsks === artifactProject) return finish(75);
-  respond(state.asks.filter(({ artifact_id }) => artifact_id === artifact));
-} else if (route === root + '/reviews') {
-  const actor = { kind: 'user', id: owner, proven: true };
+  respond(state.asks.filter(({ artifact_id, created_at }) => artifact_id === artifact &&
+    (!cut || timestamp(created_at) <= timestamp(cut))).map((ask) => {
+    const answer = state.answers?.[ask.id]?.answer;
+    return answer && (!cut || timestamp(answer.at) <= timestamp(cut)) ?
+      { ...ask, state: 'answered', answer } : ask;
+  }).filter(({ state }) => filter === 'all' || state === filter));
+} else if (specArtifact && route === root + '/reviews') {
+  params();
   respond(state.draft && !state.racedApproval ? [] : [
-    { artifact_id: artifact, version: 1, state: 'approved', kind: 'person', carries_version: null, actor },
+    { artifact_id: artifact, version: 1, state: 'approved', kind: 'person', carries_version: null, actor: user() },
   ]);
-} else if (route === root + '/events' || (issue && route === issueRoot + '/events')) {
-  const ids = url.searchParams.get('ids');
+} else if (specArtifact && route === root + '/events' || issue && route === issueRoot + '/events') {
+  const cut = params('ids after before order limit as_of exclude_types');
+  const ids = query.get('ids')?.trim();
+  const selected = ids ? ids.split(',').map((id) => {
+    bad(/^\+?\d+$/.test(id.trim()) && Number(id) > 0 && Number.isSafeInteger(Number(id)));
+    return Number(id);
+  }) : [];
+  bad(selected.length <= 50);
   if (issue && state.unreadableAsks === 'CASE' && (!ids || ids === '341')) return finish(75);
-  const after = Number(url.searchParams.get('after') ?? 0);
+  const after = integer('after', 0, 0, 2147483647);
+  const before = integer('before', Infinity, 0, 2147483647);
+  const limit = integer('limit', 200, 1, 200);
+  const order = query.get('order') ?? 'asc';
+  bad(order === 'asc' || order === 'desc');
+  bad(!query.has('after') || (!query.has('before') && order !== 'desc'));
+  const descending = !selected.length && (order === 'desc' || query.has('before'));
+  if (issue && issue === state.unavailableIssueEventHead && descending && limit === 1)
+    return refuse(500, 'INTERNAL', 'internal server error');
   const opened = state.asks.filter(fitsScope).map((ask) => {
     const { opened_event_id, seq, foreignReceipt, ...payload } = ask;
     if (state.answers?.[ask.id]?.fault === 'changed opening choices')
       payload.options = ask.options.map((option) => ({ ...option, description: 'Different opening wording' }));
     return { id: opened_event_id, seq, type: 'ask.opened',
-      issue_key: ask.issue_key, artifact_id: ask.artifact_id, actor: ask.author, payload };
+      issue_key: ask.issue_key, artifact_id: ask.artifact_id, created_at: ask.created_at, actor: ask.author, payload };
   });
   const docs = (state.proposals ?? []).filter((proposal) => proposal.issue === issue).map((proposal) => {
     const actor = { kind: 'session', id: proposal.session, proven: true };
-    const version = { number: 1, summary: proposal.summary, authors: [actor] };
-    return { id: proposal.event, seq: proposal.seq, type: 'artifact.created',
-      issue_key: issue, artifact_id: null, actor, payload: { artifact: {
+    const version = versionPoint({ ...proposal, number: proposal.version, authors: [actor] });
+    return { id: proposal.event, seq: proposal.seq, created_at: proposal.created_at,
+      issue_key: issue, artifact_id: proposal.version === 1 ? null : proposal.id, actor,
+      ...(proposal.version === 1 ? { type: 'artifact.created', payload: { artifact: {
         id: proposal.id, name: proposal.name, slug: proposal.slug, kind: 'doc',
-        issue_key: issue, created_by: actor, versions: [version],
-      } } };
+        issue_key: issue, ...(!state.missingProposalCreator && { created_by: actor }),
+        versions: [version],
+      } } } : { type: 'artifact.version', payload: { artifact_id: proposal.id, version } }) };
   });
   const answers = state.asks.flatMap((ask, i) => {
     const entry = state.answers?.[ask.id];
@@ -507,26 +748,35 @@ if (args.includes('--method')) {
       ? ask.options.map((option, i) => i === 0 ? { ...option, description: 'A differently worded edit' } : option)
       : ask.options;
     const issueKey = entry.fault === 'different issue event' ? 'CASE-89' : ask.issue_key;
-    return [{ id: 701 + i, seq, type: 'ask.answered', issue_key: issueKey, artifact_id: ask.artifact_id,
-      actor: { kind: 'user', id: owner, proven: true, ...(entry.fault === 'delegated event' && { act: { token_id: spec } }) },
+    const ballots = [...(state.previousAnswers?.[ask.id] ?? []), entry.answer];
+    return ballots.map((answer, revision) => ({
+      id: 701 + i + revision * 1000, seq: seq + revision * 1000, type: 'ask.answered',
+      issue_key: issueKey, artifact_id: ask.artifact_id, created_at: answer.at,
+      actor: { ...user(answer.user), ...(answer.act && { act: answer.act }),
+        ...(entry.fault === 'delegated event' && { act: { token_id: spec } }) },
       payload: { ...ask, state: 'answered', options,
-        answer: { ...entry.answer, ...(entry.fault === 'wrong ticks' && { selected: ['Edit 2'] }) } },
-    }];
+        answer: { ...answer, ...(entry.fault === 'wrong ticks' && { selected: ['Edit 2'] }) },
+        ...(revision > 0 && { previous_answer: ballots[revision - 1] }),
+      },
+    })).filter((_, index) => entry.fault !== 'unjoined replacement' || index > 0);
   });
   const intervening = Array.from({ length: issue === 'CASE-88' ? state.issueEventGap ?? 0 : 0 }, (_, i) => ({
     id: 400 + i, seq: 20 + i, type: 'issue.updated', issue_key: issue, artifact_id: null,
-    actor: { kind: 'user', id: owner, proven: true }, payload: { key: issue },
+    actor: user(), created_at: '2026-12-30T00:09:00.' + String(300001 + i) + 'Z', payload: { key: issue },
   }));
-  const actor = { kind: 'user', id: owner, proven: true };
+  const actor = user();
   const history = issue ? [] : [
-    { id: 111, seq: 1, type: 'artifact.created', artifact_id: artifact, actor, payload: {} },
+    { id: 111, seq: 1, type: 'artifact.created', artifact_id: artifact, actor, created_at: documentAt,
+      payload: { artifact: { ...document(artifactProject, artifact), versions: [versionPoint(versions()[0])] } } },
     ...(state.racedApproval ? [{
       id: 112, seq: 2, type: 'artifact.approved', artifact_id: artifact, actor,
+      created_at: '2026-12-31T01:00:00.999999Z',
       payload: { artifact_id: artifact, version: 1, kind: 'person', carries_version: null, actor },
     }] : []),
-    ...(state.versions ?? []).map((version, i) => ({
+    ...(state.versions ?? []).filter(({ number }) => number > 1).map((version, i) => ({
       id: 113 + i, seq: 2 + i + Number(!!state.racedApproval), type: 'artifact.version',
-      artifact_id: artifact, actor: version.authors[0], payload: { artifact_id: artifact, version },
+      artifact_id: artifact, actor: version.authors?.[0] ?? actor, created_at: version.created_at,
+      payload: { artifact_id: artifact, version: versionPoint(version) },
     })),
   ];
   const approvals = issue ? [] : (state.approvalRequests ?? [])
@@ -534,42 +784,123 @@ if (args.includes('--method')) {
     .map(({ ask }, i) => ({
       id: ask.opened_event_id, seq: 90 + i, type: 'ask.opened', artifact_id: artifact,
       issue_key: null, project: artifactProject, actor: ask.author, payload: ask,
+      created_at: '2026-12-31T01:04:00.' + String(200001 + i) + 'Z',
     }));
-  const events = [...opened, ...docs, ...intervening, ...answers, ...history, ...approvals];
-  if (ids) {
-    respond(events.filter(({ id }) => ids.split(',').includes(String(id))));
+  const notices = (state.notices ?? []).filter(({ issue_key }) => issue === issue_key).map((post, i) => ({
+    id: 801 + i, seq: 10000 + i, type: 'comment.created', issue_key: issue, artifact_id: null,
+    actor: post.author, created_at: post.created_at, payload: post,
+  }));
+  const sourceRecords = allSources().filter((event) => fitsScope(postOf(event)) && event.type !== 'artifact.version')
+    .map((event) => {
+      const post = postOf(event);
+      return { id: event.id, seq: event.id, type: event.type ?? 'comment.created', issue_key: post.issue_key,
+        artifact_id: post.artifact_id, actor: post.author, created_at: eventTime(event.at),
+        payload: { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) } };
+    });
+  const excluded = new Set((query.get('exclude_types') ?? '').split(',').map((type) => type.trim()));
+  const events = [...opened, ...docs, ...intervening, ...answers, ...history, ...approvals, ...notices, ...sourceRecords]
+    .filter(({ type, created_at, id, seq }) => !excluded.has(type) &&
+      (!cut || timestamp(created_at) <= timestamp(cut)) &&
+      (selected.length ? selected.includes(id) : seq > after && seq < before));
+  events.sort((left, right) => descending ? right.seq - left.seq : left.seq - right.seq);
+  respond(selected.length ? events : events.slice(0, limit));
+} else if (/^\/api\/v1\/(?:artifacts\/[^/]+|issues\/[^/]+\/artifacts\/[^/]+)(?:\/versions\/[^/]+)?$/.test(route)) {
+  const numbered = parts.at(-2) === 'versions';
+  const cut = params(numbered ? (issue ? 'blocks download task-identities' : 'blocks download task-identities as_of') : 'as_of');
+  const rawNumber = numbered ? decodeURIComponent(parts.at(-1)) : '';
+  const number = Number(rawNumber);
+  if (numbered) bad(/^\+?\d+$/.test(rawNumber) && number >= 1 && number <= 2147483647,
+    'INVALID_VERSION');
+  const candidates = specArtifact ? [] : (state.proposals ?? []).filter((proposal) =>
+    issue ? proposal.issue === issue && [proposal.slug, proposal.name].includes(parts[6]) : proposal.id === artifact);
+  const first = candidates[0];
+  const created = specArtifact ? documentAt : first?.created_at;
+  if (!created || cut && timestamp(cut) < timestamp(created)) return refuse(404, 'ARTIFACT_NOT_FOUND');
+  const points = (specArtifact ? versions() : candidates.map((proposal) => ({
+    ...proposal, number: proposal.version, authors: [{ kind: 'session', id: proposal.session, proven: true }],
+  }))).filter((point) => !cut || timestamp(point.created_at) <= timestamp(cut));
+  if (numbered) {
+    const point = points.find((point) => point.number === number);
+    if (!point) return refuse(404, 'VERSION_NOT_FOUND');
+    if (query.get('download') === 'true') stdout = point.markdown;
+    else respond({ ...versionPoint(point), markdown: point.markdown,
+      ...(query.get('blocks') === 'true' && { blocks: point.number === 1 ? [] : blocksFor(point.markdown, true) }) });
   } else {
-    const order = url.searchParams.get('order');
-    const limit = Number(url.searchParams.get('limit') ?? 100);
-    assert(order === 'asc' || (order === 'desc' && limit === 1));
-    respond(events.sort((left, right) => order === 'desc' ? right.seq - left.seq : left.seq - right.seq)
-      .filter(({ seq }) => seq > after).slice(0, limit));
+    const metadata = specArtifact ? document(artifactProject, artifact) : {
+      id: issue && state.proposalSlugMoves ? '5a1dd790-448b-42b4-b63c-999999999999' : first.id,
+      issue_key: first.issue, slug: first.slug, name: first.name, kind: 'doc', project: first.issue.split('-')[0],
+      created_by: points[0].authors[0], created_at: first.created_at,
+    };
+    respond({ ...metadata, versions: points.map(versionPoint) });
   }
-} else if (issue && route.endsWith('/versions/1')) {
-  const slug = route.split('/').at(-3);
-  const proposal = state.proposals?.find((value) => value.slug === slug && value.issue === issue);
-  assert(proposal);
-  respond({ number: 1, summary: proposal.summary, markdown: proposal.markdown,
-    authors: [{ kind: 'session', id: proposal.session, proven: true }] });
-} else if (route === root) {
-  respond({ ...document(artifact === otherSpec ? 'OTHER' : 'CASE', artifact), versions: state.versions ?? [] });
-} else if (route.startsWith('/api/v1/asks/')) {
-  const opened = state.asks.find(({ id }) => route.endsWith(id));
-  assert(opened);
-  const answer = state.answers?.[opened.id]?.answer;
-  respond({ ask: { ...opened, state: answer ? 'answered' : 'open', answer: answer ?? null }, replies: [], answers: answer ? [answer] : [] });
-} else if (route.includes('/comments') || route.includes('/inbox')) {
-  respond({});
-} else throw new Error('Unexpected read from ' + url);
+} else if (/^\/api\/v1\/asks\/[^/]+$/.test(route)) {
+  const cut = params('as_of');
+  const id = parts[4];
+  bad(uuid.test(id) || /^[a-f0-9-]{8,35}$/i.test(id), 'ASK_ID_INPUT');
+  const matches = [...state.asks, ...(state.approvalRequests ?? []).map(({ ask }) => ask)]
+    .filter((ask) => ask.id.startsWith(id) && (!cut || !ask.created_at || timestamp(ask.created_at) <= timestamp(cut)));
+  if (matches.length !== 1) return refuse(404, 'NOT_FOUND');
+  const [opened] = matches;
+  const answers = [...(state.previousAnswers?.[opened.id] ?? []), state.answers?.[opened.id]?.answer]
+    .filter((answer) => answer && (!cut || timestamp(answer.at) <= timestamp(cut)));
+  const answer = answers.at(-1) ?? null;
+  respond({ ask: { ...opened, state: answer ? 'answered' : 'open', answer },
+    replies: [], edits: [], answers, followers: [], claimant: null, route: null,
+    route_status: null, route_holder: null, route_status_reason: null });
+} else if (issue && route === issueRoot) {
+  params('as_of');
+  respond({ key: issue, title: 'Fixture issue ' + issue, project: issue.split('-')[0],
+    primary_artifact_id: issue === state.noticeIssue ? otherSpec : null, assignee: owner,
+    asks: [], artifacts: [], children: [], progress: { tasks: null, children: null }, blocks: [] });
+} else if (route === '/api/v1/inbox') {
+  params('assignee project kind as_of');
+  const kind = query.get('kind');
+  bad(kind === null || kind === 'question' || kind === 'approval');
+  const assignee = query.get('assignee');
+  if (assignee && !['me', owner, 'unassigned'].includes(assignee))
+    return refuse(400, 'ASSIGNEE_NOT_ALLOWED');
+  respond(assignee === 'unassigned' ? [] : [
+    ...state.asks, ...(state.approvalRequests ?? []).map(({ ask }) => ask),
+  ].filter((ask) => (!kind || ask.kind === kind) && !state.answers?.[ask.id] &&
+    (!query.has('project') || ask.project === query.get('project'))));
+} else return refuse(404, 'NOT_FOUND');
 return finish(0);
+} catch (error) {
+  if (!error.refusal) throw error;
+  return refuse(400, error.refusal);
+} finally {
+  save();
+}
 }
 
+export function installNativeFixture() {
+const actualDate = Date;
+if (process.env.T7_DAILY_NOW) {
+  const now = actualDate.parse(process.env.T7_DAILY_NOW);
+  globalThis.Date = class FixtureDate extends actualDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+}
 const spawn = Bun.spawn;
+const interrupt = () => process.kill(process.pid, 'SIGKILL');
 const fixtureCommands = ['dispatch', 'omp', 'gh', 'tq'];
 Bun.spawn = (options, ...rest) => {
+  if (Array.isArray(options) && options[0] === 'flock') {
+    const fd = rest[0]?.stdin;
+    if (typeof fd === 'number') {
+      const reportPath = process.env.T7_DAILY_INTERRUPT_REPORT;
+      if (reportPath) {
+        const report = statSync(reportPath, { throwIfNoEntry: false });
+        const input = fstatSync(fd);
+        if (report && report.dev === input.dev && report.ino === input.ino)
+          interrupt();
+      }
+    }
+  }
   const command = options?.cmd?.[0];
   if (!fixtureCommands.includes(command)) return Reflect.apply(spawn, Bun, [options, ...rest]);
-  const completed = runNative(command, options.cmd.slice(1), options.stdin, options.env ?? process.env).catch((error) =>
+  const completed = runNative(command, options.cmd.slice(1), options.stdin, options.env ?? process.env, interrupt).catch((error) =>
     ({ code: 1, stdout: '', stderr: String(error.stack ?? error) }));
   const stream = (channel) => new ReadableStream({
     async start(controller) {
@@ -585,14 +916,21 @@ Bun.spawn = (options, ...rest) => {
     kill() {},
   };
 };
+}
 `;
 
 interface Fixture {
   read(): Promise<State>;
   run(
     day?: string,
-    session?: string
+    session?: string,
+    startedAt?: string,
+    options?: { interruptReportDelivery?: boolean }
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  request(
+    path: string,
+    write?: { key: string; body: Record<string, unknown> }
+  ): Promise<{ status: number; exitCode: number; body: unknown }>;
   wakeWithDailyReview(): Promise<{ wake: string | null; work: unknown[] }>;
   stopWake(): Promise<void>;
   recordReview(text: string, answeredAt: string, review: number): Promise<void>;
@@ -618,13 +956,15 @@ export async function withDailyLearningFixture(
   seedReviews = true,
   options?: { learningTo?: string | null; reportTo?: string }
 ) {
-  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-daily-learning-"));
+  const dir = await mkdtemp(join(memoryRoot(), "owner-proxy-daily-learning-"));
   try {
     const config = join(dir, "proxy.yaml");
     const ledger = join(dir, "record.md");
     const state = join(dir, "state.json");
     const principles = join(dir, "principles.md");
+    const reportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
     const preload = join(dir, "native-preload.mjs");
+    const fixtureModule = join(dir, "native-fixture.mjs");
     const read = async (): Promise<State> => Bun.file(state).json();
     const save = async (value: State) => void (await Bun.write(state, JSON.stringify(value)));
     const env = {
@@ -642,7 +982,13 @@ export async function withDailyLearningFixture(
       `owner:\n  email: ${owner}\n  github: fixture-owner\nmodel: example/model\nledger: ${ledger}\nreport_to: ${options?.reportTo ?? "file"}\nreview_at: 00:00Z\nprojects:\n  CASE: {}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n${mode ? `learning: ${mode}\n` : ""}${learningTo === null ? "" : `learning_to: ${learningTo}\n`}${legacy ? `principles:\n  path: ${principles}\ngithub:\n  orgs: [example]\n` : ""}`
     );
     await save({ paragraphs: [...initial], asks: [], faults: [], posts: [], calls: [], edits: [] });
-    await writeFile(preload, nativePreload);
+    await Promise.all([
+      writeFile(fixtureModule, nativePreload),
+      writeFile(
+        preload,
+        'import { installNativeFixture } from "./native-fixture.mjs";\ninstallNativeFixture();\n'
+      ),
+    ]);
     for (const name of ["dispatch", "omp", "gh", "tq"]) {
       const binary = join(dir, name);
       await writeFile(binary, "#!/bin/sh\nexit 97\n", { mode: 0o700 });
@@ -708,9 +1054,33 @@ export async function withDailyLearningFixture(
     }
     await run({
       read,
-      async run(day = "2026-12-30", session = "first-session") {
-        const child = Bun.spawn([process.execPath, cli, "daily-run", "--config", config], {
-          env: { ...env, OMP_SESSION_ID: session, T7_DAILY_NOW: `${day}T00:10:00.000Z` },
+      async run(
+        day = "2026-12-30",
+        session = "first-session",
+        startedAt = `${day}T00:10:00.000Z`,
+        options
+      ) {
+        const active = await Bun.file(config).text();
+        const enabled =
+          /^learning: propose$/m.test(active) && /^learning_to: dispatch:\/\//m.test(active);
+        const argv = enabled
+          ? [
+              "flock",
+              "-n",
+              "-F",
+              join(dir, "daily-worker.lock"),
+              process.execPath,
+              dailyWorker,
+              config,
+            ]
+          : [process.execPath, cli, "daily-run", "--config", config];
+        const child = Bun.spawn(argv, {
+          env: {
+            ...env,
+            OMP_SESSION_ID: session,
+            T7_DAILY_NOW: startedAt,
+            T7_DAILY_INTERRUPT_REPORT: options?.interruptReportDelivery ? reportPath : undefined,
+          },
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -721,17 +1091,43 @@ export async function withDailyLearningFixture(
         ]);
         return { exitCode, stdout, stderr };
       },
+      async request(path, write) {
+        const args = ["api", "--path", path];
+        if (write)
+          args.push(
+            "--method",
+            "POST",
+            "--idempotency-key",
+            write.key,
+            "--keyed-outcome",
+            "--body-file",
+            "-"
+          );
+        const { runNative } = await import(fixtureModule);
+        const input = write ? new Blob([JSON.stringify(write.body)]) : undefined;
+        const {
+          code: exitCode,
+          status,
+          stdout,
+        } = await runNative(
+          "dispatch",
+          args,
+          input,
+          { ...env, OMP_SESSION_ID: "fixture-contract" },
+          () => {
+            throw new Error("This request needs an isolated worker to interrupt");
+          }
+        );
+        return { status, exitCode, body: JSON.parse(stdout) };
+      },
       async stopWake() {
         await records.append(newEntry({ ...actor, type: "stop", state: "stopped" }));
       },
       async wakeWithDailyReview() {
         const script = (name: string) => new URL(`./${name}.ts`, scheduling).href;
         const code = `
-          import { scheduledDailyWakeWork } from ${JSON.stringify(script("daily-schedule"))};
           import { registerLearningCommands } from ${JSON.stringify(script("learning-command"))};
-          import { registerWakeHooks } from ${JSON.stringify(script("wake-hooks"))};
           import { wakeCommand } from ${JSON.stringify(script("wake"))};
-          registerWakeHooks({ scheduledWork: scheduledDailyWakeWork });
           registerLearningCommands();
           console.log(JSON.stringify(await wakeCommand([], ${JSON.stringify(config)})));
         `;
@@ -766,17 +1162,31 @@ export async function withDailyLearningFixture(
         const ask = current.asks[askIndex];
         if (!ask) throw new Error(`No ask at index ${askIndex}`);
         const answers = current.answers ?? {};
+        const previous = current.previousAnswers ?? {};
+        if (fault === "changed owner answer" || fault === "unjoined replacement") {
+          if (!answers[ask.id]) throw new Error("The fixture needs an earlier answer to revise");
+          previous[ask.id] ??= [];
+          previous[ask.id].push(answers[ask.id].answer);
+        }
         answers[ask.id] = {
           answer: {
-            user: owner,
+            user: fault === "other user" ? "other@example.test" : owner,
             text,
             selected,
-            at: "2026-12-31T01:00:00.000Z",
+            at: `${
+              ask.options.some(({ description }) =>
+                description.startsWith("Revert this previously applied edit.")
+              )
+                ? "2027-01-01T00:10:00.000004"
+                : fault === "changed owner answer" && current.edits.length > 0
+                  ? "2026-12-31T01:02:00.000001"
+                  : `2026-12-31T01:00:00.${String(100001 + (previous[ask.id]?.length ?? 0)).padStart(6, "0")}`
+            }Z`,
             ...(fault === "delegated answer" && { act: { session: "proxy", token_id: spec } }),
           },
           fault,
         };
-        await save({ ...current, answers });
+        await save({ ...current, answers, previousAnswers: previous });
       },
       async disableLearning() {
         await writeFile(
@@ -813,7 +1223,7 @@ export async function withDailyLearningFixture(
       },
       rows: () => records.readDays(),
       async reports() {
-        const file = Bun.file(join(dir, "legion", "owner-proxy", "reports.jsonl"));
+        const file = Bun.file(reportPath);
         return (await file.exists())
           ? (await file.text())
               .trim()

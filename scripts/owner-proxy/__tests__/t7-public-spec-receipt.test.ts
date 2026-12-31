@@ -7,6 +7,7 @@ import {
   encodePublicLearningOption,
   encodePublicLearningProposal,
   encodePublicLearningVersionSummary,
+  matchesPublicLearnedSpecVersion,
   publicLearningWriteKey,
 } from "../../../skills/owner-proxy/scripts/lib/learning-public-receipt.ts";
 
@@ -62,6 +63,7 @@ const v3 = {
   ],
 };
 const plannedAt = "2026-12-29T23:00:00Z";
+const visibleAt = "2026-12-29T23:00:00.006618Z";
 const openedAt = "2026-12-30T00:00:00.000001Z";
 const answeredAt = "2026-12-30T00:00:00.000004Z";
 const writtenAt = "2026-12-30T00:00:00.000007Z";
@@ -77,8 +79,28 @@ const artifactEventsPath = `${artifactRoot}/events?after=0&order=asc&limit=100`;
 const plannedPath = `${artifactRoot}/versions/1`;
 const versionBlocksPath = `${plannedPath}?blocks=true`;
 const historicalPath = `${artifactRoot}/text?blocks=true&as_of=${encodeURIComponent(plannedAt)}`;
+const visibleHistoryPath = `${artifactRoot}/text?blocks=true&as_of=${encodeURIComponent(visibleAt)}`;
+const liveTextPath = `${artifactRoot}/text?blocks=true`;
 const proposalRef = `${learningTo}/artifact/learning-proposal@v2`;
-const proposalPath = `${issueRoot}/artifacts/learning-proposal/versions/2`;
+const proposalId = "55555555-5555-4555-8555-555555555555";
+const proposalMetadataPath = `${issueRoot}/artifacts/learning-proposal`;
+const proposalPath = `/api/v1/artifacts/${proposalId}/versions/2`;
+const proposalIdentity = {
+  id: proposalId,
+  issue_key: "LEARN-1",
+  slug: "learning-proposal",
+  kind: "doc",
+};
+const proposalCreated = {
+  id: 18,
+  seq: 4,
+  type: "artifact.created",
+  issue_key: "LEARN-1",
+  artifact_id: null,
+  actor: writer,
+  created_at: visibleAt,
+  payload: { artifact: { ...proposalIdentity, created_by: writer } },
+};
 
 function fixture(description: string, label = "Edit 2", selected = ["Edit 1", label]) {
   const option = (id: string, label: string, description: string) => ({ id, label, description });
@@ -130,7 +152,8 @@ function fixture(description: string, label = "Edit 2", selected = ["Edit 1", la
   };
   const nativeBase = { number: 1, created_at: plannedAt, markdown: v1.markdown };
   const historical = {
-    ...nativeBase,
+    version: 1,
+    markdown: nativeBase.markdown,
     unsettled: false,
     blocks: [
       { id: "first", type: "paragraph", from: 0, to: 12 },
@@ -148,7 +171,8 @@ function fixture(description: string, label = "Edit 2", selected = ["Edit 1", la
       [openingPath]: [opening],
       [answersPath]: [answered],
       [plannedPath]: nativeBase,
-      [versionBlocksPath]: historical,
+      [artifactRoot]: { id: artifact.artifact, created_at: visibleAt },
+      [visibleHistoryPath]: historical,
     },
   };
 }
@@ -178,7 +202,7 @@ type ReadCase = {
   responses: Record<string, unknown>;
 };
 
-async function coldRead(cases: Record<string, ReadCase>) {
+async function coldRead(cases: Record<string, ReadCase>, detailed = false) {
   const state = mkdtempSync(join(tmpdir(), "public-learning-reader-"));
   try {
     const child = Bun.spawnSync(
@@ -187,16 +211,20 @@ async function coldRead(cases: Record<string, ReadCase>) {
         "--no-env-file",
         "-e",
         `
-      import { matchesPublicLearnedSpecVersion } from ${JSON.stringify(moduleUrl.href)};
+      import * as receipt from ${JSON.stringify(moduleUrl.href)};
+      const verify = receipt.${detailed ? "readPublicLearnedSpecVersion" : "matchesPublicLearnedSpecVersion"};
       const cases = await new Response(Bun.stdin.stream()).json();
       const results = {};
       for (const [name, input] of Object.entries(cases)) {
         const snapshot = (value) => ({ ...value, paragraphs: new Map(value.paragraphs) });
-        results[name] = await matchesPublicLearnedSpecVersion({
+        results[name] = (await verify({
           artifact: ${JSON.stringify(artifact)}, learningTo: ${JSON.stringify(learningTo)}, owner: ${JSON.stringify(owner)},
           base: snapshot(input.base), candidate: snapshot(input.candidate),
-          read: async (path) => input.responses[path],
-        });
+          read: async (path) => {
+            if (!(path in input.responses)) throw new Error("Unexpected Dispatch read: " + path);
+            return input.responses[path];
+          },
+        })) ?? null;
       }
       console.log(JSON.stringify(results));
     `,
@@ -227,14 +255,14 @@ async function coldRead(cases: Record<string, ReadCase>) {
 }
 
 test("a fresh reader replays the first immutable version before its creation cut is visible", async () => {
-  const { nativeBase, historical, responses } = fixture(encodePublicLearningOption(edit));
+  const { nativeBase, responses } = fixture(encodePublicLearningOption(edit));
   expect(
     await coldRead({
       firstVersion: {
         responses: {
           ...responses,
           [historicalPath]: undefined,
-          [versionBlocksPath]: { ...nativeBase, blocks: historical.blocks },
+          [versionBlocksPath]: { ...nativeBase, blocks: [] },
         },
       },
     })
@@ -245,13 +273,20 @@ test("a fresh reader verifies the selected edit against its proposal base and th
   const inline = encodePublicLearningOption(edit);
   const { ask, opening, answered, nativeBase, historical, responses } = fixture(inline);
   const proposed = encodePublicLearningOption(edit, proposalRef);
-  const pinned = fixture(proposed).responses;
+  const pinned = {
+    ...fixture(proposed).responses,
+    [proposalMetadataPath]: proposalIdentity,
+    [issueEventsPath]: [proposalCreated, opening, answered],
+  };
   const markdown = encodePublicLearningProposal(edit);
   const fixed = { number: 2, created_at: plannedAt, markdown };
   const quoted = "Old second says ````x`y````.";
   const pinnedQuote = encodePublicLearningProposal({ ...edit, old: quoted });
   expect(pinnedQuote).toBe(
-    `# Proposed Spec edit\n\n${"`".repeat(5)}text\n${encodePublicLearningOption({ ...edit, old: quoted })}\n${"`".repeat(5)}\n`
+    "# Proposed Spec edit\n\n`````text\nDocument spec-PROJECT.md in PROJECT\nSlug: spec-project-md\n" +
+      "Target: dispatch://PROJECT/artifact/11111111-1111-4111-8111-111111111111@v1#b-second\n\n" +
+      'Old: "Old second says ````x`y````."\nNew: "New second."\n\n' +
+      "[Owner's decision](dispatch://PROJECT-2/comment/44444444-4444-4444-8444-444444444444)\n`````\n"
   );
   const quotedNativeBase = { ...nativeBase, markdown: `Café first.\n\n${quoted}\n` };
   const quotedHistory = {
@@ -259,6 +294,7 @@ test("a fresh reader verifies the selected edit against its proposal base and th
     markdown: quotedNativeBase.markdown,
     blocks: [historical.blocks[0], { ...historical.blocks[1], to: 14 + Buffer.byteLength(quoted) }],
   };
+  const liveText = { ...historical, version: 4 };
   const wrongOption = (change: Partial<typeof edit>) =>
     fixture(encodePublicLearningOption({ ...edit, ...change })).responses;
   const appended = {
@@ -288,7 +324,7 @@ test("a fresh reader verifies the selected edit against its proposal base and th
         responses: {
           ...pinned,
           [plannedPath]: quotedNativeBase,
-          [versionBlocksPath]: quotedHistory,
+          [visibleHistoryPath]: quotedHistory,
           [proposalPath]: { ...fixed, markdown: pinnedQuote },
         },
       },
@@ -379,10 +415,18 @@ test("a fresh reader verifies the selected edit against its proposal base and th
         responses: { ...responses, [plannedPath]: { ...nativeBase, number: 2 } },
       },
       wrongHistoricalVersion: {
-        responses: { ...responses, [versionBlocksPath]: { ...historical, number: 2 } },
+        responses: {
+          ...responses,
+          [visibleHistoryPath]: { ...historical, version: 2 },
+          [liveTextPath]: liveText,
+        },
       },
       wrongHistoricalMarkdown: {
-        responses: { ...responses, [versionBlocksPath]: { ...historical, markdown: v2.markdown } },
+        responses: {
+          ...responses,
+          [visibleHistoryPath]: { ...historical, markdown: v2.markdown },
+          [liveTextPath]: liveText,
+        },
       },
       baseFromAfterAsk: {
         responses: { ...responses, [plannedPath]: { ...nativeBase, created_at: writtenAt } },
@@ -426,10 +470,18 @@ test("a fresh reader verifies the selected edit against its proposal base and th
           },
         },
       },
+      movedProposalSlug: {
+        responses: {
+          ...pinned,
+          [proposalMetadataPath]: { ...proposalIdentity, id: otherArtifact },
+          [`${proposalMetadataPath}/versions/2`]: fixed,
+          [proposalPath]: fixed,
+        },
+      },
       missingPinnedVersion: { responses: pinned },
       missingOpening: { responses: { ...responses, [openingPath]: [] } },
       missingNativeBase: { responses: { ...responses, [plannedPath]: undefined } },
-      missingHistoricalBlocks: { responses: { ...responses, [versionBlocksPath]: undefined } },
+      missingHistoricalBlocks: { responses: { ...responses, [visibleHistoryPath]: undefined } },
       missingAnswerEvent: { responses: { ...responses, [answersPath]: [] } },
     })
   ).toEqual({
@@ -463,6 +515,7 @@ test("a fresh reader verifies the selected edit against its proposal base and th
     pinnedWrongVersion: false,
     pinnedWrongTarget: false,
     pinnedWrongWords: false,
+    movedProposalSlug: false,
     missingPinnedVersion: false,
     missingOpening: false,
     missingNativeBase: false,
@@ -485,7 +538,10 @@ test("a later direct Keep answer verifies the exact raced version through public
       artifact_id: artifact.artifact,
       version: 2,
       kind: "person",
-      state: "approved",
+      name: "spec-PROJECT.md",
+      carries_version: null,
+      reason: null,
+      ask_id: null,
       actor: person,
     },
   };
@@ -529,6 +585,8 @@ test("a later direct Keep answer verifies the exact raced version through public
         candidate: race,
         responses: {
           ...publicReads(encodePublicLearningKeepOption(edit, 3, "second", proposalRef)),
+          [proposalMetadataPath]: proposalIdentity,
+          [issueEventsPath]: [proposalCreated, opening, answered],
           [proposalPath]: {
             number: 2,
             created_at: plannedAt,
@@ -567,6 +625,16 @@ test("a later direct Keep answer verifies the exact raced version through public
     noRace: false,
     noVersionEvent: false,
   });
+  expect(await coldRead({ kept: { candidate: race, responses: proved } }, true)).toEqual({
+    kept: {
+      source,
+      ask: askRef,
+      option: "Edit 2",
+      version: 3,
+      block: "second",
+      approvedAt: answeredAt,
+    },
+  });
 });
 
 test("native version summaries name the ask and choice and recover the independent write key", () => {
@@ -575,4 +643,163 @@ test("native version summaries name the ask and choice and recover the independe
   expect(publicLearningWriteKey(summary)).toBe(writeKey);
   expect(publicLearningWriteKey(writeKey)).toBe(writeKey);
   expect(publicLearningWriteKey(`${summary}\n${writeKey}`)).toBeUndefined();
+});
+
+test("native receipts use a joined direct replacement and preserve continuous direct selection", async () => {
+  const { ask, answered, responses } = fixture(encodePublicLearningOption(edit));
+  const token = { session: writer.id, token_id: "fixture-token" };
+  const originalToken = {
+    ...answered,
+    actor: { ...person, act: token },
+    payload: { ...answered.payload, answer: { ...ask.answer, selected: ["Edit 1"], act: token } },
+  };
+  const replacement = (
+    history: (typeof originalToken | typeof answered)[],
+    at: string,
+    selected: string[]
+  ) => {
+    const prior = history.at(-1);
+    if (!prior) throw new Error("A replacement needs an earlier answer");
+    const answer = { ...ask.answer, at, selected };
+    const current = { ...ask, answer };
+    const events = [
+      ...history,
+      {
+        ...answered,
+        id: prior.id + 1,
+        seq: prior.seq + 1,
+        created_at: at,
+        payload: { ...current, previous_answer: prior.payload.answer },
+      },
+    ];
+    return {
+      events,
+      responses: { ...responses, [askPath]: { ask: current }, [answersPath]: events },
+    };
+  };
+  const joined = replacement([originalToken], "2026-12-30T00:00:00.000005Z", ["Edit 1", "Edit 2"]);
+  const afterWrite = "2026-12-30T00:00:00.000009Z";
+  const deselected = replacement([answered], afterWrite, ["Edit 1"]);
+  const reselected = replacement(deselected.events, "2026-12-30T00:00:00.000010Z", ["Edit 2"]);
+  expect(await coldRead({ directAfterToken: { responses: joined.responses } })).toEqual({
+    directAfterToken: true,
+  });
+  const expected = {
+    source,
+    ask: askRef,
+    option: "Edit 2",
+    version: 3,
+    block: "second",
+    approvedAt: writtenAt,
+  };
+  expect(
+    await coldRead(
+      {
+        ordinary: { responses },
+        directAfterToken: { responses: joined.responses },
+        unjoined: { responses: { ...joined.responses, [answersPath]: joined.events.slice(1) } },
+        retainedAfterWrite: {
+          responses: replacement([answered], afterWrite, ["Edit 2"]).responses,
+        },
+        firstDirectTooLate: {
+          responses: replacement([originalToken], afterWrite, ["Edit 2"]).responses,
+        },
+        laterDeselected: { responses: deselected.responses },
+        deselectedThenReticked: { responses: reselected.responses },
+      },
+      true
+    )
+  ).toEqual({
+    ordinary: expected,
+    directAfterToken: expected,
+    unjoined: null,
+    retainedAfterWrite: expected,
+    firstDirectTooLate: null,
+    laterDeselected: null,
+    deselectedThenReticked: null,
+  });
+});
+
+test("public replay verifies the selected removal of a previously inserted paragraph", async () => {
+  const removal =
+    "Revert this previously applied edit.\n\nDocument spec-PROJECT.md in PROJECT\n" +
+    "Slug: spec-project-md\nTarget: dispatch://PROJECT/artifact/11111111-1111-4111-8111-111111111111@v1#b-second\n\n" +
+    'Old: "Old second."\nNew: ""\n\n' +
+    "[Owner's decision](dispatch://PROJECT-2/comment/44444444-4444-4444-8444-444444444444)";
+  const removed = {
+    ...candidate(),
+    version: 2,
+    markdown: "Café first.\n",
+    paragraphs: [["first", "Café first."]],
+  };
+  expect(
+    await coldRead({
+      approvedRemoval: { base: v1, candidate: removed, responses: fixture(removal).responses },
+      bareEmptyReplacement: {
+        base: v1,
+        candidate: removed,
+        responses: fixture(removal.split("\n\n").slice(1).join("\n\n")).responses,
+      },
+    })
+  ).toEqual({ approvedRemoval: true, bareEmptyReplacement: false });
+});
+
+test("the boolean public reader reports an unreadable native receipt through onReadError", async () => {
+  const unreadable = new Error("Dispatch evidence unavailable");
+  const errors: unknown[] = [];
+  expect(
+    await matchesPublicLearnedSpecVersion({
+      artifact,
+      learningTo,
+      owner,
+      base: { ...v2, paragraphs: new Map(v2.paragraphs.map(([id, text]) => [id, text])) },
+      candidate: {
+        ...candidate(),
+        paragraphs: new Map(v3.paragraphs.map(([id, text]) => [id, text])),
+      },
+      read: async () => {
+        throw unreadable;
+      },
+      onReadError: (error) => errors.push(error),
+    })
+  ).toBe(false);
+  expect(errors).toEqual([unreadable]);
+});
+
+test("a UUID proposal pin survives a slug move and rejects the wrong artifact", async () => {
+  const identityPath = `/api/v1/artifacts/${proposalId}`;
+  const immutable = fixture(
+    encodePublicLearningOption(edit, `${identityPath}/versions/2?download=true`)
+  ).responses;
+  const identity = { ...proposalIdentity, created_at: visibleAt };
+  const fixed = { number: 2, created_at: plannedAt, markdown: encodePublicLearningProposal(edit) };
+  const movedSlug = { ...proposalIdentity, id: otherArtifact };
+  const copied = { ...immutable, [proposalMetadataPath]: movedSlug, [proposalPath]: fixed };
+  expect(
+    await coldRead(
+      {
+        originalArtifact: { responses: { ...copied, [identityPath]: identity } },
+        swappedArtifact: {
+          responses: { ...copied, [identityPath]: { ...identity, id: otherArtifact } },
+        },
+        wrongIssue: {
+          responses: { ...copied, [identityPath]: { ...identity, issue_key: "LEARN-2" } },
+        },
+        missingArtifact: { responses: copied },
+      },
+      true
+    )
+  ).toEqual({
+    originalArtifact: {
+      source,
+      ask: askRef,
+      option: "Edit 2",
+      version: 3,
+      block: "second",
+      approvedAt: writtenAt,
+    },
+    swappedArtifact: null,
+    wrongIssue: null,
+    missingArtifact: null,
+  });
 });

@@ -1,6 +1,7 @@
 # Handle one owner-proxy wake
 
-Use this reference in the parent session when it receives `owner-proxy wake <RFC 3339 time>` or an owner's start, stop or status message. Keep the config path in the session brief.
+Use this reference in the parent session for a scheduled wake or an owner's start, stop or status message.
+Keep the config path in the session brief.
 
 1. **Reload after interruption.** Read `skill://owner-proxy`, the config, applicable project spec documents, configured principles and open ledger entries before the next act.
    Use `owner-proxy status` to see pending and in-flight items.
@@ -20,5 +21,4 @@ For a pending `follow_claim` with `action: read_back`, use `owner-proxy follow -
 
 To move the ledger, pause scheduled wakes and quiesce its writers, including any outside the parent's config volume. Preserve existing judging and sending records. Change `ledger` in the config, keep the graph `records` destination, and run `bun "$SKILL_DIR/scripts/owner-proxy.ts" switch-ledger --config <path>`. After it returns the new ledger, resume the outstanding work using the existing claim IDs. Read back a sending intent at its source before any further action.
 
-Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-evidence --config <path> --from <timestamp>` to read attributable decisions and their time range.
-Use `--to <timestamp>` for a fixed end and the same start on each read.
+The separate daily schedule runs `owner-proxy daily-run --config <path>` when `learning: propose` is set.

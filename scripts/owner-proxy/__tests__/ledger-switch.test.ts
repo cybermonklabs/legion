@@ -219,9 +219,11 @@ test.each(["current", "retired", "historical"] as const)(
       const beforeRequestMs = historical ? 60_000 : 1;
       const cutoff = new Date(Date.parse(at) - beforeRequestMs).toISOString();
       if (historical) {
+        writeFileSync(principlesPath, currentPrinciple);
         writeFileSync(
           join(rig.dir, "dispatch"),
           `#!${process.execPath}
+import { readFileSync } from "node:fs";
 const [command, flag, path] = Bun.argv.slice(2);
 if (command !== "api" || flag !== "--path") throw new Error("Expected a Dispatch API read");
 const url = new URL(path, "http://localhost");
@@ -232,7 +234,10 @@ if (url.pathname === "/api/v1/issues/EXAMPLE-2/artifacts/restore-principles")
   console.log(JSON.stringify({ id: "fixture-restore-principles" }));
 else if (url.pathname === "/api/v1/artifacts/fixture-restore-principles/text")
   console.log(JSON.stringify(cut === null
-    ? { version: 2, markdown: ${JSON.stringify(currentPrinciple)} }
+    ? (() => {
+        const markdown = readFileSync(${JSON.stringify(principlesPath)}, "utf8");
+        return { version: markdown === ${JSON.stringify(currentPrinciple)} ? 2 : 3, markdown };
+      })()
     : { version: 1, markdown: ${JSON.stringify(previousPrinciple)} }));
 else throw new Error("Unexpected Dispatch route " + url.pathname);
 `,
@@ -359,7 +364,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         { mode: 0o700 }
       );
       expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
-      if (principles === "retired") writeFileSync(principlesPath, revisedPrinciple);
+      if (principles !== "current") writeFileSync(principlesPath, revisedPrinciple);
       const retirement =
         principles === "current"
           ? undefined
@@ -452,7 +457,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const instructions = await Bun.file(join(directory, "instructions.json")).json();
       expect(instructions.principles).toMatchObject(
         historical
-          ? { version: 1, text: previousPrinciple }
+          ? { version: 3, text: revisedPrinciple }
           : { text: principles === "retired" ? revisedPrinciple : currentPrinciple }
       );
       expect(rows.filter(({ judge_session }) => judge_session === judge)).toMatchObject([

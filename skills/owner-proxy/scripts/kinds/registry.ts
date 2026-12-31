@@ -84,14 +84,7 @@ export interface Source {
   claimDispatchQuestions?(scope: SourceScope): Promise<ReadonlySet<string>>;
 }
 
-export type WorkReason =
-  | "new"
-  | "changed"
-  | "resume"
-  | "intent"
-  | "overdue"
-  | "learning"
-  | "review";
+export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "review";
 
 export interface WorkItem {
   kind: string;

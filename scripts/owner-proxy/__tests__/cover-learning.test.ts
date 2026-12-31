@@ -140,10 +140,10 @@ function observeReviews(probe: string) {
           !responses.has(path)) throw new Error("Unexpected local command: " + cmd.join(" "));
       reads.push(path);
       const review = responses.get(path);
-      const status = review ? "200 OK" : "403 Forbidden";
+      const body = JSON.stringify(review ?? { message: "Resource not accessible by integration" });
       return {
-        stdout: new Response("HTTP/2 " + status + "\\n\\n" + JSON.stringify(review)).body,
-        stderr: new Response("").body,
+        stdout: new Response("HTTP/2 " + (review ? 200 : 403) + "\\r\\nContent-Type: application/json\\r\\n\\r\\n" + body).body,
+        stderr: new Response(review ? "" : "gh: Resource not accessible by integration (HTTP 403)\\n").body,
         exited: Promise.resolve(review ? 0 : 1),
       };
     };

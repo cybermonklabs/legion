@@ -4,6 +4,11 @@ import { type Batch, batchRows } from "./learning-daily-batches.ts";
 import { scopedLearningEvent, scopedLearningEvents } from "./learning-daily-events.ts";
 import { getLearning, uuid } from "./learning-daily-sources.ts";
 import {
+  dailyWriteEvents,
+  recordDailyWriteAttempt,
+  recoverDailyWrite,
+} from "./learning-daily-write-recovery.ts";
+import {
   attributeCommittedLearningCreate,
   learningWriter,
   postLearningCreate,
@@ -90,45 +95,46 @@ async function findIssueOpening(
   batch: Batch,
   owner: string,
   sessions: string[],
-  saved?: ProxyEntry
+  saved?: ProxyEntry,
+  complete = false
 ) {
   const root = `/api/v1/issues/${batch.issue}`;
-  const expected =
-    saved &&
-    receiptOf(
-      {
-        id: saved.ask_id,
-        opened_event_id: saved.opened_event_id,
-        issue_key: batch.issue,
-        artifact_id: null,
-      },
-      batch
-    );
-  if (saved && !expected) return;
+  const knownId = typeof saved?.ask_id === "string" && uuid.test(saved.ask_id) && saved.ask_id;
+  const knownEvent = saved?.opened_event_id;
   const matches: AskReceipt[] = [];
-  const events = expected
-    ? [await scopedLearningEvent(root, expected.event)]
-    : scopedLearningEvents(root);
+  const events =
+    typeof knownEvent === "number" && Number.isSafeInteger(knownEvent) && knownEvent > 0
+      ? [await scopedLearningEvent(root, knownEvent)]
+      : complete
+        ? dailyWriteEvents(root)
+        : scopedLearningEvents(root);
   for await (const event of events) {
     const body = asObject(event?.payload);
+    if (event?.type !== "ask.opened") continue;
+    if (complete && (!body || typeof body.kind !== "string"))
+      throw new Error(`Dispatch returned an incomplete opening event for ${batch.write.ref}`);
+    if (body?.kind !== "question" || body.restored === true) continue;
+    if (complete && typeof body.question !== "string")
+      throw new Error(`Dispatch omitted the opening question for ${batch.write.ref}`);
     if (
-      event?.type !== "ask.opened" ||
-      event.issue_key !== batch.issue ||
-      event.artifact_id !== null ||
-      body?.issue_key !== batch.issue ||
-      body?.artifact_id !== null ||
-      body.kind !== "question" ||
-      body.asked_of !== owner ||
-      body.restored === true ||
       typeof body.question !== "string" ||
       !body.question.endsWith(`\n\nOwner proxy request key: ${batch.write.key}`) ||
-      !sessions.some(
-        (session) => learningWriter(event.actor, session) && learningWriter(body.author, session)
-      )
+      (knownId && body.id !== knownId)
     )
       continue;
+    const proven =
+      event.issue_key === batch.issue &&
+      event.artifact_id === null &&
+      body.issue_key === batch.issue &&
+      body.artifact_id === null &&
+      body.asked_of === owner &&
+      sessions.some(
+        (session) => learningWriter(event.actor, session) && learningWriter(body.author, session)
+      );
     const receipt = receiptOf({ ...body, opened_event_id: event.id }, batch);
-    if (receipt && (!expected || expected.id === receipt.id)) matches.push(receipt);
+    if (proven && receipt) matches.push(receipt);
+    else if (complete)
+      throw new Error(`Dispatch did not prove the matching opening event for ${batch.write.ref}`);
   }
   if (matches.length > 1) throw new Error(`More than one opening event matches ${batch.write.ref}`);
   return matches[0];
@@ -148,51 +154,50 @@ export async function ensureDailyAsk(journal: LearningJournal, batch: Batch) {
   const { write, issue, question, options } = batch;
   if (!issue) throw new Error("A new learning ask needs a recorded Dispatch issue");
   const rows = batchRows(records, batch);
-  const sessions = rows.filter(({ state }) => state === "asking").map(({ session }) => session);
+  const attempts = rows.filter(({ state }) => state === "asking");
+  const sessions = attempts.map(({ session }) => session);
   const committed = savedLearningCommit(records, write);
+  const save = (state: string, fields: Record<string, unknown>) =>
+    append({
+      ...fields,
+      type: "learning_batch",
+      batch_key: write.key,
+      learning_issue: issue,
+      state,
+    });
   let returned = rows.findLast(({ state }) => state === "receipt");
   const lookup = () => findIssueOpening(batch, owner, sessions, returned);
-  let receipt: AskReceipt;
-  if (committed || returned) {
-    receipt = await attributeCommittedLearningCreate(write, committed, lookup, append);
-  } else {
-    await beforeWrite();
-    if (!sessions.includes(session)) {
-      await append({
-        type: "learning_batch",
-        batch_key: write.key,
-        learning_issue: issue,
-        state: "asking",
-      });
-      sessions.push(session);
-    }
-    await journal.verifyWriter();
-    await beforeWrite();
-    const result = await postLearningCreate(`/api/v1/issues/${issue}/asks`, write, {
-      asked_of: owner,
-      question,
-      options,
-      multiple: true,
-    });
-    if (result.status === "uncertain" || result.status === "in_flight") return;
-    if (result.status === "receipt") {
-      const expected = receiptOf(result.receipt, batch);
-      returned = await append({
-        type: "learning_batch",
-        batch_key: write.key,
-        learning_issue: issue,
-        state: "receipt",
+  let receipt =
+    !committed && !returned && attempts.length
+      ? await recoverDailyWrite(journal, write, () =>
+          findIssueOpening(batch, owner, sessions, undefined, true)
+        )
+      : undefined;
+  if (!receipt) {
+    if (!committed && !returned) {
+      await beforeWrite();
+      const key = await recordDailyWriteAttempt(write, attempts, session, (fields) =>
+        save("asking", fields)
+      );
+      if (!sessions.includes(session)) sessions.push(session);
+      await journal.verifyWriter();
+      await beforeWrite();
+      const result = await postLearningCreate(
+        `/api/v1/issues/${issue}/asks`,
+        write,
+        { asked_of: owner, question, options, multiple: true },
+        key
+      );
+      if (result.status === "uncertain" || result.status === "in_flight") return;
+      const expected = result.status === "receipt" ? receiptOf(result.receipt, batch) : undefined;
+      returned = await save("receipt", {
         ask_id: expected?.id ?? null,
         opened_event_id: expected?.event ?? null,
       });
     }
-    receipt = await attributeCommittedLearningCreate(write, undefined, lookup, append);
+    receipt = await attributeCommittedLearningCreate(write, committed, lookup, append);
   }
-  return append({
-    type: "learning_batch",
-    batch_key: write.key,
-    learning_issue: issue,
-    state: "open",
+  return save("open", {
     ask_id: receipt.id,
     ask_ref: receipt.ref,
     opened_event_id: receipt.event,

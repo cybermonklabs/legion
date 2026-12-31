@@ -37,7 +37,7 @@ test("daily learning waits for the owner's selection before editing a spec", asy
       })
     );
   });
-}, 30_000);
+});
 
 test.each([
   ["missing", null],
@@ -74,8 +74,7 @@ test.each([
       true,
       { learningTo }
     );
-  },
-  30_000
+  }
 );
 
 test("daily learning opens on learning_to when report_to names another issue", async () => {
@@ -96,7 +95,7 @@ test("daily learning opens on learning_to when report_to names another issue", a
     true,
     { learningTo: "CASE-88", reportTo: "dispatch://CASE-99" }
   );
-}, 30_000);
+});
 
 test("daily learning reads the recorded issue receipt and direct answer after restart", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -136,7 +135,7 @@ test("daily learning reads the recorded issue receipt and direct answer after re
       })
     );
   });
-}, 30_000);
+});
 
 test("daily learning keeps its interrupted issue ask with the owner", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -153,7 +152,7 @@ test("daily learning keeps its interrupted issue ask with the owner", async () =
       )
     ).toEqual({ held: [true, false], generated: [ask.id] });
   });
-}, 30_000);
+});
 
 test("daily learning cannot apply an old approval after learning_to changes", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -168,7 +167,7 @@ test("daily learning cannot apply an old approval after learning_to changes", as
       false
     );
   });
-}, 30_000);
+});
 
 test("daily learning finds the fewest asks under the option count and UTF-16 wording limits", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -199,7 +198,7 @@ test("daily learning finds the fewest asks under the option count and UTF-16 wor
     expect((await fixture.read()).asks).toEqual(asks);
     expect(await fixture.reports()).toEqual([]);
   });
-}, 30_000);
+});
 
 test("daily learning pins each oversized proposal to one exact document version", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -215,16 +214,16 @@ test("daily learning pins each oversized proposal to one exact document version"
     const { asks, proposals, proposalPosts } = await fixture.read();
     const [firstKey] = interrupted.proposalPosts ?? [];
     if (!firstKey) throw new Error("The interrupted proposal did not send its key");
-    expect(proposalPosts).toEqual([firstKey, firstKey]);
+    expect(proposalPosts).toEqual([firstKey]);
     expect(asks).toHaveLength(1);
     expect(asks[0]?.options).toHaveLength(1);
     expect(proposals).toHaveLength(1);
     const [proposal] = proposals ?? [];
     expect(proposal).toMatchObject({ issue: "CASE-88", session: "first-session", version: 1 });
     const matches = asks[0].options[0].description.match(
-      /dispatch:\/\/CASE-88\/artifact\/[\w.-]+@v1/g
+      /\/api\/v1\/artifacts\/[0-9a-f-]+\/versions\/1\?download=true/g
     );
-    expect(matches).toEqual([`dispatch://CASE-88/artifact/${proposal.slug}@v1`]);
+    expect(matches).toEqual([`/api/v1/artifacts/${proposal.id}/versions/1?download=true`]);
     expect(proposal.markdown).toContain(
       "Target: dispatch://CASE/artifact/891ed017-ac56-4ae6-9b40-65f4da98dd6b@v1#b-d4176b19-2a0a-46d8-94cc-000000000000"
     );
@@ -235,7 +234,7 @@ test("daily learning pins each oversized proposal to one exact document version"
       `Old: ${JSON.stringify(old)}\nNew: ${JSON.stringify(replacement)}\n`
     );
   });
-}, 30_000);
+});
 
 test("daily learning gives each oversized choice its own version link", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -248,14 +247,18 @@ test("daily learning gives each oversized choice its own version link", async ()
     expect(proposals).toHaveLength(2);
     expect(
       asks[0]?.options.map(({ description }) =>
-        Array.from(description.match(/dispatch:\/\/CASE-88\/artifact\/[\w.-]+@v1/g) ?? [])
+        Array.from(
+          description.match(/\/api\/v1\/artifacts\/[0-9a-f-]+\/versions\/1\?download=true/g) ?? []
+        )
       )
-    ).toEqual((proposals ?? []).map(({ slug }) => [`dispatch://CASE-88/artifact/${slug}@v1`]));
+    ).toEqual(
+      (proposals ?? []).map(({ id }) => [`/api/v1/artifacts/${id}/versions/1?download=true`])
+    );
     expect(
       proposals?.map(({ markdown }) => JSON.parse(/^Old: (.+)$/m.exec(markdown)?.[1] ?? "null"))
     ).toEqual(old);
   });
-}, 30_000);
+});
 
 test("daily learning waits for a fixed proposal and reads back a known upload without its receipt", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -277,7 +280,7 @@ test("daily learning waits for a fixed proposal and reads back a known upload wi
     expect(recovered.asks).toHaveLength(1);
     expect(await fixture.reports()).toEqual([]);
   });
-}, 30_000);
+});
 
 test("daily learning does not write if the version linked in a selected option cannot prove its wording", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -300,7 +303,7 @@ test("daily learning does not write if the version linked in a selected option c
     );
     expect(resumed.edits).toEqual([]);
   });
-}, 30_000);
+});
 
 test("daily learning applies an oversized choice after verifying its fixed version", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -326,7 +329,7 @@ test("daily learning applies an oversized choice after verifying its fixed versi
       })
     );
   });
-}, 30_000);
+});
 
 test("daily learning off makes no source reads, model calls, asks or edits", async () => {
   for (const mode of [null, "off"] as const) {
@@ -342,26 +345,20 @@ test("daily learning off makes no source reads, model calls, asks or edits", asy
       { learningTo: "file:/private-report.jsonl" }
     );
   }
-}, 30_000);
+});
 
-test("daily learning schedules its required review with all verdict sources off", async () => {
+test("an ordinary wake leaves the standalone daily command to its schedule", async () => {
   await withDailyLearningFixture(async (fixture) => {
     const result = await fixture.wakeWithDailyReview();
     expect(result.wake).toBeNull();
-    expect(result.work).toContainEqual(
-      expect.objectContaining({
-        reason: "review",
-        item: "dispatch://owner-proxy/daily-review",
-      })
-    );
-    expect(result.work).not.toContainEqual(expect.objectContaining({ reason: "learning" }));
+    expect(result.work).toEqual([]);
     expect((await fixture.read()).calls).toEqual([]);
   });
   await withDailyLearningFixture(async (fixture) => {
     expect((await fixture.wakeWithDailyReview()).work).toEqual([]);
     expect((await fixture.read()).calls).toEqual([]);
   }, "off");
-}, 30_000);
+});
 
 test("daily learning retries an interrupted create and KEY_IN_FLIGHT with one key", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -386,7 +383,7 @@ test("daily learning retries an interrupted create and KEY_IN_FLIGHT with one ke
     expect(state.asks[0]?.author.id).toBe("last-session");
     expect(state.edits).toEqual([]);
   });
-}, 30_000);
+});
 
 test.each(["wrong key", "wrong session", "delegated writer", "wrong receipt", "committed missing"])(
   "daily learning records one unattributed commit for %s",
@@ -414,8 +411,7 @@ test.each(["wrong key", "wrong session", "delegated writer", "wrong receipt", "c
         (await fixture.reports()).filter(({ failure_key }) => failure_key === posts[0])
       ).toEqual([report]);
     });
-  },
-  30_000
+  }
 );
 
 test("daily learning reads back a committed ask without resending", async () => {
@@ -433,7 +429,55 @@ test("daily learning reads back a committed ask without resending", async () => 
     );
     expect(await fixture.reports()).toEqual([]);
   });
-}, 30_000);
+});
+
+test("daily learning replays interrupted private report delivery after a committed ask", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.update({ faults: ["commit then die"] });
+    const committed = await fixture.run();
+    expect(committed.exitCode).not.toBe(0);
+    const { asks, posts } = await fixture.read();
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.author.id).toBe("first-session");
+    expect(posts).toHaveLength(1);
+
+    await fixture.update({ unavailableIssueEventHead: "CASE-88" });
+    const interrupted = await fixture.run(undefined, "interrupted-report", undefined, {
+      interruptReportDelivery: true,
+    });
+    expect(interrupted.exitCode).not.toBe(0);
+    const failure = {
+      state: "unknown",
+      failure_type: "dispatch_write_unknown",
+      failure_key: posts[0],
+      failure_item: "dispatch://CASE-88",
+      write_operation: "learning_daily_ask",
+    };
+    const saved = (await fixture.rows()).filter(({ failure_key }) => failure_key === posts[0]);
+    expect(saved).toEqual([expect.objectContaining({ ...failure, type: "report" })]);
+    expect(await fixture.reports()).toEqual([]);
+
+    await fixture.update({ unavailableIssueEventHead: undefined });
+    const retried = await fixture.run(undefined, "report-retry");
+    expect(retried.exitCode, retried.stderr).toBe(0);
+    const rows = await fixture.rows();
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        type: "learning_batch",
+        state: "open",
+        ask_id: asks[0]?.id,
+        opened_event_id: 341,
+      })
+    );
+    const recovered = await fixture.read();
+    expect(recovered.asks).toEqual(asks);
+    expect(recovered.posts).toEqual(posts);
+    expect(rows.filter(({ failure_key }) => failure_key === posts[0])).toEqual(saved);
+    expect(await fixture.reports()).toEqual([
+      expect.objectContaining({ ...failure, type: "dispatch_write_unknown", id: saved[0]?.id }),
+    ]);
+  });
+});
 
 test("daily learning holds a pending own ask under its artifact slug and UUID", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -454,36 +498,33 @@ test("daily learning holds a pending own ask under its artifact slug and UUID", 
       generated: [id],
     });
   });
-}, 30_000);
+});
 
 test.each([
   "missing event",
   "delegated event",
   "delegated answer",
+  "other user",
   "wrong ticks",
   "changed answer choices",
   "different issue event",
   "changed opening choices",
-])(
-  "daily learning refuses an unproved owner selection with %s",
-  async (fault) => {
-    await withDailyLearningFixture(async (fixture) => {
-      await fixture.run();
-      expect((await fixture.read()).asks).toHaveLength(1);
-      await fixture.answer(["Edit 1"], "Apply this.", fault);
-      await fixture.run(undefined, "next-session");
-      const { calls, edits } = await fixture.read();
-      expect(calls.some((call) => call.startsWith("POST ") && call.endsWith("/edits"))).toBe(false);
-      expect(edits).toEqual([]);
-      expect(
-        (await fixture.rows()).some(
-          ({ type, state }) => type === "learning_batch" && state === "answer"
-        )
-      ).toBe(false);
-    });
-  },
-  30_000
-);
+])("daily learning refuses an unproved owner selection with %s", async (fault) => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.run();
+    expect((await fixture.read()).asks).toHaveLength(1);
+    await fixture.answer(["Edit 1"], "Apply this.", fault);
+    await fixture.run(undefined, "next-session");
+    const { calls, edits } = await fixture.read();
+    expect(calls.some((call) => call.startsWith("POST ") && call.endsWith("/edits"))).toBe(false);
+    expect(edits).toEqual([]);
+    expect(
+      (await fixture.rows()).some(
+        ({ type, state }) => type === "learning_batch" && state === "answer"
+      )
+    ).toBe(false);
+  });
+});
 
 test("daily learning leaves a stale approved paragraph alone and applies an independent tick", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -509,7 +550,7 @@ test("daily learning leaves a stale approved paragraph alone and applies an inde
       expect.objectContaining({ type: "learning_edit", state: "stale" })
     );
   });
-}, 30_000);
+});
 
 test("daily learning opens a second ask for the ninth edit", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -522,7 +563,7 @@ test("daily learning opens a second ask for the ninth edit", async () => {
     expect(state.asks.map(({ options }) => options.length)).toEqual([8, 1]);
     expect(state.edits).toEqual([]);
   });
-}, 30_000);
+});
 
 test.each(["malformed", "duplicate", "extra", "wrong source", "heading", "refusal"])(
   "daily learning leaves spec documents alone after %s model output",
@@ -535,11 +576,10 @@ test.each(["malformed", "duplicate", "extra", "wrong source", "heading", "refusa
       expect(posts).toEqual([]);
       expect(edits).toEqual([]);
       expect(await fixture.rows()).toContainEqual(
-        expect.objectContaining({ type: "report", failure_type: "learning_daily_failed" })
+        expect.objectContaining({ type: "report", failure_type: "source_unreadable" })
       );
     });
-  },
-  30_000
+  }
 );
 
 test("daily learning replays legacy receipts without using old lines or publishing to old destinations", async () => {
@@ -565,7 +605,7 @@ test("daily learning replays legacy receipts without using old lines or publishi
     "propose",
     true
   );
-}, 30_000);
+});
 
 test("daily learning runs on a due day with no review receipt", async () => {
   await withDailyLearningFixture(
@@ -588,7 +628,7 @@ test("daily learning runs on a due day with no review receipt", async () => {
     false,
     false
   );
-}, 30_000);
+});
 
 test("daily learning consumes decisions only through the captured event ID", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -649,7 +689,7 @@ test("daily learning consumes decisions only through the captured event ID", asy
     await fixture.run("2027-01-01", "another-session");
     expect((await fixture.read()).modelInputs).toEqual(inputs);
   });
-}, 30_000);
+});
 
 test("daily learning leaves its event cursor unchanged after a partial read", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -684,7 +724,7 @@ test("daily learning leaves its event cursor unchanged after a partial read", as
       })
     );
   });
-}, 30_000);
+});
 
 test("daily learning retains a decision when another project is readable", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -710,7 +750,7 @@ test("daily learning retains a decision when another project is readable", async
     expect(await fixture.rows()).toContainEqual(
       expect.objectContaining({
         type: "report",
-        failure_type: "learning_daily_failed",
+        failure_type: "source_unreadable",
       })
     );
     await fixture.update({ unreadableProject: undefined });
@@ -727,7 +767,7 @@ test("daily learning retains a decision when another project is readable", async
       })
     );
   });
-}, 30_000);
+});
 
 test("daily learning keeps another project moving when a pending own ask is unreadable", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -774,7 +814,7 @@ test("daily learning keeps another project moving when a pending own ask is unre
     expect(incomplete).not.toHaveProperty("source_cursor");
     expect(incomplete).not.toHaveProperty("source_cursor_at");
   });
-}, 30_000);
+});
 
 test("daily learning asks again for a stale approved paragraph and keeps an unselected edit rejected", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -818,7 +858,7 @@ test("daily learning asks again for a stale approved paragraph and keeps an unse
     expect((await fixture.read()).modelInputs).toEqual([[text], [text]]);
     expect((await fixture.read()).asks).toHaveLength(2);
   });
-}, 30_000);
+});
 
 test("daily learning verifies its immutable approved version after a later owner edit", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -846,7 +886,7 @@ test("daily learning verifies its immutable approved version after a later owner
       })
     );
   });
-}, 30_000);
+});
 
 test("daily learning rejects a receipt whose immutable version does not contain the approved edit", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -870,7 +910,7 @@ test("daily learning rejects a receipt whose immutable version does not contain 
       })
     );
   });
-}, 30_000);
+});
 
 test("daily learning leaves its pending own ask with the owner after restart while off", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -889,7 +929,7 @@ test("daily learning leaves its pending own ask with the owner after restart whi
     expect(held).toEqual([true, true, false]);
     expect((await fixture.read()).posts).toHaveLength(1);
   });
-}, 30_000);
+});
 
 test("daily learning offers to keep or revert a draft edit that landed after approval", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -933,7 +973,7 @@ test("daily learning offers to keep or revert a draft edit that landed after app
       false
     );
   });
-}, 30_000);
+});
 
 test("daily run resumes a skipped day and protects the owner’s direct Spec wording", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -1011,7 +1051,7 @@ test("daily run resumes a skipped day and protects the owner’s direct Spec wor
       })
     );
   });
-}, 30_000);
+});
 
 test("daily run edits an unapproved Spec and requests approval while wakes are stopped", async () => {
   await withDailyLearningFixture(async (fixture) => {
@@ -1036,4 +1076,157 @@ test("daily run edits an unapproved Spec and requests approval while wakes are s
       expect.objectContaining({ type: "learning_edit", state: "applied", version: 2 })
     );
   });
-}, 30_000);
+});
+
+test("daily learning applies an immutable proposal after its slug moves to another document", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    await fixture.update({ paragraphs: [`Keep ${"🌕".repeat(17_000)} available.`] });
+    const opened = await fixture.run();
+    expect(opened.exitCode, opened.stderr).toBe(0);
+    expect((await fixture.read()).proposals).toHaveLength(1);
+    await fixture.answer(["Edit 1"], "Apply the published text.");
+    await fixture.update({ proposalSlugMoves: true });
+    const result = await fixture.run("2026-12-31", "after-slug-move");
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect((await fixture.read()).paragraphs).toEqual([
+      "Restore from backup before switching traffic.",
+    ]);
+  });
+});
+
+test.each(["edit", "ask", "proposal"] as const)(
+  "daily learning records a definite %s refusal and does not apply the wording",
+  async (operation) => {
+    await withDailyLearningFixture(async (fixture) => {
+      if (operation === "edit") {
+        const opened = await fixture.run();
+        expect(opened.exitCode, opened.stderr).toBe(0);
+        await fixture.answer(["Edit 1"], "Apply the first line.");
+        await fixture.update({ editFaults: ["refused"] });
+      } else if (operation === "ask") {
+        await fixture.update({ faults: ["refused"] });
+      } else {
+        await fixture.update({
+          paragraphs: [`Keep ${"🌕".repeat(17_000)} available.`],
+          proposalFaults: ["refused"],
+        });
+      }
+      await fixture.run(undefined, "with-refusal");
+      const state = await fixture.read();
+      expect(state.edits).toEqual([]);
+      if (operation !== "edit") expect(state.asks).toEqual([]);
+      if (operation === "proposal") expect(state.proposals ?? []).toEqual([]);
+      const type = operation === "ask" ? "learning_batch" : `learning_${operation}`;
+      expect(await fixture.rows()).toContainEqual(
+        expect.objectContaining({ type, state: operation === "edit" ? "stale" : "refused" })
+      );
+    });
+  }
+);
+
+test.each(["version", "Markdown"] as const)(
+  "daily learning retries a mismatched historical %s and keeps its document untouched",
+  async (mismatch) => {
+    await withDailyLearningFixture(async (fixture) => {
+      const artifact = "891ed017-ac56-4ae6-9b40-65f4da98dd6b";
+      const prior = {
+        number: 1,
+        markdown: "Restore after switching traffic.\n",
+        created_at: "2026-12-29T21:00:00.100001Z",
+      };
+      const change = {
+        number: 2,
+        markdown: "Restore the verified backup before switching traffic.\n",
+        created_at: "2026-12-30T23:00:00.100002Z",
+        authors: [{ kind: "user", id: "owner@example.test", proven: true }],
+      };
+      await fixture.update({
+        paragraphs: [change.markdown.trim()],
+        versions: [prior, change],
+        events: [
+          { id: 12, at: "2026-12-30T22:50:00.100001Z", text: "Keep an offline copy." },
+          {
+            id: 13,
+            at: change.created_at,
+            text: change.markdown,
+            artifact,
+            issue: null,
+            type: "artifact.version",
+            version: 2,
+          },
+        ],
+        ...(mismatch === "version"
+          ? { wrongHistoricalVersion: true }
+          : { wrongHistoricalMarkdown: "A mismatched block layout.\n" }),
+      });
+      const firstAt = "2026-12-30T23:45:00.000Z";
+      const lastAt = "2026-12-31T00:15:00.000Z";
+      await fixture.run("2026-12-30", "failing-reader", firstAt);
+      expect((await fixture.rows()).some(({ verdict }) => verdict === "cannot_judge")).toBe(false);
+      await fixture.run("2026-12-31", "retrying-reader", lastAt);
+      const rows = await fixture.rows();
+      expect(
+        rows.filter(({ type, verdict }) => type === "verdict" && verdict === "cannot_judge")
+      ).toEqual([
+        expect.objectContaining({
+          item: `dispatch://CASE/artifact/${artifact}`,
+          first_failure_at: firstAt,
+          last_failure_at: lastAt,
+          required_read: expect.stringContaining("/versions/"),
+        }),
+      ]);
+      const state = await fixture.read();
+      expect(state.historyReads).toContain("version:2");
+      expect(state.paragraphs).toEqual([change.markdown.trim()]);
+      expect(state.edits).toEqual([]);
+      expect(state.asks).toEqual([]);
+      expect(rows.some(({ source_cursor }) => source_cursor !== undefined)).toBe(false);
+    });
+  }
+);
+
+test("daily learning retries a missing public source while keeping a confirmed private source", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const privateSource = {
+      id: 12,
+      at: "2026-12-30T22:50:00.100001Z",
+      text: "Keep the private backup offline.",
+      privateProject: true,
+    };
+    const publicSource = {
+      id: 13,
+      at: "2026-12-30T23:00:00.100002Z",
+      text: "Keep the public backup offline.",
+      project: "OTHER",
+    };
+    await fixture.update({
+      events: [privateSource, publicSource],
+      omitStoreProject: "OTHER",
+      modelFault: "empty",
+    });
+    const firstAt = "2026-12-30T23:45:00.000Z";
+    const lastAt = "2026-12-31T00:15:00.000Z";
+    const first = await fixture.run("2026-12-30", "source-first", firstAt);
+    expect(first.exitCode, first.stderr).toBe(0);
+    expect((await fixture.rows()).some(({ verdict }) => verdict === "cannot_judge")).toBe(false);
+    expect(await fixture.reports()).toEqual([]);
+    const retry = await fixture.run("2026-12-31", "source-retry", lastAt);
+    expect(retry.exitCode, retry.stderr).toBe(0);
+    const rows = await fixture.rows();
+    expect(
+      rows.filter(({ type, verdict }) => type === "verdict" && verdict === "cannot_judge")
+    ).toEqual([
+      expect.objectContaining({
+        item: "dispatch://OTHER",
+        project: "OTHER",
+        revision: 13,
+        first_failure_at: firstAt,
+        last_failure_at: lastAt,
+        required_read:
+          "events.dispatch_events_public source event 13 and /api/v2/projects/OTHER/access",
+      }),
+    ]);
+    expect(rows.some(({ source_cursor }) => source_cursor !== undefined)).toBe(false);
+    expect((await fixture.read()).modelInputs).toEqual([[privateSource.text]]);
+  });
+});

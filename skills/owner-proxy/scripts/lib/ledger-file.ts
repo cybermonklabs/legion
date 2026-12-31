@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { datedDays, insertInDay } from "./entry-format.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import type { InsertResult, LedgerBackend } from "./ledger.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 async function read(path: string): Promise<string> {
+  checkWakeDeadline();
   try {
     return await readFile(path, "utf8");
   } catch (error) {
@@ -28,6 +31,7 @@ async function insertFile(
     await file.writeFile(insertInDay(current, day, section, rendered));
     await file.sync();
     await file.close();
+    checkWakeDeadline();
     await rename(temporary, path);
     const directory = await open(dirname(path), "r");
     try {
@@ -56,24 +60,18 @@ export function fileBackend(ref: string): LedgerBackend {
       return { token: markdown, markdown };
     },
     async insert(snapshot, day, section, rendered) {
+      checkWakeDeadline();
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const file = await open(`${path}.lock`, "a", 0o600);
+      const lock = await open(`${path}.lock`, "a", 0o600);
       try {
-        // flock locks the shared open file description. The lock stays held until we close it.
-        const lock = Bun.spawn(
-          ["flock", "--exclusive", "--wait", "5", "--conflict-exit-code", "75", "0"],
-          {
-            stdin: file.fd,
-            stdout: "ignore",
-            stderr: "pipe",
-          }
-        );
-        const [end, stderr] = await Promise.all([lock.exited, new Response(lock.stderr).text()]);
-        if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
-        if (end !== 0) return { status: "ambiguous", reason: stderr.trim() };
+        if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
+          return { status: "rejected", reason: "The ledger file lock stayed busy" };
         return await insertFile(path, snapshot.token, day, section, rendered);
+      } catch (error) {
+        if (error instanceof WakeDeadlineExceeded) throw error;
+        return { status: "ambiguous", reason: String(error) };
       } finally {
-        await file.close();
+        await lock.close();
       }
     },
   };

@@ -2,7 +2,7 @@ load("//bazel/bun:defs.bzl", "bun_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
-_WAKE = "wake records native Dispatch answers and schedules eligible teaching for %s"
+_WAKE = "wake records native Dispatch answers for %s"
 _SAMPLE = "C9 learning intake uses the durable journal for %s"
 
 _SHARDS = {
@@ -82,6 +82,7 @@ _SHARDS = {
             "Round 6 modern repair alias rejects a mismatched token",
             "Round 6 ordinary confirmed text correction",
             "Task 10 captured repair receipts preserve attribution and deduplicate the writer label",
+            "the native answer fixture refuses unscoped reads and malformed event selectors",
         ],
     },
     "decision_evidence": {
@@ -108,6 +109,14 @@ _SHARDS = {
             "legacy held category agreement",
         ]],
     },
+    "sample_choice_matrix": {
+        "t7-sample-learning": [
+            "C9 %s sample with proxy choice %s and owner choice %s" % (kind, proxy, owner)
+            for kind, choices in [("approvals", ["Approve", "Request changes"]), ("deployments", ["Approve", "Reject"])]
+            for proxy in choices
+            for owner in choices
+        ],
+    },
     "daily_approval": {
         "t7-daily-learning": ["daily learning waits for the owner's selection before editing a spec"],
     },
@@ -115,7 +124,7 @@ _SHARDS = {
         "t7-daily-learning": ["daily learning off makes no source reads, model calls, asks or edits"],
     },
     "daily_review_wake": {
-        "t7-daily-learning": ["daily learning schedules its required review with all verdict sources off"],
+        "t7-daily-learning": ["an ordinary wake leaves the standalone daily command to its schedule"],
     },
     "daily_keyed_retry": {
         "t7-daily-learning": ["daily learning retries an interrupted create and KEY_IN_FLIGHT with one key"],
@@ -152,7 +161,10 @@ _SHARDS = {
         "t7-daily-learning": ["daily learning refuses an unproved owner selection with wrong ticks"],
     },
     "daily_selection_delegated_answer": {
-        "t7-daily-learning": ["daily learning refuses an unproved owner selection with delegated answer"],
+        "t7-daily-learning": [
+            "daily learning refuses an unproved owner selection with delegated answer",
+            "daily learning refuses an unproved owner selection with other user",
+        ],
     },
     "daily_selection_wording": {
         "t7-daily-learning": ["daily learning refuses an unproved owner selection with changed answer choices"],
@@ -257,23 +269,33 @@ _SHARDS = {
             "a fresh reader verifies the selected edit against its proposal base and the approved predecessor",
             "a later direct Keep answer verifies the exact raced version through public history",
             "native version summaries name the ask and choice and recover the independent write key",
+            "native receipts use a joined direct replacement and preserve continuous direct selection",
+            "public replay verifies the selected removal of a previously inserted paragraph",
+            "the boolean public reader reports an unreadable native receipt through onReadError",
+            "a UUID proposal pin survives a slug move and rejects the wrong artifact",
         ],
     },
     "daily_find_check": {
         "t7-find-check": [
             "daily check starts a second model process with validated native citations",
             "daily check rejects malformed JSON from the second verifier",
+            "daily check kills a timed-out second verifier",
+            "daily check rejects a JSON string from the second verifier",
+            "daily learning retries the same sources after a failed check",
+            "daily find excludes open thoughts and fact questions while proposing a stated decision",
         ],
     },
     "daily_source_store": {
         "t7-daily-source-store": [
             "reconciles duplicate store deliveries with one exact native event",
+            "reads owner comments, answers and requests for changes from the public event store",
             "requires the source at the cutoff and defers the next native microsecond",
             "detects a partial store read and a row tied to a different native issue",
             "keeps an authorization failure distinct from a jointly confirmed empty window",
             "admits a direct answer and excludes the proxy's exact receipt, a delegated actor and a learning ask",
             "uses the native standalone review reason and leaves a linked review to the ask answer",
             "keeps the cursor before the first deferred event even if a higher ID was written before midnight",
+            "daily source intake excludes proxy receipts and daily writes while admitting direct review comments",
         ] + ["rejects a malformed or out-of-capture store row %s" % json.encode(fields) for fields in [
             {"event_id": "9007199254740993"},
             {"event_id": "15"},
@@ -297,8 +319,9 @@ _SHARDS = {
             "empty verified input makes no follow-up calls",
             "requests only the newest verified version on new request",
             "requests only the newest verified version on hand-back",
-            "recovers native committed approval under one durable key",
-            "recovers native lost approval under one durable key",
+            "recovers native committed approval without reposting",
+            "recovers native lost approval without reposting",
+            "resends an approval only after a complete event read proves absence",
             "rejects an approval event written with a delegated token",
             "does not knowingly request approval of an unverified newer version",
         ],
@@ -306,7 +329,9 @@ _SHARDS = {
     "daily_spec_backlink_followups": {
         "t7-spec-followups": [
             "notifies the exact issue Spec owner once for direct paragraph backlinks",
-            "replays an interrupted notice without posting a second comment",
+            "recovers an interrupted notice without reposting",
+            "recovers a committed notice with no receipt ID without reposting",
+            "follow-up routes refuse invalid paging, graph queries and write bodies",
             "settles another project when one project is refused",
             "settles another project when one project is unreadable",
             "sends a known notice while another backlink project's issue is unreadable",
@@ -318,12 +343,67 @@ _SHARDS = {
     "daily_standalone_checkpoint": {
         "t7-daily-learning": ["daily run resumes a skipped day and protects the owner’s direct Spec wording"],
     },
+    "daily_approval_owner_holds": {
+        "t7-daily-approval-holds": ["a wake leaves receipts and recovered daily approvals with the owner while learning is off"],
+    },
+    "daily_native_fixture_contract": {
+        "t7-daily-fixture-contract": [
+            "daily learning reads a truncated comment at the comment's own microsecond cut",
+            "daily fixture separates document metadata, numbered text and missing versions",
+            "daily fixture expires transport keys and retains the ask's logical marker",
+        ],
+    },
+    "daily_transport_recovery": {
+        "t7-daily-write-recovery": [
+            "recovers an existing ask with a retained request key",
+            "recovers an existing ask with an expired request key",
+            "uses a retained request key only for an absent ask",
+            "uses a new request key only for an absent ask",
+            "an unreadable opening log leaves the ask pending and records one notice",
+            "an ask receipt with null IDs recovers by its proven writer",
+        ],
+    },
+    "daily_edit_recovery": {
+        "t7-daily-write-recovery": [
+            "recovers a committed edit after a lost reply and expired key",
+            "reads back a version before recording a retry precondition refusal as stale",
+            "a proposal without its creator proof waits and recovers the same document",
+        ],
+    },
+    "daily_history_refusals": {
+        "t7-daily-learning": [
+            "daily learning retries a mismatched historical version and keeps its document untouched",
+            "daily learning retries a mismatched historical Markdown and keeps its document untouched",
+            "daily learning applies an immutable proposal after its slug moves to another document",
+        ],
+    },
+    "daily_interrupted_report": {
+        "t7-daily-learning": [
+            "daily learning replays interrupted private report delivery after a committed ask",
+        ],
+    },
+    "daily_public_coverage": {
+        "t7-daily-learning": [
+            "daily learning retries a missing public source while keeping a confirmed private source",
+        ],
+    },
+    "daily_revised_owner_answer": {
+        "t7-revised-owner-answer": [
+            "daily learning after a token answer a direct replacement applies only its ticks",
+            "daily learning after a token answer an unjoined replacement authorizes no edits",
+            "daily learning offers the deselected edit as a separate revert and applies a newly selected tick",
+            "saved learning proposals keep their original slug or UUID wording across a restart",
+        ],
+    },
+    "daily_write_refusals": {
+        "t7-daily-learning": [
+            "daily learning records a definite %s refusal and does not apply the wording" % operation
+            for operation in ["edit", "ask", "proposal"]
+        ],
+    },
 }
 
-_COMMAND_TIMEOUTS = {
-    "learn-dispatch": "--timeout=35000",
-    "t7-daily-learning": "--timeout=30000",
-}
+_COMMAND_TIMEOUTS = {}
 
 
 def _test_file(fixture):

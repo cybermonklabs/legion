@@ -8,7 +8,7 @@ import {
   recoverDispatchCorrections,
 } from "./learning-corrections.ts";
 import { dailyRunCommand } from "./learning-daily-command.ts";
-import { holdUnreceiptedLearningAsks } from "./learning-daily-schedule.ts";
+import { holdDailyLearningCards } from "./learning-daily-schedule.ts";
 import { learningEvidence } from "./learning-evidence.ts";
 import { observeGitHubLearning } from "./learning-github-answer.ts";
 import { recoverCompletedDispatchRepairs } from "./learning-repair-read.ts";
@@ -68,7 +68,7 @@ export function registerLearningCommands() {
   registerDispatchDecisionObserver(observeDispatchAnswer);
   registerWakeHooks({
     async beforeWork(input, state) {
-      await holdUnreceiptedLearningAsks(input.config, input.ledger, state);
+      await holdDailyLearningCards(input.config, input.ledger, state);
       await prepareLearningWake(input, state);
     },
     learningWork: learningWake,

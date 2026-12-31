@@ -10,7 +10,7 @@ import { graphClaims } from "../../../skills/owner-proxy/scripts/lib/wake-graph-
 import type { GraphEntry } from "../graph/entry.ts";
 import { readGraphAsks } from "../graph/source.ts";
 
-const createdAt = "2026-12-29T09:58:00Z";
+const createdAt = "2026-12-29T09:58:00.000121Z";
 const askId = "843b4aec-2804-42a5-9459-c60603000001";
 const plan = "843b4aec-2804-42a5-9459-c60603000002";
 const spec = "843b4aec-2804-42a5-9459-c60603000003";
@@ -43,6 +43,11 @@ const keyedApproval =
   "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true";
 const fullApproval =
   "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&confirm_empty=true";
+
+function fixtureResponse(path: string, responses: Record<string, unknown>) {
+  if (!Object.hasOwn(responses, path)) throw new Error(`Unexpected source request ${path}`);
+  return responses[path];
+}
 
 test("the waiting and full approval reads scope the Inbox and agree on a sorted document revision", async () => {
   const requests: string[] = [];
@@ -120,7 +125,10 @@ test("only the Inbox's explicit none-waiting response confirms an empty read", a
   const requests: string[] = [];
   const [source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
-    return requests.length === 1 ? { status: "none_waiting" } : [];
+    return fixtureResponse(path, {
+      [keyedApproval]: { status: "none_waiting" },
+      [fullApproval]: [],
+    });
   });
   expect(await source.readWaiting(scope)).toEqual({
     ok: true,
@@ -136,8 +144,8 @@ test("only the Inbox's explicit none-waiting response confirms an empty read", a
   ).toEqual(["true", "true"]);
 });
 
-const editedAt = "2026-12-29T09:59:00Z";
-const eventAt = "2026-12-29T10:00:00Z";
+const editedAt = "2026-12-29T09:59:00.000242Z";
+const eventAt = "2026-12-29T10:00:00.000363Z";
 const question = {
   id: askId,
   kind: "question",
@@ -151,6 +159,10 @@ const question = {
 };
 const questionScope =
   "assignee=me&kind=ask&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN";
+const keyedQuestion =
+  "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true";
+const approvalScope =
+  "assignee=me&kind=approval&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN";
 const questionItem = {
   item: `dispatch://LIVE/artifact/${spec}/ask/${askId}`,
   project: "LIVE",
@@ -173,12 +185,16 @@ test("question reads preserve the document reference and replaced answer in even
   const [, source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
     switch (path) {
-      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true":
+      case keyedQuestion:
         return [question];
       case `/api/v2/events/42?${questionScope}`:
         return {
           id: 42,
           project,
+          issue_key: null,
+          artifact_id: spec,
+          seq: 3,
+          notify: false,
           created_at: eventAt,
           type: "ask.answered",
           payload: { ...payload, state: "answered", answer, previous_answer: previousAnswer },
@@ -239,7 +255,7 @@ test("a graph marker never excludes an ordinary ask or an ask whose graph consum
     expect(
       new URL(path, "https://dispatch.example").searchParams.has("exclude_question_prefix")
     ).toBe(false);
-    return [ordinary, graph];
+    return fixtureResponse(path, { [keyedQuestion]: [ordinary, graph] });
   });
   const receipt: GraphEntry = {
     id: "graph-final",
@@ -272,13 +288,43 @@ test("a graph marker never excludes an ordinary ask or an ask whose graph consum
     graphClaims(config, {
       async claimDispatchQuestions() {
         const read = await readGraphAsks(config.graph, [receipt], async (path) => {
-          if (path === "/api/v1/settings/project-default-assignees")
-            return { status: 200, body: [{ project: "LIVE", assignee: "ada@example.org" }] };
-          if (path === "/api/v1/asks/open?project=LIVE")
-            return unavailable
-              ? { status: 503, body: {} }
-              : { status: 200, body: { asks: [ordinary, graph], count: 2 } };
-          throw new Error(`Unexpected graph request ${path}`);
+          switch (path) {
+            case "/api/v1/settings/project-default-assignees":
+              return { status: 200, body: [{ project: "LIVE", assignee: "ada@example.org" }] };
+            case "/api/v1/asks/open?project=LIVE":
+              return unavailable
+                ? { status: 503, body: { code: "UNAVAILABLE", message: "Fixture unavailable" } }
+                : {
+                    status: 200,
+                    body: {
+                      session_id: "",
+                      as_of: eventAt,
+                      opened_since: false,
+                      count: 2,
+                      waiting_on_human: 2,
+                      waiting_on_agent: 0,
+                      asks: [ordinary, graph].map((row) => ({
+                        id: row.id,
+                        ref: `dispatch://LIVE/artifact/${spec}/ask/${row.id}`,
+                        question: row.question,
+                        kind: row.kind,
+                        urgency: "normal",
+                        created_at: row.created_at,
+                        age_seconds: 120,
+                        priority: null,
+                        resolved_priority: null,
+                        priority_from: null,
+                        owner: { document: { project: "LIVE", slug: "export-md", name: "Export" } },
+                        human_replied: false,
+                        last_reply: null,
+                        waiting_on: "human",
+                        waiting_on_person: "ada@example.org",
+                      })),
+                    },
+                  };
+            default:
+              throw new Error(`Unexpected graph request ${path}`);
+          }
         });
         if (!read.ok) throw new Error(read.reason);
         return new Set(read.asks.keys());
@@ -294,23 +340,31 @@ test("a graph marker never excludes an ordinary ask or an ask whose graph consum
 });
 
 test("an answer with an agent act closes the item without teaching from it", async () => {
-  const [, source] = createDispatchKindSources(async () => ({
-    id: 42,
-    project: "LIVE",
-    created_at: eventAt,
-    type: "ask.answered",
-    payload: {
-      ...question,
-      state: "answered",
-      previous_answer: { user: "ada@example.org", selected: ["No"], at: editedAt },
-      answer: {
-        user: "ada@example.org",
-        at: eventAt,
-        act: { session: "session-1234", token_id: "token-1" },
+  const [, source] = createDispatchKindSources(async (_config, path) =>
+    fixtureResponse(path, {
+      [`/api/v2/events/42?${questionScope}`]: {
+        id: 42,
+        project: "LIVE",
+        issue_key: null,
+        artifact_id: spec,
+        seq: 3,
+        notify: false,
+        created_at: eventAt,
+        type: "ask.answered",
+        payload: {
+          ...question,
+          state: "answered",
+          previous_answer: { user: "ada@example.org", selected: ["No"], at: editedAt },
+          answer: {
+            user: "ada@example.org",
+            at: eventAt,
+            act: { session: "session-1234", token_id: "token-1" },
+          },
+        },
+        actor: { kind: "user", id: "ada@example.org", proven: true },
       },
-    },
-    actor: { kind: "user", id: "ada@example.org", proven: true },
-  }));
+    })
+  );
   const event = await source.fromEvents?.(
     { id: 42, project: "LIVE", kind: "question", type: "ask.answered" },
     scope
@@ -328,19 +382,27 @@ test("only a real answer to an approval request is a final decision receipt", as
     [["Approve"], true, undefined],
     [["Dismiss"], false, undefined],
   ] as const) {
-    const [source] = createDispatchKindSources(async () => ({
-      id: 45,
-      project: "LIVE",
-      created_at: eventAt,
-      type: "ask.answered",
-      payload: {
-        ...approval,
-        state: "answered",
-        restored,
-        answer: { user: "bob@example.org", at: eventAt, selected },
-      },
-      actor: { kind: "user", id: "bob@example.org" },
-    }));
+    const [source] = createDispatchKindSources(async (_config, path) =>
+      fixtureResponse(path, {
+        [`/api/v2/events/45?${approvalScope}`]: {
+          id: 45,
+          project: "LIVE",
+          issue_key: "LIVE-3",
+          artifact_id: spec,
+          seq: 3,
+          notify: false,
+          created_at: eventAt,
+          type: "ask.answered",
+          payload: {
+            ...approval,
+            state: "answered",
+            restored,
+            answer: { user: "bob@example.org", at: eventAt, selected },
+          },
+          actor: { kind: "user", id: "bob@example.org" },
+        },
+      })
+    );
     const event = await source.fromEvents?.(
       { id: 45, project: "LIVE", kind: "approval", type: "ask.answered" },
       scope
@@ -353,12 +415,16 @@ test("only a real answer to an approval request is a final decision receipt", as
 });
 
 test("a malformed approval is unreadable instead of disappearing from the Inbox", async () => {
-  const [source] = createDispatchKindSources(async () => [
-    {
-      ...approval,
-      approval: { ...approval.approval, documents: [{ artifact_id: spec, version: 0 }] },
-    },
-  ]);
+  const [source] = createDispatchKindSources(async (_config, path) =>
+    fixtureResponse(path, {
+      [keyedApproval]: [
+        {
+          ...approval,
+          approval: { ...approval.approval, documents: [{ artifact_id: spec, version: 0 }] },
+        },
+      ],
+    })
+  );
   expect(await source.readWaiting(scope)).toEqual({
     ok: false,
     error: "Dispatch approval has an invalid document version",
@@ -383,10 +449,14 @@ test("the cursor starts at the safe string head and reads one unfiltered metadat
     { id: 44, type: "ask.edited", kind: "question", project: "OFF" },
   ]);
   await expect(
-    readDispatchEventHead(scope.config, async () => ({
-      kind: "user",
-      login: "ada@example.org",
-      event_head: "9007199254740993",
-    }))
+    readDispatchEventHead(scope.config, async (_config, path) =>
+      fixtureResponse(path, {
+        "/auth/whoami": {
+          kind: "user",
+          login: "ada@example.org",
+          event_head: "9007199254740993",
+        },
+      })
+    )
   ).rejects.toThrow("invalid event head");
 });

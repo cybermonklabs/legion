@@ -31,18 +31,44 @@ function event(seq: number, type: string, actor: object, payload: object) {
     artifact_id: artifact,
     issue_key: null,
     project: "CASE",
-    created_at: type === "artifact.approved" ? "2026-12-01T02:00:00Z" : "2026-12-01T01:00:00Z",
+    notify: type === "comment.created",
+    created_at: `2026-12-01T02:00:00.${String(seq).padStart(6, "0")}Z`,
   };
 }
 
 function historyFixture(active = true) {
   const reviews: object[] = [];
-  const events = [event(1, "artifact.created", writer, { id: artifact })];
+  const name = "spec-service.md";
+  const events = [
+    event(1, "artifact.created", writer, {
+      artifact: {
+        id: artifact,
+        name,
+        slug: "spec-service-md",
+        ref_key: "spec-service-md",
+        project: "CASE",
+        issue_key: null,
+        session_id: null,
+        kind: "doc",
+        primary: false,
+        versions: [],
+        created_by: writer,
+        created_at: "2026-12-01T02:00:00.000001Z",
+      },
+    }),
+  ];
   const advance = () => {
     events.push(
       event(events.length + 1, "artifact.version", writer, {
         artifact_id: artifact,
-        version: { number: 2, named: false, summary: null, authors: [writer] },
+        name,
+        version: {
+          number: 2,
+          named: false,
+          summary: null,
+          authors: [writer],
+          created_at: "2026-12-01T02:00:00.000002Z",
+        },
       })
     );
   };
@@ -50,7 +76,8 @@ function historyFixture(active = true) {
   const read = async (path: string) => {
     if (path === `${root}/reviews`) return reviews.slice();
     const match = new RegExp(`^${root}/events\\?after=(\\d+)&order=asc&limit=(\\d+)$`).exec(path);
-    if (!match) throw new Error(`Unexpected native read ${path}`);
+    if (!match || Number(match[1]) > 2147483647 || Number(match[2]) < 1 || Number(match[2]) > 200)
+      throw new Error(`Unexpected native read ${path}`);
     return events.filter(({ seq }) => seq > Number(match[1])).slice(0, Number(match[2]));
   };
   return {
@@ -61,26 +88,36 @@ function historyFixture(active = true) {
       const fields = {
         artifact_id: artifact,
         version,
+        kind: "person",
         actor,
         reason: null,
         ask_id: null,
-        ...(carriesVersion === undefined
-          ? {}
-          : { kind: "person", carries_version: carriesVersion }),
+        ...(carriesVersion === undefined ? {} : { carries_version: carriesVersion }),
       };
+      const published = event(events.length + 1, "artifact.approved", actor, { ...fields, name });
       reviews.unshift({
         ...fields,
-        id: artifact,
+        id: `431ed017-ac56-4ae6-9b40-${String(published.id).padStart(12, "0")}`,
+        carries_version: carriesVersion ?? null,
         state: "approved",
-        created_at: "2026-12-01T02:00:00Z",
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: published.created_at,
       });
-      events.push(event(events.length + 1, "artifact.approved", actor, fields));
+      events.push(published);
     },
     edit(actor = writer) {
       events.push(
         event(events.length + 1, "artifact.version", actor, {
           artifact_id: artifact,
-          version: { number: 3, named: true, summary: key, authors: [actor] },
+          name,
+          version: {
+            number: 3,
+            named: true,
+            summary: key,
+            authors: [actor],
+            created_at: `2026-12-01T02:00:00.${String(events.length + 1).padStart(6, "0")}Z`,
+          },
         })
       );
     },
@@ -170,7 +207,7 @@ test("orders a native owner approval against the exact draft version", async () 
   stale.approve(1, { kind: "user", id: owner });
   stale.advance();
   expect(await hasOwnerSpecApproval(artifact, owner, stale.read)).toBe(true);
-  stale.approve(3, person, 1);
+  stale.approve(2, person, 1);
   stale.edit();
   expect(await ownerApprovedBeforeDraftEdit(artifact, owner, identity, stale.read)).toMatchObject({
     approvalVersion: 1,
@@ -218,6 +255,12 @@ test("orders a native owner approval against the exact draft version", async () 
   await expect(
     ownerApprovedBeforeDraftEdit(artifact, owner, identity, historyFixture().read)
   ).rejects.toThrow("history");
+  await expect(
+    ownerApprovedBeforeDraftEdit(artifact, owner, { ...identity, version: 4 }, race.read)
+  ).rejects.toThrow("the exact draft version event was missing");
+  await expect(race.read(`${root}/events?after=0&order=desc&limit=100`)).rejects.toThrow();
+  await expect(race.read(`${root}/events?after=0&order=asc&limit=201`)).rejects.toThrow();
+  await expect(race.read(`${root}/reviews?as_of=2026-12-01T02%3A00%3A00Z`)).rejects.toThrow();
   await expect(hasOwnerSpecApproval(artifact, owner, async () => null)).rejects.toThrow("history");
 
   const foreign = historyFixture();

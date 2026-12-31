@@ -3,9 +3,11 @@ import { loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { proxySession, reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
+import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { getLearning } from "./learning-daily-events.ts";
 import { followUpDailySpecEdits } from "./learning-daily-followups.ts";
+import { DailyReadFailure } from "./learning-daily-history-read.ts";
 import { planDailyEdits } from "./learning-daily-plans.ts";
 import { dailyPublications } from "./learning-daily-publication.ts";
 import { dayPlans } from "./learning-daily-schedule.ts";
@@ -58,15 +60,27 @@ export async function runDailyLearning(
     },
   };
   const failures = new Map<string, Set<string>>();
+  const readFailures = new Map<string, DailyReadFailure>();
   function failed(ref: string, error: unknown) {
     if (error instanceof LearningUnattributedError) return;
+    if (error instanceof DailyReadFailure) {
+      readFailures.set(`${error.item}@${error.revision}:${error.read}`, error);
+      return;
+    }
     const cause = error instanceof Error ? error.message : String(error);
     const items = failures.get(cause) ?? new Set<string>();
     items.add(ref);
     failures.set(cause, items);
   }
   const plans = dayPlans(records, owner);
-  let pending = await settleLearningBatches(journal, plans, issue, failed);
+  const blocked = new Set<string>();
+  let pending = 0;
+  let settledPrevious = false;
+  const settlePrevious = async () => {
+    if (settledPrevious) return;
+    settledPrevious = true;
+    pending += await settleLearningBatches(journal, plans, issue, failed, blocked);
+  };
   if (!plans.some((plan) => plan.day === day)) {
     const sourceStart = new Date(Date.parse(day) - 86_400_000);
     try {
@@ -87,7 +101,9 @@ export async function runDailyLearning(
         records,
         day,
         startedAt,
-        failed
+        failed,
+        blocked,
+        settlePrevious
       );
       await journal.beforeWrite();
       try {
@@ -123,41 +139,62 @@ export async function runDailyLearning(
         journal,
         dayPlans(records, owner).filter((plan) => plan.day === day),
         issue,
-        failed
+        failed,
+        blocked
       );
     } catch (error) {
       failed(`dispatch://owner-proxy/daily-learning/${day}`, error);
     }
   }
+  await settlePrevious();
   pending += await followUpDailySpecEdits(
     journal,
-    dailyPublications(records, owner, dayPlans(records, owner)),
+    dailyPublications(records, owner, dayPlans(records, owner)).filter(
+      ({ artifact }) => !blocked.has(artifact)
+    ),
     failed
   );
+  const report = async (type: string, key: string, message: string, item?: string) => {
+    if (records.some((row) => row.type === "report" && row.failure_key === key)) return;
+    if (stopIsCurrent(await ledger.readDays())) {
+      await journal.append({ type: "report", failure_type: type, failure_key: key, message });
+    } else {
+      await reportUsingLedger(
+        config,
+        { type, key, at: new Date().toISOString(), kind: "proxy", item, message },
+        session,
+        ledger
+      );
+    }
+  };
+  for (const [ref, failure] of readFailures) {
+    if (!failure.terminal) continue;
+    const key = dispatchCreateKey("learning-spec-read", owner, ref, failure.read);
+    const { cause } = failure;
+    const times =
+      cause instanceof PersistentJudgeReadFailure
+        ? { first_failure_at: cause.firstFailureAt, last_failure_at: cause.lastFailureAt }
+        : {};
+    if (!records.some((row) => row.type === "verdict" && row.failure_key === key)) {
+      await journal.append({
+        type: "verdict",
+        state: "verdict",
+        mode: "shadow",
+        item: failure.item,
+        ...(failure.project && { project: failure.project }),
+        revision: failure.revision,
+        verdict: "cannot_judge",
+        cannot_judge_reason: failure.message,
+        failure_key: key,
+        required_read: failure.read,
+        ...times,
+      });
+    }
+    await report("cannot_judge", key, failure.message, failure.item);
+  }
   for (const [cause, items] of failures) {
     const key = dispatchCreateKey("learning-daily-failure", owner, day, cause);
-    if (records.some((row) => row.type === "report" && row.failure_key === key)) continue;
-    if (stopIsCurrent(await ledger.readDays())) {
-      await journal.append({
-        type: "report",
-        failure_type: "learning_daily_failed",
-        failure_key: key,
-        message: `${cause}\n\n${[...items].join("\n")}`,
-      });
-      continue;
-    }
-    await reportUsingLedger(
-      config,
-      {
-        type: "learning_daily_failed",
-        key,
-        at: new Date().toISOString(),
-        kind: "proxy",
-        message: `${cause}\n\n${[...items].join("\n")}`,
-      },
-      session,
-      ledger
-    );
+    await report("source_unreadable", key, `${cause}\n\n${[...items].join("\n")}`);
   }
-  return { state: "processed", day, pending, failures: failures.size };
+  return { state: "processed", day, pending, failures: failures.size + readFailures.size };
 }

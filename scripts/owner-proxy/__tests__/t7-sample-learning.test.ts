@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { JsonValue } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  entrySection,
+  newEntry,
+  type ProxyEntry,
+  renderEntry,
+} from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { observeDispatchAnswer } from "../../../skills/owner-proxy/scripts/lib/learning-corrections.ts";
 import { ownerWords } from "../../../skills/owner-proxy/scripts/lib/learning-daily-sources.ts";
 import { learningAnswer } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
@@ -14,7 +21,6 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/learning-samples.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
-  type NeutralSampleAsk,
   runSampleWake,
   type SampleCandidate,
 } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
@@ -33,12 +39,149 @@ const times = {
   verdict: "2026-01-01T00:00:01Z",
   wake: "2026-01-01T00:00:02Z",
   fixed: "2026-01-01T00:00:03Z",
-  opened: "2026-01-01T00:00:04Z",
+  opened: "2026-01-01T00:00:04.000003Z",
   answered: "2026-01-01T00:00:05.000387Z",
   later: "2026-01-01T00:00:06Z",
 };
 const judgeSession = "original-judge";
 const publisher = "sample-publisher";
+
+async function seedLedger(path: string, entries: readonly ProxyEntry[]) {
+  const markdown = entries.reduce(
+    (text, entry) =>
+      insertInDay(
+        text,
+        (entry.arrived ?? entry.at).slice(0, 10),
+        entrySection(entry),
+        renderEntry(entry)
+      ),
+    ""
+  );
+  await writeFile(path, markdown, { mode: 0o600 });
+}
+
+async function captureSample(
+  configPath: string,
+  item: SampleCandidate,
+  first: string,
+  last: string,
+  firstText: string | null,
+  fault: { legacy?: boolean; delegated?: boolean; unreadable?: boolean } = {}
+) {
+  return withSampleJournal(configPath, async (journal) => {
+    let opened = false;
+    const answers = [
+      { user: owner, at: times.later, selected: [last], text: null },
+      {
+        user: owner,
+        at: times.answered,
+        selected: fault.legacy ? [] : [first],
+        text: firstText,
+      },
+    ].map((answer) => ({
+      ...answer,
+      ...(fault.delegated && { act: { session: publisher, session_proven: true } }),
+    }));
+    const result = runSampleWake(
+      {
+        wakeId: "sample-fixture",
+        wokeAt: times.wake,
+        share: 1,
+        owner,
+        issue,
+        authScope: "fixture",
+        session: publisher,
+        candidates: [item],
+      },
+      {
+        journal: {
+          read: journal.read,
+          append(record) {
+            if (fault.legacy && record.type === "answer") {
+              const { selected: _selected, text: _text, ...answer } = record.answer;
+              return journal.append({ ...record, answer });
+            }
+            return journal.append(record);
+          },
+        },
+        now: () => times.fixed,
+        random: () => 0,
+        dispatch: {
+          async open(request, key) {
+            expect(opened).toBe(false);
+            expect(key).toMatch(/^[A-Za-z0-9_.:-]{1,128}$/);
+            expect(request).toEqual({
+              issue,
+              kind: "question",
+              asked_of: owner,
+              question: item.question,
+              options: item.options.map((label) => ({ label })),
+              multiple: false,
+            });
+            opened = true;
+            const outcome = { status: "opened", id } as const;
+            await journal.saveOutcome(key, "fixture", issue, outcome);
+            return outcome;
+          },
+          async read(askId) {
+            if (!opened || askId !== id || fault.unreadable) {
+              throw new Error("Dispatch GET ask: 404 ASK_NOT_FOUND");
+            }
+            return {
+              id,
+              ref: sampleAsk,
+              issue_key: issue,
+              artifact_id: null,
+              block_id: null,
+              author: { kind: "session", id: publisher, proven: true },
+              kind: "question",
+              question: item.question,
+              options: item.options.map((label) => ({ label })),
+              multiple: false,
+              urgency: "med",
+              anchor: null,
+              state: "answered",
+              answer: answers[1],
+              created_at: times.opened,
+              opened_event_id: 3,
+              edited_at: null,
+              asked_of: owner,
+              asked_of_at: null,
+              asked_of_by: null,
+              issue: { key: issue, title: "Sample decisions", assignee: owner },
+              document: null,
+              priority: null,
+              last_reply: null,
+              thread: {
+                replies: [],
+                edits: [],
+                answers,
+                followers: [],
+                claimant: null,
+                route: null,
+                route_holder: null,
+              },
+            };
+          },
+        },
+      }
+    );
+    if (fault.unreadable) {
+      await expect(result).rejects.toThrow("404 ASK_NOT_FOUND");
+    } else if (fault.delegated) {
+      expect((await result).answers).toEqual([]);
+    } else {
+      expect((await result).answers).toMatchObject([
+        {
+          ask: sampleAsk,
+          choice: first,
+          selected: fault.legacy ? [] : [first],
+          text: firstText,
+        },
+      ]);
+    }
+  });
+}
 
 async function checkDailySampleCutoff(
   directory: string,
@@ -48,9 +191,18 @@ async function checkDailySampleCutoff(
   legacy: readonly ProxyEntry[]
 ) {
   const spawn = Bun.spawn;
-  Bun.spawn = ((options: { cmd?: string[] }, ...rest: unknown[]) => {
-    if (options.cmd?.[0] !== "tq") return Reflect.apply(spawn, Bun, [options, ...rest]);
-    expect(options.cmd.slice(1, 4)).toEqual(["sql", "--format", "JSONEachRow"]);
+  Bun.spawn = (({ cmd, stdin }: { cmd: string[]; stdin: Blob }) => {
+    expect(cmd.slice(0, 4)).toEqual(["tq", "sql", "--format", "JSONEachRow"]);
+    expect(cmd.slice(4, 9)).toEqual([
+      "--param",
+      "owner=owner@example.test",
+      "--param",
+      "from=2026-01-01 00:00:00.000",
+      "--param",
+    ]);
+    expect(cmd[9]).toMatch(/^to=2026-01-01 00:00:0(?:5\.00[01]|6\.000)$/);
+    expect(cmd.slice(10)).toEqual(["--param", "after=0", "--param", "head=0", "-"]);
+    expect(stdin).toBeInstanceOf(Blob);
     return {
       stdout: new Response("").body,
       stderr: new Response("").body,
@@ -139,26 +291,51 @@ test.each([
       const config = loadConfig(path);
       const ledger = openLedger(ledgerPath);
       const legacy = name.startsWith("legacy held");
-      const verdict = await ledger.append(
-        newEntry({
-          ...actor,
-          type: "verdict",
-          kind: "questions",
-          item: target,
-          project,
-          revision: null,
-          at: times.verdict,
-          mode: "shadow",
-          state: "final",
-          judge_session: judgeSession,
-          ...(legacy
-            ? { verdict: "hold", hold_reason: "Ship it." }
-            : { verdict: "act", action: "answer", selected: ["Ship"], act_text: "Ship it." }),
-        })
-      );
-      await ledger.append(
-        newEntry({ ...verdict, id: undefined, judge_session: "later-judge", at: times.later })
-      );
+      const verdict = newEntry({
+        ...actor,
+        type: "verdict",
+        kind: "questions",
+        item: target,
+        project,
+        revision: null,
+        at: times.verdict,
+        mode: "shadow",
+        state: "final",
+        judge_session: judgeSession,
+        ...(legacy
+          ? { verdict: "hold", hold_reason: "Ship it." }
+          : { verdict: "act", action: "answer", selected: ["Ship"], act_text: "Ship it." }),
+      });
+      const later = newEntry({
+        ...verdict,
+        id: undefined,
+        judge_session: "later-judge",
+        at: times.later,
+      });
+      const old = newEntry({
+        ...actor,
+        type: "owner_answer",
+        kind: "questions",
+        actor: `person:${owner}`,
+        item: sampleAsk,
+        project,
+        revision: null,
+        trigger: "direct",
+        link: sampleAsk,
+        mode: "shadow",
+        state: "final",
+        source: "dispatch",
+        answer: last,
+        answered_at: times.later,
+      });
+      const alias = `dispatch://OTHER/artifact/spec-smoke-md/ask/${id.toUpperCase()}#b-answer`;
+      const fromGeneratedLink = newEntry({
+        ...old,
+        id: undefined,
+        item: `dispatch://${issue}/ask/10000000-0000-0000-0000-000000000004`,
+        link: alias,
+      });
+      await seedLedger(ledgerPath, [verdict, later, old, fromGeneratedLink]);
       const item: SampleCandidate = {
         key:
           name === "different original item"
@@ -187,84 +364,10 @@ test.each([
             : first === "Ship"
               ? "Ship it."
               : null;
-      await withSampleJournal(path, async (journal) => {
-        let request: NeutralSampleAsk | undefined;
-        const result = runSampleWake(
-          {
-            wakeId: "sample-fixture",
-            wokeAt: times.wake,
-            share: 1,
-            owner,
-            issue,
-            authScope: "fixture",
-            session: publisher,
-            candidates: [item],
-          },
-          {
-            journal: {
-              read: journal.read,
-              append(record) {
-                if (legacy && record.type === "answer") {
-                  const { selected: _selected, text: _text, ...answer } = record.answer;
-                  return journal.append({ ...record, answer });
-                }
-                return journal.append(record);
-              },
-            },
-            now: () => times.fixed,
-            random: () => 0,
-            dispatch: {
-              async open(ask, key) {
-                request = ask;
-                const outcome = { status: "opened", id } as const;
-                await journal.saveOutcome(key, "fixture", issue, outcome);
-                return outcome;
-              },
-              async read() {
-                if (!request || name === "native receipt before its opened row")
-                  throw new Error("Fixture read denied");
-                return {
-                  ...request,
-                  id,
-                  ref: sampleAsk,
-                  issue_key: issue,
-                  created_at: times.opened,
-                  opened_event_id: 3,
-                  author: { kind: "session", id: publisher },
-                  options: request.options.map((option) => ({ ...option, description: "" })),
-                  thread: {
-                    answers: [
-                      [times.later, last],
-                      [times.answered, first],
-                    ].map(([at, choice]) => ({
-                      user: owner,
-                      at,
-                      selected: legacy && at === times.answered ? [] : [choice],
-                      text: at === times.answered ? firstText : null,
-                      ...(name === "delegated reply" && {
-                        act: { session: publisher, token_id: "token" },
-                      }),
-                    })),
-                  },
-                };
-              },
-            },
-          }
-        );
-        if (name === "native receipt before its opened row") {
-          await expect(result).rejects.toThrow("Fixture read denied");
-        } else if (name === "delegated reply") {
-          expect((await result).answers).toEqual([]);
-        } else {
-          expect((await result).answers).toMatchObject([
-            {
-              ask: sampleAsk,
-              choice: first,
-              selected: legacy ? [] : [first],
-              text: firstText,
-            },
-          ]);
-        }
+      await captureSample(path, item, first, last, firstText, {
+        legacy,
+        delegated: name === "delegated reply",
+        unreadable: name === "native receipt before its opened row",
       });
       const intake = async () => {
         const records = await ledger.readDays();
@@ -306,33 +409,6 @@ test.each([
         expect(oldRecords).toHaveLength(firstIntake.records.length);
       }
 
-      const old = await ledger.append(
-        newEntry({
-          ...actor,
-          type: "owner_answer",
-          kind: "questions",
-          actor: `person:${owner}`,
-          item: sampleAsk,
-          project,
-          revision: null,
-          trigger: "direct",
-          link: sampleAsk,
-          mode: "shadow",
-          state: "final",
-          source: "dispatch",
-          answer: last,
-          answered_at: times.later,
-        })
-      );
-      const alias = `dispatch://OTHER/artifact/spec-smoke-md/ask/${id.toUpperCase()}#b-answer`;
-      const fromGeneratedLink = await ledger.append(
-        newEntry({
-          ...old,
-          id: undefined,
-          item: `dispatch://${issue}/ask/10000000-0000-0000-0000-000000000004`,
-          link: alias,
-        })
-      );
       const scope = {
         kind: "questions",
         mode: () => "shadow" as const,
@@ -388,6 +464,159 @@ test.each([
           )
         ).toBe(false);
       }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+);
+
+const c9Items: Record<
+  "approvals" | "deployments",
+  {
+    item: string;
+    revision: Record<string, JsonValue>;
+    stableRevision: string;
+    source: SampleCandidate["source"];
+    question: string;
+    options: [string, string];
+  }
+> = {
+  approvals: {
+    item: "dispatch://SMOKE/artifact/51111111-1111-4111-8111-111111111111/ask/61111111-1111-4111-8111-111111111111",
+    revision: { documents: [{ artifact_id: "51111111-1111-4111-8111-111111111111", version: 2 }] },
+    stableRevision:
+      '{"documents":[{"artifact_id":"51111111-1111-4111-8111-111111111111","version":2}]}',
+    source: "dispatch",
+    question: "Do you approve this version of the Spec?",
+    options: ["Approve", "Request changes"],
+  },
+  deployments: {
+    item: "https://github.com/example/service/actions/runs/81#environment-2",
+    revision: {
+      run_id: 81,
+      run_attempt: 3,
+      environment_id: 2,
+      environment: "SMOKE",
+      head: "1111111111111111111111111111111111111111",
+    },
+    stableRevision:
+      '{"environment":"SMOKE","environment_id":2,"head":"1111111111111111111111111111111111111111","run_attempt":3,"run_id":81}',
+    source: "github",
+    question: "Do you approve this deployment?",
+    options: ["Approve", "Reject"],
+  },
+};
+
+test.each([
+  ["approvals", "Approve", "Approve", "approve", false],
+  ["approvals", "Approve", "Request changes", "approve", true],
+  ["approvals", "Request changes", "Approve", "request_changes", true],
+  ["approvals", "Request changes", "Request changes", "request_changes", false],
+  ["deployments", "Approve", "Approve", "approve", false],
+  ["deployments", "Approve", "Reject", "approve", true],
+  ["deployments", "Reject", "Approve", "reject", true],
+  ["deployments", "Reject", "Reject", "reject", false],
+] as const)(
+  "C9 %s sample with proxy choice %s and owner choice %s",
+  async (kind, proxyChoice, ownerChoice, action, teaches) => {
+    const directory = await mkdtemp(join(tmpdir(), "t7-sample-learning-"));
+    try {
+      const path = join(directory, "proxy.yaml");
+      const ledgerPath = join(directory, "records.md");
+      await Bun.write(
+        path,
+        `owner:
+  email: ${owner}
+  github: fixture-owner
+model: fixture/model
+ledger: ${ledgerPath}
+principles:
+  text: Keep rollouts reversible.
+kinds:
+  approvals: ${kind === "approvals" ? "shadow" : "off"}
+  questions: off
+  code_owner_reviews: off
+  deployments: ${kind === "deployments" ? "shadow" : "off"}
+`
+      );
+      const config = loadConfig(path);
+      const ledger = openLedger(ledgerPath);
+      const { item, revision, stableRevision, source, question, options } = c9Items[kind];
+      const text = "The rollback is ready.";
+      const verdict = newEntry({
+        ...actor,
+        type: "verdict",
+        kind,
+        item,
+        project,
+        revision,
+        at: times.verdict,
+        mode: "shadow",
+        state: "final",
+        judge_session: judgeSession,
+        verdict: "act",
+        action,
+        act_text: text,
+      });
+      const later = newEntry({
+        ...verdict,
+        id: undefined,
+        judge_session: "later-judge",
+        at: times.later,
+      });
+      await seedLedger(ledgerPath, [verdict, later]);
+      await captureSample(
+        path,
+        {
+          key: item,
+          kind,
+          project,
+          revision: stableRevision,
+          source,
+          mode: "shadow",
+          arrivedAt: times.arrived,
+          question,
+          options: [...options],
+          verdict: { choice: proxyChoice, text, category: "act" },
+          verdictEntry: verdict.id,
+          judgeSession,
+        },
+        ownerChoice,
+        options[0] === ownerChoice ? options[1] : options[0],
+        text
+      );
+      const records = await ledger.readDays();
+      if (teaches) {
+        const laterOnly = records.filter(({ id }) => id !== verdict.id);
+        expect((await readLearningSamples(config, laterOnly)).lessons.has(sampleAsk)).toBe(false);
+      }
+      const samples = await readLearningSamples(config, records);
+      await recordSampleLearning(config, ledger, samples, records);
+      const replay = await ledger.readDays();
+      await recordSampleLearning(config, ledger, samples, replay);
+      const answers = (await ledger.readDays()).filter(({ type }) => type === "owner_answer");
+      expect(answers).toMatchObject(
+        teaches
+          ? [
+              {
+                actor: "person:owner@example.test",
+                kind,
+                item,
+                project,
+                revision,
+                corrects: verdict.id,
+                sample_judge_session: judgeSession,
+                link: sampleAsk,
+                selected: [ownerChoice],
+                answer: text,
+                answered_at: times.answered,
+                source: "sample",
+                trigger: "sampled_disagreement",
+                feedback: "disagree",
+              },
+            ]
+          : []
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

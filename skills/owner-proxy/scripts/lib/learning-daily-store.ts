@@ -32,8 +32,7 @@ interface StoreWindow {
   from: Date;
   to: Date;
 }
-
-interface StoreCapture extends StoreWindow {
+export interface StoreCapture extends StoreWindow {
   after: number;
   head: number;
 }
@@ -48,7 +47,7 @@ interface StoreIdentity {
   reviewArtifact: string;
 }
 
-type NativeEvent = Record<string, unknown> & { id: number; created_at: string };
+export type NativeSourceEvent = Record<string, unknown> & { id: number; created_at: string };
 
 function clickHouseTime(date: Date): string {
   return date.toISOString().replace("T", " ").slice(0, -1);
@@ -178,24 +177,32 @@ export async function readDailySourceStore(
   return rows;
 }
 
+function ownerSourceEvents(
+  events: readonly NativeSourceEvent[],
+  { owner, from, to, after = 0 }: StoreWindow & { after?: number }
+) {
+  return events.filter((event) => {
+    const at = Date.parse(event.created_at);
+    return (
+      isSourceType(event.type) &&
+      (after !== 0 || at >= +from) &&
+      at <= +to &&
+      namedOwnerActor(event.actor, owner)
+    );
+  });
+}
+
 export function assertDailySourceCoverage(
   rows: ReadonlyMap<number, StoreIdentity>,
-  events: readonly NativeEvent[],
-  { owner, from, to, after = 0 }: StoreWindow & { after?: number }
+  events: readonly NativeSourceEvent[],
+  window: StoreWindow & { after?: number },
+  explainMissing?: (event: NativeSourceEvent) => boolean
 ): void {
   const matching = new Set<number>();
-  for (const event of events) {
-    const at = Date.parse(event.created_at);
-    if (
-      !isSourceType(event.type) ||
-      (after === 0 && at < +from) ||
-      at > +to ||
-      !namedOwnerActor(event.actor, owner)
-    )
-      continue;
+  for (const event of ownerSourceEvents(events, window)) {
     const row = rows.get(event.id);
-    // The millisecond bucket can include later native events.
-    if (!row && !withinDailyCut(event.created_at, to)) continue;
+    if (!row && (!withinDailyCut(event.created_at, window.to) || explainMissing?.(event))) continue;
+    const at = Date.parse(event.created_at);
     const payload = asObject(event.payload);
     if (
       !row ||
@@ -218,7 +225,7 @@ export function assertDailySourceCoverage(
 }
 
 export function dailySourceThrough(
-  events: readonly NativeEvent[],
+  events: readonly NativeSourceEvent[],
   to: Date,
   head: number,
   cursor: number | undefined

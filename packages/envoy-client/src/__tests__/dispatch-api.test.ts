@@ -308,6 +308,41 @@ const QUERY_WRITTEN: Readonly<Partial<Record<string, string>>> = {
 };
 
 describe("a request", () => {
+  test("project access admits only its exact GET route", async () => {
+    const path = "/api/v2/projects/TEST/access";
+    const requests: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        requests.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Response.json({ project: "TEST", visibility: "private" });
+      },
+    });
+    servers.push(server);
+    const env = sessionEnvironment(stubBroker(300).url, server.url.origin, tempDir());
+    const exact = await dispatch(["api", "--path", path], env);
+    expect(exact.code, exact.stdout).toBe(0);
+    expect(JSON.parse(exact.stdout)).toEqual({ project: "TEST", visibility: "private" });
+    expect(requests.splice(0)).toEqual([`GET ${path}`]);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
+      const result = await dispatch(["api", "--method", method, "--path", path], env);
+      expect(result.code, method).toBe(2);
+    }
+    for (const candidate of [
+      `${path}/`,
+      `${path}?as_of=2026-12-31T00:00:00Z`,
+      `${path}/persons`,
+      "/api/v2/projects/TEST",
+      "/api/v2/projects/%54EST/access",
+      "/api/v2/projects/TEST/sub/access",
+    ]) {
+      const result = await dispatch(["api", "--path", candidate], env);
+      expect(result.code, candidate).toBe(2);
+    }
+    expect(requests).toEqual([]);
+  });
+
   test.each([
     ["/api/v2/events?sort=-id&limit=1", { items: [{ id: 42 }], total: null }],
     [
