@@ -74,6 +74,7 @@ test("the preview fixture publishes each prepared surface with the generation", 
       expect(surfaces.map(({ surface }) => surface)).toEqual([
         "experiment",
         "experiment-messages",
+        "experiment-record",
         "overview",
         "overview-deploys",
         "pulls",

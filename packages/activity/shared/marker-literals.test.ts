@@ -726,6 +726,17 @@ const suffixes = routeEntries
   )
   .sort((one, other) => other.length - one.length);
 
+// Literals of app code that write out a path of another server, which the served-path rule reads
+// as a path of this one. Each is reviewed here with the server it belongs to; the row below fails
+// when its file no longer holds it, or when this server serves its path.
+const otherServerPaths: { path: string; text: string; server: string }[] = [
+  {
+    path: "server/sources/mlflow.ts",
+    text: "/api/2.0/mlflow/",
+    server: "the MLflow tracking server's REST prefix, which the experiment record source reads",
+  },
+];
+
 function findingsOf(path: string, { literals, built }: FileStrings): string[] {
   const findings: string[] = [];
   const shared = sharedWords.filter((entry) => entry.path === path);
@@ -745,7 +756,10 @@ function findingsOf(path: string, { literals, built }: FileStrings): string[] {
       if (copies(literal) && !(commonWords.has(value) && exempt(literal)))
         findings.push(`${path}:${literal.line} ${JSON.stringify(literal.text)} copies ${name}`);
     }
-    if (isAppCode(path) && pathsOf(literal.text).length > 0)
+    const otherServer = otherServerPaths.some(
+      (entry) => entry.path === path && entry.text === literal.text
+    );
+    if (isAppCode(path) && pathsOf(literal.text).length > 0 && !otherServer)
       findings.push(
         `${path}:${literal.line} ${JSON.stringify(literal.text)} writes out a served path`
       );
@@ -787,6 +801,30 @@ test.each(rows)("no code in %s (%i files) copies a marker or route value", (_, c
       .map(({ path }) => path)
   ).toEqual([]);
   expect(read.flatMap(({ path, strings }) => findingsOf(path, strings))).toEqual([]);
+});
+
+test("each path of another server that app code may write out is in its file and is no path this server serves", () => {
+  const routes = routeEntries.map(([, route]) => route);
+  const served = (found: string) =>
+    routes.some(
+      (route) =>
+        found === route ||
+        route.startsWith(`${found}/`) ||
+        (route !== markers.apiRoutes.guide && found.startsWith(`${route}/`))
+    );
+  expect(otherServerPaths.length).toBeGreaterThan(0);
+  expect(
+    otherServerPaths.flatMap(({ path, text }) => {
+      const source = readFileSync(join(root, path), "utf8");
+      const held = stringsOf(path, source).literals.some((literal) => literal.text === text);
+      const found = pathsOf(text);
+      return [
+        ...(held ? [] : [`${path} holds no literal ${JSON.stringify(text)}`]),
+        ...(found.length > 0 ? [] : [`${JSON.stringify(text)} holds no path the rule reads`]),
+        ...found.filter(served).map((path) => `${path} is a path this server serves`),
+      ];
+    })
+  ).toEqual([]);
 });
 
 test("the rows and the package file list hold what a separate walk of the package finds, and the rows hold each code file but the definitions in one row", () => {
