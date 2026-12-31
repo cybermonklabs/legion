@@ -4,7 +4,8 @@ body: |-
   checks. The release before kept no commit on a step's run, so the import found no commit for the
   passed step before the check, gave the check no input it attests, and Dispatch never let the check
   go on. The import now takes the head that the step's phase row handed off as the commit the passed
-  step ended at.
+  step ended at, and a check that names no commit it started at takes the passed step before it as
+  the work it checks.
 time: 2026-12-31T11:13:29Z
 custom:
   Issue: INFRA-10393
