@@ -1222,6 +1222,8 @@ const (
 	// fromScanEndIfUnchanged starts there only while the record equals the one the last read saw;
 	// otherwise it starts at the record's cursor.
 	fromScanEndIfUnchanged
+	// fromCursor starts at the record's cursor, as a new scan does.
+	fromCursor
 )
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan, start missedStopFrom) error {
@@ -1233,7 +1235,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		return err
 	}
 	from := local.LastDispatchSeq
-	if start == fromScanEnd || reflect.DeepEqual(scan.seen, local) {
+	if start == fromScanEnd || start == fromScanEndIfUnchanged && reflect.DeepEqual(scan.seen, local) {
 		from = max(from, scan.through)
 	}
 	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through)
@@ -1716,8 +1718,16 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
+	// This read goes on where the reconcile's earlier read of the log ended only while the record is
+	// as that read found it and that read took no stop. A stop can apply and leave the record as it
+	// was (a label removal at a closed status, a stop older than the issue's readmission); a read from
+	// the record's cursor takes that stop again and so sets scan.stopped, as a new scan does.
+	start := fromScanEndIfUnchanged
+	if scan.stopped {
+		start = fromCursor
+	}
 	scan.took, scan.stopped = false, false
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan, fromScanEndIfUnchanged); err != nil {
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan, start); err != nil {
 		return false, err
 	}
 	if scan.stopped {

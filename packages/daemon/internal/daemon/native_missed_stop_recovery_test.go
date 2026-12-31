@@ -537,6 +537,78 @@ func TestANativeStopTakenFromAReadResumesTheReadOfMissedStops(t *testing.T) {
 	}
 }
 
+// TestANativeStopTakenFromAReadReadsAgainAStopThatLeftTheRecordAsItWas closes a running root at 2,
+// removes its legion label at 3 while it is closed, reopens it to todo at 4 without the label, and
+// lets only the title edit at 5 reach the native issue worker. The worker's read of the log before 5
+// takes the label removal at 3 as a stop, but at a closed status that stop writes nothing, so the
+// record is still as that read found it. The read at 5 shows an open issue without the label that the
+// record holds labelled, a stop no delivered event applied. Its read of the log starts again at the
+// record's cursor, as a new read of the missed stops does, not where the first read ended: it takes
+// the label removal at 3 again, so the read's fact applies after that stop with no second stop
+// (applyReadAfterMissedStops), and the root stays unheld at work. A read that went on from 4 would
+// miss the stop at 3 and take a new stop from the current facts.
+func TestANativeStopTakenFromAReadReadsAgainAStopThatLeftTheRecordAsItWas(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-376"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	closedAt := time.Date(2026, 10, 23, 17, 0, 2, 0, time.UTC)
+	move := func(seq int64, kind, status string, labels, changed []string, fields map[string]any) json.RawMessage {
+		payload := map[string]any{"key": root, "title": root, "status": status, "rank": "U", "labels": labels,
+			"resolved_repo": "acme/widgets", "changed": changed}
+		for name, value := range fields {
+			payload[name] = value
+		}
+		return issueEvent(root, seq, kind, person, payload)
+	}
+	labelled := []string{dispatch.LegionLabel}
+	log := []json.RawMessage{
+		move(1, "issue.updated", "in_progress", labelled, []string{"title"}, nil),
+		move(2, "issue.closed", record.DoneStatus, labelled, []string{"status", "closed_at"}, map[string]any{"closed_at": closedAt,
+			"close": map[string]any{"disposition": "ordinary", "request_id": nil}}),
+		move(3, "issue.updated", record.DoneStatus, []string{}, []string{"labels"}, map[string]any{"closed_at": closedAt, "legion_label_change": "removed"}),
+		move(4, "issue.updated", "todo", []string{}, []string{"status", "closed_at"}, map[string]any{"closed_at": nil}),
+		move(5, "issue.updated", "todo", []string{}, []string{"title"}, nil),
+	}
+	stored := make(map[int64]json.RawMessage, len(log))
+	for i, raw := range log {
+		stored[int64(1001+i)] = raw
+	}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
+	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: false, Status: "todo", Revision: 5}
+	board := &logReadsBoard{nativeRecoveryBoard: &nativeRecoveryBoard{
+		nativeStopBoard: &nativeStopBoard{events: stored},
+		log:             map[string][]json.RawMessage{root: log},
+		snapshot:        &snapshot,
+	}}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	queue := nativeStopQueue(t, pool, records, board, engine)
+	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+
+	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1005, Revision: 5}); err != nil {
+		t.Fatalf("the worker's read of the title edit at 5: %v", err)
+	}
+	if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) {
+		t.Errorf("%s after the read at 5 stands at %s/%s at %d, stopped by %q; want it unheld at work: the label removal at 3, at a closed status, is the stop the read takes, so the read's fact applies with no second stop",
+			root, got.Phase, got.Status, got.LastDispatchSeq, got.StoppedBy)
+	}
+	board.mu.Lock()
+	reads := slices.Clone(board.reads)
+	board.mu.Unlock()
+	var starts []int64
+	for _, read := range reads {
+		if read.reader == "intake.ReadTaskMissedStops" {
+			starts = append(starts, read.after)
+		}
+	}
+	if want := []int64{1, 1}; !slices.Equal(starts, want) {
+		t.Errorf("the worker read the log of %s for missed stops after %v (all reads %+v); want after %v: the read for the stop the read at 5 shows starts again at the cursor, since the read before it took a stop",
+			root, starts, reads, want)
+	}
+}
+
 type reopenBeforeTheReadAfterAMissedEvent struct {
 	record.Store
 	key    string
