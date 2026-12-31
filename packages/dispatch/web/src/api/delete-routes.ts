@@ -1,26 +1,31 @@
+import type { ApiError } from "./client";
 import type { PathsOf } from "./paths";
 
-export const NOT_FOUND_ON_REPEAT = {
-  "/api/v1/artifacts/{id}": "done",
-  "/api/v1/asks/{id}/followers/{session_id}": "failed",
-  "/api/v1/issues/{key}/claim": "failed",
-  "/api/v1/projects/{key}/legion/daemon": "done",
-  "/api/v2/artifacts/{id}/subscribers/{session_id}": "failed",
-  "/api/v2/comments/{id}": "failed",
-  "/api/v2/issues/{key}/subscribers/{session_id}": "failed",
-  "/api/v2/me/agent-tokens/{id}": "failed",
-  "/api/v2/me/github-account": "failed",
-  "/api/v2/me/push-subscriptions/{id}": "done",
-  "/api/v2/projects/{key}/access/persons/{email}": "failed",
-  "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}": "failed",
-} as const satisfies Partial<Record<PathsOf<"delete">, "done" | "failed">>;
+export const GONE_ANSWERS = {
+  "/api/v1/artifacts/{id}": "ARTIFACT_NOT_FOUND",
+  "/api/v1/asks/{id}/followers/{session_id}": "FOLLOWER_NOT_FOUND",
+  "/api/v1/issues/{key}/claim": null,
+  "/api/v1/projects/{key}/legion/daemon": "NOT_FOUND",
+  "/api/v2/artifacts/{id}/subscribers/{session_id}": null,
+  "/api/v2/comments/{id}": null,
+  "/api/v2/issues/{key}/subscribers/{session_id}": null,
+  "/api/v2/me/agent-tokens/{id}": null,
+  "/api/v2/me/github-account": null,
+  "/api/v2/me/push-subscriptions/{id}": "PUSH_SUBSCRIPTION_NOT_FOUND",
+  "/api/v2/projects/{key}/access/persons/{email}": null,
+  "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}": "SOURCE_NOT_FOUND",
+} as const satisfies Partial<Record<PathsOf<"delete">, string | null>>;
 
-export type DeleteRoute = keyof typeof NOT_FOUND_ON_REPEAT;
+export type DeleteRoute = keyof typeof GONE_ANSWERS;
 
-const doneRoutes = Object.entries(NOT_FOUND_ON_REPEAT)
-  .filter(([, means]) => means === "done")
-  .map(([route]) => new RegExp(`^${route.replaceAll(/\{[^}]+\}/gu, "[^/]+")}$`, "u"));
+const goneAnswers = Object.entries(GONE_ANSWERS).map(([route, code]) => ({
+  code,
+  spelled: new RegExp(`^${route.replaceAll(/\{[^}]+\}/gu, "[^/]+")}$`, "u"),
+}));
 
-export function notFoundOnRepeatIsDone(path: string): boolean {
-  return doneRoutes.some((route) => route.test(path));
+export function repeatFoundItGone(path: string, refusal: ApiError): boolean {
+  return (
+    refusal.status === 404 &&
+    goneAnswers.some(({ code, spelled }) => code === refusal.code && spelled.test(path))
+  );
 }

@@ -6,8 +6,9 @@ body: |-
   undo a change that somebody else had made between the two. This holds for a comment's edit and
   deletion, a member's kind, an architecture source, a disconnect from GitHub, a device's
   notifications and the stop of an answer in the bar.
-  When the second send of a claim's release, a comment's deletion or an architecture source's removal
-  finds no such issue, comment or project, the page says so. Before, it showed the change as made.
+  When the second send of a claim's release, of a comment's deletion, or of a removal of an architecture
+  source or of a project's Legion daemon finds no such issue, comment or project, the page says so.
+  Before, it showed the change as made.
   A save that nobody confirmed for 24 hours is no longer sent again on its own. The page says that the
   next try is a new write, and to check first that nobody has made a newer change.
 time: 2026-12-31T12:00:00Z

@@ -85,6 +85,7 @@ const put: WriteRequest = {
 function resentToNothing(
   writes: Writes,
   request: WriteRequest,
+  code: string,
   kind: typeof plainWrite | typeof unsubscribeWrite.kind = plainWrite
 ): Promise<unknown> {
   let attempts = 0;
@@ -97,7 +98,7 @@ function resentToNothing(
     write: attemptOf(request, () => {
       attempts += 1;
       return Promise.reject(
-        attempts === 1 ? dropped() : new ApiError(404, { code: "NOT_THERE", error: "not there" })
+        attempts === 1 ? dropped() : new ApiError(404, { code, error: "not there" })
       );
     }),
   });
@@ -1994,16 +1995,22 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
   });
 });
 
-test("a resent DELETE answered 404 lands where its route answers so for what is gone", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const remove: WriteRequest = { method: "DELETE", path: "/api/v1/artifacts/artifact-1" };
-    const landed = resentToNothing(writes, remove);
-    await tick(1_500);
-    expect(await landed).toBeNull();
-    expect(writes.rows()).toEqual([]);
-  });
-});
+test.each([
+  ["SOURCE_NOT_FOUND", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
+  ["ARTIFACT_NOT_FOUND", "/api/v1/artifacts/artifact-1"],
+])(
+  "a resent DELETE answered 404 %s lands where its route says so of what is gone",
+  async (code, path) => {
+    await onFakeClock(async () => {
+      const { writes } = storeOf();
+      const remove: WriteRequest = { method: "DELETE", path };
+      const landed = resentToNothing(writes, remove, code);
+      await tick(1_500);
+      expect(await landed).toBeNull();
+      expect(writes.rows()).toEqual([]);
+    });
+  }
+);
 
 test("a resent unsubscribe is refused by a 404, since its key would answer for a first try that landed", async () => {
   await onFakeClock(async () => {
@@ -2012,27 +2019,56 @@ test("a resent unsubscribe is refused by a 404, since its key would answer for a
       method: "DELETE",
       path: "/api/v2/issues/CORE-1/subscribers/planner",
     };
-    const refused = resentToNothing(writes, remove, unsubscribeWrite.kind).catch(
-      (error: unknown) => error
-    );
+    const refused = resentToNothing(
+      writes,
+      remove,
+      "SUBSCRIBER_NOT_FOUND",
+      unsubscribeWrite.kind
+    ).catch((error: unknown) => error);
     await tick(1_500);
     const refusal = await refused;
-    expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
+    expect(refusal).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND", status: 404 });
     expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
     expect(row(writes)).toMatchObject({ status: "refused" });
   });
 });
 
 test.each([
-  ["a person's removal", "/api/v2/projects/CORE/access/persons/bob%40example.com", true, "refused"],
-  ["a token's revoke", "/api/v2/me/agent-tokens/token-1", true, "refused"],
-  ["a claim's release", "/api/v1/issues/CORE-1/claim", undefined, "refused"],
-  ["a document's deletion", "/api/v1/artifacts/artifact-1", undefined, "landed"],
+  [
+    "a person's removal",
+    "PROJECT_NOT_FOUND",
+    "/api/v2/projects/CORE/access/persons/bob%40example.com",
+    true,
+    "refused",
+  ],
+  ["a token's revoke", "AGENT_TOKEN_NOT_FOUND", "/api/v2/me/agent-tokens/token-1", true, "refused"],
+  ["a claim's release", "ISSUE_NOT_FOUND", "/api/v1/issues/CORE-1/claim", undefined, "refused"],
+  [
+    "a document's deletion",
+    "ARTIFACT_NOT_FOUND",
+    "/api/v1/artifacts/artifact-1",
+    undefined,
+    "landed",
+  ],
+  [
+    "a source's removal",
+    "SOURCE_NOT_FOUND",
+    "/api/v2/projects/CORE/architecture-sources/legion/arch",
+    undefined,
+    "landed",
+  ],
+  [
+    "a source's removal",
+    "PROJECT_NOT_FOUND",
+    "/api/v2/projects/CORE/architecture-sources/legion/arch",
+    undefined,
+    "refused",
+  ],
 ])(
-  "%s that an earlier page kept is judged by its route when its repeat is answered 404",
-  async (_change, path, underKey, ending) => {
+  "%s that an earlier page kept is judged by its route when its repeat is answered 404 %s",
+  async (_change, code, path, underKey, ending) => {
     await onFakeClock(async () => {
-      const notFound = new ApiError(404, { code: "NOT_THERE", error: "not there" });
+      const notFound = new ApiError(404, { code, error: "not there" });
       const send = spyOn(api, "send").mockImplementation((request, bounds) => {
         bounds.sent?.(request);
         return Promise.reject(notFound);

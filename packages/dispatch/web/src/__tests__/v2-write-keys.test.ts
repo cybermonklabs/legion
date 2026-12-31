@@ -14,7 +14,7 @@ import {
   projectAccessRequest,
   type WriteBounds,
 } from "../api/client";
-import { type DeleteRoute, NOT_FOUND_ON_REPEAT } from "../api/delete-routes";
+import { type DeleteRoute, GONE_ANSWERS } from "../api/delete-routes";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { settle } from "./fake-clock";
 
@@ -254,31 +254,42 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
   expect(withoutKey).toEqual(["PUT /api/v2/settings/delivery"]);
 });
 
-test("each DELETE whose answer was lost and whose repeat is answered 404 ends as its route's row says", async () => {
-  jest.useFakeTimers();
-  try {
-    const ended: Record<string, string> = {};
-    for (const [route, send] of Object.entries(DELETES)) {
-      let sends = 0;
-      const api = createApiClient(() => {
-        sends += 1;
-        return sends === 1
-          ? Promise.reject(new TypeError("Failed to fetch"))
-          : Promise.resolve(Response.json({ code: "NOT_FOUND", error: "gone" }, { status: 404 }));
-      });
-      const ending = writeUnderKey((bounds) => send(api, bounds), `press of ${route}`, {
-        carried: null,
-      }).then(
-        (answer) => (answer === null ? "done" : "answered"),
-        (error: unknown) => (error instanceof ApiError && error.status === 404 ? "failed" : error)
-      );
-      await settle();
-      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
-      ended[route] = String(await ending);
-      expect(sends, route).toBe(2);
+test.each([
+  ["its route's row names", (code: string | null) => code],
+  ["its route's row does not name", () => null],
+])(
+  "a DELETE whose answer was lost and whose repeat is answered a 404 that %s",
+  async (_which, named) => {
+    jest.useFakeTimers();
+    try {
+      const ended: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const [route, send] of Object.entries(DELETES)) {
+        const code = named(GONE_ANSWERS[route as DeleteRoute]);
+        expected[route] = code === null ? "failed" : "done";
+        let sends = 0;
+        const api = createApiClient(() => {
+          sends += 1;
+          return sends === 1
+            ? Promise.reject(new TypeError("Failed to fetch"))
+            : Promise.resolve(
+                Response.json({ code: code ?? "OTHER_NOT_FOUND", error: "gone" }, { status: 404 })
+              );
+        });
+        const ending = writeUnderKey((bounds) => send(api, bounds), `press of ${route}`, {
+          carried: null,
+        }).then(
+          (answer) => (answer === null ? "done" : "answered"),
+          (error: unknown) => (error instanceof ApiError && error.status === 404 ? "failed" : error)
+        );
+        await settle();
+        jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+        ended[route] = String(await ending);
+        expect(sends, route).toBe(2);
+      }
+      expect(ended).toEqual(expected);
+    } finally {
+      jest.useRealTimers();
     }
-    expect(ended).toEqual(NOT_FOUND_ON_REPEAT);
-  } finally {
-    jest.useRealTimers();
   }
-});
+);

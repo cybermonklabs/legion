@@ -21,7 +21,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { notFoundOnRepeatIsDone } from "../../api/delete-routes";
+import { repeatFoundItGone } from "../../api/delete-routes";
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
@@ -379,9 +379,12 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen, first ?? underKey);
         }
-        const repeatNotFound =
-          unseen !== undefined && error instanceof ApiError && error.status === 404;
-        if (repeatNotFound && first?.method === "DELETE" && notFoundOnRepeatIsDone(first.path)) {
+        if (
+          unseen !== undefined &&
+          first?.method === "DELETE" &&
+          error instanceof ApiError &&
+          repeatFoundItGone(first.path, error)
+        ) {
           return null;
         }
         if (regained) {
