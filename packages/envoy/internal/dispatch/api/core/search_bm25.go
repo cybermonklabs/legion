@@ -1103,7 +1103,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		if matched, err = countAuthorFirst(ctx, tx, parameters, broadened, deadline); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
-		wider, _, err := readBM25As(ctx, tx, parameters, broadened, matched, deadline)
+		wider, _, err := readBM25As(ctx, tx, parameters, broadened, matched, boundClock.Now().Add(deadline.Sub(boundClock.Now())/2))
 		if err != nil {
 			return wider, err
 		}
