@@ -212,7 +212,7 @@ test("a Dispatch issue's resolved repository takes precedence over its project d
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 5_000);
 
 async function verifyLearningPull(missingArchitecture: boolean) {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-github-learning-"));

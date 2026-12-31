@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 
+export {};
+
 type ExpectedFixture = [
   evidence: string,
   minimum: number,

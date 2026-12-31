@@ -202,6 +202,15 @@ T7_TEST_FILES = [_test_file(fixture) for fixture in _PARTITIONS] + [
     for fixture in fixtures
 ] + [_test_file("t7-sample-learning")]
 
+_COMMAND_TIMEOUTS = {
+    "github-learning": "--timeout=40000",
+    "learn-cli": "--timeout=30000",
+    "learn-dispatch": "--timeout=35000",
+    "learning-file-recovery": "--timeout=30000",
+    "learning-review-wake": "--timeout=30000",
+    "learning-verdict": "--timeout=40000",
+}
+
 
 def _escape_pattern(case):
     for special in ["\\", ".", "*", "+", "?", "^", "$", "(", ")", "[", "]", "{", "}", "|"]:
@@ -211,7 +220,7 @@ def _escape_pattern(case):
 
 def _shard(name, data, expected, pattern = None):
     files = [_test_file(fixture) for fixture in expected]
-    args = ["--timeout=45000"]
+    args = [_COMMAND_TIMEOUTS[fixture] for fixture in expected if fixture in _COMMAND_TIMEOUTS]
     if pattern:
         args += ["--test-name-pattern", shell.quote(pattern.replace("$", "$$"))]
     bun_test(
@@ -252,6 +261,8 @@ def owner_proxy_learning_tests(data):
     sample_cases = _titles("C9 learning intake uses the durable journal for %s", [
         "earliest verified disagreement",
         "earliest verified agreement",
+        "same choice with different instructions",
+        "footer-only difference",
         "delegated reply",
         "different judge session",
         "different original revision",

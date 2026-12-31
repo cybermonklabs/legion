@@ -68,16 +68,16 @@ test("an answer to a learning review uses the same ask ID in a slug or UUID refe
   });
 });
 
-test("an agreeing sample never falls through to the direct-answer trigger", () => {
+test("a legacy question sample flag alone cannot teach", () => {
   const sample = { ...prior, type: "verdict", verdict: "act", sample: true, selected: ["Keep"] };
   expect(dispatchLesson(event, "questions", owner, [sample])).toBeUndefined();
   const different = dispatchLesson(event, "questions", owner, [
     { ...sample, selected: ["Revert"] },
   ]);
-  expect(different).toMatchObject({ trigger: "sampled_disagreement", corrects: sample.id });
+  expect(different).toBeUndefined();
 });
 
-test("an approval teaches when the owner disagrees with a sampled request for changes", () => {
+test("a legacy approval sample flag alone cannot teach", () => {
   const sample = {
     ...prior,
     kind: "approvals",
@@ -87,10 +87,7 @@ test("an approval teaches when the owner disagrees with a sampled request for ch
     action: "request_changes",
   };
   const deciding = { ...event, ownerAnswer: { user: owner, selected: ["Approve"], at } };
-  expect(dispatchLesson(deciding, "approvals", owner, [sample])).toMatchObject({
-    trigger: "sampled_disagreement",
-    corrects: sample.id,
-  });
+  expect(dispatchLesson(deciding, "approvals", owner, [sample])).toBeUndefined();
   const agreeing = { ...deciding, ownerAnswer: { user: owner, selected: ["Request changes"], at } };
   expect(dispatchLesson(agreeing, "approvals", owner, [sample])).toBeUndefined();
 });

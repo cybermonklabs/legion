@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { JsonValue } from "../kinds/registry.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
@@ -6,6 +7,7 @@ import { stopIsCurrent } from "./judge-work.ts";
 import { deploymentAnswerLink, observeDeploymentLearning } from "./learning-deployment.ts";
 import { github } from "./learning-github-api.ts";
 import { hasProxyDisclosure } from "./learning-github-origin.ts";
+import { isSelectedSample, type LearningSamples, readLearningSamples } from "./learning-samples.ts";
 import { coverHadStopped, type DecisionInterval } from "./learning-times.ts";
 import { decisionAction } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
@@ -37,7 +39,8 @@ function actionFor(kind: GitHubOwnerDecision["kind"], action: string): string {
 export async function recordGitHubLearning(
   config: ProxyConfig,
   ledger: Ledger,
-  decision: GitHubOwnerDecision
+  decision: GitHubOwnerDecision,
+  sampling?: LearningSamples
 ) {
   if (decision.proxyAct || decision.login.toLowerCase() !== config.owner.github.toLowerCase())
     return;
@@ -92,12 +95,14 @@ export async function recordGitHubLearning(
   const priorLink = confirmed?.link ?? confirmed?.act_link;
   if (
     priorLink === decision.link ||
-    (confirmed && typeof priorLink !== "string") ||
-    ((verdict?.sample === true || confirmed) && (!proposal || proposal === action))
+    (confirmed && (typeof priorLink !== "string" || !proposal || proposal === action))
   )
     return;
-  const trigger =
-    verdict?.sample === true ? "sampled_disagreement" : confirmed ? "correction" : "direct";
+  if (!confirmed && (
+    earlier.some((entry) => entry.type === "verdict" && entry.sample === true) ||
+    isSelectedSample(sampling ?? await readLearningSamples(config, []), decision.kind, decision.item, decision.revision as JsonValue)
+  )) return;
+  const trigger = confirmed ? "correction" : "direct";
   const session =
     process.env.OMP_SESSION_ID ??
     process.env.ENVOY_SESSION_ID ??
@@ -124,7 +129,7 @@ export async function recordGitHubLearning(
       link: decision.link,
       answer: decision.body.trim() || decision.action,
       trigger,
-      corrects: confirmed?.id ?? (trigger === "sampled_disagreement" ? verdict?.id : undefined),
+      corrects: confirmed?.id,
     })
   );
 }
@@ -133,9 +138,12 @@ export async function observeGitHubLearning(
   config: ProxyConfig,
   ledger: Ledger,
   records: ProxyEntry[],
-  onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>
+  onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>,
+  sampling?: LearningSamples
 ) {
-  await observeDeploymentLearning(config, ledger, records, recordGitHubLearning);
+  await observeDeploymentLearning(config, ledger, records, (config, ledger, decision) =>
+    recordGitHubLearning(config, ledger, decision, sampling)
+  );
   const found = records.filter(
     (entry) => entry.type === "decision_observed" && entry.kind === "code_owner_reviews"
   );
@@ -203,7 +211,7 @@ export async function observeGitHubLearning(
       at,
       body,
       proxyAct: hasProxyDisclosure(body, "code_owner_reviews"),
-    });
+    }, sampling);
     if (answer) records.push(answer);
   }
 }

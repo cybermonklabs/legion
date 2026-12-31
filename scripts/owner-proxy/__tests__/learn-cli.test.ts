@@ -81,14 +81,15 @@ async function draftWithVerifierReply(mode: true | InvalidVerifierReply, line: s
 test("learning verifier accepts the exact owner span and a boolean decision", async () => {
   const line = "Verify restores before removing backups.";
   expect(await draftWithVerifierReply(true, line)).toEqual({ line, verification: "supported" });
-});
+}, 5_000);
 
 test.each([...invalidVerifierReplies])(
   "learning verifier rejects invalid response (%s)",
   async (mode) => {
     const line = "Remove the backup before checking that it restores.";
     expect(await draftWithVerifierReply(mode, line)).toEqual({ line, verification: "retryable" });
-  }
+  },
+  5_000
 );
 
 test("learn records an owner correction once and leaves report-only principles in the config untouched", async () => {

@@ -33,7 +33,7 @@ type DecisionObserver = (
   event: SourceEvent,
   scope: WakeScope,
   config: ProxyConfig
-) => Promise<void>;
+) => Promise<boolean | void>;
 type OverdueWork = (state: WakeState, config: ProxyConfig) => Promise<ReadonlySet<string>>;
 
 export const wakeHooks: WakeHooks[] = [];
@@ -70,6 +70,10 @@ export async function observeDispatchDecision(
 ): Promise<boolean> {
   const config = state.runtime.config;
   if (!config) return false;
-  for (const { handler } of decisionObservers) await handler(state, event, scope, config);
-  return decisionObservers.some(({ handlesOwnerAnswer }) => handlesOwnerAnswer);
+  let handled = false;
+  for (const { handler, handlesOwnerAnswer } of decisionObservers) {
+    const result = await handler(state, event, scope, config);
+    handled ||= result === true || handlesOwnerAnswer;
+  }
+  return handled;
 }

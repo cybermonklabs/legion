@@ -75,6 +75,7 @@ test("GitHub learning gets its cover handoff from the configured ledger", () => 
     import { recordGitHubLearning } from ${JSON.stringify(module)};
     const cutoff = ${JSON.stringify(ownerCutoff)};
     const config = {
+      path: process.execPath,
       owner: { github: "test-owner", email: "owner@example.test" },
       projects: {},
       kinds: { code_owner_reviews: "shadow" },
@@ -112,6 +113,7 @@ function observeReviews(probe: string) {
   const program = `
     import { observeGitHubLearning } from ${JSON.stringify(module)};
     const config = {
+      path: process.execPath,
       owner: { github: "test-owner", email: "owner@example.test" },
       projects: {},
       kinds: { code_owner_reviews: "shadow" },

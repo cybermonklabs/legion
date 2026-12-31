@@ -97,7 +97,7 @@ export const t7AnswerRegressions: { name: string; run: () => void | Promise<void
           owner,
           [confirmed, completion]
         )
-      ).toMatchObject({ trigger: "correction", corrects: completion.id });
+      ).toBeUndefined();
 
       const mismatches = [
         ["token", { ...predecessor, act: { ...act, token_id: "wrong-token" } }],
@@ -194,10 +194,7 @@ export const t7AnswerRegressions: { name: string; run: () => void | Promise<void
       const lesson = dispatchLesson(correction, kind, captureOwner, journal);
       expect(lesson).toMatchObject(expected);
       expect(dispatchLesson(correction, kind, captureOwner, completed)).toEqual(lesson);
-      expect(dispatchLesson(correction, kind, captureOwner, [original, completion])).toMatchObject({
-        ...expected,
-        corrects: completion.id,
-      });
+      expect(dispatchLesson(correction, kind, captureOwner, [original, completion])).toBeUndefined();
 
       const label = parseEntry(task10Capture.label);
       expect(label).toMatchObject(expected);

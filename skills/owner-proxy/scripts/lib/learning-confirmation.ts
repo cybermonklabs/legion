@@ -2,6 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { asObject } from "./json.ts";
 import { reviewAskId } from "./learning-review-ref.ts";
 
+export type LearningRecord = {
+  type: string;
+  kind: string;
+  id: string;
+  at: string;
+} & Record<string, unknown>;
+
 function eventNumber(row: Record<string, unknown>) {
   const id = row.source_event_id;
   if (
@@ -15,7 +22,7 @@ function eventNumber(row: Record<string, unknown>) {
   }
 }
 
-function isRepairCheckpoint(row: Record<string, unknown>) {
+export function isRepairCheckpoint(row: Record<string, unknown>) {
   return row.type === "review_repair_attempt" && row.stage === "repaired" && row.state === "final";
 }
 
@@ -48,8 +55,12 @@ export function sourceConfirmedDispatchRepair(
         row.project === original.project &&
         isDeepStrictEqual(row.revision, original.revision)
     ) &&
+    checkpoint.attempt_id === attempt.id &&
     typeof checkpoint.correction_id === "string" &&
     attempt.correction_id === checkpoint.correction_id &&
+    typeof checkpoint.judge_session === "string" &&
+    !!checkpoint.judge_session &&
+    checkpoint.session === checkpoint.judge_session &&
     attempt.session === checkpoint.judge_session &&
     typeof checkpoint.token_id === "string" &&
     !!checkpoint.token_id &&
@@ -108,39 +119,68 @@ export function matchesRepairedDispatchAnswer(
   item: string,
   owner: string
 ): boolean {
-  const receipt = repairedReceipt(row);
-  if (
-    typeof receipt?.id !== "string" ||
-    !receipt.id ||
-    typeof receipt.at !== "string" ||
-    typeof previous.at !== "string" ||
-    Date.parse(receipt.at) !== Date.parse(previous.at)
-  )
-    return false;
+  const receipt = asObject(row.receipt);
+  const act = asObject(previous.act);
+  const event = receipt?.source_event_id;
   const ask = reviewAskId(item);
   const previousId =
     typeof previous.id === "string" && previous.id.trim() ? previous.id : undefined;
-  if (receipt.id !== (previousId ?? (ask ? `${ask}:${previous.at}` : undefined))) return false;
-  const event = receipt.source_event_id;
-  if (isRepairCheckpoint(row)) {
-    const act = asObject(previous.act);
-    if (
-      previous.at !== receipt.at ||
-      (previous.source_event_id !== undefined && previous.source_event_id !== event) ||
-      typeof previous.user !== "string" ||
-      previous.user.toLowerCase() !== owner.toLowerCase() ||
-      act?.session !== row.judge_session ||
-      act?.token_id !== row.token_id
-    )
-      return false;
-  }
   return (
-    event === undefined ||
-    (typeof event === "number" &&
-      Number.isSafeInteger(event) &&
-      event > 0 &&
-      event < correctionEvent)
+    isRepairCheckpoint(row) &&
+    typeof previous.at === "string" &&
+    Number.isFinite(Date.parse(previous.at)) &&
+    receipt !== null &&
+    receipt.at === previous.at &&
+    receipt.id === (previousId ?? (ask ? `${ask}:${previous.at}` : undefined)) &&
+    typeof previous.user === "string" &&
+    previous.user.toLowerCase() === owner.toLowerCase() &&
+    act?.session === row.judge_session &&
+    act?.token_id === row.token_id &&
+    typeof event === "number" &&
+    Number.isSafeInteger(event) &&
+    event > 0 &&
+    event < correctionEvent &&
+    (previous.source_event_id === undefined || previous.source_event_id === event)
   );
+}
+
+export function latestDispatchAct(
+  records: readonly LearningRecord[],
+  previous: readonly LearningRecord[],
+  answeredAt: number
+): LearningRecord | null | undefined {
+  const acts = new Set(
+    previous.filter(({ type }) => ["confirmed", "sending", "sent", "unknown"].includes(type))
+  );
+  const confirmed = new Map(
+    previous.filter(({ type }) => type === "confirmed").map((entry) => [entry.id, entry])
+  );
+  const latest = records
+    .filter(
+      (entry) =>
+        acts.has(entry) ||
+        ((isRepairCheckpoint(entry) || entry.type === "review_repaired") &&
+          confirmed.has(String(entry.repair_of ?? entry.entry_id)) &&
+          dispatchActTime(entry, entry.at) <= answeredAt)
+    )
+    .reduce<LearningRecord | undefined>(
+      (latest, entry) =>
+        !latest || dispatchActTime(entry, entry.at) >= dispatchActTime(latest, latest.at)
+          ? entry
+          : latest,
+      undefined
+    );
+  if (!latest || acts.has(latest)) return latest;
+  const checkpoint =
+    latest.type === "review_repaired"
+      ? records.findLast((entry) => isCompletedRepairAlias(latest, entry) && isRepairCheckpoint(entry))
+      : latest;
+  if (!checkpoint) return null;
+  const original = confirmed.get(String(checkpoint.repair_of));
+  const attempt = records.find(({ id }) => id === checkpoint.attempt_id);
+  return original && sourceConfirmedDispatchRepair(checkpoint, original, attempt)
+    ? checkpoint
+    : null;
 }
 
 export function matchesConfirmedDispatchAnswer(

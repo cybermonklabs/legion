@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { JsonValue, SourceEvent, WorkItem } from "../kinds/registry.ts";
+import type { JsonValue, WorkItem } from "../kinds/registry.ts";
 import { registerCommand } from "./cli.ts";
 import { captureCommand } from "./commands.ts";
 import { effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
@@ -9,7 +9,7 @@ import { type ProxyFailure, reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { learnEntry } from "./learning.ts";
-import { recoverDispatchCorrections } from "./learning-corrections.ts";
+import { observeDispatchAnswer, prepareLearningWake, recoverDispatchCorrections } from "./learning-corrections.ts";
 import { learningEvidence } from "./learning-evidence.ts";
 import { observeGitHubLearning } from "./learning-github-answer.ts";
 import {
@@ -18,36 +18,14 @@ import {
   retryableLearningVerification,
   reviewPrincipleId,
 } from "./learning-ledger.ts";
-import {
-  activePrincipleLines,
-  answerText,
-  dispatchLesson,
-  learningAnswer,
-} from "./learning-records.ts";
+import { activePrincipleLines, admitsDispatchRepairCorrection, answerText, learningAnswer } from "./learning-records.ts";
+import { recoverCompletedDispatchRepairs } from "./learning-repair-read.ts";
 import { recoverReviewAsks } from "./learning-review-ask.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
+import { admitsLearningSample, readLearningSamples, recordSampleLearning } from "./learning-samples.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { registerDispatchDecisionObserver, registerWakeHooks } from "./wake-hooks.ts";
-import type { WakeScope, WakeState } from "./wake-state.ts";
-
-export async function observeDispatchAnswer(
-  state: WakeState,
-  event: SourceEvent,
-  scope: WakeScope,
-  config: ProxyConfig
-) {
-  const mode = scope.mode(event.item.project);
-  if (mode === "off") return;
-  let records = state.records;
-  if (scope.kind === "questions" && event.ownerAnswer !== undefined) {
-    const ledger = openLedger(config.ledger);
-    const current = await ledger.readDays();
-    await recoverReviewAsks(ledger, current, { item: event.item.item });
-    records = current;
-  }
-  const fields = dispatchLesson(event, scope.kind, config.owner.email, records);
-  if (fields) await state.append({ ...fields, mode, state: "final" });
-}
+export { observeDispatchAnswer } from "./learning-corrections.ts";
 
 export async function pendingLearningWork(
   config: ProxyConfig,
@@ -57,7 +35,12 @@ export async function pendingLearningWork(
 ): Promise<readonly WorkItem[]> {
   const records = await ledger.readDays();
   if (stopIsCurrent(records)) return [];
-  if (!reviewOnly) await recoverDispatchCorrections(config, ledger, records);
+  const samples = reviewOnly ? undefined : await readLearningSamples(config, records);
+  if (samples) {
+    await recoverCompletedDispatchRepairs(config, ledger, records);
+    await recoverDispatchCorrections(config, ledger, records, samples);
+    await recordSampleLearning(config, ledger, samples, records);
+  }
   const failed = new Map<string, ProxyFailure>();
   const readFailure = (entry: Pick<ProxyEntry, "id" | "kind" | "item">, error: unknown) => {
     const key = `learning-read:${entry.id}`;
@@ -87,16 +70,16 @@ export async function pendingLearningWork(
     });
   }
   await reconcileLearning(config, ledger, records, undefined, readFailure);
-  if (!reviewOnly) {
+  if (samples) {
     try {
-      await observeGitHubLearning(config, ledger, records, readFailure);
+      await observeGitHubLearning(config, ledger, records, readFailure, samples);
     } catch (error) {
       readFailure({ id: "observation", kind: "proxy" }, error);
     }
   }
   for (const failure of failed.values())
     await reportUsingLedger(config, failure, undefined, ledger);
-  if (reviewOnly) return [];
+  if (!samples) return [];
   const ownerReviews = new Set(records.map(learningReviewAskId).filter(Boolean));
   const retired = new Set(
     records.filter((entry) => entry.type === "principle_retired").map((entry) => entry.principle_id)
@@ -130,6 +113,8 @@ export async function pendingLearningWork(
       (entry.kind === "questions" && ownerReviews.has(reviewAskId(entry.item))) ||
       finished.has(entry.id) ||
       !learningAnswer(entry, config.owner.email) ||
+      !admitsDispatchRepairCorrection(entry, records, config.owner.email) ||
+      !admitsLearningSample(entry, samples, records) ||
       !entry.project ||
       !entry.item
     )
@@ -191,20 +176,7 @@ export function registerLearningCommands() {
   registerCommand("learning-evidence", learningEvidence);
   registerDispatchDecisionObserver(observeDispatchAnswer);
   registerWakeHooks({
-    async beforeWork({ ledger }, state) {
-      await recoverReviewAsks(ledger, await ledger.readDays(), {
-        async unreadable(ref, matches, error) {
-          state.ownerHolds.push((kind, item) => kind === "questions" && matches(item));
-          await state.report({
-            type: "source_unreadable",
-            key: `learning-review-asks:${ref}`,
-            kind: "questions",
-            item: ref,
-            message: `Learning could not verify pending review asks for ${ref}: ${String(error)}`,
-          });
-        },
-      });
-    },
+    beforeWork: prepareLearningWake,
     learningWork: pendingLearningWork,
   });
 }

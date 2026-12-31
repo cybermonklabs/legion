@@ -18,7 +18,7 @@ function observeDeployments(probe: string) {
   const program = `
     import ${JSON.stringify(new URL("learning-entries.ts", scripts).href)};
     import { observeGitHubLearning } from ${JSON.stringify(new URL("learning-github-answer.ts", scripts).href)};
-    const config = { projects: {}, kinds: { deployments: 'shadow' }, owner: { github: 'owner', email: 'owner@example.test' } };
+    const config = { path: process.execPath, projects: {}, kinds: { deployments: 'shadow' }, owner: { github: 'owner', email: 'owner@example.test' } };
     const revision = {
       run_id: 81, run_attempt: 3, environment_id: 2, environment: 'SMOKE',
       head: '1111111111111111111111111111111111111111',
@@ -123,7 +123,7 @@ test("deployment learning uses audit time or a complete post-cover source interv
   expect(unproved).toEqual([]);
 });
 
-test("sampled deployment approval and rejection teach only on disagreement", () => {
+test("legacy deployment sample flags hold approvals and rejections", () => {
   const result = observeDeployments(`
     const pairs = [
       ['approve', 'approved'], ['approve', 'rejected'],
@@ -138,29 +138,7 @@ test("sampled deployment approval and rejection teach only on disagreement", () 
       ))),
     ));
   `);
-  for (const [index, writes] of result.entries()) {
-    const evidence =
-      index === 0
-        ? { answered_at: after, audit_receipt: auditReceipt }
-        : {
-            observed_at: latest,
-            decision_interval: {
-              lower: after,
-              upper: latest,
-              pending_receipt: pendingReceipt,
-              reviewed_receipt: reviewedReceipt,
-            },
-          };
-    const lesson = {
-      type: "owner_answer",
-      trigger: "sampled_disagreement",
-      corrects: verdictId,
-      link,
-      ...evidence,
-    };
-    expect(writes).toMatchObject([[], [lesson], [lesson], []]);
-  }
-  expect(result).toHaveLength(2);
+  expect(result).toEqual([[[], [], [], []], [[], [], [], []]]);
 });
 
 test("deployment learning separates owner prose from the proxy's published act", () => {

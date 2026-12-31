@@ -31,6 +31,13 @@ if (route === '/api/v1/events/log') {
     ? [{ id: 11, type: 'ask.answered', kind: 'question', project: 'SMOKE' }] : [];
 } else if (route === '/api/v2/events/11' && request.searchParams.get('assignee') === 'me' && request.searchParams.get('kind') === 'ask') {
   answer = state;
+} else if (route === '/api/v1/issues/' + state.issue_key + '/events' && request.searchParams.get('ids') === '10') {
+  await Bun.write(process.env.T7_DISPATCH_FIXTURE + '.repair-read', path);
+  answer = [{
+    id: 10, type: 'ask.answered', issue_key: state.issue_key, project: state.project,
+    actor: { kind: 'user', id: state.payload.answer.user, proven: true, act: state.payload.previous_answer.act },
+    payload: { ...state.payload, answer: state.payload.previous_answer }
+  }];
 } else if (route === '/api/v1/inbox' && request.searchParams.get('kind') === 'ask' && request.searchParams.get('waiting_on') === 'human') {
   answer = state.empty && request.searchParams.get('confirm_empty') === 'true' ? { status: 'none_waiting' } : [];
 } else if (route === '/api/v1/asks/' + state.payload.id) {
@@ -58,6 +65,8 @@ test.each([
   "corrected_repair",
   "corrected_repair_text",
   "other_repair_answer",
+  "completion_only_repair",
+  "native_repair_checkpoint_recovered",
 ] as const)(
   "wake records native Dispatch answers and schedules eligible teaching for %s",
   async (variant) => {
@@ -112,10 +121,13 @@ console.log(JSON.stringify(output));
       const delegated = variant === "token";
       const nativeReceipt =
         variant === "read_back" || variant === "late_confirmation" || variant === "wrong_token";
+      const completionOnly = variant === "completion_only_repair";
+      const recoverCheckpoint = variant === "native_repair_checkpoint_recovered";
       const repaired =
         variant === "corrected_repair" ||
         variant === "corrected_repair_text" ||
-        variant === "other_repair_answer";
+        variant === "other_repair_answer" ||
+        completionOnly || recoverCheckpoint;
       const repairedAnswerId = "93c579e9-acef-4e23-8957-4796f0d6c3f5";
       const correcting = variant === "correction" || nativeReceipt || repaired;
       const predecessor = nativeReceipt
@@ -257,6 +269,7 @@ console.log(JSON.stringify(output));
               actor: "agent:fixture",
               session: "fixture",
               entry_id: confirmed?.id,
+              correction_id: "authorizing-owner-answer",
               repair: {
                 id: repairedAnswerId,
                 link: item,
@@ -266,6 +279,25 @@ console.log(JSON.stringify(output));
             })
           )
         : undefined;
+      let checkpoint;
+      if (repair && confirmed && !completionOnly) {
+        const attempt = await ledger.append(newEntry({
+          ...confirmed, id: undefined, type: "review_repair_attempt", stage: "repair",
+          session: tokenAct.session, repair_of: confirmed.id, correction_id: repair.correction_id,
+          write_request: { source: "dispatch", authority: "owner", path: `/api/v1/asks/${ask}/answer` },
+        }));
+        const sender = {
+          ...attempt, id: undefined, state: "final",
+          attempt_id: attempt.id, judge_session: tokenAct.session, token_id: tokenAct.token_id,
+        };
+        if (recoverCheckpoint) {
+          await ledger.append(newEntry({ ...sender, stage: "sending" }));
+        } else {
+          checkpoint = await ledger.append(newEntry({
+            ...sender, write_request: undefined, stage: "repaired", receipt: repair.repair,
+          }));
+        }
+      }
       if (agreeingSample) {
         await ledger.append(
           newEntry({
@@ -332,6 +364,21 @@ console.log(JSON.stringify(output));
         state: "closed",
       });
       const teaching = wake.work.filter((row: { reason: string }) => row.reason === "teach");
+      if (completionOnly) {
+        expect(teaching).toEqual([]);
+        await invoke("wake");
+        const failureKey = `owner-proxy:dispatch-committed-unattributed:review-repair:completion:${repair?.id}`;
+        expect(await readFile(`${statePath}.repair-read`, "utf8")).toBe(
+          `/api/v1/issues/${issue}/events?ids=10`
+        );
+        expect((await ledger.readDays()).filter((entry) => entry.failure_key === failureKey))
+          .toMatchObject([{ type: "report", state: "committed_unattributed", write_operation: "review_repair" }]);
+        const local = await readFile(join(dir, "legion", "owner-proxy", "reports.jsonl"), "utf8");
+        const reports = local.trim().split("\n").map((line) => JSON.parse(line));
+        expect(reports.filter((entry) => entry.failure_key === failureKey))
+          .toMatchObject([{ type: "dispatch_committed_unattributed" }]);
+        return;
+      }
       if (delegated) {
         expect(teaching).toEqual([]);
         expect(
@@ -363,8 +410,16 @@ console.log(JSON.stringify(output));
           }),
         });
         if (confirmed) {
+          if (recoverCheckpoint) {
+            expect(await readFile(`${statePath}.repair-read`, "utf8")).toBe(
+              `/api/v1/issues/${issue}/events?ids=10`
+            );
+            checkpoint = afterWake.find((row) => row.type === "review_repair_attempt" && row.stage === "repaired");
+            expect(checkpoint).toMatchObject({ judge_session: tokenAct.session, token_id: tokenAct.token_id });
+            expect(afterWake.filter((row) => row.state === "committed_unattributed")).toEqual([]);
+          }
           expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
-            corrects: repair?.id ?? confirmed.id,
+            corrects: checkpoint?.id ?? confirmed.id,
             previous_answer: predecessor,
           });
         } else {
@@ -442,44 +497,7 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     correction_id: "authorizing-owner-answer",
     repair,
   });
-  expect(dispatchLesson(event, "questions", owner, [confirmed, repaired])).toMatchObject({
-    answer: sourceText,
-    trigger: "correction",
-    corrects: repaired.id,
-  });
-  const ownerText = previousAnswer.text;
-  const receiptFooter = "<!-- owner-proxy-repair:fixture-key -->";
-  const note = "The owner's proxy wrote this.";
-  const actFooter = `Owner proxy act ${confirmed.id} (judge delegate).`;
-  const textVariants = [
-    ownerText,
-    `${ownerText}\n\n${note}`,
-    `${ownerText}\n\n${receiptFooter}`,
-    `${ownerText}\n\n${note}\n\n${receiptFooter}`,
-    `${ownerText}\r\n\r\n${note}\r\n\r\n${receiptFooter}`,
-    `${ownerText}\n\n${note}\n\n${actFooter}`,
-  ];
-  for (const recorded of textVariants) {
-    for (const submitted of textVariants) {
-      expect(
-        dispatchLesson(
-          {
-            ...event,
-            previousAnswer: { ...previousAnswer, text: recorded },
-            ownerAnswer: {
-              ...event.ownerAnswer,
-              selected: previousAnswer.selected,
-              text: submitted,
-            },
-          },
-          "questions",
-          owner,
-          [confirmed, repaired]
-        ),
-        `${JSON.stringify(recorded)} → ${JSON.stringify(submitted)}`
-      ).toBeUndefined();
-    }
-  }
+  expect(dispatchLesson(event, "questions", owner, [confirmed, repaired])).toBeUndefined();
   const writeRequest = {
     source: "dispatch",
     authority: "owner",
@@ -511,6 +529,39 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     receipt: repair,
   });
   const journal = [confirmed, attempt, checkpoint];
+  const ownerText = previousAnswer.text;
+  const receiptFooter = "<!-- owner-proxy-repair:fixture-key -->";
+  const note = "The owner's proxy wrote this.";
+  const actFooter = `Owner proxy act ${confirmed.id} (judge delegate).`;
+  const textVariants = [
+    ownerText,
+    `${ownerText}\n\n${note}`,
+    `${ownerText}\n\n${receiptFooter}`,
+    `${ownerText}\n\n${note}\n\n${receiptFooter}`,
+    `${ownerText}\r\n\r\n${note}\r\n\r\n${receiptFooter}`,
+    `${ownerText}\n\n${note}\n\n${actFooter}`,
+  ];
+  for (const recorded of textVariants) {
+    for (const submitted of textVariants) {
+      expect(
+        dispatchLesson(
+          {
+            ...event,
+            previousAnswer: { ...previousAnswer, text: recorded },
+            ownerAnswer: {
+              ...event.ownerAnswer,
+              selected: previousAnswer.selected,
+              text: submitted,
+            },
+          },
+          "questions",
+          owner,
+          journal
+        ),
+        `${JSON.stringify(recorded)} → ${JSON.stringify(submitted)}`
+      ).toBeUndefined();
+    }
+  }
   const correction = dispatchLesson(event, "questions", owner, journal);
   expect(correction).toMatchObject({
     answer: sourceText,
@@ -526,7 +577,7 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     mode: "shadow",
     corrects: repaired.id,
   });
-  expect(dispatchLesson(event, "questions", owner, [...journal, recordedAlias])).toBeUndefined();
+  expect(dispatchLesson(event, "questions", owner, [...journal, repaired, recordedAlias])).toBeUndefined();
   expect(
     dispatchLesson(event, "questions", owner, [confirmed, { ...checkpoint, stage: "sending" }])
   ).toBeUndefined();
@@ -564,5 +615,5 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
       text: previousAnswer.text,
     },
   };
-  expect(dispatchLesson(unchanged, "questions", owner, [confirmed, repaired])).toBeUndefined();
-});
+  expect(dispatchLesson(unchanged, "questions", owner, [...journal, repaired])).toBeUndefined();
+}, 5_000);
