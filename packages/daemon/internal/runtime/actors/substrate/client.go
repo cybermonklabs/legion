@@ -140,6 +140,15 @@ type FormEntry struct{ Key, Value string }
 // egress policy, and ok is false when the actor has none; it then reads the actor again, so the
 // policy is the named actor's. PutEgressPolicy creates the actor's egress policy, or replaces all
 // of its rules. The reads and PutEgressPolicy take the caller's context.
+//
+// PutEgressPolicy has a precondition: no other actor ever takes ref's name in ref's atespace. The
+// fork's policy requests name the actor by atespace and name alone, with no field for its UID or
+// version, so the client reads the actor before and after the write. A replacement that took the
+// name between the two reads could get the policy, and the final read would then answer
+// ErrChanged, after the write. Legion never reuses an actor name in an atespace: the daemon's owner
+// table, actor_owners, keys each actor by its atespace and name and keeps the row after the actor
+// is deleted, so the daemon never creates a second actor under one name. The precondition also
+// needs that only the daemon creates actors in the daemon's atespaces.
 type Client interface {
 	CreateActor(ctx context.Context, atespace, name, template string) (Actor, error)
 	GetActor(ctx context.Context, ref Ref) (Actor, error)
