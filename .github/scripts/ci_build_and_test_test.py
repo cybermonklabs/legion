@@ -649,6 +649,44 @@ class PackageResultsTest(LocalBuildStep):
             self.assertFalse(list((runner / "ci-build-and-test").glob("*.exit")))
 
 
+class CheckedWholeTest(LocalBuildStep):
+    def test_the_record_step_uploads_only_regular_files_that_it_checked_whole(self):
+        """The uploader follows links, zstd can stop before the end of a file, a process can still write to a file, and
+        forms can overlap: a link stays out, such a zstd file stays out, a file held open goes up as a checked copy, and
+        each byte of each overlapping form becomes an x."""
+        runner, ran = self.build_and_test("checked whole")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        uploaded, outside = runner / "bazel-bep", self.temp / "checked whole, outside"
+        (outside / "folder").mkdir(parents=True)
+        for path in outside / "target.json", outside / "folder/inner.json":
+            path.write_text(TOKEN_MARKER + "\n")
+        (uploaded / "alias.json").symlink_to(outside / "target.json")
+        (uploaded / "linked").symlink_to(outside / "folder", target_is_directory=True)
+
+        def zstd(data):
+            return subprocess.run(["zstd", "-qc"], input=data, capture_output=True, check=True).stdout
+        # The first frame's checksum is wrong, so zstd stops there and does not read the second frame.
+        first = zstd(b"the first frame\n")
+        (uploaded / "cut-exec.binpb.zst").write_bytes(first[:-4] + bytes(b ^ 0xff for b in first[-4:]) + zstd(URL_MARKER.encode()))
+        token = "ab-ab-ab"
+        (uploaded / "overlap.json").write_text(token + "-ab\n")
+        url = IDENTITY_REQUEST["ACTIONS_ID_TOKEN_REQUEST_URL"]
+        with open(uploaded / "open.json", "ab", buffering=0) as writer:
+            writer.write(b'{"open":1}\n')
+            for name in "Release report disk reserve", "Record failed targets and how Bazel ended":
+                ran = self.step(name, runner, **dict(IDENTITY_REQUEST, ACTIONS_ID_TOKEN_REQUEST_TOKEN=token))
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+            writer.write(f'{{"late":"{url}"}}\n'.encode())
+        names = {str(path.relative_to(uploaded)) for path in uploaded.rglob("*")}
+        self.assertLessEqual({"open.json", "overlap.json", "bep.json"}, names, "control: the regular files are uploaded")
+        self.assertEqual({"alias.json", "linked", "linked/inner.json"} & names, set(), "links")
+        self.assertNotIn("cut-exec.binpb.zst", names, "a zstd file that does not decode to its end")
+        self.assertEqual((uploaded / "overlap.json").read_text(), "x" * len(token + "-ab") + "\n", "overlapping forms")
+        self.assertEqual(holding(uploaded, URL_MARKER), [], "written after the check")
+        self.assertEqual((uploaded / "open.json").read_bytes(), b'{"open":1}\n')
+        self.assertEqual((outside / "target.json").read_text(), TOKEN_MARKER + "\n", "a file outside $BEP_DIR is left as it is")
+
+
 class RecorderTest(LocalBuildStep):
     @classmethod
     def setUpClass(cls):
@@ -692,7 +730,7 @@ class RecorderTest(LocalBuildStep):
         build service's)."""
         cases = {"passed": ({}, ["bep.json", "build.json"]),
                  "failed": (BOTH, ["bep.json", "build.json", "test-build.json"]),
-                 "stopped at the deadline": (dict(deadline=3, BAZEL_EXIT_test_build="stops-on-term"), ["test-build.json"])}
+                 "stopped at the deadline": (dict(deadline=10, BAZEL_EXIT_test_build="stops-on-term"), ["test-build.json"])}
         for case, (given, recorded) in cases.items():
             with self.subTest(case=case):
                 runner, ran = self.build_and_test(f"identity request, {case}", BAZEL_CLIENT_ENV="1", **IDENTITY_REQUEST, **given)
@@ -1136,6 +1174,8 @@ class CancelledStepTest(LocalBuildStep):
         uploaded = runner / "bazel-bep"
         self.assertIn(b"--client_env\\u003dGITHUB_JOB\\u003dci", (uploaded / "test-build.json").read_bytes(),
                       "control: Bazel recorded its client's environment")
+        for marker in TOKEN_MARKER, URL_MARKER:
+            self.assertEqual(holding(uploaded, marker), [], f"Bazel got {marker}")
         for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
             self.assertEqual(self.step(name, runner, **IDENTITY_REQUEST).returncode, 0)
         for marker in TOKEN_MARKER, URL_MARKER:

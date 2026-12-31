@@ -213,19 +213,28 @@ publish_events() {
 # (ci_bazel_prepare, ci_bazel_run), so this finds them only where something else wrote them. Each value
 # is replaced as it is and in the forms JSON writers give it (Bazel's event files escape = and & as
 # \u003d and \u0026), with as many x's as the form has bytes, so the sizes and offsets that the records
-# and the publish count keep. A file it cannot check moves to $state/unscrubbed, out of the upload.
+# and the publish count keep.
+# The upload runs whatever this step's outcome, so the whole directory first moves aside, by one rename that
+# makes no new file, and each file comes back only once checked. A scrub that fails, is stopped or times out
+# leaves each file it did not check there, out of the upload. Only regular files come back: the uploader
+# follows links, so a link stays out. A file that zstd does not decode to its end, or that cannot be checked,
+# moves to $state/unscrubbed. A file that a process holds open, or that has another name, comes back as a
+# checked copy, so that what is written to it later does not reach the upload; the file moves to $state/open.
 scrub_records() {
   [[ -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}${ACTIONS_ID_TOKEN_REQUEST_URL:-} && -d $BEP_DIR ]] || return 0
-  mkdir -p "$state"
-  python3 -I - "$BEP_DIR" "$state" <<'PY'
+  local held=${BEP_DIR%/}.unchecked.$BASHPID.$RANDOM
+  mv -T -- "$BEP_DIR" "$held" || return
+  mkdir -p -- "$BEP_DIR" "$state" || return
+  python3 -I - "$held" "$BEP_DIR" "$state" <<'PY'
 import mmap
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 
-root, state = sys.argv[1:]
+root, public, state = sys.argv[1:]
 ESCAPES = {'=': '003d', '&': '0026', '<': '003c', '>': '003e', "'": '0027'}
 forms = set()
 for name in 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL':
@@ -238,35 +247,55 @@ forms = sorted({form.encode() for form in forms if form}, key=len, reverse=True)
 ZSTD = b'\x28\xb5\x2f\xfd'
 
 
+def opened():
+    """The (device, inode) of each file that a process this one can see holds open."""
+    found = set()
+    for pid in os.listdir('/proc'):
+        try:
+            descriptors = os.listdir(f'/proc/{pid}/fd') if pid.isdigit() else []
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                info = os.stat(f'/proc/{pid}/fd/{descriptor}')
+            except OSError:
+                continue
+            found.add((info.st_dev, info.st_ino))
+    return found
+
+
 def mask(path):
-    """Makes each byte of each form in the file at path an x, in place, and returns how many it masked."""
+    """Makes each byte of each form in the file at path an x, in place, and returns how many it masked. Each
+    occurrence is found in the bytes as they were, overlapping or inside another form's, so that masking one
+    cannot hide the rest of another."""
     if os.path.getsize(path) == 0:
         return 0
-    count = 0
+    spans = []
     with open(path, 'r+b') as file, mmap.mmap(file.fileno(), 0) as data:
         for form in forms:
             start = data.find(form)
             while start >= 0:
-                data[start:start + len(form)] = b'x' * len(form)
-                count += 1
-                start = data.find(form, start + len(form))
-    return count
+                spans.append((start, start + len(form)))
+                start = data.find(form, start + 1)
+        for start, end in spans:
+            data[start:end] = b'x' * (end - start)
+    return len(spans)
 
 
 def held(path):
     """Whether the zstd file at path (an execution log) holds a form, read as a stream, so that no copy of
-    it takes the runner's disk. A file cut short (a stopped command's) is read as far as zstd reads it,
-    which is as far as any reader can."""
-    keep, tail, read = max(map(len, forms)) - 1, b'', 0
+    it takes the runner's disk. A file that zstd does not decode to its end raises: what comes after the
+    error, a cut or a bad checksum, was not read."""
+    keep, tail = max(map(len, forms)) - 1, b''
     with subprocess.Popen(['zstd', '-dqc', '--', path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as unzip:
         for chunk in iter(lambda: unzip.stdout.read(1 << 22), b''):
-            data, read = tail + chunk, read + len(chunk)
+            data = tail + chunk
             if any(form in data for form in forms):
                 unzip.kill()
                 return True
             tail = data[max(0, len(data) - keep):]
-    if unzip.returncode and not read:
-        raise RuntimeError(f'zstd exited {unzip.returncode} and read nothing')
+    if unzip.returncode:
+        raise RuntimeError(f'zstd exited {unzip.returncode} before the end of the file')
     return False
 
 
@@ -274,37 +303,65 @@ def mask_compressed(path):
     """mask for a zstd file: rewritten, through a plain copy, only when it holds a form."""
     if not held(path):
         return 0
-    with tempfile.NamedTemporaryFile(dir=state, delete=False) as plain:
-        subprocess.run(['zstd', '-dqc', '--', path], stdout=plain, stderr=subprocess.DEVNULL)
+    plain = tempfile.NamedTemporaryFile(dir=state, delete=False)
     try:
+        with plain:
+            subprocess.run(['zstd', '-dqc', '--', path], stdout=plain, stderr=subprocess.DEVNULL, check=True)
         count = mask(plain.name)
         subprocess.run(['zstd', '-qf', '-o', path + '.scrubbed', '--', plain.name], check=True)
         os.replace(path + '.scrubbed', path)
         return count
     finally:
-        os.remove(plain.name)
+        for leftover in plain.name, path + '.scrubbed':
+            if os.path.exists(leftover):
+                os.remove(leftover)
 
 
-masked, seen = 0, set()
-for directory, _, names in os.walk(root):
+def aside(path, folder, relative):
+    moved = os.path.join(state, folder, relative)
+    os.makedirs(os.path.dirname(moved), exist_ok=True)
+    shutil.move(path, moved)
+
+
+masked, open_now = 0, opened()
+for directory, folders, names in os.walk(root):
+    for folder in folders:
+        if not os.path.islink(os.path.join(directory, folder)):
+            os.makedirs(os.path.join(public, os.path.relpath(os.path.join(directory, folder), root)), exist_ok=True)
     for name in sorted(names):
-        path = os.path.join(directory, name)
+        path = checked = os.path.join(directory, name)
         relative = os.path.relpath(path, root)
-        if not os.path.isfile(path) or os.path.realpath(path) in seen:
-            continue
-        seen.add(os.path.realpath(path))
         try:
-            with open(path, 'rb') as file:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_nlink > 1 or (info.st_dev, info.st_ino) in open_now:
+                with open(path, 'rb') as source, tempfile.NamedTemporaryFile(dir=state, delete=False) as copy:
+                    checked = copy.name
+                    shutil.copyfileobj(source, copy)
+                aside(path, 'open', relative)
+            with open(checked, 'rb') as file:
                 compressed = file.read(len(ZSTD)) == ZSTD
-            masked += mask_compressed(path) if compressed else mask(path)
+            masked += mask_compressed(checked) if compressed else mask(checked)
+            os.replace(checked, os.path.join(public, relative))
         except Exception as error:
-            aside = os.path.join(state, 'unscrubbed', relative)
-            os.makedirs(os.path.dirname(aside), exist_ok=True)
-            shutil.move(path, aside)
+            if checked != path and os.path.exists(checked):
+                os.remove(checked)
+            elif os.path.exists(path):
+                aside(path, 'unscrubbed', relative)
             print(f'::error::{relative} is left out of the upload, since its Actions identity request could not be '
-                  f'checked ({type(error).__name__}).', file=sys.stderr)
+                  f'checked ({type(error).__name__}: {error}).', file=sys.stderr)
 if masked:
     print(f'::error::The records named the Actions identity request {masked} time(s); each is now x\'s.', file=sys.stderr)
+left = [os.path.join(d, n) for d, folders, names in os.walk(root)
+        for n in names + [f for f in folders if os.path.islink(os.path.join(d, f))]]
+for directory, _, _ in os.walk(root, topdown=False):
+    try:
+        os.rmdir(directory)
+    except OSError:
+        pass
+if left:
+    print(f'::error::{len(left)} file(s) or link(s) stay out of the upload, unchecked, in {root}.', file=sys.stderr)
 PY
 }
 
@@ -375,8 +432,10 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     3:record)
       # "Build and test" saves this record before its last build, as a child of its shell, and a stopped
       # command's files are held then (ci_bazel_held).
+      # First, so that a step stopped later uploads no file that was not checked. publish then adds only
+      # files that it redacted, the identity request among their values (build-service.sh sign-in).
+      scrub_records || echo '::error::scrub_records failed. The files it did not check stay out of the upload.' >&2
       if [[ -z ${ci_bazel_held-} ]]; then publish_events; fi
-      scrub_records || echo '::error::scrub_records failed.' >&2
       record "$2" "$3"
       ;;
     *)

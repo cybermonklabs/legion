@@ -656,22 +656,48 @@ for mode in hosted signed; do
     case $case in
       failed-build) extra=(FAKE_BAZEL_EXIT=1) ;;
       failed-test) extra=(FAKE_BAZEL_EXIT=3) ;;
-      stopped-test) extra=(CI_DISK_FLOOR_BYTES=$((1 << 62)) FAKE_BAZEL_RUNS=1) ;;
+      # Ends as a stopped command ends (8). ci_build_and_test_test.py stops one at the deadline and one by a cancel.
+      stopped-test) extra=(FAKE_BAZEL_EXIT=8) ;;
     esac
     run_dir=$work/marked-$mode-$case
-    marked_phase "$run_dir" "$phase" "$key" "${extra[@]}"
+    marked_phase "$run_dir" "$phase" "$key" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$run_dir/hosts" "${extra[@]}"
     # The record step names a lone build's event file bep.json, so each check reads every uploaded file.
     check "$mode, $case: control: Bazel ran $([[ $mode == signed ]] && echo with || echo without) the build service, and one uploaded file holds its client's environment" \
       "$(is "$(grep -cxF -e --remote_instance_name=rocq/legion-ci "$run_dir/args"):$(
         grep -rlF -e '--client_env\u003dFAKE_BAZEL_ARGS\u003d' "$run_dir/bazel-bep" | wc -l)" "$signed:1")"
-    check "$mode, $case: Bazel got neither the identity request nor the build service's secrets" "$(is "$(
-      grep -rlE -e '--client_env\\u003d(ACTIONS_ID_TOKEN_REQUEST|BUILD_SERVICE)' "$run_dir/bazel-bep" | wc -l)" 0)"
+    for name in ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE BUILD_SERVICE_TAILNET; do
+      check "$mode, $case: Bazel did not get $name" "$(is "$(
+        grep -rlF -e "--client_env\\u003d$name\\u003d" "$run_dir/bazel-bep" | wc -l)" 0)"
+    done
     check "$mode, $case: no uploaded file holds the token or the URL" \
       "$(is "$(holding "$run_dir/bazel-bep" "$token_marker"):$(holding "$run_dir/bazel-bep" "$url_marker")" 0:0)"
   done
 done
-check "control: the floor stopped both stopped commands" "$(is "$(cat "$work"/marked-*-stopped-test/run.out |
-  grep -c '^::error title=Runner disk below its floor::')" 2)"
+check "control: both stopped commands ended as stopped ones" \
+  "$(is "$(cat "$work"/marked-*-stopped-test/ci-build-and-test/test.exit | grep -cx 8)" 2)"
+
+echo "A record step whose replacement is stopped midway, or fails before it starts, uploads no file that it did not check:"
+for stop in killed failed; do
+  run_dir=$work/scrub-$stop
+  mkdir -p "$run_dir/bazel-bep/test-reports"
+  printf '{"a":1}\n' > "$run_dir/bazel-bep/a.json"
+  printf '{"m":"%s"}\n' "$token_marker" > "$run_dir/bazel-bep/m.json"
+  # killed: $work/kill/zstd kills the replacement when it reads this log, before the last file.
+  printf 'spawn %s\n' "$marked_url" | zstd -qc > "$run_dir/bazel-bep/x-exec.binpb.zst"
+  printf '{"z":"%s"}\n' "$(sed 's/=/\\u003d/g' <<< "$marked_url")" > "$run_dir/bazel-bep/test-reports/z.json"
+  stopper=$work/kill
+  if [[ $stop == failed ]]; then stopper=$work/stop; fi
+  env PATH="$stopper:$work/bin:$PATH" RUNNER_TEMP="$run_dir" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "${marked[@]}" \
+    bash "$script_dir/ci-build-and-test.sh" record github-actions example/fixture/1/1/ci > "$run_dir/record.out" 2>&1 || :
+  held=$(find "$run_dir" -maxdepth 1 -type d -name 'bazel-bep.unchecked.*')
+  check "$stop: the step says the replacement failed" "$(is "$(grep -c '^::error::scrub_records failed' "$run_dir/record.out")" 1)"
+  check "$stop: control: the files it did not check are held, and they hold the markers" "$(is "$(
+    holding "$held" "$token_marker"):$(holding "$held" "$url_marker")" "$([[ $stop == killed ]] && echo 0:2 || echo 1:2)")"
+  check "$stop: no uploaded file holds the token or the URL" \
+    "$(is "$(holding "$run_dir/bazel-bep" "$token_marker"):$(holding "$run_dir/bazel-bep" "$url_marker")" 0:0)"
+done
+check "killed: the files it checked before the stop are uploaded" \
+  "$(is "$(cd "$work/scrub-killed/bazel-bep" && ls a.json m.json 2> /dev/null | wc -l)" 2)"
 
 echo "A sign-in lists the identity request for publish, which replaces it as it is and as JSON writers escape it:"
 run BUILD_SERVICE="$secret" "${marked[@]}"
