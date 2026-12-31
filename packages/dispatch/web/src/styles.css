@@ -477,18 +477,20 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row] button:is([data-node-bullet], [data-design-inline="show-more"]),
+  [data-node-row] button[data-node-bullet],
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
 
-  [data-node-row] button[data-design-inline="show-more"] {
-    display: inline-block;
-  }
-
   [data-node-words] a[data-row-reference][href] {
     display: inline;
+  }
+
+  [data-contents-entry] > button {
+    justify-content: center;
+    /* biome-ignore lint/plugin/literal-css: a press area of 44 px takes only the arrow's own 12 px of the line. */
+    margin-inline: calc(0.375rem - 22px);
   }
 }
 

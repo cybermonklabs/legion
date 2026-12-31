@@ -782,7 +782,7 @@ export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
-  "-ml-1 rounded-md px-1 hover:bg-page-waiting-tint in-aria-pressed:bg-page-waiting-tint in-aria-pressed:font-semibold in-aria-pressed:text-page-ink any-pointer-coarse:py-2 md:any-pointer-coarse:py-1";
+  "relative -ml-1 before:absolute before:inset-0 before:rounded-md hover:before:bg-page-waiting-tint any-pointer-coarse:before:inset-y-1 md:any-pointer-coarse:before:inset-y-2 has-aria-pressed:font-semibold has-aria-pressed:text-page-ink has-aria-pressed:before:bg-page-waiting-tint";
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
