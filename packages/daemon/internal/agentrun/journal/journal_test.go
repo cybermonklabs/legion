@@ -1363,6 +1363,7 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		owed    string
 		retry   Retry
 		noCalls bool
+		cancels bool
 	}{
 		"interrupted, and the program completes a turn": {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: completed}, owed: "first"},
 		"interrupted, and the program fails": {
@@ -1423,8 +1424,9 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: interrupted}, owed: "first",
 			retry: Retry{Failures: 1, Due: due}, noCalls: true,
 		},
-		"failed, and a compaction is stopped": {
-			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}, owed: "first",
+		"failed, and a person stops a compaction": {first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}},
+		"failed, and the controller stops a compaction": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}, cancels: true, owed: "first",
 			retry: Retry{Failures: 1, Due: due}, noCalls: true,
 		},
 		"failed, and a report is saved during a compaction": {
@@ -1434,8 +1436,9 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, keys: []string{"report-1"},
 			retry: Retry{Failures: 1, Due: due},
 		},
-		"failed for good, and a compaction is stopped": {
-			first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}, retry: Retry{Failures: 1},
+		"failed for good, and a person stops a compaction": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}},
+		"failed for good, and the controller stops a compaction": {
+			first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}, cancels: true, retry: Retry{Failures: 1},
 		},
 		"failed for good, and a compaction completes": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: completed}},
 		"completed, and a compaction fails":           {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed}},
@@ -1449,6 +1452,9 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 				turn, err := r.BeginTurn(kind, "", "", 0, false)
 				r.must(err)
 				turns[name] = turn.ID
+				if tc.cancels && name == "second" {
+					r.must(r.Cancel(turn.ID))
+				}
 				_, err = r.EndTurn(turn.ID, ending, keys, call...)
 				r.must(err)
 				r.reopen()
