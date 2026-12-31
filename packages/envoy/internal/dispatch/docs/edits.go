@@ -940,7 +940,11 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 		if required, err = rangePreconditionBlock(tree, r); err != nil {
 			return nil, nil, nil, err
 		}
-		if typed := rewrittenTypedBlock(tree, at, r, op, byMarker); typed != nil && typed.ID() != "" {
+		typed, err := rewrittenTypedBlock(tree, at, r, op, byMarker)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if typed != nil && typed.ID() != "" {
 			rewritten = []string{typed.ID()}
 		}
 		return required, nil, rewritten, nil
@@ -992,13 +996,13 @@ func deletePreconditionBlocks(tree *batchTree, target deleteTarget) ([]int, erro
 	return removed, nil
 }
 
-func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) *pmdoc.Node {
+func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (*pmdoc.Node, error) {
 	if at.Node.Type != "paragraph" || len(at.Ancestors) == 0 || !pmdoc.IsTypedBlock(at.Ancestors[0].Type) {
-		return nil
+		return nil, nil
 	}
 	with, err := readReplacementWith(tree, at, r, op, byMarker)
 	if err != nil || !with.blocks {
-		return nil
+		return nil, err
 	}
 	var rewritten *pmdoc.Node
 	for _, ancestor := range at.Ancestors {
@@ -1007,7 +1011,7 @@ func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		}
 		rewritten = ancestor
 	}
-	return rewritten
+	return rewritten, nil
 }
 
 func anchoredPreconditionBlocks(tree *batchTree, op model.EditOp) (required []string, taken []int, err error) {
@@ -1145,6 +1149,7 @@ type editBatch struct {
 	backs        blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
+	stagedLinks  int
 }
 
 type operationWrite struct {
@@ -1763,7 +1768,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 }
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
-	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.of)
+	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree))
 	pmdoc.EnsureBlockIDs(batch.tree)
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
@@ -1956,6 +1961,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		backs:        backs,
 		linked:       budget.ReadLinkDefinition(),
 		kept:         kept,
+		stagedLinks:  budget.DroppedImageLinks(),
 	}, nil
 }
 
@@ -2365,7 +2371,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		valid, err := tree.validated("MoveBlock")
 		var out *pmdoc.Node
 		if err == nil {
-			out, err = valid.MoveBlock(op.Block, target, after)
+			out, err = valid.MoveBlock(op.Block, target, after, kept)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		var doesNotFit *pmdoc.MoveDoesNotFitError
@@ -3190,7 +3196,7 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 }
 
 func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
-	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.read)
+	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).read)
 	if err != nil || unreadable == nil {
 		return err
 	}
@@ -3198,7 +3204,7 @@ func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, 
 }
 
 func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
-	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
+	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
@@ -3438,7 +3444,7 @@ type replacementWith struct {
 func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, spelled pmdoc.Spelling, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	footnotes := tree.inlineFootnoteLabels(read.markdown, r, spelled)
 	if !read.definitions {
-		return inlineReplacement(read.markdown, edgesOf(at, r), footnotes, budget)
+		return inlineReplacement(read.markdown, edgesOf(at, r), footnotes, budget, tree.node)
 	}
 	with, err := inlineAware(read.markdown, read.edges, edgesOf(at, r), opensDocument(tree.node, r.From), footnotes, budget, tree.node)
 	return with, invalidMarkdownOp("with", err)
@@ -3479,8 +3485,8 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	return read, nil
 }
 
-func inlineReplacement(markdown string, edges textEdges, footnotes []string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInlineReferring(markdown, footnotes, budget)
+func inlineReplacement(markdown string, edges textEdges, footnotes []string, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	inline, err := pmdoc.ParseInlineReferring(markdown, footnotes, budget, live)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
@@ -3841,7 +3847,7 @@ func inlineAware(markdown, written string, edges textEdges, opensDocument bool, 
 }
 
 func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, field, with string, backs blockReadBacks) error {
-	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
+	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}

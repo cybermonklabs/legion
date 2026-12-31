@@ -31,7 +31,7 @@ func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	pastTheMargin(t, database, begun.startedAt)
 	aEvent := appendCommentEvent(t, a, broker, "comment.created", uuid.NewString(), "The audit starts on Tuesday.", aStart)
 	b := begun.commit(t, broker, otherIssue)
-	if _, err := fill.pass(ctx); err != nil {
+	if _, err := fill.Pass(ctx); err != nil {
 		t.Fatalf("a pass of the fill while A is open: %v", err)
 	}
 	if rows := textversionstest.RowsOf(t, database, aEvent, b.id); rows != 0 {
