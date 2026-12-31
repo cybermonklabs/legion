@@ -18,6 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// overtakenWriteTries bounds the databases one row of the test makes: each try has its own, and the
+// test server's PostgreSQL stops when their files outgrow the memory they are kept in.
+const overtakenWriteTries = 8
+
 // An approval of a document change reads the document's record and not its text, so no install of a
 // block schema overtakes it. The write of the approved row parses the text, so two installs can
 // overtake it as they overtake any write of a document. The row then still waits to be made, and the
@@ -60,7 +64,11 @@ func TestAnApprovedDocumentChangeThatTwoInstallsOvertakeIsMadeOnceWhenItIsSentAg
 				return c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
 					Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &given.PlanRow, Tool: given.Tool, Arguments: given.Arguments})
 			}
+			tries := 0
 			overtaken := testwait.Until(t, "a write that two installs overtook", func() (*agentwire.Error, bool) {
+				if tries++; tries > overtakenWriteTries {
+					t.Fatalf("no install overtook the write in %d tries", overtakenWriteTries)
+				}
 				w := newHeaderCommandWitness(t)
 				issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour access plan",
 					before+"\n"+strings.Repeat("\nA line of the plan.\n", 2000))
