@@ -21,8 +21,7 @@ func TestAnEditReportsThatTheLiveDocumentKeptIt(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Lost edit",
 		"Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n\nDelta paragraph.\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(
-		t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var delta string
 	for _, block := range blocks {
 		if block.Type == "paragraph" {
@@ -44,8 +43,7 @@ func TestAnEditReportsThatTheLiveDocumentKeptIt(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-				"ops":          []map[string]any{test.op},
-				"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+				"ops": []map[string]any{test.op},
 			}, "alice")
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())

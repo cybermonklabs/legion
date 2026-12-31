@@ -428,21 +428,21 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
 
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	apitest.UploadDocument(t, w.Rig.Handler, owner, "notes"+suffix+".md", "# Notes\n\nThe first version.\n")
 	notes := apitest.UploadDocument(t, w.Rig.Handler, owner, "notes"+suffix+".md", "# Notes\n\nThe second version.\n")
 	w.Values["notes"] = notes.Artifact.ID
 	w.Values["notesSlug"] = notes.Artifact.Slug
 	OpenApprovalAsk(t, w.Rig.Handler, notes.Artifact.ID)
-	w.As(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
+	w.As(t, ada, http.MethodPost, "/api/v2/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 	links := apitest.UploadDocument(t, w.Rig.Handler, owner, "links.md",
 		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1"+suffix+".\n")
 	w.Values["linksRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + links.Artifact.Slug)
-	guide := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/projects/"+project, "guide"+suffix+".md", "# Guide\n\nHow the drive project works.\n")
+	guide := apitest.UploadDocument(t, w.Rig.Handler, "/api/v2/projects/"+project, "guide"+suffix+".md", "# Guide\n\nHow the drive project works.\n")
 	w.Values["guide"] = guide.Artifact.ID
 	w.Values["guideSlug"] = guide.Artifact.Slug
 	fileName := "notes" + suffix + ".txt"
-	file := apitest.MultipartRequest(t, w.Rig.Handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": fileName},
+	file := apitest.MultipartRequest(t, w.Rig.Handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": fileName},
 		fileName, "text/plain", []byte("Plain notes in S's conversation."), ada)
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload a file to S's conversation: status=%d body=%s", file.Code, file.Body.String())
@@ -451,10 +451,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, file).Artifact.Slug
 
-	blocks := apitest.DecodeBody[[]struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
-	}](t, w.As(t, alice, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, http.StatusOK))
+	blocks := apitest.DocumentBlocks(t, w.Rig.Handler, issue.PrimaryArtifactID, alice)
 	for _, block := range blocks {
 		if block.Type == "requirement" {
 			w.Values["block"] = block.ID
