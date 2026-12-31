@@ -502,7 +502,7 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 	}
 
 	t.Run("the broker refusing for good the trade the lookup makes again", func(t *testing.T) {
-		const words = "system:serviceaccount:legion:legion-daemon is listed by no exchange entry"
+		const words = "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:legion-daemon."
 		broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
 			switch n {
 			case 0:
@@ -511,12 +511,12 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 					"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 				}
 			case 1:
-				return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": words}
+				return http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": words}
 			}
 			return mintsTheDaemonsToken(n)
 		})
 		_, made, err := boot(t, broker, []answer{{status: http.StatusServiceUnavailable, hold: time.Second}, {status: http.StatusNotFound, body: unclaimed}})
-		if err == nil || !strings.Contains(err.Error(), "invalid_grant: "+words) || strings.Contains(err.Error(), "ENVOY_PUBLIC_URL") {
+		if err == nil || !strings.Contains(err.Error(), "invalid_request: "+words) || strings.Contains(err.Error(), "ENVOY_PUBLIC_URL") {
 			t.Fatalf("settleCredentials = %v, want the boot refused in the broker's words %q, not as a listener that refuses the token", err, words)
 		}
 		if trades := broker.trades.Load(); trades != 2 {

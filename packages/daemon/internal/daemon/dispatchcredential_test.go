@@ -175,17 +175,17 @@ func TestTheBrokerSettingRefusesABootWithoutThePodIdentity(t *testing.T) {
 //nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
-	const words = "system:serviceaccount:legion:legion-daemon is listed by no exchange entry"
+	const words = "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:legion-daemon."
 
 	t.Run("a permanent refusal", func(t *testing.T) {
 		broker := newCredentialBroker(t, func(int64) (int, map[string]any) {
-			return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": words}
+			return http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": words}
 		})
 		dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), quietLogger())
-		if err == nil || !strings.Contains(err.Error(), "invalid_grant: "+words) || transport != nil {
+		if err == nil || !strings.Contains(err.Error(), "invalid_request: "+words) || transport != nil {
 			t.Fatalf("dispatchCredential = %v, %v; want the boot refused in the broker's words %q", transport, err, words)
 		}
 		if trades := broker.trades.Load(); trades != 1 {
