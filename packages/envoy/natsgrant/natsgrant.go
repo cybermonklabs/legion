@@ -992,16 +992,10 @@ func CaptureRead() Permissions {
 // in again before then; natscred.LoginLife holds the one value both read.
 const CalloutUserLife = natscred.LoginLife
 
-// ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
-// left to live, which is CalloutUserLife or the rest of its token, whichever is less. The callout draws
-// evenly from here up to left, so that logins that began together need not end together. With less than
-// two minutes left it draws nothing: a client that renews early would else sign in again and again at
-// the end of a token that nobody renews.
+// ShortestCalloutLife is natscred.ShortestCalloutLife, the one rule that the callout draws by and that
+// a service counts the end of its login from.
 func ShortestCalloutLife(left time.Duration) time.Duration {
-	if left < 2*time.Minute {
-		return left
-	}
-	return left * 7 / 10
+	return natscred.ShortestCalloutLife(left)
 }
 
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the

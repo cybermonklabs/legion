@@ -89,6 +89,10 @@ const ServiceRenewBefore = 10 * time.Minute
 // allows; natsgrant.CalloutUserLife is this. nats-server closes a connection when its user ends.
 const LoginLife = 900 * time.Second
 
+// ShortestDrawnToken is the least that a service's token must have left for the hub's auth callout to
+// draw the length of its login.
+const ShortestDrawnToken = 2 * time.Minute
+
 // ShortestCalloutLife is the shortest login the hub's auth callout gives a service whose token has
 // left to live, left being at most LoginLife: seven tenths of left, or all of left when less than two
 // minutes are left. A hub that draws the length of each login draws evenly from here up to left, so
@@ -97,7 +101,7 @@ const LoginLife = 900 * time.Second
 // each login's end from here, so it logs in again before the shortest login ends whether or not the
 // hub draws. A callout that draws must take its shortest draw from this function, so the two agree.
 func ShortestCalloutLife(left time.Duration) time.Duration {
-	if left < 2*time.Minute {
+	if left < ShortestDrawnToken {
 		return left
 	}
 	return left * 7 / 10
