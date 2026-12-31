@@ -21,12 +21,15 @@ executing the image's root-owned /opt/legion/bin/legion, which rules out a renam
 copy of the binary) whose argv equals the shim's own argv after its first `--`, or, when that argv
 is the start wrapper `/bin/sh -c <script> legion-start <n> <n setup words...> <agent argv...>`
 (packages/daemon/internal/runtime/rolestart/argv.go, StartArgv), the argv after the wrapper's
-five leading elements and its n setup words, since the wrapper's `exec "$@"` replaces its image
-with the agent. A secrets-broker pod's shim also parents an `agent-secrets renew` process and
-briefly a `codegraph` warm-up, so parentage alone is ambiguous. The agent's /proc/<pid>/environ is
-read for two things: to compare what the agent was told (LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR,
-LEGION_GH_PATH) with the values the image fixes, a difference failing the check, and for the proxy
-variables (below).
+five leading elements and its n setup words, or, when it is an older daemon's install wrapper
+`/bin/sh -c <script> legion-plugins <agent argv...>`, the argv after its four leading elements.
+Either wrapper's `exec "$@"` replaces its image with the agent. A wrapper form counts only with at
+least one agent word after its leading words, so a child with an empty command line (a zombie's
+/proc/<pid>/cmdline is empty) never matches it. A secrets-broker pod's shim also parents an
+`agent-secrets renew` process and briefly a `codegraph` warm-up, so parentage alone is ambiguous.
+The agent's /proc/<pid>/environ is read for two things: to compare what the agent was told
+(LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR, LEGION_GH_PATH) with the values the image fixes, a
+difference failing the check, and for the proxy variables (below).
 
 What the prober runs and trusts is the image's, never the agent's. The agent's own code runs in its
 process (the workspace's .omp/extensions, the profile plugins), and a process can rewrite its own
@@ -132,15 +135,11 @@ def resolve_agent(proc_root):
         fail("worker-shim %s own cmdline carries no -- separator, so its agent argv is unknown" % shim)
     direct = shim_argv[shim_argv.index(b"--") + 1 :]
     expected = [direct]
-    if (
-        len(direct) >= 5
-        and direct[0] == b"/bin/sh"
-        and direct[1] == b"-c"
-        and direct[3] == b"legion-start"
-        and direct[4].isdigit()
-        and len(direct) >= 5 + int(direct[4])
-    ):
-        expected.append(direct[5 + int(direct[4]) :])
+    if len(direct) >= 5 and direct[0] == b"/bin/sh" and direct[1] == b"-c":
+        if direct[3] == b"legion-plugins":
+            expected.append(direct[4:])
+        elif direct[3] == b"legion-start" and direct[4].isdigit() and len(direct) > 5 + int(direct[4]):
+            expected.append(direct[5 + int(direct[4]) :])
 
     matches = []
     for pid in pids:
