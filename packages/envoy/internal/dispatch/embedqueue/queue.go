@@ -281,7 +281,7 @@ func warnThrottledGroup(group throttledGroup, retried map[pendingKey]int) {
 	}
 	first := rows[0]
 	slog.Warn("dispatch embedqueue: the model service throttled a group; it is retried whole, counted against no row",
-		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", retried[first.key()], "retryIn", retryDelay(first), "error", group.err)
+		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", first.attempts+1, "retryIn", retryDelay(first), "error", group.err)
 }
 
 func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
