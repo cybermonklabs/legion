@@ -3591,6 +3591,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
+			if machine.RetriedBy(row.ID) {
+				// The row stays open while the start it asked of the task roster stands (TaskStartWait), so it can run
+				// again after its own retry failed: it retries the claim once, as before it stayed open.
+				r.log.Info("outbox start row already retried its claim, which ended failed or exhausted again; finished without another retry",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+				return nil
+			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
