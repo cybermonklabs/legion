@@ -238,7 +238,7 @@ type editServer struct {
 
 const editProject = "EDIT"
 
-func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *editServer {
+func newEditServer(t testing.TB, database *store.Store, tracer pgx.QueryTracer) *editServer {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
 	handler, deps, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
@@ -252,7 +252,7 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) 
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
 }
 
-func (s *editServer) issue(t *testing.T, title string) string {
+func (s *editServer) issue(t testing.TB, title string) string {
 	t.Helper()
 	apitest.SeedExec(t, s.database, "the project of the edited documents",
 		`insert into projects (key, name, default_assignee) values ($1, 'Edits', 'alice') on conflict do nothing`, editProject)
@@ -265,7 +265,7 @@ func (s *editServer) issue(t *testing.T, title string) string {
 	return apitest.DecodeBody[model.Issue](t, response).Key
 }
 
-func (s *editServer) upload(t *testing.T, name, markdown string) editedDocument {
+func (s *editServer) upload(t testing.TB, name, markdown string) editedDocument {
 	t.Helper()
 	issue := s.issue(t, "The issue of "+name)
 	return editedDocument{issue: issue, id: testserver.UploadIssueDocument(t, s.handler, issue, name, markdown).ID}
@@ -281,7 +281,7 @@ func (s *editServer) named(t *testing.T, name string) editedDocument {
 	return document
 }
 
-func (s *editServer) index(t *testing.T) {
+func (s *editServer) index(t testing.TB) {
 	t.Helper()
 	const ticks = 20
 	for range ticks {
