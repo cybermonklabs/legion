@@ -141,7 +141,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	other := s.markers.next(markerClass(written))
 	r.otherListMarker = other
-	spans, start := r.spanBudget, r.b.Len()
+	spans := r.spanBudget
 	r.breakLineHTML = htmlOnBreakLines(node, written)
 	if s.census.held {
 		r.beginCarryBlock()
