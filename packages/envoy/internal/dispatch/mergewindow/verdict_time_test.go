@@ -333,8 +333,10 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
-	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	probe := &productionReadProbe{stats: make(map[string]productionReadStat)}
+	statements := &probe.windowStatements
+	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), probe))
+	r.h.Evaluator.ProductionProbeCase = t.Name()
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
@@ -438,6 +440,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
 	requireVerdictTimeStats(t, r, !cold)
+	probe.report(t, "first")
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
@@ -469,6 +472,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
 	}
+	probe.report(t, "push")
 	since = journalLastID(t, r)
 	statements.startEvent()
 	r.results.fail("ACME-1")
@@ -487,6 +491,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if cold {
 		requireVerdictTimeStats(t, r, false)
 	}
+	probe.report(t, "failed-result")
 }
 
 func requireVerdictTimeStats(t *testing.T, r *verdictRig, fresh bool) {
@@ -616,4 +621,71 @@ func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders
 		words[i] = strconv.Itoa(n)
 	}
 	return head, verdict, strings.Join(words, ",")
+}
+
+type productionReadProbe struct {
+	windowStatements
+	mu    sync.Mutex
+	stats map[string]productionReadStat
+}
+
+type productionReadStat struct {
+	Calls, Keys int
+	Wall        time.Duration
+}
+
+type productionReadSpanKey struct{}
+
+type productionReadSpan struct {
+	kind string
+	keys int
+	at   time.Time
+}
+
+func (p *productionReadProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = p.windowStatements.TraceQueryStart(ctx, conn, data)
+	if ctx.Value(windowRun{}) == nil || len(data.Args) == 0 {
+		return ctx
+	}
+	kind := ""
+	switch {
+	case strings.Contains(data.SQL, "design_gate_changes") && strings.Contains(data.SQL, "max(e.seq)"):
+		kind = "issue-revisions"
+	case strings.Contains(data.SQL, "n.made_at") && strings.Contains(data.SQL, "t.to_id = any($1)"):
+		kind = "take-workflow-steps"
+	}
+	keys, ok := data.Args[0].([]string)
+	if kind == "" || !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, productionReadSpanKey{}, productionReadSpan{kind, len(keys), time.Now()})
+}
+
+func (p *productionReadProbe) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	p.windowStatements.TraceQueryEnd(ctx, conn, data)
+	span, ok := ctx.Value(productionReadSpanKey{}).(productionReadSpan)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	stat := p.stats[span.kind]
+	stat.Calls++
+	stat.Keys += span.keys
+	stat.Wall += time.Since(span.at)
+	p.stats[span.kind] = stat
+}
+
+func (p *productionReadProbe) report(t *testing.T, stage string) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, kind := range []string{"issue-revisions", "take-workflow-steps"} {
+		stat := p.stats[kind]
+		if stage == "first" && (stat.Keys == 0 || stat.Calls == 0 || stat.Wall <= 0) {
+			t.Fatalf("missing %s activity at the first verdict: %+v", kind, stat)
+		}
+		t.Logf("production read phase %s %s %s: calls=%d keys=%d query_elapsed_sum=%s", t.Name(), stage, kind, stat.Calls, stat.Keys, stat.Wall)
+	}
+	clear(p.stats)
 }
