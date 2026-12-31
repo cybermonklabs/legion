@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  A Dispatch page asks for its own scripts as soon as the first script starts to run, and an issue page asks for the questions of its opened document as soon as the issue's read names that document. On a slow link a question on an issue page shows sooner.
+  A Dispatch page asks for its own scripts as soon as the first script starts to run, and an issue page asks for the questions of its opened document as soon as the issue's read names that document.
 time: 2026-12-30T23:55:38Z
 custom:
   Issue: INFRA-6758
