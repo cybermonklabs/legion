@@ -5,11 +5,13 @@ import { coversGap, coversList, storeEnds } from "./service-order-gaps";
 import {
   counted,
   gapsIn,
+  isUnread,
   type ListNumber,
   listsIn,
   RETAIN_MS,
   type Reader,
-  unreadLists,
+  renewedAt,
+  toldNumber,
 } from "./service-order-reader";
 import type { Moment } from "./types";
 
@@ -45,15 +47,18 @@ export class ConfirmedLists {
     }
   }
 
-  /** @internal The confirmed lists whose loss some store still proves. */
-  shown(moment: Moment, { read, row }: Reader): Set<Watch> {
-    const current = counted(moment);
+  /** @internal The confirmed lists whose loss some store still proves, and no lost number on the session's record has told. */
+  shown(moment: Moment, { read, row }: Reader, now: number): Set<Watch> {
+    const current = counted(moment, now);
+    const isAbove =
+      current === undefined ||
+      current.list.log_id !== moment.log.id ||
+      (row !== undefined && row.log_seq > current.log_seq);
     const isRowPassed =
       row?.list.log_id === moment.log.id &&
-      (current === undefined ||
-        current.list.log_id !== moment.log.id ||
-        row.log_seq > current.log_seq ||
-        (current.list.log_id === read.log_id && read.log_seq >= current.log_seq));
+      (isAbove
+        ? row.log_seq > toldNumber(moment, now)
+        : current.list.log_id === read.log_id && read.log_seq >= current.log_seq);
     const copies = (moment.mailboxes.entries.get(SESSION) ?? []).filter(
       ({ type }) => type === "copy"
     );
@@ -69,7 +74,7 @@ export class ConfirmedLists {
   }
 
   /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. `lostBase` is the
-   * call's `base` where it lies above every list that the service still has. */
+   * call's `base` where it names a lost list that no number on the session's record has told. */
   answered(
     before: Moment,
     after: Moment,
@@ -96,7 +101,7 @@ export class ConfirmedLists {
       .get(SESSION)
       ?.filter((entry) => entry.type === "gap")
       .at(-1)?.first_at;
-    const ends = storeEnds(before);
+    const ends = storeEnds(before, nowAt);
     const startsOf = ({ isRenewed, pending }: Watch) =>
       [
         ends.log,
@@ -133,20 +138,30 @@ export class ConfirmedLists {
     return isUntold;
   }
 
+  /** @internal Fan-out goes on to the new lists. One that rests on another list than its row names shows that the log has lost that one,
+   * unless the row's list had ended by its age when the new one was stored. */
   read(moment: Moment, reader: Reader, copiedTo: bigint): void {
     let { row } = reader;
-    for (const list of unreadLists(reader, moment)) {
+    for (const read of moment.log.entries) {
+      if (read.kind !== "list" || !isUnread(read.entry, reader, moment)) continue;
+      const { entry: list, storedAt } = read;
+      const isRowEnded =
+        row !== undefined && storedAt - renewedAt(row, moment, reader) >= RETAIN_MS;
       for (const watch of this.#watches) {
         if (watch.writes.has(list.write_id)) watch.pending = undefined;
-        else if (row?.list.log_id === list.list.log_id && watch.writes.has(row.write_id))
+        else if (
+          row?.list.log_id === list.list.log_id &&
+          !isRowEnded &&
+          watch.writes.has(row.write_id)
+        )
           watch.pending = { log_seq: list.log_seq, copiedTo };
       }
       row = list;
     }
   }
 
-  confirm(list_seq: bigint, moment: Moment, { row }: Reader): void {
-    const list = [row, counted(moment)].find((one) => one?.list.list_seq === list_seq);
+  confirm(list_seq: bigint, moment: Moment, { row }: Reader, now: number): void {
+    const list = [row, counted(moment, now)].find((one) => one?.list.list_seq === list_seq);
     if (list === undefined) return;
     const write = list.write_id;
     const { log_id } = list.list;
