@@ -250,6 +250,10 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 		t.Fatalf("the probe asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(s1.id))
 	}
 	t.Logf("the send answered connected after %s; the probe asked on %s", elapsed, reply)
+	releaseBefore := bus.SessionReplySubject(publisher.NewInbox(), s1.id)
+	if _, err := publisher.RequestCore(testwait.Context(t), bus.DeliverSubject(s1.id), releaseBefore, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}}); err != nil {
+		t.Fatalf("the probe of a listener of the release before, on its main connection and %q, went unanswered: %v", releaseBefore, err)
+	}
 	const marker = "test.refused-publish-marker"
 	if err := one.conn.Publish(marker, nil); err != nil {
 		t.Fatalf("publish the refusal marker: %v", err)

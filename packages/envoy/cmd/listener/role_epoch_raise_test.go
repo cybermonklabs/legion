@@ -96,23 +96,36 @@ func requireNothingOnStderr(t *testing.T, stderr *bytes.Buffer) {
 func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing.T) {
 	t.Parallel()
 
-	t.Run("every claim raised: exit 0", func(t *testing.T) {
-		t.Parallel()
-		url := testnats.URL(t)
-		registry := openEpochListenerStore(t, setupPublishTestClient(t))
-		before := grantRaiseRoles(t, registry, "raise-every-a", "raise-every-b", "raise-every-c")
+	const address = "_INBOX_envoy.listener.raise-holder-epochs.notifications."
+	for place, hub := range testnats.StorePlaces(address + ">") {
+		t.Run("every claim raised: exit 0/"+place, func(t *testing.T) {
+			t.Parallel()
+			stores, url := hub(t)
+			registry := openEpochListenerStore(t, setupPublishTestClientOn(t, stores))
+			before := grantRaiseRoles(t, registry, "raise-every-a", "raise-every-b", "raise-every-c")
+			creates := testnats.FollowConsumerCreates(t, testnats.Connect(t, stores), "KV_"+bus.RoleClaimBucket)
 
-		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{
-			"NATS_URLS=" + url,
-			"ENVOY_MACHINE_ID=raise-holder-epochs",
+			stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{
+				"NATS_URLS=" + url,
+				"ENVOY_MACHINE_ID=raise-holder-epochs",
+			})
+
+			if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || exit != 0 {
+				t.Fatalf("the raise printed %q and exited %d, want the one line %q and 0", stdout, exit, want)
+			}
+			requireOnlyInfoLogLines(t, stderr)
+			requireRaised(t, registry, before)
+			scans := creates.Take(t)
+			if len(scans) == 0 {
+				t.Fatal("the raise read the claims without a scan")
+			}
+			for _, scan := range scans {
+				if !strings.HasPrefix(scan.DeliverSubject, address) {
+					t.Errorf("the raise has the claims sent to %q, want an address under %s", scan.DeliverSubject, address)
+				}
+			}
 		})
-
-		if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || exit != 0 {
-			t.Fatalf("the raise printed %q and exited %d, want the one line %q and 0", stdout, exit, want)
-		}
-		requireOnlyInfoLogLines(t, stderr)
-		requireRaised(t, registry, before)
-	})
+	}
 
 	t.Run("a write changed a claim first: counted, exit 1", func(t *testing.T) {
 		t.Parallel()

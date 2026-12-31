@@ -1,0 +1,16 @@
+# nats-store-replies-right-unasked: a client connects without asking the server for its reply prefix, so a login without the right starts and hears none of its stores.
+# package: ./internal/bus/
+# must fail: TestAConnectWhoseGrantRefusesItsStoreRepliesNamesTheRightItLacks
+# package: ./cmd/listener/
+# must fail: TestAListenerWithoutTheRightToHearItsStoresWaitsForItBesideTheReleaseBefore
+--- a/packages/envoy/internal/bus/store_replies.go
++++ b/packages/envoy/internal/bus/store_replies.go
+@@ -68,7 +68,7 @@
+ }
+ 
+ func (c *Client) takesStoreReplies(nc *nats.Conn, opts connectOpts) error {
+-	if opts.storeReplies.prefixOf == nil {
++	if opts.storeReplies.prefixOf == nil || c != nil {
+ 		return nil
+ 	}
+ 	inbox := nc.NewInbox()

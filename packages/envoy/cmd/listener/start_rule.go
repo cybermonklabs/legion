@@ -667,6 +667,10 @@ func serverTimeStep(logger *logging.Logger, grant string) startStep {
 var grantViolation = regexp.MustCompile(`(Publish|Subscription) to "([^"]*)"`)
 
 func refusedSubject(err error) string {
+	var replies *bus.StoreRepliesRefused
+	if errors.As(err, &replies) {
+		return replies.Subject
+	}
 	if match := grantViolation.FindStringSubmatch(err.Error()); match != nil {
 		return match[2]
 	}

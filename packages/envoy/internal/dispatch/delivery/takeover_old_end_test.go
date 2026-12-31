@@ -391,7 +391,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 
 func unboundDeliveryDurable(t *testing.T, publisher *envoybustest.Client, start uint64) *natsgo.ConsumerInfo {
 	t.Helper()
-	config := startingAt(deliveryConsumerConfig(tuningFor(t)), start)
+	config := startingAt(atFreshInbox(deliveryConsumerConfig(tuningFor(t))), start)
 	info, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &config)
 	if err != nil {
 		t.Fatalf("create the delivery durable at %d: %v", start, err)

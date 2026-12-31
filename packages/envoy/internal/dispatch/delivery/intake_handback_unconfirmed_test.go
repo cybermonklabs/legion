@@ -307,7 +307,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	first := durable.config(durable.tuning)
+	first := atFreshInbox(durable.config(durable.tuning))
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
@@ -359,7 +359,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	requireHandBackStillOnTheHolder(t, relay)
 
 	durable.StopDelivering(cancelled())
-	second := durable.config(durable.tuning)
+	second := atFreshInbox(durable.config(durable.tuning))
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
@@ -418,7 +418,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	first := durable.config(durable.tuning)
+	first := atFreshInbox(durable.config(durable.tuning))
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
@@ -481,7 +481,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		t.Fatal("control: the first delivery's stop returned with no hand-back counted")
 	}
 
-	second := durable.config(durable.tuning)
+	second := atFreshInbox(durable.config(durable.tuning))
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
@@ -536,7 +536,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	first := durable.config(durable.tuning)
+	first := atFreshInbox(durable.config(durable.tuning))
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
@@ -589,7 +589,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
 	relay.AwaitParked(t)
-	second := durable.config(durable.tuning)
+	second := atFreshInbox(durable.config(durable.tuning))
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}

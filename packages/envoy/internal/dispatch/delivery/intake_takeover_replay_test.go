@@ -10,90 +10,123 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain(t *testing.T) {
 	t.Parallel()
-	tuningFor(t).stopBudget = 3 * time.Second
-	stopClock := fakeIntakeClock()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	natsURL := testnats.URL(t)
-	publisher := intakeTestClient(t)
-	answers := durableAnswers(t, publisher)
+	named := []envoybustest.ConnectOption{envoybustest.WithStoreReplies(testnatsstream.NotificationsStream, natslayout.SharedReplies)}
+	for _, row := range []struct {
+		name            string
+		holder, standby []envoybustest.ConnectOption
+		prefix          string
+	}{
+		{name: "from-the-release-before", standby: named, prefix: "_INBOX.notifications."},
+		{name: "to-the-release-before", holder: named, prefix: "_INBOX."},
+		{name: "within-this-release", holder: named, standby: named, prefix: "_INBOX.notifications."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			tuningFor(t).stopBudget = 3 * time.Second
+			stopClock := fakeIntakeClock()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			natsURL := testnats.URL(t)
+			publisher := intakeTestClient(t)
+			answers := durableAnswers(t, publisher)
 
-	const unsettled = 1
-	last := 1 + 3*intakeMaxAckPending
-	holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == unsettled }, func(intake *Intake) {
-		intake.clock = stopClock
-	})
-	t.Cleanup(holder.release)
-	awaitBoundDurable(t, publisher)
+			const unsettled = 1
+			last := 1 + 3*intakeMaxAckPending
+			holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == unsettled }, func(intake *Intake) {
+				intake.clock = stopClock
+			}, row.holder...)
+			t.Cleanup(holder.release)
+			awaitBoundDurable(t, publisher)
 
-	sequences := make(map[int]uint64, last)
-	for number := 1; number <= last; number++ {
-		sequences[number] = publishMergedPullRequest(t, publisher, number)
-	}
-	waitFor(t, func() bool {
-		if holder.fetches(unsettled) != 1 {
-			return false
-		}
-		for number := unsettled + 1; number <= last; number++ {
-			if holder.fetches(number) == 0 {
-				return false
+			sequences := make(map[int]uint64, last)
+			for number := 1; number <= last; number++ {
+				sequences[number] = publishMergedPullRequest(t, publisher, number)
 			}
-		}
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
-		return err == nil && info.AckFloor.Stream == sequences[unsettled]-1 &&
-			info.Delivered.Stream == sequences[last] && info.NumAckPending == 1
-	}, func() string {
-		return fmt.Sprintf("the row is not arranged: the holder must hold pull request %d unsettled and have handled 2 to %d, with the durable's ack floor at %d, its delivered sequence at %d and one message awaiting an ack; the holder fetched %v; %s",
-			unsettled, last, sequences[unsettled]-1, sequences[last], fetchesOf(holder, pullRequests(last)), consumerState(publisher))
-	})
+			waitFor(t, func() bool {
+				if holder.fetches(unsettled) != 1 {
+					return false
+				}
+				for number := unsettled + 1; number <= last; number++ {
+					if holder.fetches(number) == 0 {
+						return false
+					}
+				}
+				info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+				return err == nil && info.AckFloor.Stream == sequences[unsettled]-1 &&
+					info.Delivered.Stream == sequences[last] && info.NumAckPending == 1
+			}, func() string {
+				return fmt.Sprintf("the row is not arranged: the holder must hold pull request %d unsettled and have handled 2 to %d, with the durable's ack floor at %d, its delivered sequence at %d and one message awaiting an ack; the holder fetched %v; %s",
+					unsettled, last, sequences[unsettled]-1, sequences[last], fetchesOf(holder, pullRequests(last)), consumerState(publisher))
+			})
 
-	standby := startIntakeProcess(t, pool, natsURL, nil)
-	stopped := make(chan struct{})
-	go func() {
-		holder.stop()
-		close(stopped)
-	}()
-	stopDeadline := stopClock.Now().Add(tuningFor(t).stopBudget)
-	stopClock.AwaitArmedAt(t, "the holder's stop deadline, armed as its Run's context ended", stopDeadline)
-	delivery := subscribedDelivery(holder.intake)
-	waitFor(t, func() bool {
-		delivery.mu.Lock()
-		defer delivery.mu.Unlock()
-		return delivery.handBackAllowed
-	}, func() string { return "the holder's stop never had NATS take its drain: " + consumerState(publisher) })
-	stopClock.Set(stopDeadline)
-	testwait.Receive(t, "the holder's stop to give up its handler and hand its message back", stopped)
+			standby := startIntakeProcess(t, pool, natsURL, nil, row.standby...)
+			stopped := make(chan struct{})
+			go func() {
+				holder.stop()
+				close(stopped)
+			}()
+			stopDeadline := stopClock.Now().Add(tuningFor(t).stopBudget)
+			stopClock.AwaitArmedAt(t, "the holder's stop deadline, armed as its Run's context ended", stopDeadline)
+			delivery := subscribedDelivery(holder.intake)
+			waitFor(t, func() bool {
+				delivery.mu.Lock()
+				defer delivery.mu.Unlock()
+				return delivery.handBackAllowed
+			}, func() string { return "the holder's stop never had NATS take its drain: " + consumerState(publisher) })
+			stopClock.Set(stopDeadline)
+			testwait.Receive(t, "the holder's stop to give up its handler and hand its message back", stopped)
 
-	waitFor(t, func() bool { return standby.fetches(unsettled) > 0 }, func() string {
-		return fmt.Sprintf("the standby never handled pull request %d, which the stopped holder handed back: standby %v; %s",
-			unsettled, fetchesOf(standby, pullRequests(last)), consumerState(publisher))
-	})
-	awaitReplayHandled(t, publisher, standby)
-	handedBack := false
-	for _, answer := range answersOnceAcknowledged(t, answers, last) {
-		if strings.HasPrefix(answer, "-NAK") {
-			handedBack = true
-		}
-	}
-	if !handedBack {
-		t.Error("the holder's stop did not hand its unsettled message back")
-	}
+			waitFor(t, func() bool { return standby.fetches(unsettled) > 0 }, func() string {
+				return fmt.Sprintf("the standby never handled pull request %d, which the stopped holder handed back: standby %v; %s",
+					unsettled, fetchesOf(standby, pullRequests(last)), consumerState(publisher))
+			})
+			after := last + 1
+			publishMergedPullRequest(t, publisher, after)
+			awaitReplayHandled(t, publisher, standby)
+			handedBack := false
+			for _, answer := range answersOnceAcknowledged(t, answers, after) {
+				if strings.HasPrefix(answer, "-NAK") {
+					handedBack = true
+				}
+			}
+			if !handedBack {
+				t.Error("the holder's stop did not hand its unsettled message back")
+			}
 
-	var repeats []int
-	for number := 1; number <= last; number++ {
-		if standby.fetches(number) > 0 {
-			repeats = append(repeats, number)
-		}
-	}
-	t.Logf("the standby was delivered again pull requests %v of the %d the holder was delivered", repeats, last)
-	if len(repeats) > intakeMaxAckPending {
-		t.Errorf("the take-over delivered %d of the holder's messages again, pull requests %v, more than the durable's in-flight window of %d: stream sequences %v; %s",
-			len(repeats), repeats, intakeMaxAckPending, sequences, consumerState(publisher))
+			var repeats []int
+			for number := 1; number <= last; number++ {
+				if standby.fetches(number) > 0 {
+					repeats = append(repeats, number)
+				}
+			}
+			t.Logf("the standby was delivered again pull requests %v of the %d the holder was delivered", repeats, last)
+			if len(repeats) > intakeMaxAckPending {
+				t.Errorf("the take-over delivered %d of the holder's messages again, pull requests %v, more than the durable's in-flight window of %d: stream sequences %v; %s",
+					len(repeats), repeats, intakeMaxAckPending, sequences, consumerState(publisher))
+			}
+
+			for number := 1; number <= after; number++ {
+				if holder.fetches(number)+standby.fetches(number) == 0 {
+					t.Errorf("no process handled pull request %d; %s", number, consumerState(publisher))
+				}
+			}
+			if standby.fetches(after) != 1 || holder.fetches(after) != 0 {
+				t.Errorf("the message after the take-over was handled %d times by the standby and %d times by the holder, want once and never", standby.fetches(after), holder.fetches(after))
+			}
+			info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+			if err != nil {
+				t.Fatalf("read the durable that was taken over: %v", err)
+			}
+			if token, under := strings.CutPrefix(info.Config.DeliverSubject, row.prefix); !under || strings.Contains(token, ".") {
+				t.Errorf("the durable delivers to %q, want one token under %s", info.Config.DeliverSubject, row.prefix)
+			}
+		})
 	}
 }
 
@@ -144,7 +177,8 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 		return fmt.Sprintf("the row is not arranged: the holder must have handled pull requests 1 to %d and hold %d unsettled, with the durable's ack floor at %d (pull request %d), its delivered sequence at %d and one message awaiting an ack; the holder fetched %v; %s",
 			last, unsettled, sequences[acknowledged], acknowledged, sequences[last], fetchesOf(holder, pullRequests(last)), consumerState(publisher))
 	})
-	standby, lapse := startLapseStandby(t, pool, natsURL, lapseStandbyPoll)
+	standby, lapse := startLapseStandby(t, pool, natsURL, lapseStandbyPoll,
+		envoybustest.WithStoreReplies(testnatsstream.NotificationsStream, natslayout.SharedReplies))
 	renewed := lapse.Add(-intakeHoldTTL)
 
 	killed := make(chan struct{})
@@ -211,6 +245,9 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	}
 	t.Logf("the standby's first fetch came %s after the renewal its read found on its hold clock, and %s after the killed holder's last renewal on the wall clock; it was delivered again pull requests %v of the %d the holder was delivered; binds logged after the kill %v; %s",
 		took, first.wall.Sub(renewedWall).Round(time.Millisecond), repeats, last, binds, consumerState(publisher))
+	if !strings.HasPrefix(after.Config.DeliverSubject, "_INBOX.notifications.") || strings.HasPrefix(before.Config.DeliverSubject, "_INBOX.notifications.") {
+		t.Errorf("the kept durable delivers to %q after %q, want it moved from the release before's address to one under _INBOX.notifications.", after.Config.DeliverSubject, before.Config.DeliverSubject)
+	}
 	if !kept || !after.Created.Equal(before.Created) {
 		t.Errorf("the take-over did not keep the durable: the binds logged after the kill are %v, want at least one and each to say kept, and the durable was created at %s before the kill and at %s after the take-over",
 			binds, before.Created, after.Created)

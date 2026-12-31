@@ -159,7 +159,7 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 }
 
 func listenerDurableConfig(client *bus.Client, name string) nats.ConsumerConfig {
-	config := nats.ConsumerConfig{Durable: name, DeliverSubject: client.Connection().NewInbox()}
+	config := nats.ConsumerConfig{Durable: name, DeliverSubject: client.NewInbox()}
 	applyListenerConsumerPolicy(&config)
 	return config
 }

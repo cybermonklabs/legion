@@ -1621,6 +1621,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
   `natslayout` imports `natsgrant`, so each caller of these builders passes them the words.
 
+- A program that watches a bucket, or has a consumer send to it, takes those messages at an address that names the account of the store: `_INBOX_envoy.listener.<machine id>.<word>.` for a listener, `_INBOX.<word>.` for Dispatch and a host's listener.
+  A server that holds the store in another account than the program's carries a message across at such an address alone, and tells neither side when it carries none.
+  `bus.WithStoreReplies` sets the prefix of the whole connection from the store that the program names, and the client then refuses each such reader at an address of another account.
+  A client that was connected without the option makes no such reader at all, except in a Go test's own process, so a new program cannot forget it.
+  `internal/bus` cannot import `natslayout`, so the program passes in the rule that names the account (`natslayout.AccountOfStore`).
+  An edge listener declares `bus.WithUnnamedStoreReplies` instead, because the prefix that its grant holds has no word.
+
 - No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
 

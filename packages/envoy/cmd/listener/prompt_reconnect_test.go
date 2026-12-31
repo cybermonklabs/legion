@@ -28,7 +28,8 @@ func plainWaitOfAnHour(environment func(string) (string, bool)) []bus.ConnectOpt
 
 func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	t.Parallel()
-	const shared, edgeOnly = "listener/example-hub/*", "edge-listener/" + edgeStartMachine + "/" + edgeProject
+	const sharedMachine = "example-hub"
+	const shared, edgeOnly = "listener/" + sharedMachine + "/*", "edge-listener/" + edgeStartMachine + "/" + edgeProject
 	logger := logging.NewWithWriter("test", io.Discard)
 	type dialled struct {
 		connected func() bool
@@ -78,6 +79,8 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			cfg, edge := edgeStartRun(t, hub.URL())
 			if row.entry == edgeOnly {
 				testnats.CreateStreamOn(t, hub.Admin(t), nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+			} else {
+				cfg.MachineID = sharedMachine
 			}
 			connection := testwait.Until(t, "a start that its first login outlasts", func() (dialled, bool) {
 				start := newNATSStart(listenerCredentialWait)
@@ -106,7 +109,7 @@ func TestAListenerWhoseSeedIsRefusedTwiceStillTakesBrokerTokens(t *testing.T) {
 	start := newNATSStart(listenerCredentialWait)
 	logs := &logtest.Buffer{}
 	start.extra = append(plainWaitOfAnHour(testnats.SeedOnly(seed)), bus.WithLogger(logging.NewWithWriter("test", logs).Slog()))
-	client, err := connectListenerBus(config.Service{NATSURLs: []string{uri}, NATSReplicas: 1}, nil, listenerTryInstance, start)
+	client, err := connectListenerBus(config.Service{MachineID: "refused-seed", NATSURLs: []string{uri}, NATSReplicas: 1}, nil, listenerTryInstance, start)
 	if err != nil {
 		t.Fatalf("start the listener's client with a seed: %v", err)
 	}
@@ -148,7 +151,7 @@ func TestRaiseHolderEpochsLosesItsConnectionOnceItsSeedIsRefusedTwice(t *testing
 	seed, public := testnats.User(t)
 	_, other := testnats.User(t)
 	server, uri := testnats.StartNkeyAuthorizedServer(t, public)
-	options, err := raiseHolderEpochsDialOptions(config.Service{})
+	options, err := raiseHolderEpochsDialOptions(config.Service{MachineID: "refused-seed"})
 	if err != nil {
 		t.Fatalf("read the command's dial options: %v", err)
 	}

@@ -1,0 +1,18 @@
+# nats-store-replies-create-unchecked: AddConsumer makes a consumer that sends to any address, whether or not it names the account of the stream.
+# package: ./internal/bus/
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/AddConsumer/another-streams-account
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/AddConsumer/nothing-declared
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -188,11 +188,6 @@
+ }
+ 
+ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+-	if cfg != nil && cfg.DeliverSubject != "" {
+-		if err := r.owner.refusesReader(stream, cfg.DeliverSubject); err != nil {
+-			return nil, err
+-		}
+-	}
+ 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
+ 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
+ 			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)

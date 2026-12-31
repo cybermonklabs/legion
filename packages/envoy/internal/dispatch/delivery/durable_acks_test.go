@@ -576,7 +576,7 @@ func TestTheJobIntakeWritesALineForEachAcknowledgement(t *testing.T) {
 	jobs := newJobIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
 	jobs.ctx = ctx
 
-	wanted := jobConsumerConfig(tuningFor(t))
+	wanted := atFreshInbox(jobConsumerConfig(tuningFor(t)))
 	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
 		t.Fatalf("create the job durable: %v", err)
 	}

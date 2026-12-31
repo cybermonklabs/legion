@@ -19,7 +19,7 @@ import (
 
 func TestHealthzConfirmsTheDurablesServerBinding(t *testing.T) {
 	t.Parallel()
-	const subject = "healthz.deliver.bound"
+	const subject = "_INBOX.bound"
 	for _, row := range []struct {
 		name          string
 		beforeConfirm func(t *testing.T, rig *receiverRig, regrant func())
@@ -59,16 +59,16 @@ func TestHealthzConfirmsTheDurablesServerBinding(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, public := testnats.User(t)
-			granted := testnats.SubscribeGrantConfig(public, ">")
-			server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
-			reload := func(config string) {
+			everything := testnats.GrantRules{Allow: []string{">"}}
+			grant := testnats.GrantedUser{Public: public, Grant: testnats.Grant{Publish: everything, Subscribe: everything}}
+			server := testnats.StartGranted(t, grant)
+			regrant := func(denied ...string) {
 				t.Helper()
-				if err := server.Reload(t, config); err != nil {
-					t.Fatalf("reload the grant: %v", err)
-				}
+				grant.Grant.Subscribe.Deny = denied
+				server.Regrant(t, grant)
 			}
 			handle, _ := recordingHandler()
-			rig := newReceiverRigAs(t, uri, uri, seed, "healthz-push-bound", "pod-a", handle, testReceiveTiming(), productionLeaseConfig())
+			rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "healthz-push-bound", "pod-a", handle, testReceiveTiming(), productionLeaseConfig())
 			rig.lease.now = clocktest.New(time.Now()).Now
 			config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
 			applyListenerConsumerPolicy(&config)
@@ -93,7 +93,7 @@ func TestHealthzConfirmsTheDurablesServerBinding(t *testing.T) {
 				t.Fatalf("control: /healthz over the bound durable = %d %+v, want 200 active", code, body)
 			}
 
-			reload(testnats.SubscribeGrantConfig(public, "_INBOX.>"))
+			regrant(subject)
 			awaitPushBound(t, rig.client, rig.consumer, false, "the server to drop the subscription the grant no longer allows")
 			if report := rig.receiver.report(); report.State != receiveActive || !report.SubscriptionValid || report.Subject != subject {
 				t.Fatalf("control: the receiver no longer counts its dropped subscription valid, so the row does not reach the server's answer: %+v", report)
@@ -102,7 +102,7 @@ func TestHealthzConfirmsTheDurablesServerBinding(t *testing.T) {
 			answered := ask()
 			confirmAt := fake.Now().Add(durableProbeConfirm)
 			fake.AwaitArmedAt(t, "the wait before the second read", confirmAt)
-			row.beforeConfirm(t, rig, func() { reload(granted) })
+			row.beforeConfirm(t, rig, func() { regrant() })
 			fake.Set(confirmAt)
 			code, body := firstReadyRead(t, testwait.Receive(t, "/healthz after the second read", answered).Result())
 			if code != row.code || body.Role != row.role || row.reported != "" && body.Error != row.reported {

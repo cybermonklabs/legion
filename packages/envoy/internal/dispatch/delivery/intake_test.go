@@ -38,6 +38,11 @@ var tunings = struct {
 	byTest map[string]*intakeTuning
 }{byTest: map[string]*intakeTuning{}}
 
+func atFreshInbox(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
+	config.DeliverSubject = natsgo.NewInbox()
+	return config
+}
+
 func tuningFor(t testing.TB) *intakeTuning {
 	tunings.Lock()
 	defer tunings.Unlock()

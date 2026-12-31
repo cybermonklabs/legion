@@ -250,6 +250,7 @@ go_library(
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/pace",

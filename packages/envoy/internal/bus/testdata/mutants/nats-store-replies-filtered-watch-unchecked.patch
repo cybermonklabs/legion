@@ -1,0 +1,16 @@
+# nats-store-replies-filtered-watch-unchecked: WatchFilteredKeys asks for its consumer without the check of the address.
+# package: ./internal/bus/
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/WatchFilteredKeys/another-streams-account
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/WatchFilteredKeys/nothing-declared
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -190,9 +190,6 @@
+ 		if err := kv.watchCheck(key); err != nil {
+ 			return nil, err
+ 		}
+-	}
+-	if err := kv.refusesWatch(); err != nil {
+-		return nil, err
+ 	}
+ 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
+ 		return kv.watch.WatchFiltered(ctx, keys, opts...)

@@ -164,7 +164,7 @@ type lapseStandby struct {
 
 type fetchedAt struct{ hold, wall time.Time }
 
-func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time.Duration) (*lapseStandby, time.Time) {
+func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time.Duration, options ...envoybustest.ConnectOption) (*lapseStandby, time.Time) {
 	t.Helper()
 	s := &lapseStandby{tries: newHoldTries(), reads: new(holdReads), fetched: make(chan fetchedAt, 1)}
 	s.reads.answerNext(intakeHoldTTL)
@@ -173,7 +173,7 @@ func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time
 		intake.bindEvery = poll
 		s.reads.DurableLeases = intake.leases
 		intake.leases = s.reads
-	})
+	}, options...)
 	fetching := func(int) {
 		select {
 		case s.fetched <- fetchedAt{hold: s.tries.clock.Now(), wall: time.Now()}:

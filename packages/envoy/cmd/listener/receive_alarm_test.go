@@ -596,14 +596,17 @@ func TestOneDurableTakeoverFailureAlarmsOnceAtEachBound(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
 			t.Parallel()
-			const subject = "refused.durable.delivery"
+			const subject = "_INBOX.refused"
 			timing := testReceiveTiming()
 			timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, time.Second
 			handle, _ := recordingHandler()
 			var rig *receiverRig
 			if refused {
 				seed, public := testnats.User(t)
-				_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", "$KV.>"), []string{"-js"}, false)
+				uri := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+					Publish:   testnats.GrantRules{Allow: []string{">"}},
+					Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>", "$KV.>"}, Deny: []string{subject}},
+				}}).URL()
 				rig = newReceiverRigAs(t, uri, uri, seed, "alarm-refused", "pod-a", handle, timing, patientLeaseTiming())
 				config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
 				applyListenerConsumerPolicy(&config)

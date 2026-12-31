@@ -19,18 +19,20 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	var reader streamReader
+	grant := edge.connectOptions()
 	switch {
 	case edge != nil:
 		reader = edgeReader
 	case cfg.HostListener:
-		reader = hostReader
+		reader, grant = hostReader, []bus.ConnectOption{storeReplies(cfg, bus.Stream)}
 	default:
-		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
+		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name, storeReplies(cfg, bus.Stream)}, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error {
 		if err := reader.present(client, start.clock, streamRead); err != nil {
@@ -38,7 +40,14 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 		}
 		return nil
 	})
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(grant, []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
+}
+
+func storeReplies(cfg config.Service, heard string) bus.ConnectOption {
+	if cfg.HostListener {
+		return bus.WithStoreReplies(heard, natslayout.SharedReplies)
+	}
+	return bus.WithStoreReplies(heard, natslayout.ListenerReplies(cfg.MachineID))
 }
 
 func connectRelaySockets(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
@@ -118,7 +127,7 @@ func (g *edgeGrant) connectOptions() []bus.ConnectOption {
 	if g == nil {
 		return nil
 	}
-	return []bus.ConnectOption{bus.WithInboxPrefix(g.inboxPrefix), bus.WithStreamMessageReads()}
+	return []bus.ConnectOption{bus.WithInboxPrefix(g.inboxPrefix), bus.WithUnnamedStoreReplies(), bus.WithStreamMessageReads()}
 }
 
 func (g *edgeGrant) publishesException(item contracts.Envelope) bool {

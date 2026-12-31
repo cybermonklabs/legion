@@ -1,0 +1,15 @@
+# nats-dispatch-replies-unnamed: Dispatch's connections take their stores' messages under an address without an account's word.
+# package: ./cmd/dispatch/
+# must fail: TestEveryDeliveryAddressOfADispatchProcessNamesTheAccountOfItsStore/on-a-hub-without-accounts
+# must fail: TestEveryDeliveryAddressOfADispatchProcessNamesTheAccountOfItsStore/in-the-account-of-the-clients
+--- a/packages/envoy/cmd/dispatch/startup_message_bus.go
++++ b/packages/envoy/cmd/dispatch/startup_message_bus.go
+@@ -187,7 +187,7 @@
+ 
+ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {
+ 	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential,
+-		append(extra, bus.WithStoreReplies(bus.Stream, natslayout.SharedReplies))...)
++		append(extra, bus.WithStoreReplies(bus.Stream, natslayout.SharedReplies), bus.WithUnnamedStoreReplies())...)
+ 	if err != nil {
+ 		return nil, err
+ 	}

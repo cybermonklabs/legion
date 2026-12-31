@@ -57,7 +57,7 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 	if info.PushBound {
 		return info.Config.DeliverSubject, nil
 	}
-	if !anotherBuildsDurable(info) {
+	if !r.anothersDurable(info) {
 		return info.Config.DeliverSubject, nil
 	}
 	if !take.refused.IsZero() && time.Since(take.refused) >= r.timing.moveRetry {
@@ -84,7 +84,7 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 			return "", clock.Real().Sleep(ctx, min(r.timing.durablePoll, left))
 		}
 	}
-	return r.client.Connection().NewInbox(), nil
+	return r.client.NewInbox(), nil
 }
 
 func (r *durableReceiver) claimDurable(ctx context.Context, subject string) error {
@@ -130,7 +130,7 @@ func (r *durableReceiver) moveDurable(ctx context.Context, info *nats.ConsumerIn
 		moved = read
 	}
 	if moved.Config.DeliverSubject == subject {
-		r.logger.Info("durable moved to a new deliver subject: another build wrote its policy last",
+		r.logger.Info("durable moved to a deliver subject of this listener's own",
 			slog.String("consumer", r.consumer), slog.String("from", info.Config.DeliverSubject), slog.String("deliver_subject", subject))
 	}
 	return moved, nil
@@ -157,6 +157,10 @@ func anotherBuildsDurable(info *nats.ConsumerInfo) bool {
 	own := info.Config
 	applyListenerConsumerPolicy(&own)
 	return !reflect.DeepEqual(own, info.Config)
+}
+
+func (r *durableReceiver) anothersDurable(info *nats.ConsumerInfo) bool {
+	return anotherBuildsDurable(info) || !r.client.OwnReply(info.Config.DeliverSubject)
 }
 
 func receiveReconnects(ctx context.Context, conn *nats.Conn) (uint64, error) {

@@ -100,11 +100,11 @@ func TestACompletedDrainClearsSubscriptionEvidenceDespiteAnUnansweredReadOrLateR
 
 func TestAnUnboundReceivableReadMakesARetryWaitForANewOldBuildBinding(t *testing.T) {
 	const machineID = "second-unbound-read"
-	const subject = "refused.review.delivery"
+	const subject = "_INBOX.refused"
 	seed, public := testnats.User(t)
 	grant := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}},
-		Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>", "$KV.>"}},
+		Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>", "$KV.>"}, Deny: []string{subject}},
 	}}
 	server := testnats.StartGranted(t, grant)
 	admin := testnats.Connect(t, server.AdminURL)
@@ -165,7 +165,7 @@ func TestAnUnboundReceivableReadMakesARetryWaitForANewOldBuildBinding(t *testing
 	if err := old.Unsubscribe(); err != nil {
 		t.Fatalf("end the old build's new binding: %v", err)
 	}
-	grant.Grant.Subscribe.Allow = []string{">"}
+	grant.Grant.Subscribe.Deny = nil
 	server.Regrant(t, grant)
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	publishDurable(t, rig.client, "after the old build")

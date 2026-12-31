@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var outboxSendBuckets = func() []float64 {
@@ -185,7 +186,8 @@ func dialAgentStream(urls []string, lookup func(string) (string, bool), credenti
 }
 
 func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {
-	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential, extra...)
+	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential,
+		append(extra, bus.WithStoreReplies(bus.Stream, natslayout.SharedReplies))...)
 	if err != nil {
 		return nil, err
 	}
