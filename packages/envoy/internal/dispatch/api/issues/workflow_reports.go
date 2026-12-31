@@ -549,44 +549,14 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			if err := s.releaseMergerCI(write); err != nil {
+			events, err := s.ReleaseMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, write.writer.Actor)
+			write.events = append(write.events, events...)
+			if err != nil {
 				return nil, err
 			}
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
-}
-
-func (s *Server) releaseMergerCI(write *runReportWrite) error {
-	ctx := write.request.Context()
-	var key, role string
-	var imported bool
-	err := write.tx.QueryRow(ctx, `select a.task_key, coalesce(a.task->>'role', ''),
-		exists (select 1 from workflow_task_imports i where i.issue_key = a.issue_key)
-		    or exists (select 1 from workflow_task_import_continuations c where c.issue_key = a.issue_key and c.run_id = a.id)
-		from workflow_task_attempts a where a.issue_key = $1 and a.id = $2::uuid`,
-		write.Issue, write.Run).Scan(&key, &role, &imported)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && (role != "merger" || !imported) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContext(ctx, write.writer.CallerProject), write.tx, write.Issue)
-	if err != nil {
-		return err
-	}
-	task, err := workflow.ReleaseMergerCI(ctx, write.tx, write.Run)
-	if err != nil || task == "" {
-		return err
-	}
-	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
-		core.IssueOwner(write.Issue).Event(write.writer.Actor), write.writer.Actor, report.TaskChanged{Task: task}))
-	if err != nil {
-		return err
-	}
-	write.events = append(write.events, event)
-	return nil
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {

@@ -259,8 +259,9 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 }
 
 // ReleaseMergerCI settles the CI of the work a generated or converted merger attempt merges once
-// no launched merger holds it, so a failure the merger held starts its fix (R7a). It returns the
-// slug of the task whose fix started, or "".
+// no launched merger holds it, so a failure the merger held starts its fix (R7a). Each write that
+// retires a merger's launch calls it: the retirement itself, and the Open of the merger's closed
+// task. It returns the slug of the task whose fix started, or "".
 func (w *TaskWorkflow) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, run string) (string, error) {
 	source := w.MergedWork(w.Attempt(run))
 	if source == nil {
