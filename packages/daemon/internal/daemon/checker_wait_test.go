@@ -64,8 +64,16 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		}
 	}
 	clock := &checkerWaitClock{}
+	var merging claim.Role
+	if standing == "verifying" {
+		// A verifying issue stays open while its production check runs, but once its implementer reports, a plan with no
+		// unfinished task makes the daemon ask Dispatch to close it (core/taskgraph/decide.go:79-80). So the implementer's
+		// task merges, as a merger's does in a real plan: a merging task stays unfinished from its report until Dispatch
+		// proves its merge delivered (task_reconcile.go selectedTaskWork).
+		merging = claim.RoleImplementer
+	}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, MergingRole: merging, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
@@ -273,6 +281,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 		read := readIssue(t, r.pool, issue.key)
 		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.LingerClose{Generation: read.Generation}, *until))
 	}
+	r.reportTask(issue)
 }
 
 func checkerWaitIssue(r *idleWakeRig, key string) idleRigIssue {
