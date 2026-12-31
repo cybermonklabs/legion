@@ -253,12 +253,12 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if grant.Controller {
 		return grant, true
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return credential.Grant{}, false
 	}
-	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
+	if s.refuseIfStaleClaimFailure(w, r, held) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -267,12 +267,13 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 
 const grantRevoked = "grant no longer belongs to an authenticated claim"
 
-func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
+func (s *server) claimHolds(grant credential.Grant) (supervise.Claim, bool) {
 	machine, supervised := s.supervisor.Machine(grant.Claim)
-	if !supervised || !s.grants.StillMatches(grant, machine.Claim()) {
-		return nil, false
+	if !supervised {
+		return supervise.Claim{}, false
 	}
-	return machine, true
+	held := machine.Claim()
+	return held, s.grants.StillMatches(grant, held)
 }
 
 func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -289,11 +290,11 @@ func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, bod
 	if grant.Controller {
 		return false
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		return false
 	}
-	return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+	return s.refuseIfStaleClaimFailure(w, r, held)
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

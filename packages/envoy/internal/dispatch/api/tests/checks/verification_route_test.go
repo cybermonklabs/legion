@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -538,7 +539,7 @@ func TestTheVerificationReaderUsesTheGatesDesignGateRule(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	pool := api.ServerDepsForTest(r.served).Store.Pool
-	reader := api.NewVerificationReader(*api.ServerDepsForTest(r.served))
+	reader := apiMoveDelivery.NewVerificationReader(*api.ServerDepsForTest(r.served))
 	for _, row := range []struct {
 		name, publish string
 		open          bool
