@@ -94,9 +94,8 @@ func EndTokensSQL(where string) string {
 
 // EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in
 // the kept answers, and stores the names of the tokens with the loss for the copies that cut
-// connections (UnwrittenEnds). A loss that was told
-// before ends nothing again. One that names nobody and nothing is left out: with an empty person it
-// would read as everybody.
+// connections (UnwrittenEnds). A loss that was told before ends nothing again. One that names nobody and
+// nothing is left out: with an empty person it would read as everybody.
 func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	losses = namedLosses(losses)
 	if len(losses) == 0 {
