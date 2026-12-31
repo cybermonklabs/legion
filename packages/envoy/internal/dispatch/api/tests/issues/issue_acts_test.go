@@ -3,7 +3,10 @@
 package issues_test
 
 import (
+	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,8 +34,8 @@ func TestAnIssueActAnswersWhatItWrote(t *testing.T) {
 	if claimed.Claim == nil || claimed.Claim.Actor.ID != "alice" {
 		t.Fatalf("the claim is %+v, want alice's", claimed.Claim)
 	}
-	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, "alice"); released.Claim != nil {
-		t.Fatalf("the claim is %+v after its release, want none", released.Claim)
+	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, "alice"); released.Key != created.Key || released.Claim != nil {
+		t.Fatalf("the release answered %+v, want %s with no claim", released, created.Key)
 	}
 
 	child := apitest.CreateIssue(t, handler, map[string]any{"project": "ACTS", "title": "A child", "parent": created.Key}, "alice")
@@ -58,5 +61,52 @@ func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the project lists %d issues %v, want the %d created, in their order", len(got), got, len(want))
+	}
+}
+
+type stoppedTest struct {
+	testing.TB
+	failure string
+}
+
+func (s *stoppedTest) Helper() {}
+
+func (s *stoppedTest) Fatalf(format string, args ...any) {
+	s.failure = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	keys := apitest.CreateListedIssues(t, handler, "SHAPES", 1)
+	const anotherAnswer = "answers something other than what was asked for"
+	for _, row := range []struct {
+		what, want string
+		act        func(testing.TB)
+	}{
+		{"a list without a count", "total is null", func(t testing.TB) {
+			apitest.ListIssues(t, handler, "project=SHAPES&changed_after=0", "alice")
+		}},
+		{"a status change with a field that only a preview takes", "require dry_run", func(t testing.TB) {
+			apitest.ChangeIssueStatus(t, handler, keys[0], map[string]any{"status": "done", "repo": "acme/gadgets"}, "alice")
+		}},
+		{"a change that answers for several issues", anotherAnswer, func(t testing.TB) {
+			apitest.ChangeIssue(t, handler, keys[0], map[string]any{"status": "done", "include_children": true}, "alice")
+		}},
+		{"a document at no slug", anotherAnswer, func(t testing.TB) {
+			apitest.IssueDocumentID(t, handler, keys[0], "")
+		}},
+	} {
+		stopped := &stoppedTest{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			row.act(stopped)
+		}()
+		<-done
+		if !strings.Contains(stopped.failure, row.want) {
+			t.Errorf("%s: the helper failed the test with %q, want %q", row.what, stopped.failure, row.want)
+		}
 	}
 }

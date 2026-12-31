@@ -12,7 +12,7 @@ import (
 
 func TestADocumentIDIsFoundByItsOwnerAndSlug(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	first := apitest.CreateArtifactIssue(t, handler)
 	second := apitest.TitleIssue(t, handler, "Another issue with notes")
 	upload := func(owner, name string) string {
@@ -25,7 +25,7 @@ func TestADocumentIDIsFoundByItsOwnerAndSlug(t *testing.T) {
 		"the project's notes":      upload("/api/v1/projects/TEST", "notes.md"),
 	}
 	removed := apitest.EmptyDocument(t, handler, first.Key, "Removed plan")
-	apitest.RemovedDocument(t, handler, removed.ID)
+	apitest.MarkDeleted(t, database, removed.ID, 1)
 	want["the removed plan"] = removed.ID
 	file := func(session string) string {
 		t.Helper()
