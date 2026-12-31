@@ -506,3 +506,18 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_role_lost_untold",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'a 409 on re-assertion drops the local claim'",
+    ],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "lost-untold"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)

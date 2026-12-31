@@ -9321,7 +9321,9 @@ function installReconcile(
       const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
       const { regain, lostTo } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
-      if (lostTo !== undefined) sendNotice(lostRoleText(desired, lostTo));
+      if (lostTo !== undefined && process.env.LEGION_CONTROL !== "lost-untold") {
+        sendNotice(lostRoleText(desired, lostTo));
+      }
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
       if (regain !== undefined && regained !== undefined) {
         void Promise.resolve()

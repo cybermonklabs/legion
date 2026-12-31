@@ -366,6 +366,9 @@ function undefinedOnUnparseable(error: unknown): undefined {
   throw error
 }
 
+const takesOut = (...names: readonly string[]): boolean =>
+  names.includes(process.env["LEGION_CONTROL"] ?? "")
+
 const sameRole = (role: string, other: string | undefined): boolean =>
   other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
 
@@ -4212,7 +4215,9 @@ function installRoleRecord(
     if (vars.shuttingDown) return undefined
     const leaves = roleToLeave(role, askedBy, older?.record)
     const others = left.filter(
-      (each) => !sameRole(each.role, role) || each.session_id !== identity.id,
+      (each) =>
+        !sameRole(each.role, role) ||
+        (!takesOut("kept-again") && each.session_id !== identity.id),
     )
     if (leaves !== undefined) {
       await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
@@ -4266,6 +4271,7 @@ function installRoleRecord(
       })
     }
     if (leftUnder === identity.id || leftBy !== options.clientInstanceID) return true
+    if (takesOut("left-registered")) return true
     if (vars.shuttingDown) return false
     await deregister(leftUnder)
     return true
@@ -4341,7 +4347,9 @@ function installRoleRecord(
   let running: RoleMove | undefined
 
   const isOwnOlderClaim = async (role: string, holder: string): Promise<boolean> => {
-    if (running?.sessionID === holder && sameRole(running.role, role)) return true
+    const isRunning = running?.sessionID === holder && sameRole(running.role, role)
+    if (isRunning) return !takesOut("kept-running")
+    if (takesOut("kept-left", "kept-at-start")) return false
     const left = await readLeft()
     return left.some((each) => each.session_id === holder && sameRole(each.role, role))
   }
@@ -4421,7 +4429,7 @@ function installRoleRecord(
   }
 
   const dropLostRole = async (role: string, file: string): Promise<void> => {
-    if (sameRole(role, vars.heldRole)) vars.heldRole = undefined
+    if (!takesOut("lost-twice") && sameRole(role, vars.heldRole)) vars.heldRole = undefined
     endRole({ identity, vars, followedTopics, role })
     await dropRoleRecord(file)
   }
@@ -4429,13 +4437,17 @@ function installRoleRecord(
   const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
     const sessionID = identity.id
     await dropLostRole(role, file)
+    if (takesOut("lost-untold", "lost-untold-at-start")) return
     tellOfRole(role, lostRoleText(role, holder), sessionID)
   }
 
   const returnToLeftRole = async ({ role, leaves }: AskedRole): Promise<void> => {
     const older = await olderRecord()
     if (older === undefined || !sameRole(older.record.role, role)) return
-    if (leaves === undefined) return await dropLostRole(role, older.file)
+    if (leaves === undefined) {
+      if (!takesOut("told-twice")) await dropLostRole(role, older.file)
+      return
+    }
     await writeRoleRecord(older.file, {
       session_id: leaves.session_id,
       role: leaves.role,
@@ -5465,7 +5477,8 @@ export async function executeEnvoyTool(
       return sessionsOnMachine(sessions, args.machine)
     }
     case EnvoyToolOperation.setRole: {
-      const role = listenerRoleName(parseArguments(spec, input).role)
+      const named = parseArguments(spec, input).role
+      const role = takesOut("spaced-name") ? named : listenerRoleName(named)
       refuseClaimWhileStopping(runtime.session, role)
       refuseLegionRoleMove(runtime.session, role)
       const sessionID = identity.id

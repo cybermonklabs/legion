@@ -879,3 +879,168 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_role_kept_running",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a heartbeat keeps a role that an older request, still without its answer'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "kept-running"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_kept_left",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a heartbeat keeps a role that a request'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "kept-left"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_kept_again",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'given up on and made again'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "kept-again"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_kept_at_start",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'the next process keeps a role that a late request'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "kept-at-start"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_left_registered",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'leaves no registration of it, however late'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-registered"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_lost_untold",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that another session took between two heartbeats'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "lost-untold"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_lost_untold_at_start",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that another session took before the process started'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "lost-untold-at-start"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_lost_twice",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that another session took as the session id changed'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "lost-twice"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_told_twice",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'is told of once where the record names it too'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "told-twice"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_spaced_name",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a session that takes another role gives the older one back once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "spaced-name"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_resumed_unclaimed",
+    size = "small",
+    srcs = ["tests/legion-role-stays.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Codex thread that is resumed while'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "resumed-unclaimed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)

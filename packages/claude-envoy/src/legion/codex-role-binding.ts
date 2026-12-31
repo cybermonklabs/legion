@@ -101,6 +101,7 @@ export function codexRoleAttachment(deps: CodexRoleAttachmentDeps): () => Promis
     try {
       isAttached = await attachCodexEnvoyRole(deps)
     } catch (error) {
+      if (process.env["LEGION_CONTROL"] === "resumed-unclaimed") isAttached = true
       if (!deps.signal.aborted)
         deps.log(`could not attach the Codex Legion role: ${messageFor(error)}`)
     } finally {
