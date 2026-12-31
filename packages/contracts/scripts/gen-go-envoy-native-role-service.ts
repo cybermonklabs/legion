@@ -17,6 +17,8 @@ import {
   ROLE_SERVICE_TEXT_MAX_BYTES,
   ROLE_UNAVAILABLE_REASONS,
   ROLE_UNAVAILABLE_RETRY_MS,
+  ROLE_UNNAMED_IDENTITY,
+  ROLE_UNVERIFIED,
 } from "../src/envoy-native-role-service";
 import { goWordList } from "./gen-go-words";
 
@@ -30,6 +32,8 @@ const scalars = [
   ["RoleAuthorityMaxBytes", "ROLE_AUTHORITY_MAX_BYTES", ROLE_AUTHORITY_MAX_BYTES],
   ["RoleSendProjectsMax", "ROLE_SEND_PROJECTS_MAX", ROLE_SEND_PROJECTS_MAX],
   ["RoleUnavailableRetryMS", "ROLE_UNAVAILABLE_RETRY_MS", ROLE_UNAVAILABLE_RETRY_MS],
+  ["RoleUnnamedIdentity", "ROLE_UNNAMED_IDENTITY", ROLE_UNNAMED_IDENTITY],
+  ["RoleUnverified", "ROLE_UNVERIFIED", ROLE_UNVERIFIED],
 ] as const;
 
 const lists = [

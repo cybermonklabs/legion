@@ -6,6 +6,7 @@ import {
   ROLE_CLAIM_REFUSALS,
   ROLE_CLAIM_RESULTS,
   ROLE_END_RESULTS,
+  ROLE_GROUP_SIDES,
   ROLE_HOLDERS_RESULTS,
   ROLE_PAGE_MAX_COPIES,
   ROLE_PAGE_METADATA_MAX_BYTES,
@@ -22,6 +23,7 @@ const WORDS = {
   ROLE_END_RESULTS: ["RoleEndResult", "roleEndResults", "result", ROLE_END_RESULTS],
   ROLE_RELEASE_MODES: ["RoleReleaseMode", "roleReleaseModes", "mode", ROLE_RELEASE_MODES],
   ROLE_HOLDERS_RESULTS: ["RoleHoldersResult", "roleHoldersResults", "result", ROLE_HOLDERS_RESULTS],
+  ROLE_GROUP_SIDES: ["RoleGroupSide", "roleGroupSides", "side", ROLE_GROUP_SIDES],
 } as const;
 
 const VALUES = {
