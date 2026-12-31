@@ -725,6 +725,10 @@ type OwedPass struct {
 
 func (OwedPass) namedIssue() (string, bool) { return "", false }
 
+type CapacityHoldEnded struct{}
+
+func (CapacityHoldEnded) namedIssue() (string, bool) { return "", false }
+
 type ProjectResumed struct {
 	Pause int64
 }

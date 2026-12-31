@@ -140,11 +140,28 @@ type LauncherTurnEnd struct {
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
+// ProviderCode marks a code established by a terminal provider failure.
 type LauncherTurnError struct {
-	Code      string    `json:"code"`
-	Message   string    `json:"message"`
-	Retryable *bool     `json:"retryable,omitempty"`
-	RetryAt   time.Time `json:"retryAt,omitzero"`
+	Code         string    `json:"code"`
+	Message      string    `json:"message"`
+	ProviderCode bool      `json:"providerCode,omitempty"`
+	Retryable    *bool     `json:"retryable,omitempty"`
+	RetryAt      time.Time `json:"retryAt,omitzero"`
+}
+
+// CapacityStatus returns the status of a terminal provider capacity refusal, or zero.
+func (e *LauncherTurnError) CapacityStatus() int {
+	if e == nil || !e.ProviderCode {
+		return 0
+	}
+	switch e.Code {
+	case "429":
+		return 429
+	case "529":
+		return 529
+	default:
+		return 0
+	}
 }
 
 // LauncherTurnEndedAnswer comes when the daemon has saved the end and what follows from it, or with an

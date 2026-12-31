@@ -200,6 +200,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The rate is per daemon.
   A missing rate or a rate of 0 turns the pacing off: nothing waits for a pacing turn.
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
+  With pacing enabled, three HTTP 429 or 529 reports from at least two claims within one minute hold paced wakes and new admissions.
+  Running roles keep their turns. The hold ends two minutes after the newest refusal in the last qualifying group, and waiting wakes leave at the configured intervals.
+  While the hold stands, `legion state` prints `provider capacity hold until` with the deadline, the triggering reports, and counts of held wakes and admissions.
 
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
   The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.

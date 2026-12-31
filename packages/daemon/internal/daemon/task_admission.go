@@ -384,10 +384,16 @@ func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot di
 }
 
 func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {
-	if w.taskIssues == nil {
+	if w.taskIssues == nil || w.admission.ProviderCapacityHeld() {
 		return ctx, nil
 	}
-	reservations, err := store.ReadOnly(ctx, w.pool, "read reserved admission slots before checking Dispatch", w.records.SlotReservations)
+	reservations, err := store.ReadOnly(ctx, w.pool, "read reserved admission slots before checking Dispatch", func(ctx context.Context, tx pgx.Tx) ([]record.SlotReservation, error) {
+		paused, found, err := store.OpenOrLastPauseTx(ctx, tx, w.dispatchProject)
+		if err != nil || (found && !paused.Ended()) {
+			return nil, err
+		}
+		return w.records.SlotReservations(ctx, tx)
+	})
 	if err != nil {
 		return ctx, err
 	}

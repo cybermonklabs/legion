@@ -24,11 +24,11 @@ function activitiesAfter(pane: ReportingPane, turn: number, before?: number) {
     }
     to = sent.indexOf(bound);
   }
-  return sent
-    .slice(from + 1, to)
-    .flatMap((later) =>
-      later.path === ACTIVITY_ROUTE ? [LegionActivityRequest.parse(later.body).activity] : []
-    );
+  return sent.slice(from + 1, to).flatMap((later) => {
+    if (later.path !== ACTIVITY_ROUTE) return [];
+    const { activity } = LegionActivityRequest.parse(later.body);
+    return activity === undefined ? [] : [activity];
+  });
 }
 
 export function wakeReportsAfter(

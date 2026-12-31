@@ -183,7 +183,7 @@ func TestADaemonThatDecidesNothingYetHoldsNoEndAndStartsNoTask(t *testing.T) {
 	}
 	ended := shimwire.LauncherTurnEnded{ID: "end-1", Generation: 7, Session: "ses-1",
 		End: shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: "completed", At: time.Now().UTC()}}
-	if err := runs.TurnEnded(t.Context(), token, "pod-7", ended); err == nil {
+	if err := runs.TurnEnded(t.Context(), token, "pod-7", ended, nil); err == nil {
 		t.Fatal("TurnEnded answered without an error while nothing saves ends: the launcher would drop an end nobody kept")
 	}
 }

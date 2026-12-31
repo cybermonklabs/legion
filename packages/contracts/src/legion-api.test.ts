@@ -1778,6 +1778,30 @@ test("every request the plugin sends parses and names its required fields", () =
   }
 });
 
+test("claim activity accepts refusal-only launch reporting with one authority", () => {
+  const launch = {
+    generation: 4,
+    capacityRefusalCount: 5,
+    capacityRefusals: [{ ordinal: 5, status: 429, ageMs: 3_000 }],
+  };
+  const pane = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+  };
+  expect(LegionActivityRequest.parse({ ...pane, ...launch })).toEqual({ ...pane, ...launch });
+  const bridge = { bootToken: "fixture-boot-token", ...launch };
+  expect(LegionActivityRequest.parse(bridge)).toEqual(bridge);
+  expect(LegionActivityRequest.safeParse({ ...bridge, ...pane }).success).toBeFalse();
+  expect(LegionActivityRequest.safeParse(pane).success).toBeFalse();
+  expect(
+    LegionActivityRequest.safeParse({
+      ...bridge,
+      capacityRefusals: [{ ordinal: 6, status: 429, ageMs: 0 }],
+    }).success
+  ).toBeFalse();
+});
+
 test("a defect answer is read with every field optional and its state as a word", () => {
   const recorded = { defect: "41", state: "recorded", nextChange: 4 };
   for (const state of ["recorded", "same", "joined", "a_later_word"]) {

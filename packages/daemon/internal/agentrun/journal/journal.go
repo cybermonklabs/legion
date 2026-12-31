@@ -111,13 +111,15 @@ type Turn struct {
 	Busy         []string  `json:"busy,omitempty"`
 }
 
-// TurnError is the error of a failed turn. Retryable is nil when the program did not say whether a
-// new try can help, and RetryAt is zero when it named no time for one.
+// TurnError is the error of a failed turn. ProviderCode marks a code established by a terminal
+// provider failure. Retryable is nil when the program did not say whether a new try can help, and
+// RetryAt is zero when it named no time for one.
 type TurnError struct {
-	Code      string    `json:"code,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	Retryable *bool     `json:"retryable,omitempty"`
-	RetryAt   time.Time `json:"retry_at,omitzero"`
+	Code         string    `json:"code,omitempty"`
+	Message      string    `json:"message,omitempty"`
+	ProviderCode bool      `json:"provider_code,omitempty"`
+	Retryable    *bool     `json:"retryable,omitempty"`
+	RetryAt      time.Time `json:"retry_at,omitzero"`
 }
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and

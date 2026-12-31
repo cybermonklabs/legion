@@ -62,13 +62,24 @@ export function sameSessionActivity(
 
 export function sessionActivityRequest(input: {
   readonly claim: ClaimCapability;
-  readonly report: SessionActivityReport;
-}): LegionActivityRequestBody {
+} & (
+  | { readonly report: SessionActivityReport }
+  | {
+      readonly capacityRefusalCount: number;
+      readonly capacityRefusals: NonNullable<LegionActivityRequestBody["capacityRefusals"]>;
+    }
+)): LegionActivityRequestBody {
   return {
     claimToken: input.claim.claimToken,
     sessionId: input.claim.sessionID,
     secret: input.claim.secret,
-    activity: input.report,
+    ...("report" in input
+      ? { activity: input.report }
+      : {
+          generation: input.claim.generation,
+          capacityRefusalCount: input.capacityRefusalCount,
+          capacityRefusals: input.capacityRefusals,
+        }),
   };
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
@@ -109,6 +110,7 @@ type source struct {
 	reports         func() map[claim.Token]capabilities.Report
 	wakes           func() []supervise.WaitingWake
 	catchUps        *catchUpPacing
+	capacityHold    func() *wakepace.CapacityHold
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
 	caches          func() []sandbox.CacheStatus
@@ -222,6 +224,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, claims, s.registrations())
 	}
+	if s.capacityHold != nil {
+		if hold := s.capacityHold(); hold != nil {
+			state.CapacityHold = capacityHoldView(*hold, state.Admission)
+		}
+	}
 	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
@@ -290,6 +297,20 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		state.ProjectRelease = &view
 	}
 	return state, claims, nil
+}
+
+func capacityHoldView(hold wakepace.CapacityHold, admission api.Admission) *api.CapacityHoldView {
+	cause := make([]api.CapacityRefusalView, len(hold.Cause))
+	for i, refusal := range hold.Cause {
+		cause[i] = api.CapacityRefusalView{Claim: refusal.Claim, Status: refusal.Status, At: refusal.At}
+	}
+	inUse := len(admission.Active)
+	if admission.P0Holders != nil {
+		inUse -= *admission.P0Holders
+	}
+	free := max(admission.Cap-inUse, 0)
+	return &api.CapacityHoldView{Until: hold.Until, Cause: cause, HeldWakes: hold.HeldWakes,
+		HeldAdmissions: min(free, len(admission.Waiting))}
 }
 
 func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {

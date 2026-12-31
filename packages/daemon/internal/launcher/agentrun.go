@@ -338,7 +338,8 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	}
 	if end.Reason == launcherwire.EndReasonFailed {
 		line.Error = &shimwire.LauncherTurnError{
-			Code: end.Error.Code, Message: end.Error.Message, Retryable: end.Error.Retryable, RetryAt: end.Error.RetryAt,
+			Code: end.Error.Code, Message: end.Error.Message, ProviderCode: end.Error.ProviderCode,
+			Retryable: end.Error.Retryable, RetryAt: end.Error.RetryAt,
 		}
 		line.NextTry = end.NextTry
 	}
@@ -422,7 +423,15 @@ func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame
 		m.mu.Unlock()
 	}()
 	wrote := make(chan error, 1)
-	go func() { wrote <- writer.WriteFrameContext(ctx, frame) }()
+	go func() {
+		if ended, ok := frame.(shimwire.LauncherTurnEnded); ok && ended.End.Error.CapacityStatus() != 0 {
+			if err := m.sendState(ctx, writer); err != nil {
+				wrote <- err
+				return
+			}
+		}
+		wrote <- writer.WriteFrameContext(ctx, frame)
+	}()
 	select {
 	case err := <-wrote:
 		if err != nil {

@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -612,6 +614,7 @@ type Machine struct {
 	carryPending          bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
+	capacityReports       capacityReports
 	sendAsked             func()
 	askFirst              bool
 	restoredTurn          bool
@@ -1743,6 +1746,73 @@ func (m *Machine) Claim() Claim {
 		return copyClaim(m.Published())
 	}
 	return m.current()
+}
+
+type capacityReports struct {
+	generation uint64
+	count      uint64
+	ordinal    uint64
+}
+
+type CapacityObservation struct {
+	Status int
+	At     time.Time
+}
+
+// CapacityRefusalCount returns the latest authenticated count for the current launch.
+func (m *Machine) CapacityRefusalCount() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.capacityReports.generation != m.claim.Generation || m.claim.State == StateQueued || IsGone(m.claim.State) {
+		return 0
+	}
+	return m.capacityReports.count
+}
+
+// TakeCapacityRefusals checks the launch again under the claim lock and takes each recent refusal once.
+func (m *Machine) TakeCapacityRefusals(req claim.ActivityRequest, received time.Time) ([]CapacityObservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.rereadWait(); err != nil {
+		return nil, err
+	}
+	c := m.claim
+	if c.Generation != req.Generation || c.State == StateQueued || IsGone(c.State) ||
+		m.processGone || !c.ProcessEndedAt().IsZero() {
+		return nil, claim.StaleGeneration
+	}
+	if req.BootToken != "" {
+		if subtle.ConstantTimeCompare(c.BootTokenHash, HashBootToken(req.BootToken)) != 1 {
+			return nil, claim.InvalidBootToken
+		}
+	} else {
+		hash := sha256.Sum256([]byte(req.Secret))
+		if !c.HoldsSession(req.SessionID) || subtle.ConstantTimeCompare(c.CapabilityHash, hash[:]) != 1 {
+			return nil, claim.InvalidSecret
+		}
+	}
+
+	kept := &m.capacityReports
+	if kept.generation != req.Generation {
+		*kept = capacityReports{generation: req.Generation}
+	}
+	kept.count = max(kept.count, req.CapacityRefusalCount)
+	refusals := slices.Clone(req.CapacityRefusals)
+	slices.SortStableFunc(refusals, func(a, b claim.CapacityRefusal) int {
+		return cmp.Compare(a.Ordinal, b.Ordinal)
+	})
+	var accepted []CapacityObservation
+	for _, refusal := range refusals {
+		if refusal.Ordinal <= kept.ordinal || *refusal.AgeMS > claim.CapacityRefusalWindow.Milliseconds() {
+			continue
+		}
+		accepted = append(accepted, CapacityObservation{
+			Status: refusal.Status,
+			At:     received.Add(-time.Duration(*refusal.AgeMS) * time.Millisecond),
+		})
+		kept.ordinal = refusal.Ordinal
+	}
+	return accepted, nil
 }
 
 // SendReportReturn tells only the session still working under the report's process launch.

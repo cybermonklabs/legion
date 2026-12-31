@@ -357,6 +357,7 @@ var rebuildFields = map[string]string{
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
+	"capacityReports":       "kept: a rebuild leaves the watermark of refusals already given to this daemon's in-memory hold",
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
@@ -1521,5 +1522,30 @@ func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
 	}
 	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
 		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
+	}
+}
+
+func TestEachNewCapacityRefusalOfAClaimReachesTheHoldOnce(t *testing.T) {
+	t.Parallel()
+	const boot = "capacity-launch"
+	m := &Machine{claim: Claim{Generation: 7, State: StateLaunching, BootTokenHash: HashBootToken(boot)}}
+	received := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	req := claim.ActivityRequest{Generation: 7, BootToken: boot, CapacityRefusalCount: 2,
+		CapacityRefusals: []claim.CapacityRefusal{
+			{Ordinal: 2, Status: 529, AgeMS: new(int64(25))},
+			{Ordinal: 1, Status: 429, AgeMS: new(int64(50))},
+		},
+	}
+	want := []CapacityObservation{{Status: 429, At: received.Add(-50 * time.Millisecond)},
+		{Status: 529, At: received.Add(-25 * time.Millisecond)}}
+	if got, err := m.TakeCapacityRefusals(req, received); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("received refusals %+v, error %v, want %+v", got, err, want)
+	}
+	if got, err := m.TakeCapacityRefusals(req, received); err != nil || len(got) != 0 || m.CapacityRefusalCount() != 2 {
+		t.Fatalf("replay returned refusals %+v, error %v, count %d", got, err, m.CapacityRefusalCount())
+	}
+	m.claim.Generation = 8
+	if got, err := m.TakeCapacityRefusals(req, received); !errors.Is(err, claim.StaleGeneration) || len(got) != 0 || m.CapacityRefusalCount() != 0 {
+		t.Fatalf("stale launch returned refusals %+v, error %v, count %d", got, err, m.CapacityRefusalCount())
 	}
 }

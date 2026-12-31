@@ -108,6 +108,8 @@ type Options struct {
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
+	OnCapacityRefusal    func(claim string, status int, at, received time.Time)
+	CapacityRefusalNow   func() time.Time
 	GateRegistrationRead func(ctx context.Context, issue string)
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
@@ -196,6 +198,8 @@ type server struct {
 	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
+	onCapacityRefusal        func(claim string, status int, at, received time.Time)
+	capacityRefusalNow       func() time.Time
 	gateRead                 func(ctx context.Context, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
@@ -235,6 +239,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 
 func newServer(opts Options) *server {
 	completion := reportWork(opts)
+	if opts.CapacityRefusalNow == nil {
+		opts.CapacityRefusalNow = completion.now
+	}
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
@@ -299,6 +306,8 @@ func newServer(opts Options) *server {
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
+		onCapacityRefusal:        opts.OnCapacityRefusal,
+		capacityRefusalNow:       opts.CapacityRefusalNow,
 		gateRead:                 opts.GateRegistrationRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,

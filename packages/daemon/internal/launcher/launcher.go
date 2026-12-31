@@ -898,6 +898,10 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 // state sends what is true now. Two calls send in the order in which they looked, because the daemon
 // believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
+	return m.sendState(context.Background(), nil)
+}
+
+func (m *manager) sendState(ctx context.Context, connection *shimwire.Writer) error {
 	m.stateSend.Lock()
 	defer m.stateSend.Unlock()
 	m.mu.Lock()
@@ -910,13 +914,16 @@ func (m *manager) state() error {
 	}
 	writer := m.writer
 	m.mu.Unlock()
+	if connection != nil && writer != connection {
+		return errors.New("the daemon connection changed before the launcher sent its state")
+	}
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
 	if writer == nil {
 		return nil
 	}
-	if err := writer.WriteFrame(state); err != nil {
+	if err := writer.WriteFrameContext(ctx, state); err != nil {
 		return fmt.Errorf("launcher state: %w", err)
 	}
 	return nil

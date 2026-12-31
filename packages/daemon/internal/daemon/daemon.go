@@ -307,6 +307,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		wakePacer = supervise.NewPacer(limiter, wakeClock)
 	}
+	if wakePacer != nil {
+		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
+			log.Info("provider capacity hold began", "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
+		}, func() {
+			log.Info("provider capacity hold ended", "project", cfg.Project)
+			if workflow == nil || workflow.life.Err() != nil {
+				return
+			}
+			go func() {
+				_, err := workflow.applyScheduledAdmissionPass(workflow.life, "provider-capacity-hold", uuid.NewString(), intake.CapacityHoldEnded{})
+				if err != nil && workflow.life.Err() == nil {
+					log.Warn("admission pass after provider capacity hold failed", "error", err)
+					workflow.admission.RetryProviderCapacityAdmissions()
+				}
+			}()
+		})
+	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
 	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
@@ -564,6 +581,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if wakePacer != nil {
 		wakePacer.SetBoot(bootID)
+	}
+	if wakePacer != nil && plan.agentRuns != nil {
+		plan.agentRuns.reportCapacityRefusals(wakePacer.ReportCapacityRefusal)
 	}
 	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
 	defer endStarting()

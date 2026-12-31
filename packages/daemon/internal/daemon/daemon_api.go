@@ -102,6 +102,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
+	var reportCapacity func(string, int, time.Time, time.Time)
+	if pacer := s.supervisor.deps.WakePace.Pacer; pacer != nil {
+		state.capacityHold = pacer.CapacityHold
+		reportCapacity = pacer.ReportReceivedCapacityRefusal
+	}
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
@@ -181,6 +186,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		CapabilityReported:   s.capabilityReported,
 		RoleHoldersChanged:   roleHoldersChanged,
 		ClaimActivity:        st,
+		OnCapacityRefusal:    reportCapacity,
+		CapacityRefusalNow:   p.clock.Now,
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		GateRegistrationRead: p.gateRegistrationRead,

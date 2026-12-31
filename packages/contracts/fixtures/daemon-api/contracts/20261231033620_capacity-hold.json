@@ -1,0 +1,35 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "capacityHold",
+        "capacityHold.cause",
+        "capacityHold.cause.*",
+        "capacityHold.cause.*.at",
+        "capacityHold.cause.*.claim",
+        "capacityHold.cause.*.status",
+        "capacityHold.heldAdmissions",
+        "capacityHold.heldWakes",
+        "capacityHold.until"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/activity",
+      "addFieldPaths": [
+        "bootToken",
+        "capacityRefusalCount",
+        "capacityRefusals",
+        "capacityRefusals.*",
+        "capacityRefusals.*.ageMs",
+        "capacityRefusals.*.ordinal",
+        "capacityRefusals.*.status",
+        "generation"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

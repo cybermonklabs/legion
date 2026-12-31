@@ -488,13 +488,42 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, s.claimSecretCheck) {
 		return
 	}
+	hasActivity := !req.Activity.At.IsZero() || req.Activity.BackgroundWork.Running ||
+		req.Activity.BackgroundWork.Kinds != nil || req.Activity.Phase.NextReminderAt != nil
+	hasCapacity := req.CapacityRefusalCount != 0 || req.CapacityRefusals != nil
+	var received time.Time
+	if hasCapacity {
+		received = s.capacityRefusalNow()
+		if !s.requireGeneration(w, r, req.Generation) || !s.validCapacityActivity(w, r, req) {
+			return
+		}
+	}
+	if req.BootToken != "" {
+		if req.ClaimToken != "" || req.SessionID != "" || req.Secret != "" || hasActivity || !hasCapacity {
+			s.refuse(w, r, http.StatusBadRequest, "the boot token is for a refusal-only report and cannot name a session capability")
+			return
+		}
+		if s.bootTokens == nil {
+			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+			return
+		}
+		token, machine, ok := s.claimByBootToken(w, r, claim.BootCaller{BootToken: req.BootToken}, req.Generation, bootCapacityRefusal)
+		if ok && s.takeCapacityActivity(w, r, token, machine, req, received) {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
+	if !hasCapacity && req.Generation != 0 {
+		s.refuse(w, r, http.StatusBadRequest, "generation is for a capacity refusal report")
+		return
+	}
 	if !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "a required field is missing")
 		return
 	}
-	if req.Activity.At.IsZero() {
+	if (hasActivity || !hasCapacity) && req.Activity.At.IsZero() {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "activity.at is required")
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
@@ -508,24 +537,76 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
+	if hasCapacity {
+		if s.refuseOtherGeneration(w, r, string(bootCapacityRefusal), held, req.Generation) {
+			return
+		}
+		if !held.HoldsSession(req.SessionID) {
+			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+			return
+		}
+	}
+	if hasActivity && !s.storeSessionActivity(w, r, req, held.Generation) {
+		return
+	}
+	if hasCapacity && !s.takeCapacityActivity(w, r, req.ClaimToken, m, req, received) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) storeSessionActivity(w http.ResponseWriter, r *http.Request, req claim.ActivityRequest, generation uint64) bool {
 	if s.claimActivity == nil {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
-		return
+		return false
 	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
+	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, generation, req.Activity)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
 			"session", req.SessionID)
 		s.refuse(w, r, http.StatusInternalServerError, "record session activity: "+err.Error())
-		return
+		return false
 	}
 	if !known {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
+		return false
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return true
+}
+
+func (s *server) validCapacityActivity(w http.ResponseWriter, r *http.Request, req claim.ActivityRequest) bool {
+	if req.CapacityRefusalCount == 0 || req.CapacityRefusals == nil || len(req.CapacityRefusals) > claim.MaxCapacityRefusals {
+		s.refuse(w, r, http.StatusBadRequest, "a capacity report requires a positive count and a list of at most eight refusals")
+		return false
+	}
+	for _, refusal := range req.CapacityRefusals {
+		if refusal.Ordinal == 0 || refusal.Ordinal > req.CapacityRefusalCount || refusal.AgeMS == nil || *refusal.AgeMS < 0 ||
+			(refusal.Status != 429 && refusal.Status != 529) {
+			s.refuse(w, r, http.StatusBadRequest, "each capacity refusal requires a launch ordinal, an age in milliseconds, and status 429 or 529")
+			return false
+		}
+	}
+	return true
+}
+
+func (s *server) takeCapacityActivity(w http.ResponseWriter, r *http.Request, token claim.Token, m *supervise.Machine, req claim.ActivityRequest, received time.Time) bool {
+	if s.agentRun != nil && s.agentRun(token, req.Generation) {
+		s.refuse(w, r, http.StatusConflict, "this launch reports capacity refusals with its turn ends")
+		return false
+	}
+	accepted, err := m.TakeCapacityRefusals(req, received)
+	if err != nil {
+		s.claimFailure(w, r, string(bootCapacityRefusal), token, err)
+		return false
+	}
+	for _, refusal := range accepted {
+		if s.onCapacityRefusal != nil {
+			s.onCapacityRefusal(string(token), refusal.Status, refusal.At, received)
+		}
+	}
+	return true
 }
 
 const claimRetired = "CLAIM_RETIRED"

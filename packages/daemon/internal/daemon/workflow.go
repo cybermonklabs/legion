@@ -327,6 +327,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
+	if pacer != nil {
+		w.admission.UseProviderCapacityHold(pacer.CapacityHeld, pacer.BeginAdmission)
+	}
 	w.useRankWake()
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()

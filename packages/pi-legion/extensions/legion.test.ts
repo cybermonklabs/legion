@@ -2574,6 +2574,97 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     const armedWake = expect.any(String) as unknown as string;
 
+    const capacityEvent = (status: 429 | 529, willContinue: boolean) => ({
+      willContinue,
+      messages: [
+        {
+          role: "assistant",
+          stopReason: "error",
+          errorStatus: status,
+          errorMessage: `The provider refused with ${status}`,
+        },
+      ],
+    });
+    const capacityReports = (pane: ClaimPane) =>
+      pane.requests
+        .filter((request) => request.path === "/legion/v1/claims/activity")
+        .map((request) => request.body)
+        .filter((body): body is Record<string, unknown> =>
+          typeof body === "object" && body !== null && "capacityRefusals" in body
+        );
+
+    test("an agent_end with willContinue and a 429 counts once on the activity report", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      const retry = capacityEvent(429, true);
+      await worker.ends(retry);
+      await worker.ends({ ...retry, messages: [...retry.messages] });
+
+      expect(activityReports(worker)).toEqual([
+        {
+          claimToken: worker.claimToken,
+          sessionId: "ses_stall",
+          secret: worker.registration.secret,
+          generation: 2,
+          capacityRefusalCount: 1,
+          capacityRefusals: [{ ordinal: 1, status: 429, ageMs: expect.any(Number) }],
+        },
+      ]);
+      expect(turnOutcomes(worker)).toEqual([]);
+    });
+
+    test("a turn that ends with a 529 counts once on the activity report", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.ends(capacityEvent(529, false));
+
+      expect(capacityReports(worker)).toHaveLength(1);
+      expect(capacityReports(worker)[0]).toMatchObject({
+        capacityRefusalCount: 1,
+        capacityRefusals: [{ ordinal: 1, status: 529, ageMs: expect.any(Number) }],
+      });
+      expect(turnOutcomes(worker)).toEqual([expect.objectContaining({ httpStatus: 529 })]);
+    });
+
+    test("capacity activity retries with the eight newest ordinals and monotonic ages", async () => {
+      let now = 0;
+      const clock = spyOn(performance, "now").mockImplementation(() => now);
+      let refuse = true;
+      try {
+        const worker = await bootStalling({
+          activity: () => new Response(null, { status: refuse ? 503 : 204 }),
+        });
+        await worker.starts();
+        for (let i = 0; i < 10; i++) {
+          now = i * 1_000;
+          await worker.ends(capacityEvent(429, true));
+        }
+        expect(capacityReports(worker).at(-1)).toMatchObject({
+          capacityRefusalCount: 10,
+          capacityRefusals: Array.from({ length: 8 }, (_, i) => ({
+            ordinal: 10 - i,
+            status: 429,
+            ageMs: i * 1_000,
+          })),
+        });
+
+        refuse = false;
+        now = 68_000;
+        setSystemTime(new Date(0));
+        await ticks(worker);
+        expect(capacityReports(worker).at(-1)).toMatchObject({
+          capacityRefusalCount: 10,
+          capacityRefusals: [
+            { ordinal: 10, status: 429, ageMs: 59_000 },
+            { ordinal: 9, status: 429, ageMs: 60_000 },
+          ],
+        });
+      } finally {
+        setSystemTime();
+        clock.mockRestore();
+      }
+    });
+
     test("a turn the host closes with no session_stop pass is reported once, at its agent_end", async () => {
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await architect.starts();

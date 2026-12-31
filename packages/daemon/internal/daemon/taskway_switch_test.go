@@ -83,7 +83,7 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	if got := m.Claim(); got.State != supervise.StateWorking || got.Generation != c.Generation {
 		t.Fatalf("restart lost the open turn: state=%s generation=%d", got.State, got.Generation)
 	}
-	if err := runs.TurnEnded(ctx, worker, c.Locator.Sandbox.PodUID, turnEnd(c.Generation, c.Session, "switch-turn", 1)); err != nil {
+	if err := runs.TurnEnded(ctx, worker, c.Locator.Sandbox.PodUID, turnEnd(c.Generation, c.Session, "switch-turn", 1), nil); err != nil {
 		t.Fatalf("open turn lost its answer: %v", err)
 	}
 	if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: worker}); err != nil {

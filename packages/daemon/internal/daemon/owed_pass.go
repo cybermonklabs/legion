@@ -176,6 +176,10 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
+	return w.applyScheduledAdmissionPass(ctx, owedPassSource, eventID, fact)
+}
+
+func (w *workflowRuntime) applyScheduledAdmissionPass(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 	ctx, err := w.readOwedTaskAdmission(ctx)
 	if err != nil {
 		return intake.Result{}, err
@@ -198,9 +202,9 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 		return intake.Result{}, err
 	}
 	if work.PromoteMember {
-		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
+		return intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
 	}
-	return w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
+	return w.applyAdmissionFact(ctx, source, eventID, fact)
 }
 
 func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {

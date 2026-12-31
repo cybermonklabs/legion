@@ -777,11 +777,11 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
     case "/legion/v1/claims/activity": {
       const parsed = parseBody("LegionActivityRequest", LegionActivityRequest.safeParse(body));
       if ("refusal" in parsed) return { response: parsed.refusal };
-      const logged = parsed.data.activity;
-      if (parsed.data.secret !== SESSION_SECRET) {
-        return { response: forbidden("Invalid session secret"), logged };
-      }
-      return { response: new Response(null, { status: 204 }), logged };
+      const response =
+        parsed.data.secret === SESSION_SECRET
+          ? new Response(null, { status: 204 })
+          : forbidden("Invalid session secret");
+      return { response, ...(parsed.data.activity === undefined ? {} : { logged: parsed.data.activity }) };
     }
     case "/legion/v1/claims/owed": {
       const parsed = parseBody("LegionOwedRequest", LegionOwedRequest.safeParse(body));

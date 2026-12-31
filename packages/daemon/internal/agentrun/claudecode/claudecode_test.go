@@ -234,14 +234,14 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{retry529, failed},
 			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 529 Overloaded.", Data: json.RawMessage(`{"errorKind":"server_error"}`)},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
-				Code: "529", Message: "API Error: 529 Overloaded.", Retryable: &yes,
+				Code: "529", Message: "API Error: 529 Overloaded.", ProviderCode: true, Retryable: &yes,
 			}},
 		},
 		"a refused login": {
 			messages: []string{retry401, failed},
 			failure:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
-				Code: "401", Message: "Authentication required",
+				Code: "401", Message: "Authentication required", ProviderCode: true,
 			}},
 		},
 		"a used up limit": {
@@ -255,7 +255,7 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{`{"type":"result","subtype":"success","is_error":true,"api_error_status":400,"total_cost_usd":0}`},
 			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: prompt is too long"},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
-				Code: "400", Message: "prompt is too long", Retryable: &no,
+				Code: "400", Message: "prompt is too long", ProviderCode: true, Retryable: &no,
 			}},
 		},
 		"an end of Claude Code that the adapter calls an end of the turn": {
@@ -283,6 +283,51 @@ func TestEndingOfATurn(t *testing.T) {
 			got := claude.Ending(tc.response, tc.failure)
 			if gotJSON, wantJSON := asJSON(t, got), asJSON(t, tc.want); gotJSON != wantJSON {
 				t.Fatalf("got %s, want %s", gotJSON, wantJSON)
+			}
+		})
+	}
+}
+
+func TestOnlyTerminalProviderEvidenceQualifiesTheCode(t *testing.T) {
+	t.Parallel()
+	const (
+		retry429   = `{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":429}`
+		last529    = `{"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"error_status":529}`
+		failedAPI  = `{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error"}`
+		failedTool = `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming"}`
+		succeeded  = `{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed"}`
+	)
+	for _, tc := range []struct {
+		name     string
+		messages []string
+		failure  error
+		reason   launcherwire.EndReason
+		code     string
+	}{
+		{"reported terminal status wins over retry", []string{last529, `{"type":"result","is_error":true,"api_error_status":429}`}, nil, launcherwire.EndReasonFailed, "429"},
+		{"exhausted retry and terminal API error", []string{last529, failedAPI}, nil, launcherwire.EndReasonFailed, "529"},
+		{"hidden retries followed by success", []string{retry429, succeeded}, nil, launcherwire.EndReasonCompleted, ""},
+		{"protocol number only", nil, &acp.RequestError{Code: 429, Message: "request refused"}, launcherwire.EndReasonFailed, ""},
+		{"capacity label only", []string{failedAPI}, &acp.RequestError{Code: -32003, Message: "account limit", Data: json.RawMessage(`{"errorKind":"rate_limit"}`)}, launcherwire.EndReasonFailed, ""},
+		{"early retry and terminal API error without status", []string{retry429, failedAPI}, nil, launcherwire.EndReasonFailed, ""},
+		{"exhausted retry and unrelated terminal error", []string{last529, failedTool}, nil, launcherwire.EndReasonFailed, ""},
+		{"exhausted retry and protocol error without terminal result", []string{last529}, &acp.RequestError{Code: 529, Message: "request refused"}, launcherwire.EndReasonFailed, ""},
+		{"exhausted retry from a previous turn", []string{last529, `{"type":"system","subtype":"session_state_changed","state":"running"}`, failedAPI}, nil, launcherwire.EndReasonFailed, ""},
+		{"retry lookalike outside a system message", []string{`{"type":"user","subtype":"api_retry","attempt":10,"max_retries":10,"error_status":529}`, failedAPI}, nil, launcherwire.EndReasonFailed, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			for _, message := range tc.messages {
+				raw(claude, message)
+			}
+			got := claude.Ending(acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, tc.failure)
+			var providerCode string
+			if got.Error.ProviderCode {
+				providerCode = got.Error.Code
+			}
+			if got.Reason != tc.reason || providerCode != tc.code {
+				t.Fatalf("ending = %s, want reason %q with terminal provider code %q", asJSON(t, got), tc.reason, tc.code)
 			}
 		})
 	}

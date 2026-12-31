@@ -1218,10 +1218,11 @@ kubectl -n legion describe pod <pod>     # scheduling, image pulls, mounts
 
 ## A tree does not move after a restart
 
-If the operator set a positive `worker_wakes_per_minute`, a restart's wakes go out at that pace
-(with `worker_wake_burst` 1 by default), so a tree whose process has not come back yet may simply be
-waiting its turn. A wave sustains about two thirds of the configured rate. At 8 wakes a minute,
-a hundred claims take about twenty minutes. A wake for a role that has an Envoy message waiting,
+If the operator set a positive `worker_wakes_per_minute`, a restart's wakes wait their turn.
+At 8 wakes a minute, a wave of one hundred claims takes about twenty minutes when the provider is accepting requests.
+If `legion state` shows a `provider capacity hold until` line, the daemon holds paced wakes and new admissions until that deadline.
+The line gives the counts held, and the following lines list the refusals that caused the hold.
+A wake for a role that has an Envoy message waiting,
 the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue wait in a first
 queue that the pacing lets out ahead of the rest, which keep one turn in four
 ([legion.yaml](/legion/legion/running-legion/#legionyaml)).

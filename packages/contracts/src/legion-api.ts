@@ -1159,6 +1159,16 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
     wakesWaiting: z.array(legionWakeWaiting).optional(),
     claimsToRefresh: z.number().int().nonnegative().optional(),
+    capacityHold: z.object({
+      until: timestamp,
+      cause: z.array(z.object({
+        claim: nonEmptyString,
+        status: z.union([z.literal(429), z.literal(529)]),
+        at: timestamp,
+      })),
+      heldWakes: z.number().int().nonnegative(),
+      heldAdmissions: z.number().int().nonnegative(),
+    }).optional(),
     paused: legionPaused.optional(),
     lastPause: legionEndedPause.optional(),
     controllerLocator: legionControllerLocator.optional(),
@@ -1550,12 +1560,55 @@ export const LegionSessionActivity = /* @__PURE__ */ lazySchema("LegionSessionAc
 export type LegionSessionActivityBody = z.output<typeof LegionSessionActivity>;
 
 export const LegionActivityRequest = /* @__PURE__ */ lazySchema("LegionActivityRequest", () =>
-  z.strictObject({
-    claimToken: nonEmptyString,
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    activity: LegionSessionActivity,
-  })
+  z
+    .strictObject({
+      claimToken: nonEmptyString.optional(),
+      sessionId: nonEmptyString.optional(),
+      secret: nonEmptyString.optional(),
+      bootToken: nonEmptyString.optional(),
+      generation: z.number().int().positive().optional(),
+      activity: LegionSessionActivity.optional(),
+      capacityRefusalCount: z.number().int().positive().optional(),
+      capacityRefusals: z
+        .array(
+          z.strictObject({
+            ordinal: z.number().int().positive(),
+            status: z.union([z.literal(429), z.literal(529)]),
+            ageMs: nonnegativeInt,
+          })
+        )
+        .max(8)
+        .optional(),
+    })
+    .refine((request) => {
+      const { claimToken, sessionId, secret, bootToken, generation, activity } = request;
+      const { capacityRefusals, capacityRefusalCount } = request;
+      const pane =
+        bootToken === undefined &&
+        claimToken !== undefined &&
+        sessionId !== undefined &&
+        secret !== undefined;
+      if (capacityRefusals === undefined || capacityRefusalCount === undefined) {
+        return (
+          pane &&
+          generation === undefined &&
+          activity !== undefined &&
+          capacityRefusals === undefined &&
+          capacityRefusalCount === undefined
+        );
+      }
+      const bridge =
+        bootToken !== undefined &&
+        claimToken === undefined &&
+        sessionId === undefined &&
+        secret === undefined &&
+        activity === undefined;
+      return (
+        (pane || bridge) &&
+        generation !== undefined &&
+        capacityRefusals.every(({ ordinal }) => ordinal <= capacityRefusalCount)
+      );
+    }, "an activity report requires its session, or a capacity report requires its current launch")
 );
 
 export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;

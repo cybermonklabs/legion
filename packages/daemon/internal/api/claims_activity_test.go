@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 type storedActivity struct {
@@ -257,5 +260,204 @@ func TestClaimActivityRefusalNamesTheSendingSession(t *testing.T) {
 	}
 	if lines := h.serverLog.lines(agent.Secret); len(lines) != 0 {
 		t.Errorf("activity logs disclose the supplied secret: %q", lines)
+	}
+}
+
+func TestARefusalOnlyActivityReportStoresNoActivity(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	before := h.stored(token)
+
+	result := h.request(http.MethodPost, "/legion/v1/claims/activity", map[string]any{
+		"claimToken": token, "sessionId": "ses_implementer", "secret": registered.Secret,
+		"generation": registered.Generation, "capacityRefusalCount": 1,
+		"capacityRefusals": []map[string]int{{"ordinal": 1, "status": 529, "ageMs": 10}},
+	}, nil)
+	if result.Code != http.StatusNoContent {
+		t.Fatalf("refusal-only activity = %d, want 204; body %s", result.Code, result.Body)
+	}
+	if got := readActivity(t, h, token); got != (storedActivity{}) {
+		t.Fatalf("a refusal-only report wrote activity: %+v", got)
+	}
+	after := h.stored(token)
+	if len(after.TurnOutcomes) != len(before.TurnOutcomes) || after.ProviderErrorRun != before.ProviderErrorRun ||
+		!after.LastTurnEnd.Equal(before.LastTurnEnd) || after.State != before.State {
+		t.Fatalf("a refusal-only report changed the claim's turn or state: state %s, end %v, outcomes %v, run %d",
+			after.State, after.LastTurnEnd, after.TurnOutcomes, after.ProviderErrorRun)
+	}
+}
+
+type capacityObservation struct {
+	claim  string
+	status int
+	at     time.Time
+}
+
+func TestEachNewCapacityRefusalOfAClaimReachesTheHoldOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	now := time.Unix(120, 0).UTC()
+	var got []capacityObservation
+	h.serveWith(Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens,
+		CapacityRefusalNow: func() time.Time { return now },
+		OnCapacityRefusal: func(token string, status int, at, received time.Time) {
+			if !received.Equal(now) {
+				t.Errorf("refusal received at %s, want %s", received, now)
+			}
+			got = append(got, capacityObservation{token, status, at})
+		},
+	})
+	send := func(count int, refusals ...map[string]int) {
+		t.Helper()
+		report := h.requestUnsettled(http.MethodPost, "/legion/v1/claims/activity", map[string]any{
+			"claimToken": token, "sessionId": "ses_implementer", "secret": registered.Secret,
+			"generation": registered.Generation, "capacityRefusalCount": count, "capacityRefusals": refusals,
+		}, nil)
+		if report.Code != http.StatusNoContent {
+			t.Fatalf("activity = %d, want 204; body %s", report.Code, report.Body)
+		}
+	}
+	newest := map[string]int{"ordinal": 4, "status": 529, "ageMs": 2_000}
+	earlier := map[string]int{"ordinal": 2, "status": 429, "ageMs": 30_000}
+	tooOld := map[string]int{"ordinal": 1, "status": 429, "ageMs": 60_001}
+	send(4, newest, newest, earlier, tooOld)
+	now = time.Unix(121, 0).UTC()
+	send(4, newest, earlier)
+	want := []capacityObservation{
+		{string(token), 429, time.Unix(90, 0).UTC()},
+		{string(token), 529, time.Unix(118, 0).UTC()},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("accepted reports = %+v, want %+v", got, want)
+	}
+
+	machine := h.supervisor.restart(t, token)
+	got = nil
+	send(4, map[string]int{"ordinal": 4, "status": 529, "ageMs": 61_000}, tooOld)
+	if len(got) != 0 {
+		t.Fatalf("accepted old reports after restart: %+v", got)
+	}
+	if count := machine.CapacityRefusalCount(); count != 4 {
+		t.Fatalf("retained count after the old refusals = %d, want 4", count)
+	}
+	send(4, newest, earlier)
+	want = []capacityObservation{
+		{string(token), 429, time.Unix(91, 0).UTC()},
+		{string(token), 529, time.Unix(119, 0).UTC()},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("accepted reports after restart = %+v, want %+v", got, want)
+	}
+}
+
+type delayedClaimActivity struct {
+	ClaimActivityStore
+	afterWrite func()
+}
+
+func (s delayedClaimActivity) PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error) {
+	stored, err := s.ClaimActivityStore.PutClaimActivity(ctx, token, generation, activity)
+	s.afterWrite()
+	return stored, err
+}
+
+func TestAcceptedCapacityReportKeepsItsReceiptTime(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	first, firstBoot := h.launch("LEGION-208", claim.RoleImplementer)
+	firstSession := h.registered(firstBoot, "ses_first_capacity")
+	second, secondBoot := h.launch("LEGION-209", claim.RoleImplementer)
+	secondSession := h.registered(secondBoot, "ses_second_capacity")
+	origin := time.Unix(1000, 0).UTC()
+	now := origin
+	pacer := wakepace.NewPacer(wakepace.New(8, 1, nil), func() time.Time { return now }, func(time.Time, func()) {})
+	h.serveWith(Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens,
+		ClaimActivity:      delayedClaimActivity{h.store, func() { now = now.Add(2 * time.Second) }},
+		CapacityRefusalNow: func() time.Time { return now },
+		OnCapacityRefusal:  pacer.ReportReceivedCapacityRefusal,
+	})
+	post := func(token claim.Token, session, secret string, generation uint64, ordinal, age int, withActivity bool) {
+		t.Helper()
+		body := map[string]any{
+			"claimToken": token, "sessionId": session, "secret": secret, "generation": generation,
+			"capacityRefusalCount": ordinal,
+			"capacityRefusals":     []map[string]int{{"ordinal": ordinal, "status": 429, "ageMs": age}},
+		}
+		if withActivity {
+			body["activity"] = claim.SessionActivity{At: origin}
+		}
+		result := h.requestUnsettled(http.MethodPost, "/legion/v1/claims/activity", body, nil)
+		if result.Code != http.StatusNoContent {
+			t.Fatalf("capacity report %d for %s = %d, want 204; body %s", ordinal, token, result.Code, result.Body)
+		}
+	}
+	post(first, "ses_first_capacity", firstSession.Secret, firstSession.Generation, 1, 0, false)
+	now = origin.Add(10 * time.Second)
+	post(second, "ses_second_capacity", secondSession.Secret, secondSession.Generation, 1, 0, false)
+	if hold := pacer.CapacityHold(); hold != nil {
+		t.Fatalf("two reports began a hold: %+v", hold)
+	}
+	now = origin.Add(59 * time.Second)
+	post(first, "ses_first_capacity", firstSession.Secret, firstSession.Generation, 2, 59000, true)
+	machine, found := h.supervisor.Machine(first)
+	if !found || machine.CapacityRefusalCount() != 2 || !now.Equal(origin.Add(61*time.Second)) {
+		t.Fatalf("fixture did not delay and accept the 59-second refusal at the supervisor, clock %s", now)
+	}
+	hold := pacer.CapacityHold()
+	if hold == nil || !hold.Until.Equal(origin.Add(130*time.Second)) || len(hold.Cause) != 3 {
+		t.Fatalf("three reports from two claims were accepted but no matching capacity hold began: %+v", hold)
+	}
+}
+
+func TestTheActivityRouteTakesTheRefusalCount(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, oldBoot := h.launch("LEGION-208", claim.RoleImplementer)
+	old := h.registered(oldBoot, "ses_implementer")
+	boot := h.relaunch(token)
+	current := h.registered(boot, "ses_implementer")
+	if boot == oldBoot || current.Generation <= old.Generation {
+		t.Fatalf("fixture did not replace the launch: old %d, current %d", old.Generation, current.Generation)
+	}
+	var got []capacityObservation
+	h.serveWith(Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens,
+		OnCapacityRefusal: func(token string, status int, at, _ time.Time) {
+			got = append(got, capacityObservation{token, status, at})
+		},
+	})
+	for _, tc := range []struct {
+		name string
+		auth map[string]any
+		code int
+	}{
+		{"old boot", map[string]any{"bootToken": oldBoot, "generation": old.Generation}, http.StatusForbidden},
+		{"wrong boot generation", map[string]any{"bootToken": boot, "generation": old.Generation}, http.StatusConflict},
+		{"wrong secret", map[string]any{"claimToken": token, "sessionId": "ses_implementer", "secret": old.Secret, "generation": current.Generation}, http.StatusForbidden},
+		{"wrong session", map[string]any{"claimToken": token, "sessionId": "wrong_session", "secret": current.Secret, "generation": current.Generation}, http.StatusForbidden},
+		{"wrong session generation", map[string]any{"claimToken": token, "sessionId": "ses_implementer", "secret": current.Secret, "generation": old.Generation}, http.StatusConflict},
+		{"two authorities", map[string]any{"bootToken": boot, "claimToken": token, "generation": current.Generation}, http.StatusBadRequest},
+		{"current boot", map[string]any{"bootToken": boot, "generation": current.Generation}, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.auth["capacityRefusalCount"] = 1
+			tc.auth["capacityRefusals"] = []map[string]int{{"ordinal": 1, "status": 429, "ageMs": 0}}
+			report := h.requestUnsettled(http.MethodPost, "/legion/v1/claims/activity", tc.auth, nil)
+			if report.Code != tc.code {
+				t.Fatalf("activity = %d, want %d; body %s", report.Code, tc.code, report.Body)
+			}
+			if tc.code != http.StatusNoContent && len(got) != 0 {
+				t.Fatalf("refused authority reached the hold: %+v", got)
+			}
+		})
+	}
+	if len(got) != 1 || got[0].claim != string(token) || got[0].status != 429 {
+		t.Fatalf("accepted reports = %+v, want one 429 for %s", got, token)
 	}
 }

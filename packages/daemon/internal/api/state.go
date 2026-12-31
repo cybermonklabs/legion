@@ -35,6 +35,7 @@ type State struct {
 	HeldOutboxRows       []HeldOutboxRow         `json:"heldOutboxRows"`
 	WakesWaiting         []WakeWaiting           `json:"wakesWaiting"`
 	ClaimsToRefresh      int                     `json:"claimsToRefresh"`
+	CapacityHold         *CapacityHoldView       `json:"capacityHold,omitempty"`
 	Paused               *PausedView             `json:"paused,omitempty"`
 	LastPause            *PauseView              `json:"lastPause,omitempty"`
 	ControllerLocator    *ControllerLocator      `json:"controllerLocator,omitempty"`
@@ -51,6 +52,19 @@ type State struct {
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
+
+type CapacityRefusalView struct {
+	Claim  string    `json:"claim"`
+	Status int       `json:"status"`
+	At     time.Time `json:"at"`
+}
+
+type CapacityHoldView struct {
+	Until          time.Time             `json:"until"`
+	Cause          []CapacityRefusalView `json:"cause"`
+	HeldWakes      int                   `json:"heldWakes"`
+	HeldAdmissions int                   `json:"heldAdmissions"`
+}
 
 type ConsumerLagView struct {
 	Name             string     `json:"name"`

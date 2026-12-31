@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,6 +14,9 @@ import (
 )
 
 type taskGrantChecksKey struct{}
+
+// ErrTaskGrantCapacityHeld leaves the original reservation pending for the next admission pass.
+var ErrTaskGrantCapacityHeld = errors.New("provider capacity holds admission")
 
 // ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
 func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
@@ -26,10 +30,16 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		if reservation.Project != a.project {
 			continue
 		}
+		if a.ProviderCapacityHeld() {
+			break
+		}
 		revision, err := a.taskGrantCurrent(ctx, reservation)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx, ctx.Err()
+			}
+			if errors.Is(err, ErrTaskGrantCapacityHeld) {
+				break
 			}
 			a.log.Warn("could not check the Dispatch revision of a reserved slot", "issue", reservation.Issue, "error", err)
 			continue
@@ -45,8 +55,10 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 		for key, revision := range advanced {
 			read := readings[key]
-			if read.err == nil && read.revision == revision && read.status == "in_progress" && read.canResumeInSlot {
-				read.facts.Eligible = true
+			if read.currentForCheckedMove(revision) {
+				// The keyed receipt proves the move. Only its own snapshot can take
+				// eligibility from that receipt; a newer snapshot can carry a wait.
+				read.facts.Eligible = read.revision == revision || read.facts.Eligible
 				read.parent = read.boundParent
 				readings[key] = read
 			}
@@ -63,9 +75,8 @@ func (a *operation) projectCheckedPromotions(ctx context.Context, issues []recor
 	for i, issue := range issues {
 		reservation, held := pending[issue.Key]
 		revision, read := checked[reservation.ID], readings[issue.Key]
-		if !held || !reservation.MoveToActive || revision <= 0 || issue.LastDispatchSeq > revision ||
-			issue.Status != "in_progress" || read.err != nil || read.revision != revision ||
-			read.status != "in_progress" || !read.canResumeInSlot {
+		if !held || !reservation.MoveToActive || !inFlightStatus(issue.Status) ||
+			issue.LastDispatchSeq > read.revision || !checkedGrantCurrent(reservation, revision, read) {
 			continue
 		}
 		if moved == nil {
@@ -76,6 +87,21 @@ func (a *operation) projectCheckedPromotions(ctx context.Context, issues []recor
 		projected[i].Status = "todo"
 	}
 	return projected, moved
+}
+
+func (r taskAdmissionRead) currentForCheckedMove(revision int64) bool {
+	return r.err == nil && r.canResumeInSlot &&
+		(r.revision > revision || r.revision == revision && r.status == "in_progress")
+}
+
+func checkedGrantCurrent(reservation record.SlotReservation, revision int64, read taskAdmissionRead) bool {
+	if revision <= 0 {
+		return false
+	}
+	if reservation.MoveToActive {
+		return read.currentForCheckedMove(revision) && read.facts.Eligible
+	}
+	return read.err == nil && read.revision == revision
 }
 
 type slotReservations map[string]record.SlotReservation
@@ -126,7 +152,8 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 		}
 		revision, known := checked[r.ID]
 		observed := readings[key]
-		if known && (revision == 0 || r.LocalRevision > revision || observed.err == nil && observed.revision > revision) {
+		refusedAtRead := !r.MoveToActive && (r.LocalRevision > revision || observed.err == nil && observed.revision > revision)
+		if known && (revision == 0 || refusedAtRead) {
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {
 				return nil, nil, err
 			}
@@ -140,12 +167,13 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 
 func (r slotReservations) rankedPrefix(line []record.LineEntry, ranked int) []record.LineEntry {
 	prefix := rankedAdmissionPrefix(line, ranked)
-	if len(r) == 0 || len(prefix) == len(line) {
+	if len(prefix) == len(line) {
 		return prefix
 	}
 	kept := slices.Clone(prefix)
 	for _, entry := range line[len(prefix):] {
-		if _, reserved := r[entry.Issue.Key]; reserved {
+		_, reserved := r[entry.Issue.Key]
+		if reserved || entry.Kind == record.LineAnswered && entry.Holds {
 			kept = append(kept, entry)
 		}
 	}

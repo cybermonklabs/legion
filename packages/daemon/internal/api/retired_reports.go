@@ -35,6 +35,7 @@ type bootOperation string
 
 const (
 	bootTurnOutcome          bootOperation = "turn outcome"
+	bootCapacityRefusal      bootOperation = "capacity refusal"
 	bootRepositoryVisibility bootOperation = "repository visibility"
 	bootTaskDelivery         bootOperation = "task delivery"
 )

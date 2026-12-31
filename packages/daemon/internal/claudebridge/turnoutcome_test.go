@@ -1,8 +1,11 @@
 package claudebridge
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,6 +68,93 @@ type reportingRig struct {
 }
 
 const testBootToken = "boot-token-of-this-launch"
+
+func TestTheBridgeReportsEachCapacityRetryOnce(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{429, 529} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			fixture, err := os.ReadFile(filepath.Join("testdata", fmt.Sprintf("api-error-%d.jsonl", status)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := bytes.Split(bytes.TrimSpace(fixture), []byte("\n"))
+			if len(lines) != 5 {
+				t.Fatalf("capacity fixture has %d frames, want init, two retries, assistant error, and result", len(lines))
+			}
+
+			type reportBody struct {
+				BootToken  string          `json:"bootToken"`
+				Generation uint64          `json:"generation"`
+				Count      uint64          `json:"capacityRefusalCount"`
+				Activity   json.RawMessage `json:"activity"`
+				Refusals   []struct {
+					Ordinal uint64 `json:"ordinal"`
+					Status  int    `json:"status"`
+					AgeMS   int64  `json:"ageMs"`
+				} `json:"capacityRefusals"`
+			}
+			reports := make(chan reportBody, 8)
+			release := make(chan struct{})
+			var calls atomic.Int32
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/legion/v1/claims/activity" {
+					t.Errorf("bridge sent %s %s, want POST /legion/v1/claims/activity", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var body reportBody
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode the bridge report: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				reports <- body
+				if calls.Add(1) == 1 {
+					select {
+					case <-release:
+					case <-t.Context().Done():
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(daemon.Close)
+			tokenFile := filepath.Join(t.TempDir(), "boot-token")
+			if err := os.WriteFile(tokenFile, []byte(testBootToken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			logger := log.New(io.Discard, "", 0)
+			b := &bridge{
+				ctx: t.Context(), log: logger, setModelNamed: true, initializeBound: make(chan time.Time),
+				reports: startTurnReports(Config{DaemonURL: daemon.URL, BootTokenFile: tokenFile, Generation: 4}, logger),
+			}
+			t.Cleanup(b.reports.stopCapacityRefusals)
+			b.fromClaude(lines[0])
+			b.fromClaude(lines[1])
+			first := testwait.Receive(t, "the first retry reported before any terminal result", reports)
+			if first.Count != 1 || len(first.Refusals) != 1 {
+				t.Fatalf("the first retry reported %+v, want one refusal", first)
+			}
+			for _, line := range lines[1:] {
+				b.fromClaude(line)
+				b.fromClaude(line)
+			}
+			close(release)
+
+			last := testwait.Receive(t, "the bridge to retry the activity report with all three refusals", reports)
+			if last.BootToken != testBootToken || last.Generation != 4 || len(last.Activity) != 0 ||
+				last.Count != 3 || len(last.Refusals) != 3 {
+				t.Fatalf("the activity report was %+v, want three distinct refusals and only launch credentials", last)
+			}
+			for i, refusal := range last.Refusals {
+				if refusal.Ordinal != uint64(3-i) || refusal.Status != status || refusal.AgeMS < 0 || refusal.AgeMS > 60_000 {
+					t.Fatalf("refusal %d = %+v, want ordinal %d, status %d and a recent age", i, refusal, 3-i, status)
+				}
+			}
+		})
+	}
+}
 
 func newReportingRig(t *testing.T, args ...string) *reportingRig {
 	t.Helper()

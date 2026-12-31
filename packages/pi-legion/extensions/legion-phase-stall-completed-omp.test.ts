@@ -271,7 +271,7 @@ function bootReminder(): {
           cleared.reject(
             new Error(`an activity report the contract does not describe: ${report.error.message}`)
           );
-        } else if (report.data.activity.phase.nextReminderAt === null) {
+        } else if (report.data.activity?.phase.nextReminderAt === null) {
           cleared.resolve();
         }
       }
