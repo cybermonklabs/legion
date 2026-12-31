@@ -37,11 +37,21 @@ type taskNoticeState struct {
 	nextAt  time.Time
 	gap     time.Duration
 	sent    int
-	done    bool
+	read    bool
+	started bool
+	settled string
 }
 
-func (s *taskNoticeState) due(now time.Time, wanted bool) bool {
-	return (!s.done || wanted) && !now.Before(s.nextAt)
+func (s *taskNoticeState) due(now time.Time, rest agentRest) bool {
+	if (s.read || s.started) && (!rest.idle || rest.end.Turn == s.settled) {
+		return false
+	}
+	return !now.Before(s.nextAt)
+}
+
+func (s *taskNoticeState) later(now time.Time) {
+	s.nextAt = now.Add(s.gap)
+	s.gap = min(s.gap*2, taskNoticeLongest)
 }
 
 type taskwayNotices struct {
@@ -51,6 +61,7 @@ type taskwayNotices struct {
 	authority taskwayLaunchAuthority
 	hold      func(context.Context, string) (taskWorkHold, error)
 	send      func(context.Context, notify.Message) error
+	idle      idleAgents
 	project   string
 	now       func() time.Time
 	log       *slog.Logger
@@ -58,18 +69,19 @@ type taskwayNotices struct {
 
 	mu    sync.Mutex
 	told  map[claim.Token]map[claim.TaskLaunch]*taskNoticeState
+	rests map[claim.Token]restSince
 	pace  time.Duration
 	taken chan struct{}
 }
 
 func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
-	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error,
+	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error, idle idleAgents,
 	project string, now func() time.Time, log *slog.Logger,
 ) *taskwayNotices {
-	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send,
+	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send, idle: idle,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
-		refusals: &taskCustodyRefusals{},
-		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
+		rests: map[claim.Token]restSince{}, refusals: &taskCustodyRefusals{},
+		pace: taskNoticePace, taken: make(chan struct{}, 1)}
 }
 
 // run says it again while the daemon lives. A pass reads the claim's launches, and asks Dispatch
@@ -90,12 +102,9 @@ func (n *taskwayNotices) run(ctx context.Context) {
 }
 
 func (n *taskwayNotices) shorten(token claim.Token) {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+	now := n.now()
 	n.mu.Lock()
 	for _, held := range n.told[token] {
-		if held.done && !wanted {
-			continue
-		}
 		held.gap = taskNoticeFirstRepeat
 		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
 			held.nextAt = soon
@@ -111,7 +120,7 @@ func (n *taskwayNotices) shorten(token claim.Token) {
 func (n *taskwayNotices) pass(ctx context.Context) {
 	for token, run := range n.registry.Runs() {
 		if err := n.tell(ctx, token, run); err != nil && n.log != nil {
-			n.log.Warn("taskway: could not tell an agent that its task waits", "claim", token, "error", err)
+			n.log.Warn("taskway: could not tell an agent of its task", "claim", token, "error", err)
 		}
 	}
 }
@@ -127,12 +136,12 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			open = append(open, row)
 		}
 	}
-	due := n.dueOf(token, open)
-	if len(due) == 0 {
+	if len(open) == 0 {
+		n.dueOf(token, nil, agentRest{})
 		return nil
 	}
-	var sendErrors error
-	for _, row := range due {
+	rest, sendErrors := n.restOf(ctx, token, run)
+	for _, row := range n.dueOf(token, open, rest) {
 		hold, err := n.hold(ctx, row.Issue)
 		if err != nil {
 			sendErrors = errors.Join(sendErrors, err)
@@ -146,14 +155,15 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
-			n.askLater(token, row.TaskLaunch)
+			n.update(token, row.TaskLaunch, func(s *taskNoticeState) { s.nextAt = n.now().Add(taskNoticeFirstRepeat) })
 			sendErrors = errors.Join(sendErrors, n.refusals.refused(ctx, token, row, err))
 			continue
 		case err != nil:
 			sendErrors = errors.Join(sendErrors, err, n.refusals.refused(ctx, token, row, err))
 			continue
-		case read && !n.agents.WantsTask(token):
-			n.finished(token, row.TaskLaunch)
+		case read || rest.had(row):
+			n.update(token, row.TaskLaunch, func(s *taskNoticeState) { s.read = read })
+			sendErrors = errors.Join(sendErrors, n.askForReport(ctx, token, row, rest))
 			continue
 		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
 			continue
@@ -167,12 +177,13 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
 // answers the launches whose notice is due now.
-func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) []store.SavedTaskLaunch {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch, rest agentRest) []store.SavedTaskLaunch {
+	now := n.now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(open) == 0 {
 		delete(n.told, token)
+		delete(n.rests, token)
 		return nil
 	}
 	held, kept := n.told[token], map[claim.TaskLaunch]*taskNoticeState{}
@@ -186,7 +197,10 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 			state = &taskNoticeState{session: row.Session, gap: taskNoticeFirstRepeat}
 		}
 		kept[row.TaskLaunch] = state
-		if state.due(now, wanted) {
+		if rest.end.Turn != "" {
+			state.started = rest.had(row)
+		}
+		if state.due(now, rest) {
 			due = append(due, row)
 		}
 	}
@@ -194,19 +208,11 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 	return due
 }
 
-func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {
+func (n *taskwayNotices) update(token claim.Token, launch claim.TaskLaunch, change func(*taskNoticeState)) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if state, ok := n.told[token][launch]; ok {
-		state.done = true
-	}
-}
-
-func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if state, ok := n.told[token][launch]; ok {
-		state.nextAt = n.now().Add(taskNoticeFirstRepeat)
+		change(state)
 	}
 }
 

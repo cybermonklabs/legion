@@ -7,21 +7,27 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type startAgainRig struct {
@@ -33,15 +39,17 @@ type startAgainRig struct {
 	mu         sync.Mutex
 	up         *taskwayRuns
 	loses      bool
+	silent     chan struct{}
 	said       agentrun.State
+	ended      string
 	connection uint64
 }
 
-func newStartAgainRig(t *testing.T) *startAgainRig {
+func newStartAgainRig(t *testing.T, rows ...store.SavedTaskLaunch) *startAgainRig {
 	t.Helper()
-	notices := newNoticeRigOf(t)
+	notices := newTaskNoticeRig(t, givesWork, rows)
 	r := &startAgainRig{taskNoticeRig: notices, t: t, roleDaemon: &roleDaemon{role: notices.token, open: make(chan struct{})}}
-	notices.authority.textRead = true
+	notices.authority.textRead, notices.authority.current = true, rows
 	r.daemonStarts()
 	r.running = runWorker(t, r)
 	return r
@@ -49,13 +57,10 @@ func newStartAgainRig(t *testing.T) *startAgainRig {
 
 func (r *startAgainRig) daemonStarts() {
 	r.t.Helper()
-	registry, agents := taskway.NewRegistry(), taskway.NewAgents()
-	registry.Ordered(r.token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+	r.newDaemon(r.notices.launches, givesWork)
 	runs := newTaskwayRuns()
-	runs.serve(agents, registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+	runs.serve(r.notices.agents, r.notices.registry, func(claim.Token, supervise.Event) bool { return true }, r.ends, time.Now, quietLogger())
 	runs.decide(r.notices.launches, func(claim.Token) (supervise.Claim, bool) { return workingClaim(), true }, givesWork, r.authority)
-	r.notices = newTaskwayNotices(registry, agents, r.notices.launches, r.authority, givesWork, r.notices.send, "S1",
-		func() time.Time { return r.at }, quietLogger())
 	r.notices.refusals = runs.refusals
 	runs.tellAgain(r.notices.shorten)
 	r.connects(runs)
@@ -82,7 +87,7 @@ func (r *startAgainRig) tellState() {
 		return
 	}
 	r.up.AgentStateTold(r.token, "pod-8", r.connection, shimwire.LauncherChild{Generation: startTaskGeneration, PID: 42,
-		Agent: &shimwire.LauncherAgent{Session: r.said.Conversation, Conversation: r.said.Conversation, Turn: r.said.Turn, WantsTask: r.said.WantsTask}})
+		Agent: &shimwire.LauncherAgent{Session: startTaskSession, Conversation: r.said.Conversation, Turn: r.said.Turn, Ended: r.said.Ended}})
 }
 
 func (r *startAgainRig) Changed(state agentrun.State) {
@@ -95,8 +100,13 @@ func (r *startAgainRig) Changed(state agentrun.State) {
 
 func (r *startAgainRig) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
 	r.mu.Lock()
-	runs, loses := r.up, r.loses
+	runs, loses, silent := r.up, r.loses, r.silent
 	r.mu.Unlock()
+	if silent != nil {
+		close(silent)
+		<-ctx.Done()
+		return agentrun.StartAnswer{}, ctx.Err()
+	}
 	if runs == nil {
 		return agentrun.StartAnswer{}, errors.New("no daemon connection is up to carry it")
 	}
@@ -111,20 +121,48 @@ func (r *startAgainRig) StartTask(ctx context.Context) (agentrun.StartAnswer, er
 	return agentrun.StartAnswer{Wait: answer.Reason}, nil
 }
 
-func (r *startAgainRig) asks() launcherwire.StartTaskAnswer {
+func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
+	r.mu.Lock()
+	runs := r.up
+	r.mu.Unlock()
+	if runs == nil {
+		return errors.New("no daemon connection is up to carry it")
+	}
+	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At}
+	if end.Launch != (journal.Launch{}) {
+		line.Launch = &shimwire.LauncherTaskLaunch{BindingID: end.Launch.BindingID, TaskLaunch: claim.TaskLaunch{
+			Issue: end.Launch.Issue, Task: end.Launch.Task, Attempt: end.Launch.Attempt, Launch: end.Launch.Number}}
+	}
+	if err := runs.TurnEnded(ctx, r.token, "pod-8", shimwire.LauncherTurnEnded{ID: end.Turn, Generation: startTaskGeneration,
+		Session: startTaskSession, End: line}); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ended = end.Turn
+	return nil
+}
+
+func (r *startAgainRig) dials(says any) net.Conn {
 	r.t.Helper()
 	conn, err := net.Dial("unix", filepath.Join(filepath.Dir(r.running.saved), "agent.sock"))
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
-	line, err := json.Marshal(launcherwire.StartTaskRequest{ID: uuid.NewString()})
+	line, err := json.Marshal(says)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		r.t.Fatal(err)
 	}
+	return conn
+}
+
+func (r *startAgainRig) asks() launcherwire.StartTaskAnswer {
+	r.t.Helper()
+	conn := r.dials(launcherwire.StartTaskRequest{ID: uuid.NewString()})
+	defer func() { _ = conn.Close() }()
 	said, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
 		r.t.Fatal(err)
@@ -148,6 +186,76 @@ func (r *startAgainRig) waits() {
 	if answer, may := r.asks().(launcherwire.MayStart); may {
 		r.t.Fatalf("got the answer %+v, want no start", answer)
 	}
+}
+
+func (r *startAgainRig) asksASilentDaemon() {
+	r.t.Helper()
+	asked := make(chan struct{})
+	r.mu.Lock()
+	r.silent = asked
+	r.mu.Unlock()
+	conn := r.dials(launcherwire.StartTaskRequest{ID: uuid.NewString()})
+	r.t.Cleanup(func() { _ = conn.Close() })
+	testwait.Receive(r.t, "the launcher asks the daemon", asked)
+	r.mu.Lock()
+	r.silent = nil
+	r.mu.Unlock()
+}
+
+func (r *startAgainRig) asksWithAFullDisk() {
+	r.t.Helper()
+	if err := os.Mkdir(filepath.Join(r.running.journal, "state.json.new"), 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	r.waits()
+}
+
+func (r *startAgainRig) turn(does func()) (before string) {
+	r.t.Helper()
+	r.mu.Lock()
+	before = r.said.Ended
+	r.mu.Unlock()
+	r.running.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+		testwait.Eventually(r.t, "the launcher sees the turn", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.said.Turn != ""
+		})
+		does()
+		return turn.Reply("Done.")
+	})
+	return before
+}
+
+func (r *startAgainRig) rests(before string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the daemon has the end of the turn, and the agent rests", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.said.Turn == "" && r.said.Ended != before && r.said.Ended == r.ended
+	})
+}
+
+func (r *startAgainRig) works(does func()) {
+	r.t.Helper()
+	r.rests(r.turn(does))
+}
+
+func (r *startAgainRig) dies(does func()) {
+	r.t.Helper()
+	r.turn(func() {
+		does()
+		r.running.kill()
+	})
+	if err := testwait.Receive(r.t, "the launcher's run ends", r.running.returned); err == nil {
+		r.t.Fatal("the run of a program that was killed ended without an error")
+	}
+	r.mu.Lock()
+	conversation, before := r.said.Conversation, r.said.Ended
+	r.said = agentrun.State{}
+	r.mu.Unlock()
+	r.running.start(conversation)
+	r.rests(before)
 }
 
 func (r *startAgainRig) dispatchSays(err error) { r.authority.err = err }
@@ -199,25 +307,85 @@ func TestAnAgentThatReadItsTaskAndCouldNotStartHearsWhenItCan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStartAgainRig(t)
-			r.starts()
-			r.passes(10 * time.Minute)
-			if len(r.sent) != 0 {
-				t.Fatalf("the agent has its task, and it was told %d times that a task waits", len(r.sent))
-			}
-			order(r)
-			r.dispatchSays(nil)
-			told := len(r.sent)
+			r.works(func() {
+				r.starts()
+				r.passes(10 * time.Minute)
+				r.wantHeard(t, "while the agent works at its task", 0, 0)
+				order(r)
+				r.dispatchSays(nil)
+			})
 			r.passes(6 * time.Minute)
-			if len(r.sent) == told {
-				t.Fatal("the agent may start its task, and nobody tells it")
-			}
-			r.starts()
-			told = len(r.sent)
+			r.wantHeard(t, "when the agent may start its task", 1, 0)
+			r.works(func() {
+				r.starts()
+				r.passes(time.Hour)
+			})
+			r.wantHeard(t, "while the agent works at its task again", 1, 0)
 			r.passes(time.Hour)
-			if again := len(r.sent) - told; again != 0 {
-				t.Fatalf("the agent has its task, and it was told %d times more that a task waits", again)
-			}
+			r.wantHeard(t, "after a second turn without a report", 1, 1)
 		})
+	}
+}
+
+func TestAnAgentHearsOfItsTaskHoweverItsLauncherDies(t *testing.T) {
+	t.Parallel()
+	for name, does := range map[string]func(*startAgainRig){
+		"it holds the answer that the agent may start": (*startAgainRig).starts,
+		"it waits for the daemon's answer":             (*startAgainRig).asksASilentDaemon,
+		"its disk took no answer":                      (*startAgainRig).asksWithAFullDisk,
+	} {
+		t.Run(name+", and the agent had read its task", func(t *testing.T) {
+			t.Parallel()
+			r := newStartAgainRig(t)
+			r.dies(func() { does(r) })
+			r.passes(time.Hour)
+			r.wantHeard(t, "an hour after the launcher's end", 1, 0)
+			if kinds := r.kinds(t); kinds[0] != "report-missing" {
+				t.Errorf("the agent got the message %q, want report-missing", kinds[0])
+			}
+			r.works(func() {})
+			r.passes(time.Hour)
+			r.wantHeard(t, "after one more turn", 1, 1)
+		})
+		t.Run(name+", and the agent had not read its task", func(t *testing.T) {
+			t.Parallel()
+			r := newStartAgainRig(t)
+			r.authority.textRead = false
+			r.dies(func() { does(r) })
+			r.passes(time.Hour)
+			told := r.kinds(t)
+			if len(told) < 2 || slices.Contains(told, "report-missing") {
+				t.Fatalf("nobody read the task, and the agent got the messages %q, want each time that its task waits", told)
+			}
+			r.works(r.starts)
+			r.passes(time.Hour)
+			if later := strings.Join(r.kinds(t)[len(told):], " "); later != "report-missing" {
+				t.Errorf("the agent might start, ended its turn and got the messages %q, want one question for its report", later)
+			}
+			r.works(func() {})
+			r.passes(time.Hour)
+			r.wantHeard(t, "after one more turn", len(told)+1, 1)
+		})
+	}
+}
+
+func TestTheStartOfASecondTaskDoesNotEndTheWordAboutTheFirst(t *testing.T) {
+	t.Parallel()
+	first := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
+	second := first
+	second.Task, second.Attempt, second.BindingID = "test", "attempt-2", "binding-2"
+	r := newStartAgainRig(t, first, second)
+	r.authority.errOf = map[string]error{first.BindingID: &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}}
+	r.works(r.starts)
+	r.board.Attempts[1].Report = &report.Receipt{ID: "report-2", Issue: startTaskIssue, Run: second.Attempt, Launch: 1,
+		Session: startTaskSession, Status: report.Applied}
+	r.passes(10 * time.Minute)
+	r.wantHeard(t, "while Dispatch refuses the first task", 0, 0)
+	r.authority.errOf = nil
+	r.passes(10 * time.Minute)
+	r.wantHeard(t, "when the first task may start", 1, 0)
+	if !strings.Contains(r.sent[0].Text, first.Attempt) {
+		t.Errorf("the message does not name the first task:\n%s", r.sent[0].Text)
 	}
 }
 
@@ -230,13 +398,15 @@ func TestAnAgentIsToldOfNoTaskWhileDispatchHoldsItsLaunch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStartAgainRig(t)
-			r.starts()
-			r.dispatchSays(refused)
-			r.waits()
+			r.works(func() {
+				r.starts()
+				r.dispatchSays(refused)
+				r.waits()
+			})
 			asked := r.authority.asked
 			r.passes(10 * time.Minute)
 			if len(r.sent) != 0 {
-				t.Errorf("Dispatch refuses the launch, and the agent was told %d times that its task waits", len(r.sent))
+				t.Errorf("Dispatch refuses the launch, and the agent got %d messages about it", len(r.sent))
 			}
 			if got := r.authority.asked - asked; got == 0 || got > 21 {
 				t.Errorf("Dispatch was asked %d times in 10 minutes, want once every 30 seconds", got)

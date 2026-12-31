@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -75,4 +76,49 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 		return false, fmt.Errorf("save the end of turn %s of session %s: %w", ended.End.Turn, ended.Session, err)
 	}
 	return saved, nil
+}
+
+// TurnEndOf reads the saved end of a turn of a session, or its newest one when turn is empty.
+func (s *Store) TurnEndOf(ctx context.Context, session, turn string) (end shimwire.LauncherTurnEnd, found bool, err error) {
+	record, err := ReadOnly(ctx, s.pool, "read the end of a turn", func(ctx context.Context, tx pgx.Tx) (record []byte, err error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
+		err = tx.QueryRow(ctx, `select record from taskway_turn_ends where session = $1 and ($2 = '' or turn = $2)
+			order by recorded_at desc, number desc limit 1`, session, turn).Scan(&record)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return record, err
+	})
+	if err != nil || record == nil {
+		return end, false, err
+	}
+	if err := json.Unmarshal(record, &end); err != nil {
+		return end, false, fmt.Errorf("read the end of turn %q of session %s: %w", turn, session, err)
+	}
+	return end, true, nil
+}
+
+// AskedForReport keeps the end of a turn after which the agent of a launch is asked for its report. An
+// attempt keeps the first one, and the answer is whether that is this turn.
+func (s *Store) AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string) (asked bool, err error) {
+	const source = "task-report-asked"
+	attempt := launch.Issue + "/" + launch.Attempt
+	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, attempt)
+		if err != nil {
+			return err
+		}
+		if asked = tag.RowsAffected() == 1; asked {
+			_, err = tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2)`, source, attempt+"/"+turn)
+			return err
+		}
+		return tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			source, attempt+"/"+turn).Scan(&asked)
+	})
+	if err != nil {
+		return false, fmt.Errorf("keep that the agent of attempt %s is asked for its report: %w", attempt, err)
+	}
+	return asked, nil
 }

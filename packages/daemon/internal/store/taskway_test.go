@@ -80,3 +80,63 @@ func TestTheEndOfATurnIsSavedOnceWithAllThatTheLauncherSaid(t *testing.T) {
 		t.Fatalf("%d rows, the first holds %s; want one row with the first send whole", rows, record)
 	}
 }
+
+func TestTheSavedEndOfATurnReadsBackByItsNameAndTheNewestWithout(t *testing.T) {
+	t.Parallel()
+	ctx, s := context.Background(), taskwayStore(t)
+	if end, found, err := s.TurnEndOf(ctx, "ses-1", ""); err != nil || found {
+		t.Fatalf("a session without a turn reads the end %+v, found %t, %v", end, found, err)
+	}
+	launch := shimwire.LauncherTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-301", Task: "build", Attempt: "attempt-1", Launch: 2}, BindingID: "binding-1"}
+	for i, saved := range []struct {
+		session string
+		end     shimwire.LauncherTurnEnd
+	}{
+		{"ses-1", shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: "completed", Launch: &launch}},
+		{"ses-1", shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: "stopped"}},
+		{"ses-2", shimwire.LauncherTurnEnd{Turn: "turn-3", Number: 9, Reason: "completed"}},
+	} {
+		ended := shimwire.LauncherTurnEnded{ID: "send", Generation: 3, Session: saved.session, End: saved.end}
+		if _, err := s.SaveTurnEnd(ctx, taskwayToken, ended, at(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, turn, want string }{
+		{"a turn by its name", "turn-1", "turn-1"},
+		{"the newest", "", "turn-2"},
+		{"a turn of another session", "turn-3", ""},
+	} {
+		end, found, err := s.TurnEndOf(ctx, "ses-1", tc.turn)
+		if err != nil || end.Turn != tc.want || found != (tc.want != "") {
+			t.Errorf("%s reads the end %+v, found %t, %v; want %q", tc.name, end, found, err, tc.want)
+		}
+		if tc.want == "turn-1" && (end.Launch == nil || *end.Launch != launch) {
+			t.Errorf("the end reads the launch %+v, want %+v", end.Launch, launch)
+		}
+	}
+}
+
+func TestAnAttemptKeepsTheFirstTurnAfterWhichItsAgentIsAsked(t *testing.T) {
+	t.Parallel()
+	ctx, s := context.Background(), taskwayStore(t)
+	first := claim.TaskLaunch{Issue: "LEGION-301", Task: "build", Attempt: "attempt-1", Launch: 1}
+	relaunched, next := first, first
+	relaunched.Launch, next.Attempt = 2, "attempt-2"
+	for _, step := range []struct {
+		name   string
+		launch claim.TaskLaunch
+		turn   string
+		want   bool
+	}{
+		{"the first end", first, "turn-1", true},
+		{"the same end again", first, "turn-1", true},
+		{"the next end", first, "turn-2", false},
+		{"an end of a second launch", relaunched, "turn-3", false},
+		{"the first end once more", first, "turn-1", true},
+		{"an end of the next attempt", next, "turn-3", true},
+	} {
+		if asked, err := s.AskedForReport(ctx, step.launch, step.turn); err != nil || asked != step.want {
+			t.Errorf("%s: asked %t, %v; want %t", step.name, asked, err, step.want)
+		}
+	}
+}

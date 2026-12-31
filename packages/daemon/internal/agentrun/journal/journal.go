@@ -240,7 +240,6 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
-	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -321,27 +320,10 @@ func (j *Journal) Launch() (Launch, bool) {
 	return j.state.Launch, j.state.Launch != Launch{}
 }
 
-// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
+// SetLaunch records the launch of the agent's last may-start.
 func (j *Journal) SetLaunch(launch Launch) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Launch, s.WantsTask = launch, false
-		return nil
-	})
-}
-
-// WantsTask says whether the agent's last question that went to the daemon has no may-start.
-func (j *Journal) WantsTask() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.state.WantsTask
-}
-
-// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
-// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
-// so no end of a turn is recorded without the question that the agent asked before it.
-func (j *Journal) SetWantsTask() error {
-	return j.change(func(s *state, _ time.Time) error {
-		j.asked, s.WantsTask = true, true
+		s.Launch = launch
 		return nil
 	})
 }

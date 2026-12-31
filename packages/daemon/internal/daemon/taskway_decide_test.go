@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/launcherwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -153,13 +156,18 @@ func TestARunOrderedWithAnAgentProgramTakesNoDelivery(t *testing.T) {
 type readTextDispatch struct {
 	taskConfirmationTestClient
 	authority startTaskAuthority
+	workflow  dispatch.WorkflowSnapshot
 }
 
 func (d *readTextDispatch) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
 	return d.authority.TaskLaunchText(ctx, launch, session, proof)
 }
 
-func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
+func (d *readTextDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return d.workflow, nil
+}
+
+func TestTheBootAsksAnIdleAgentForItsReportAndThenTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -169,7 +177,7 @@ func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "waits")
+	worker, machine, conn := readyExecutionWorker(t, rig, life.Epoch, "idles")
 	c := machine.View().Claim
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
 	if err != nil {
@@ -194,11 +202,13 @@ func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
 	registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, rig.sup.post, st, time.Now, quietLogger())
-	runs.AgentStateTold(worker, "pod-1", 1, shimwire.LauncherChild{Generation: c.Generation, PID: 42,
-		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session, WantsTask: true}})
 	sent := make(chan notify.Message, 10)
+	began := time.Now()
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: rig.project, releaseMark: &projectRelease{},
-		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, textRead: true, current: rows}},
+		now: func() time.Time { return began.Add(20 * time.Since(began)) },
+		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, textRead: true, current: rows},
+			workflow: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt,
+				TaskKey: "build", TeamRun: take.TeamRun, Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: c.Session}}}}}},
 		outbox: &outbox{supervisor: rig.sup, reportSender: func(_ context.Context, msg notify.Message) error {
 			sent <- msg
 			return nil
@@ -206,12 +216,29 @@ func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
 	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, rig.sup, w, st); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case msg := <-sent:
-		if msg.Target != c.Session {
-			t.Fatalf("the message went to %s, want %s", msg.Target, c.Session)
+	turn := func(name string) {
+		t.Helper()
+		tell := func(turn, ended string) {
+			runs.AgentStateTold(worker, "pod-1", conn.Sequence(), shimwire.LauncherChild{Generation: c.Generation, PID: 42,
+				Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session, Turn: turn, Ended: ended}})
 		}
-	case <-time.After(time.Minute):
-		t.Fatal("the launcher says that its agent waits for a task it read, and after a minute no message went out")
+		tell(name, "")
+		tell("", name)
+		if err := runs.TurnEnded(ctx, worker, "pod-1", shimwire.LauncherTurnEnded{ID: name, Generation: c.Generation, Session: c.Session,
+			End: shimwire.LauncherTurnEnd{Turn: name, Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn("turn-1")
+	asked := testwait.Receive(t, "the idle agent is asked for its report", sent)
+	if asked.Target != c.Session || !strings.Contains(asked.Payload, "report-missing") {
+		t.Fatalf("the message %+v went out, want the question for a report to %s", asked, c.Session)
+	}
+	turn("turn-2")
+	testwait.Eventually(t, "the architect hears of the idle agent", func() bool {
+		return len(noticesOfKind(t, st.Pool(), custodyTestIssue, "message-refused")) > 0
+	})
+	if notices := noticesOfKind(t, st.Pool(), custodyTestIssue, "message-refused"); len(notices) != 1 || !strings.Contains(notices[0].Reason, custodyTestAttempt) {
+		t.Errorf("the notices are %+v, want one that names the attempt", notices)
 	}
 }

@@ -83,23 +83,20 @@ func TestAClaimThatLeftTheNewWayTellsItsAgentsStateAgain(t *testing.T) {
 	}
 }
 
-func TestTheLastStateSaysWhetherAnAgentWaitsForATask(t *testing.T) {
+func TestTheLastStateOfAnAgentIsTheOneOfItsNewestConnection(t *testing.T) {
 	t.Parallel()
 	agents := NewAgents()
-	want := func(when string, waits bool) {
+	want := func(when, ended string, told bool) {
 		t.Helper()
-		if got := agents.WantsTask(agentToken); got != waits {
-			t.Errorf("%s: the agent waits for a task: %t, want %t", when, got, waits)
+		if got, found := agents.State(agentToken); found != told || got.Ended != ended {
+			t.Errorf("%s: the state is %+v, %t; want the ended turn %q and %t", when, got, found, ended, told)
 		}
 	}
-	want("before the first state", false)
-	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, WantsTask: true})
-	want("after a question without a may-start", true)
-	agents.Took(agentToken, AgentState{Connection: 2, Generation: 7})
-	want("after a late state of an earlier connection", true)
-	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7})
-	want("after a may-start", false)
-	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, WantsTask: true})
+	want("before the first state", "", false)
+	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, Ended: "turn-2"})
+	want("after the first state", "turn-2", true)
+	agents.Took(agentToken, AgentState{Connection: 2, Generation: 7, Ended: "turn-1"})
+	want("after a late state of an earlier connection", "turn-2", true)
 	agents.Forget(agentToken)
-	want("after the end of the agent", false)
+	want("after the end of the agent", "", false)
 }

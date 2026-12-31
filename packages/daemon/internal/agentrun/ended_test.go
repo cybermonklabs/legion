@@ -39,6 +39,47 @@ func agentWithAReport(t *testing.T) *rig {
 	return r
 }
 
+func TestTheStateNamesTheLastTurnThatEnded(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		wantState := func(when string, runs, ended string) {
+			t.Helper()
+			if got := r.daemon.last(); got.Conversation == "" || got.Turn != runs || got.Ended != ended {
+				t.Errorf("%s: the state is %+v, want the open turn %q and the ended turn %q", when, got, runs, ended)
+			}
+		}
+		wantState("before the first turn", "", "")
+		r.turn("m1", "Do it.").next()
+		pass(time.Minute)
+		first := r.daemon.ends()[0].Turn
+		wantState("after the first turn", "", first)
+
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.Until(finish)
+			return agentruntest.Outcome{}
+		}
+		r.turn("m2", "Go on.").next()
+		pass(time.Second)
+		wantState("in the second turn", r.running(), first)
+		r.daemon.set(func(d *daemon) { d.down = true })
+		close(finish)
+		pass(time.Minute)
+		if ended := r.daemon.last().Ended; ended == "" || ended == first {
+			t.Errorf("the daemon does not take the end of the second turn, and the state names %q", ended)
+		}
+		r.daemon.set(func(d *daemon) { d.down = false })
+		pass(10 * time.Minute)
+		second := r.daemon.ends()[1].Turn
+		wantState("after the second turn", "", second)
+		r.daemon.set(func(d *daemon) { d.states = nil })
+		r.dies()
+		wantState("in a new launcher", "", second)
+	})
+}
+
 func TestAnAgentThatEndedByItselfWaitsForTheAnswerToItsReport(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

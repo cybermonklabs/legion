@@ -76,7 +76,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
-  Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
+  The launcher names in its state the last turn that ended, also after its own restart, so that the daemon can tell an idle agent from one whose report still waits for an answer.
+  An agent that has its task and is idle for half a minute without a report or a declared wait gets one question for each attempt, and when a later turn leaves it idle in the same way, the architect hears of it, once for each launch.
+  That question also reaches an agent that read its task and could not start then: Dispatch records only the first reading of a task's text, so nothing else says that such an agent has not begun.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.

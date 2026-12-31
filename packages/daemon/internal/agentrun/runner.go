@@ -171,7 +171,6 @@ type runner struct {
 	session      *acpclient.Session
 	calls        calls
 	owed         string
-	wantsTask    bool
 	closing      bool
 	turn         *turn
 	queue        []*turn
@@ -284,7 +283,6 @@ func (r *runner) recover(ctx context.Context) error {
 	} else {
 		r.calls = nil
 	}
-	r.wantsTask = r.journal.WantsTask()
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
@@ -414,9 +412,12 @@ func (r *runner) announce() {
 	if r.conversation == "" {
 		return
 	}
-	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
+	state := State{Conversation: r.conversation}
 	if r.turn != nil {
 		state.Turn = r.turn.id
+	}
+	if last, found := r.journal.LastEnd(); found {
+		state.Ended = last.Turn
 	}
 	r.daemon.Changed(state)
 }
