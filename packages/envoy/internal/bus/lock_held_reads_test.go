@@ -146,6 +146,136 @@ func parkedOnConnLock(id uint64) bool {
 
 const natsFrame = "github.com/nats-io/nats%2ego."
 
+func TestAPublishLeftWaitingForNatsLockAnswersThatItMayHaveGoneOut(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	subject, _, counted := answeringSubject(t, "left-publish")
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	call := startHeldCall(func() error { return publishUnder(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}) })
+	cancel()
+	err := answeredWhileHeld(t, conn, "a publish that waits for nats.go's lock as its caller cancels it", call)
+	var sent flushFailed
+	if !errors.As(err, &sent) || !errors.Is(err, context.Canceled) || errors.Is(err, ErrWindowEndedBeforePublish) {
+		t.Errorf("the publish answered %v, want its caller's cancel as a failed flush, which says that the message may have gone out", err)
+	}
+	release()
+	if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
+		t.Errorf("the publish left behind did not go out once nats.go's lock was free: %v", err)
+	}
+}
+
+type lockBeforePublish struct {
+	context.Context
+	stateRead atomic.Bool
+	lock      func()
+}
+
+func (c *lockBeforePublish) Done() <-chan struct{} {
+	c.stateRead.Store(true)
+	return c.Context.Done()
+}
+
+func (c *lockBeforePublish) Err() error {
+	err := c.Context.Err()
+	if c.stateRead.Load() {
+		c.lock()
+	}
+	return err
+}
+
+func TestARequestsPublishEndsWithItsRequestWhileNatsLockIsHeld(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	subject, _, counted := answeringSubject(t, "bounded-publish")
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	type taken struct {
+		release func()
+		err     error
+	}
+	locked := make(chan taken, 1)
+	request := &lockBeforePublish{Context: ctx, lock: sync.OnceFunc(func() {
+		release, err := hold.TakeWriteLock(conn)
+		locked <- taken{release, err}
+	})}
+	call := startHeldCall(func() error {
+		return client.publishConfirmedOn(ctx, request, client.watchConnection(), &nats.Msg{Subject: subject, Data: []byte("{}")})
+	})
+	lock := testwait.Receive(t, "nats.go's lock to be taken between the publish's read of the connection and its send", locked)
+	if lock.err != nil {
+		t.Fatalf("take nats.go's lock: %v", lock.err)
+	}
+	t.Cleanup(lock.release)
+	cancel()
+	err := answeredWhileHeld(t, conn, "a request whose publish waits for nats.go's lock as its caller cancels it", call)
+	if !errors.Is(err, context.Canceled) || !mayHaveGoneOut(err) {
+		t.Errorf("the request answered %v, want its caller's cancel, and that its publish may have gone out", err)
+	}
+	lock.release()
+	if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
+		t.Errorf("the publish left behind did not go out once nats.go's lock was free: %v", err)
+	}
+}
+
+func TestACallWithABoundEndsWhileNatsLockIsHeld(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, answered(t)...)
+	conn := client.Connection()
+	rooms, err := NewRooms(client, [][]byte{make([]byte, 32)})
+	if err != nil {
+		t.Fatalf("make the rooms on the client: %v", err)
+	}
+	consumers := sessionConsumersOn(client, 0, nil)
+	const session = "ses_detach_lock_held"
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+		t.Fatalf("ensure the session's consumer: %v", err)
+	}
+	pull := pullSession(t, consumers, session)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	rows := []struct {
+		what string
+		call func() error
+		want error
+	}{
+		{what: "Rooms.Request", want: context.Canceled, call: func() error {
+			_, err := rooms.Request(ctx, roomStateSubject, []byte("query"), RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(RoomMessage) bool { return true })
+			return err
+		}},
+		{what: "SessionPull.Detach", want: context.Canceled, call: func() error { return pull.Detach(ctx) }},
+		{what: "SubscribeAccepted", want: context.DeadlineExceeded, call: func() error {
+			const subject = "lock.held.accepted"
+			current := func() *nats.Conn { return conn }
+			_, err := (&Client{requestWait: heldBound}).SubscribeAccepted(context.Background(), current, subject, func() (*nats.Subscription, error) {
+				return conn.SubscribeSync(subject)
+			})
+			return err
+		}},
+	}
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	calls := make([]heldCall, len(rows))
+	for i, row := range rows {
+		calls[i] = startHeldCall(row.call)
+	}
+	testwait.Eventually(t, "Rooms.Request to read its connection, past its check of its context", func() bool {
+		return len(goroutinetest.Running("bus.(*Rooms).prepareSend")) > 0
+	})
+	cancel()
+	for i, row := range rows {
+		if err := answeredWhileHeld(t, conn, row.what, calls[i]); !errors.Is(err, row.want) {
+			t.Errorf("%s answered %v while nats.go's lock was held, want %v", row.what, err, row.want)
+		}
+	}
+	release()
+	if err := pull.Detach(testwait.Context(t)); err != nil {
+		t.Errorf("a later Detach answered %v, want the end of the drain that the first one left behind", err)
+	}
+}
+
 func TestALockHeldSizeCheckGivesItsLimitReadConnLockWait(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
