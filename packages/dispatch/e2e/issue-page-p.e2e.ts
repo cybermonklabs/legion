@@ -1898,6 +1898,13 @@ test("the labels' count names every label the line leaves out, at every width of
           const wrong: string[] = [];
           const box = line.querySelector('[data-testid="issue-header-labels"]');
           const readingItsLabels = () => box?.classList.contains("invisible") === true;
+          const layout = () => {
+            const labelsBox = box?.getBoundingClientRect();
+            const counterBox = line
+              .querySelector('[data-testid="issue-labels-left"]')
+              ?.getBoundingClientRect();
+            return JSON.stringify([labelsBox, counterBox]);
+          };
           let lastFitReading = -1;
           const readings = new PerformanceObserver((list) => {
             for (const entry of list.getEntries()) {
@@ -1914,13 +1921,17 @@ test("the labels' count names every label the line leaves out, at every width of
             for (let by = 0; by <= 260; by += 1) {
               const resizedAt = performance.now();
               line.style.maxWidth = `${full - by}px`;
-              let readOnPreviousFrame = false;
+              let observedReading = -1;
+              let previousLayout: string | undefined;
               for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
                 const drawn = Promise.withResolvers<void>();
                 requestAnimationFrame(() => drawn.resolve());
                 await drawn.promise;
-                if (readOnPreviousFrame && !readingItsLabels()) break;
-                readOnPreviousFrame = lastFitReading >= resizedAt && !readingItsLabels();
+                const fitted = lastFitReading >= resizedAt && !readingItsLabels();
+                const currentLayout = fitted ? layout() : undefined;
+                if (previousLayout !== undefined && currentLayout === previousLayout) break;
+                previousLayout = lastFitReading !== observedReading ? currentLayout : undefined;
+                observedReading = lastFitReading;
               }
               const { cut, left, whole } = read(line);
               if (whole + left !== labels || cut.length > 0) {
