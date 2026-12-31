@@ -943,6 +943,26 @@ test("a fresh Ask in a scope that includes a held project is refused before any 
   }
 });
 
+/** Starts an Ask question in the window and the scope `query`, and returns its job ID. */
+async function startAsk(query: Record<string, string>, body: object) {
+  const started = await call("/api/ask", { ...window, ...query }, body);
+  expect({ status: started.status, text: started.text }).toMatchObject({ status: 200 });
+  return JSON.parse(started.text).id as string;
+}
+
+/** Reads an Ask job until it ends or a read of it is refused, and returns the last status read. */
+async function settleAsk(id: string) {
+  // The child and the main routes pass messages in microtasks, so the job ends within them.
+  for (let attempt = 0; attempt < 2_000; attempt++) {
+    const answer = await call("/api/ask/status", { id });
+    const job = JSON.parse(answer.text);
+    if (answer.status !== 200 || job.status === "complete" || job.status === "failed")
+      return { status: answer.status, job, text: answer.text };
+    await Promise.resolve();
+  }
+  throw new Error(`The Ask job ${id} did not end.`);
+}
+
 // Fails if an experiment question that the Ask child answers over this model still ends with its
 // answer once a hold that covers its scope is recorded while the child answers: the main process
 // checks the recorded holds when the answer arrives. The same question without the hold ends with
@@ -950,25 +970,9 @@ test("a fresh Ask in a scope that includes a held project is refused before any 
 test("an experiment question that a hold covers while the Ask child answers it ends with access_denied", async () => {
   const body = { question: "How many sessions ran?" };
   const query = { ...window, experiment: "exp-free" };
-  const ask = async () => {
-    const started = await call("/api/ask", query, body);
-    expect(started.status).toBe(200);
-    return JSON.parse(started.text).id as string;
-  };
-  const settle = async (id: string) => {
-    // The child and the main routes pass messages in microtasks, so the job ends within them.
-    for (let attempt = 0; attempt < 500; attempt++) {
-      const answer = await call("/api/ask/status", { id });
-      const job = JSON.parse(answer.text);
-      if (answer.status !== 200 || job.status === "complete" || job.status === "failed")
-        return { status: answer.status, job };
-      await Promise.resolve();
-    }
-    throw new Error(`The Ask job ${id} did not end.`);
-  };
   try {
     service.answerAsk(runQuery);
-    const free = await settle(await ask());
+    const free = await settleAsk(await startAsk(query, body));
     expect(free).toMatchObject({
       status: 200,
       job: {
@@ -988,11 +992,11 @@ test("an experiment question that a hold covers while the Ask child answers it e
       await release.promise;
       return result;
     });
-    const id = await ask();
+    const id = await startAsk(query, body);
     await answered.promise;
     holdIssueTimelineVisibility(service.db, service.generation(), ["OTHER"]);
     release.resolve();
-    const ended = await settle(id);
+    const ended = await settleAsk(id);
     expect(ended).toMatchObject({
       status: 200,
       job: { status: "failed", error: { code: "access_denied" } },
@@ -1005,25 +1009,6 @@ test("an experiment question that a hold covers while the Ask child answers it e
 });
 
 const holdDemo = () => holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
-
-async function startAsk(query: Record<string, string>, body: object) {
-  const started = await call("/api/ask", { ...window, ...query }, body);
-  expect(started.status).toBe(200);
-  return JSON.parse(started.text).id as string;
-}
-
-/** The Ask job's last status, once it has ended or a read of it is refused. The child and the
- * main routes pass messages in microtasks, so the job ends within them. */
-async function settleAsk(id: string) {
-  for (let attempt = 0; attempt < 2_000; attempt++) {
-    const answer = await call("/api/ask/status", { id });
-    const job = JSON.parse(answer.text);
-    if (answer.status !== 200 || job.status === "complete" || job.status === "failed")
-      return { status: answer.status, job, text: answer.text };
-    await Promise.resolve();
-  }
-  throw new Error(`The Ask job ${id} did not end.`);
-}
 
 /** Records the DEMO hold as the next store read starts, once. */
 function holdDuringStoreRead() {
@@ -1249,6 +1234,72 @@ test("an exploratory answer that read a withheld session's title ends stale, and
       service.answerAsk(undefined);
       restoreIssueTimelineVisibility(service.db, ["DEMO"]);
     }
+  }
+});
+
+// Fails if a fresh Ask answer in a scope that no hold covers counts a link to a withheld session
+// without saying that it is withheld and why. The test plants a session with a UUID, which a
+// named-session question can name, linked to OTHER-1 and DEMO-2 like the shared session; a hold of
+// DEMO withholds it.
+test("a fresh Ask answer says how many of the issue–session links it counts are withheld", async () => {
+  const session = "5f0e2c1a-1b2c-4d3e-8f40-0123456789ab";
+  const query = { ...window, project: "OTHER" };
+  const named = async () => {
+    const { status, job } = await settleAsk(
+      await startAsk(query, { question: `What did session ${session} do?` })
+    );
+    const links = job.answer?.queries.find(
+      ({ source }: { source: string }) => source === "Activity snapshot: issue–session links"
+    );
+    return {
+      status: [status, job.status, job.answer?.kind],
+      text: job.answer?.text,
+      rows: links?.rows.map(({ issueKey, title, withheld }: Record<string, unknown>) => [
+        issueKey,
+        title,
+        withheld,
+      ]),
+    };
+  };
+  service.db
+    .query(
+      `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+       SELECT issue_key, host, ?1, title, role, started_at, ended_at, evidence
+       FROM memberships WHERE session_id = 'shared-run'`
+    )
+    .run(session);
+  service.db
+    .query(
+      `INSERT INTO session_spans (host, session_id, from_at, to_at)
+       SELECT host, ?1, from_at, to_at FROM session_spans WHERE session_id = 'shared-run'`
+    )
+    .run(session);
+  try {
+    service.answerAsk(runQuery);
+    const before = await named();
+    holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    const after = await named();
+    const counted = "1 recorded issue–session link overlaps the window.";
+    expect({ before, after }).toEqual({
+      before: {
+        status: [200, "complete", "verified"],
+        text: expect.stringContaining(`${counted} Examples: OTHER-1: ${sharedTitle}.`),
+        rows: [["OTHER-1", sharedTitle, false]],
+      },
+      after: {
+        status: [200, "complete", "verified"],
+        text: expect.stringContaining(
+          `${counted} It links to a session whose title and transcript are withheld because access to a project was withdrawn. Examples: OTHER-1: ${session} (withheld).`
+        ),
+        rows: [["OTHER-1", null, true]],
+      },
+    });
+    expect(after.text).not.toContain(sharedTitle);
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    service.db.query("DELETE FROM memberships WHERE session_id = ?").run(session);
+    service.db.query("DELETE FROM session_spans WHERE session_id = ?").run(session);
   }
 });
 

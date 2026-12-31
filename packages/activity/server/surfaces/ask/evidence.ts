@@ -12,6 +12,7 @@ import { HttpError } from "../../http";
 import {
   issueTimelineMarkerTable,
   sessionTitleSql,
+  withheldSessionSql,
   withheldSessions,
 } from "../../model/issue-timeline";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
@@ -247,13 +248,16 @@ ORDER BY i.issue_key`,
       shown
     ),
     // Built at the first read of it, which throws while the generation's session spans are stale,
-    // so a question that reads no session still runs.
+    // so a question that reads no session still runs. A link whose session a recorded hold
+    // withholds keeps its row without the title, and says that it is withheld.
     get sessions() {
       sessionStatement ??= statement(
         "sessions",
         `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, ${sessionTitleSql(db, "m")} AS title, m.role,
-  m.from_at AS belongingFrom, m.to_at AS belongingTo, m.evidence, count(*) OVER () AS total
-FROM ${linksInWindow(db, read.receipt.generation, "selected")} m
+  m.from_at AS belongingFrom, m.to_at AS belongingTo, m.evidence, m.withheld,
+  count(*) OVER () AS total, sum(m.withheld) OVER () AS withheldTotal
+FROM (SELECT l.*, ${withheldSessionSql(db, "l.host", "l.session_id")} AS withheld
+  FROM ${linksInWindow(db, read.receipt.generation, "selected")} l) m
 WHERE (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
   AND ($sessionHost IS NULL OR m.host = $sessionHost)
 ORDER BY EXISTS (
@@ -301,7 +305,11 @@ const sessionRow = z.object({
   belongingFrom: z.int(),
   belongingTo: z.int(),
   evidence: z.string(),
+  /** Whether a recorded hold withholds the session's title and transcript. */
+  withheld: z.int().transform((value) => value === 1),
   total: z.int().positive(),
+  /** How many of the `total` links are to a session that a recorded hold withholds. */
+  withheldTotal: z.int().nonnegative(),
 });
 const markerRow = z.object({
   issueKey: issueKeySchema,
@@ -396,6 +404,23 @@ export function sessionRows(result: Result): SessionRow[] {
   return result.rows.map((row) => sessionRow.parse(row));
 }
 
+/** The sentence for how many of `count` links are to a session whose title and transcript a
+ * recorded hold withholds, and why; empty when none are. */
+function withheldLinksText(withheld: number, count: number) {
+  if (withheld === 0) return "";
+  const which =
+    withheld === count
+      ? count === 1
+        ? "It links"
+        : "They all link"
+      : `${withheld} of them ${withheld === 1 ? "links" : "link"}`;
+  const sessions =
+    withheld === 1
+      ? "a session whose title and transcript are"
+      : "sessions whose titles and transcripts are";
+  return ` ${which} to ${sessions} withheld because ${withheldWords}.`;
+}
+
 export function sessionsEvidence(statement: ReadStatement, result: Result): Evidence {
   const rows = sessionRows(result);
   const count = rows[0]?.total ?? 0;
@@ -411,9 +436,12 @@ export function sessionsEvidence(statement: ReadStatement, result: Result): Evid
       }))
     ),
     text: count
-      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window. Examples: ${rows
+      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window.${withheldLinksText(rows[0]?.withheldTotal ?? 0, count)} Examples: ${rows
           .slice(0, 3)
-          .map((row) => `${row.issueKey}: ${row.title ?? row.sessionId}`)
+          .map(
+            (row) =>
+              `${row.issueKey}: ${row.withheld ? `${row.sessionId} (withheld)` : (row.title ?? row.sessionId)}`
+          )
           .join("; ")}. A link does not measure time spent on the issue.`
       : "No recorded issue–session links overlap the window. This does not rule out unrecorded links.",
   };
