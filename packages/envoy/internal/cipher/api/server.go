@@ -219,6 +219,9 @@ type Deps struct {
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
+	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
+	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
+	NATSEnds NATSEnds
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
@@ -332,6 +335,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if (deps.NATSHold.OperatorToken != nil || deps.NATSHold.ReaderToken != nil || len(deps.NATSHold.Readers) > 0) &&
 		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
 		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
+	}
+	if deps.NATSEnds.On && (deps.NATSEnds.Store.Pool == nil || deps.NATSEnds.Store.Schema == "" || deps.NATSEnds.Account == nil) {
+		panic("api: Deps.NATSEnds needs Store.Pool, Store.Schema and Account where the cut is on")
 	}
 	if deps.SessionPaths.Token != nil && deps.SessionPaths.Store == nil {
 		panic("api: Deps.SessionPaths.Token needs the Store of the sessions' paths")

@@ -659,9 +659,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
-	var read struct {
-		SessionTitles map[string]string `json:"session_titles"`
-	}
+	var read core.DeliveryTimelineWithMeasuresForTest
 	if err := json.Unmarshal(snapshot.Body, &read); err != nil {
 		t.Fatalf("decode the snapshot: %v", err)
 	}
@@ -1027,7 +1025,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	raise(open, first)
 	low, err := rig.Deps.Events.Append(ctx, open, core.OwnerEventForTest(core.IssueOwnerForTest(first), "issue.updated", alice,
-		map[string]any{"key": first, "priority": 0, "status": "open"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: first, Priority: new(0), ResolvedPriority: new(0), Status: "open"}}))
 	if err != nil {
 		t.Fatalf("append the lower id: %v", err)
 	}
@@ -1038,7 +1036,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	testcleanup.Add(t, func() { _ = committed.Rollback(context.Background()) })
 	raise(committed, second)
 	high, err := rig.Deps.Events.Append(ctx, committed, core.OwnerEventForTest(core.IssueOwnerForTest(second), "issue.updated", alice,
-		map[string]any{"key": second, "priority": 0, "status": "open"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: second, Priority: new(0), ResolvedPriority: new(0), Status: "open"}}))
 	if err != nil {
 		t.Fatalf("append the higher id: %v", err)
 	}
@@ -2658,7 +2656,8 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 // TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt: a view of a project
 // that does not exist is told what GET /api/v1/projects/{key}/legion/board answers it,
 // loadProject's PROJECT_NOT_FOUND with its words, once, rather than LEGION_NOT_CONFIGURED: what is
-// missing is the project, not its daemon.
+// missing is the project, not its daemon. The refusal ends the subscription, so a timeline on another
+// connection keeps the hub running while the test looks for a second frame.
 func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2667,6 +2666,7 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 	if routed.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
 		t.Fatalf("GET the board of NOPE: status=%d body=%s, want 404 PROJECT_NOT_FOUND", routed.Code, routed.Body.String())
 	}
+	rig.Hub.Subscribe(testserver.NewFakeLiveConn(), testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("NOPE")))
 	if refusal := conn.Refusal(t, "b", answer.Code); refusal.Message != answer.Error {

@@ -1,8 +1,14 @@
-import { randomUUID } from "node:crypto";
 import { dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { commandKey, decideDelivery, digestOfWords, isSameAttempt, namesOf } from "./identity";
+import {
+  commandKey,
+  decideDelivery,
+  digestOfWords,
+  isSameAttempt,
+  namesOf,
+  wordsKey,
+} from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -14,7 +20,7 @@ import type {
   RecordView,
   TakeoverCheckpoint,
 } from "./records";
-import { sameBinding } from "./records";
+import { hostRecord, sameBinding } from "./records";
 
 export function identityFromCard(binding: Binding, content: string): HandledIdentity | undefined {
   const card = readInboundCard(content);
@@ -123,6 +129,7 @@ export type LegacyTakeoverInput = {
   readonly people: Iterable<{
     readonly identity: HandledIdentity;
     readonly evidence?: LegacyEvidence;
+    readonly takenAt?: number | undefined;
   }>;
   readonly commands: Iterable<CommandPayload>;
 };
@@ -138,17 +145,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
   const make = <K extends HostRecord["kind"]>(
     kind: K,
     payload: HostRecordPayloads[K]
-  ): HostRecord<K> => {
-    return {
-      format: 1,
-      required: true,
-      ...binding,
-      id: randomUUID(),
-      recordedAt: now,
-      kind,
-      payload,
-    } as HostRecord<K>;
-  };
+  ): HostRecord<K> => hostRecord(binding, kind, payload, now);
   const addEvidence = (identity: HandledIdentity, evidence: LegacyEvidence) => {
     const names = namesOf(identity).map(({ text }) => text);
     const exact = names.join("\n");
@@ -175,7 +172,8 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     if (person.identity.person === undefined)
       return { kind: "unavailable", reason: "Legacy person evidence has no exact attribution" };
     if (person.evidence === undefined) {
-      records.push(make("acceptance-attempt", { identity: person.identity, acceptedAt: now }));
+      const { identity, takenAt } = person;
+      records.push(make("acceptance-attempt", { identity, acceptedAt: now, takenAt }));
     } else {
       addEvidence(person.identity, person.evidence);
     }
@@ -242,6 +240,18 @@ function startedCopy(
 
 export function hasStarted(view: RecordView, identity: HandledIdentity): boolean {
   return startedCopy(view, identity, undefined) !== undefined;
+}
+
+export function queuedCommand(
+  view: RecordView,
+  identity: HandledIdentity
+): CommandPayload | undefined {
+  const words = wordsKey(identity);
+  if (words === undefined) return undefined;
+  for (const command of view.commands.values()) {
+    if (command.state === "queued" && wordsKey(command.identity) === words) return command;
+  }
+  return undefined;
 }
 
 export function wasTakenBack(

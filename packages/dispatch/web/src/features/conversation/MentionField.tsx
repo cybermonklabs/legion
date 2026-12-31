@@ -22,7 +22,7 @@ import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { popPlace } from "../../lib/pop-place";
+import { type PopSide, popPlace } from "../../lib/pop-place";
 import {
   focusBorder,
   pageHairBorder,
@@ -184,12 +184,14 @@ function FloatingList({
   readonly children: ReactNode;
 }): ReactNode {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const side = useRef<PopSide | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null || anchor === null) return;
     const place = () => {
-      const { left, top } = popPlace(anchor.getBoundingClientRect(), box);
-      box.style.left = `${left}px`;
-      box.style.top = `${top}px`;
+      const placed = popPlace(anchor.getBoundingClientRect(), box, side.current);
+      side.current = placed.side;
+      box.style.left = `${placed.left}px`;
+      box.style.top = `${placed.top}px`;
     };
     place();
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);

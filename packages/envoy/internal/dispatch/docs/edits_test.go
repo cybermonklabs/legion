@@ -301,7 +301,7 @@ func TestApplyOperationRetypesAParagraphInPlace(t *testing.T) {
 		Op:         "retype",
 		Block:      blockID,
 		Type:       "ask",
-		Attributes: map[string]any{"multiple": true, "urgency": "high"},
+		Attributes: map[string]json.RawMessage{"multiple": json.RawMessage(`true`), "urgency": json.RawMessage(`"high"`)},
 	})
 	if err != nil {
 		t.Fatalf("retype paragraph: %v", err)
@@ -329,7 +329,8 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 		field string
 	}{
 		{name: "unknown type", op: model.EditOp{Op: "retype", Block: blockID, Type: "missing"}, field: "type"},
-		{name: "invalid attributes", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]any{"urgency": "now"}}, field: "attributes"},
+		{name: "invalid attributes", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]json.RawMessage{"urgency": json.RawMessage(`"now"`)}}, field: "attributes"},
+		{name: "a server-owned attribute that no Go value holds", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]json.RawMessage{"state": json.RawMessage(`1e999`)}}, field: "attributes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := applyAlone(tree, test.op)
@@ -982,7 +983,7 @@ func TestApplyOperationRetypesATypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := applyAlone(tree, model.EditOp{Op: "retype", Block: "decision", Type: "callout", Attributes: map[string]any{"kind": "warning"}})
+	next, err := applyAlone(tree, model.EditOp{Op: "retype", Block: "decision", Type: "callout", Attributes: map[string]json.RawMessage{"kind": json.RawMessage(`"warning"`)}})
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}

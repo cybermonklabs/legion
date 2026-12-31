@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -156,7 +155,7 @@ func RecordNewerDeploy(t *testing.T, database *store.Store) <-chan error {
 	at := apitest.DatabaseClock(t, database)
 	recorded := make(chan error, 1)
 	go func() {
-		_, _, err := delivery.RecordDeploy(context.Background(), database.Pool, events.NewBroker(), displaymodel.Deploy{
+		_, _, err := delivery.RecordDeploy(context.Background(), database.Pool, events.NewBroker(), model.Deploy{
 			Repo: apitest.CloseRepo, Program: CloseDeployProgram, Commit: apitest.AfterMergeC2, DeployedAt: at,
 			RecordedBy: model.Actor{Kind: "system", ID: "deploy-recorder"},
 		})
