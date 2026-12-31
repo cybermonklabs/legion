@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import { floatLayer } from "../../components/float-layer";
-import { type SelectionEnds, sameEnds, selectionEnds } from "../../components/selection-ends";
+import { type SelectionEnds, sameWords, selectionEnds } from "../../components/selection-ends";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -46,9 +46,8 @@ export function stepAsideFromSelection(): void {
   for (const redraw of redraws) redraw();
 }
 
-function steppedAside(): boolean {
-  if (asideFrom !== null && !sameEnds(selectionEnds(), asideFrom)) asideFrom = null;
-  return asideFrom !== null;
+function forgetOtherWords(): void {
+  if (!sameWords(selectionEnds(), asideFrom)) asideFrom = null;
 }
 
 function place(bar: HTMLElement, { column, firstLine, rect }: QuotableSelection): void {
@@ -115,7 +114,8 @@ export function SelectedWordsBar(): ReactNode {
       (pointerType === null && window.matchMedia?.("(pointer: coarse)").matches === true);
     const read = () => {
       timer = undefined;
-      const selection = steppedAside() || pointerDown ? null : quotableSelection();
+      forgetOtherWords();
+      const selection = asideFrom !== null || pointerDown ? null : quotableSelection();
       setShown(selection === null ? null : { selection, touch: touch() });
     };
     const schedule = () => {
