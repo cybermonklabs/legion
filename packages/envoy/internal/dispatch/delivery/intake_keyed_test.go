@@ -918,7 +918,24 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		{
 			name:    "the default-branch copy of a workflow run",
 			subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload,
+			key: "default_branch cybermonklabs/legion", wanted: true, envelope: true,
 		},
+		{
+			name:    "the default-branch copy of a workflow run with the window off",
+			subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload, windowOff: true,
+			key: "default_branch cybermonklabs/legion", wanted: true, envelope: true,
+		},
+		{
+			name:    "the default-branch copy under the repository's former name",
+			subject: "notifications.github.sjawhar.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload,
+		},
+		{
+			name:    "a default-branch copy whose envelope does not decode",
+			subject: "notifications.github.sjawhar.legion.default_branch.workflow.deploy_yml.completed.push", data: []byte("{not an envelope"),
+			key: "default_branch sjawhar/legion", wanted: true,
+		},
+		{name: "a default-branch subject past the workflow copy's", subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push.more", payload: workflowPayload},
+		{name: "a default-branch subject of another kind", subject: "notifications.github.cybermonklabs.legion.default_branch.job.deploy_yml.completed.push", payload: workflowPayload},
 		{
 			name:    "a repository name holding a dot, which the subject sanitizes",
 			subject: "notifications.github.acme.site_io.pr.7", payload: `{"kind":"pr","repo":"acme/site.io","number":"7"}`,

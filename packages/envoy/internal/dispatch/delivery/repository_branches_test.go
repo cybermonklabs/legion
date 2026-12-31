@@ -101,11 +101,11 @@ func TestRepositoryBranchRefreshSkipsFreshReadsAndRetriesStaleOnes(t *testing.T)
 		}
 	}
 	pass(1)
-	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '59 minutes' where repo = $1`, repo); err != nil {
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '23 hours 59 minutes' where repo = $1`, repo); err != nil {
 		t.Fatal(err)
 	}
 	pass(1)
-	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '61 minutes' where repo = $1`, repo); err != nil {
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '24 hours 1 minute' where repo = $1`, repo); err != nil {
 		t.Fatal(err)
 	}
 	pass(2)
@@ -146,6 +146,11 @@ func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
 			}
 			if recorded {
 				t.Errorf("GitHub HTTP %d left a default branch record for %s", status, repo)
+			}
+			var hourLater bool
+			if err := pool.QueryRow(ctx, `select retry_at between now() + interval '59 minutes' and now() + interval '61 minutes'
+				from repository_default_branch_read_retries where repo = $1`, repo).Scan(&hourLater); err != nil || !hourLater {
+				t.Errorf("after GitHub HTTP %d the next read of %s waits an hour: %t, %v; want true", status, repo, hourLater, err)
 			}
 			recovered.Store(true)
 			if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries
