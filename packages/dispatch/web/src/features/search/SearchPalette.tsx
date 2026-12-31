@@ -55,6 +55,7 @@ import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
 import { Spinner } from "../going/plan-card/plan-parts";
+import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { RunControls } from "../going/RunControls";
@@ -1280,7 +1281,7 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <runView.RunHead
+            <RunHead
               issue={changeBar.head.issue}
               onClose={onClose}
               onHistory={() => {

@@ -4,8 +4,8 @@ import { render, screen, within } from "@testing-library/react";
 import { realClock } from "../../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { RunHead } from "../plan-card/PlanCard";
 import { type Bar, flush, openBar, planSeen } from "../plan-card/plan-bar-fixture";
+import { RunHead } from "../plan-card/RunHead";
 import { HISTORY_LABEL } from "./history-route";
 
 beforeAll(async () => {
