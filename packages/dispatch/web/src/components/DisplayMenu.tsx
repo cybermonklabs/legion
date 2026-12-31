@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 
+import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: ReactNode;
+  readonly detail?: CountSignalLine;
   readonly label: string;
   readonly value: string;
 }
@@ -22,6 +23,7 @@ export interface DisplayMenuSection {
 
 export interface DisplayMenuProps {
   readonly appearance?: PanelTriggerAppearance;
+  readonly children?: ReactNode;
   readonly closeOnChoice?: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
@@ -30,7 +32,6 @@ export interface DisplayMenuProps {
   readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
-  readonly trigger?: ReactNode;
   readonly triggerClassName?: string;
 }
 
@@ -41,6 +42,7 @@ function LoadedChoices(props: DisplayChoicesProps): ReactNode {
 
 export function DisplayMenu({
   appearance,
+  children,
   closeOnChoice = false,
   label,
   onOpenChange,
@@ -49,7 +51,6 @@ export function DisplayMenu({
   role,
   sections,
   size,
-  trigger,
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
   const face =
@@ -61,7 +62,7 @@ export function DisplayMenu({
             (triggerClassName === undefined
               ? undefined
               : ({ className: triggerClassName, kind: "class" } as const)),
-          label: trigger ?? label,
+          label: children ?? label,
         };
   return (
     <PanelTrigger

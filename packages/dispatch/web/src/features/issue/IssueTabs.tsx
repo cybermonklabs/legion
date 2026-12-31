@@ -42,8 +42,9 @@ export function IssueTabs({
           )
         }
         tabs={issueTabs(artifactCount, threads, waiting)}
-        trailing={toolbar}
-      />
+      >
+        {toolbar}
+      </Tabs>
     </div>
   );
 }
