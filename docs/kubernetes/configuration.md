@@ -444,6 +444,7 @@ The Claude plugin's contract and build commit must match that release.
 Enable the helper after the affected pods pass these checks.
 A Claude role that resumes on an older pod still uses that pod's bridge and plugin.
 A bridge without the entry ignores the helper pointer and uses native Claude Code settings when there is no environment API key.
+The same holds for a role in `acp_roles` whose pod has a launcher older than this release: its agent starts without the credential, and its model calls fail until the pod is replaced.
 
 For an environment key, put `ANTHROPIC_API_KEY: <the providers Secret's key>` in `provider_keys`.
 Legion holds the configured route against repository settings for either form ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code)).
