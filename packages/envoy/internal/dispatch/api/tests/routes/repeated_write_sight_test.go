@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -399,7 +400,7 @@ func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 
 func holderOfAPersonalToken(t *testing.T, rig *testserver.BrokerTokenRig, name string) repeatSender {
 	t.Helper()
-	token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson)
+	token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson)
 	return repeatSender{name, func(t *testing.T, path string, body map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "")
@@ -461,19 +462,27 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 			t.Errorf("a session repeats what was refused to the person: %d %s, want ANSWER_NOT_KEPT", again.Code, again.Body.String())
 		}
 	})
-	t.Run("a session that the token names", func(t *testing.T) {
-		session := "ses-" + uuid.NewString()
-		named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
-		token, key, target := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString(), path+"?session="+session
-		first := token.send(t, target, question, key)
-		requireWritten(t, "the token asks and names a session", first, http.StatusCreated)
-		if again := token.send(t, target, question, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
-			t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
-		}
-		if refused := named.send(t, target, question, key).Body.String(); !strings.Contains(refused, "ANSWER_NOT_KEPT") || strings.Contains(refused, repeatsHidden) {
-			t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
-		}
-	})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run("a session that the token names on "+version, func(t *testing.T) {
+			session, target := "ses-"+uuid.NewString(), version+"/priorities"
+			named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
+			requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
+			priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
+			token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
+			first := token.send(t, target, priority, key)
+			requireWritten(t, "the token writes for a session", first, http.StatusCreated)
+			var charged string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
+				t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
+			}
+			if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
+				t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+			}
+			if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
+				t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
+			}
+		})
+	}
 	t.Run("an answer that an earlier release kept", func(t *testing.T) {
 		session := "ses-" + uuid.NewString()
 		writer := agentHolding(t, rig, "the session", func(says *ciphertoken.Introspection) { says.Session = session })
