@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
@@ -24,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -80,7 +81,7 @@ func (startup *startupState) prepareServices() {
 		Rooms:       startup.connectRooms(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
-	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
+	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
 		startup.exitBoot()
@@ -139,7 +140,6 @@ func (startup *startupState) configureRuntime() {
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 
-	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -165,7 +165,6 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
@@ -230,7 +229,6 @@ func (startup *startupState) configureRuntime() {
 	startup.keepWarm = keepWarm
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
-	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares
@@ -307,7 +305,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	built.GoingRunEvents = api.NewGoingRunEventSignal()
+	built.GoingRunEvents = going.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

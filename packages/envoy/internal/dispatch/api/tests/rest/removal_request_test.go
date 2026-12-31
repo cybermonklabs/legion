@@ -31,9 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -498,14 +500,18 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	var made []int64
 	for range count {
 		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
-			map[string]any{"session_id": program.Session, "by": person, "topics": []string{issue.Topic()}}, time.Time{}).ID)
+			model.SubscriptionRemovedEventPayload{SessionID: program.Session, By: person, Topics: []string{issue.Topic()}}, time.Time{}).ID)
 	}
 	first := program.AskPage(t, 0)
-	var page struct {
-		Items []apitest.OpenRequest `json:"items"`
+	if first.Status != http.StatusOK {
+		t.Fatalf("ask for the first page: status=%d body=%s", first.Status, first.Body)
 	}
-	if err := json.Unmarshal(first.Body, &page); err != nil || len(page.Items) == 0 || len(page.Items) >= count {
-		t.Fatalf("the first page holds %d of %d requests (%v), want fewer than all", len(page.Items), count, err)
+	answer := httptest.NewRecorder()
+	core.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
+	page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, answer)
+	if len(page.Items) == 0 || len(page.Items) >= count {
+		t.Fatalf("the first page holds %d of %d requests, want fewer than all", len(page.Items), count)
 	}
 
 	requests, answered := program.Ask(t)
@@ -639,7 +645,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	tries := testserver.SettledCommentDeliveries(t, issue.Database, comment.ID)
 	if last := tries[len(tries)-1]; len(tries) != 2 || last.State != model.DeliveryStateQueued {
 		t.Fatalf("the last of the mention's %d tries is %s (%s), want a second one queued for the stopped session",
-			len(tries), last.State, api.ReceiptErrorForTest(last.Error))
+			len(tries), last.State, conversations.ReceiptErrorForTest(last.Error))
 	}
 	mentioned.Start(t)
 	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||

@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -49,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -205,6 +208,8 @@ type callerWorld struct {
 	tour                           *testserver.RouteTour
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
+	registry                       *metrics.Registry
+	upgradeDone                    chan struct{}
 	fakes                          callerFakes
 	appKey                         string
 	armed                          []string
@@ -236,6 +241,7 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
 	return testserver.TestServerOptions{
+		Register:                 apptest.RegisterModules,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -272,6 +278,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	return testserver.TestServerOptions{
+		Register:                 apptest.RegisterModules,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -287,7 +294,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		PrivacyStores:            core.PrivacyStores{callerProjectRepositoryReaders[0]: "archive", {Subject: apitest.PrivacyTestStoreSubject}: "archive"},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		AccessAccounts:           append(slices.Clone(callerProjectRepositoryReaders), core.ServiceSubject{Subject: apitest.TourAccessAccount}),
-		SessionMoveConsumers:     callerProjectRepositoryReaders,
+		SessionMoveConsumers:     append(slices.Clone(callerProjectRepositoryReaders), core.ServiceSubject{Subject: apitest.SessionMoveWatch}),
 		Admins:                   callerAdmins,
 		ExclusionRosterReaders:   map[string]string{apitest.DriveProject: callerRosterService, apitest.TourExclusionProject: apitest.TourExclusionService},
 		ListenerRosterUncached:   true,
@@ -337,6 +344,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	appKey := callerAppKey(t)
 	options := callerReadsOptions(t, server, fakes, raw, appKey)
 	options.Logger, options.DocumentLogger = logs, logs
+	options.Metrics = metrics.New()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
 	if server.hooks {
@@ -368,8 +376,12 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	world := &callerWorld{
 		server: server, handler: drive.Rig.Handler, database: raw, deps: drive.Rig.Deps, served: drive.Rig.Served,
 		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, fakes: fakes, appKey: appKey, armed: armed,
+		registry: options.Metrics,
 	}
 	world.equip(t, service, iap)
+	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
+	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
 	return world
 }
 
@@ -399,6 +411,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
+	moveRegistrations := &sync.Map{}
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
@@ -408,7 +421,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	)
 	fakes := callerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         testserver.TourDeliveryListener(t, fakeURL),
+		Envoy:         testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
@@ -418,6 +431,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	appKey := callerAppKey(t)
 	options := callerWritesOptions(t, server, fakes, database, appKey)
 	options.Logger, options.DocumentLogger = logs, logs
+	options.Metrics = metrics.New()
 	statements := &apitest.StatementCounter{}
 	options.Tracer = statements
 	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, options)
@@ -425,14 +439,14 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.ServedRoutes(served) {
 		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
 	tour := &testserver.RouteTour{
 		Handler: handler, Database: traced, Served: served, Routes: routes,
-		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
 		AgentStream:    options.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
@@ -443,6 +457,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
 		broker: brokerTokens, key: testserver.NewBrokerCaller(t), session: apitest.TourSession, tour: tour, fakes: fakes, appKey: appKey,
+		registry: options.Metrics,
 	}
 	world.equip(t, service, iap)
 	return world
@@ -468,15 +483,16 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 		if name == "iap" {
 			deps.Identity = identities.iap
 		}
+		deps.Metrics = metrics.New()
 		mux := http.NewServeMux()
-		served := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(w.served)), deps)
+		served := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(w.served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
-		copy.handler, copy.served, copy.deps = mux, served, deps
+		copy.handler, copy.served, copy.deps, copy.registry = mux, served, deps, deps.Metrics
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range api.ServerRoutesForTest(selected.served) {
+	for _, route := range testserver.ServedRoutes(selected.served) {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
 			mount.route = route
 			return selected, mount
@@ -571,7 +587,16 @@ func callerAppKey(t *testing.T) string {
 func (w *callerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
-	w.listener = httptest.NewServer(w.handler)
+	w.upgradeDone = make(chan struct{}, 1)
+	w.listener = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		defer func() {
+			select {
+			case w.upgradeDone <- struct{}{}:
+			default:
+			}
+		}()
+		w.handler.ServeHTTP(rw, r)
+	}))
 	testcleanup.Add(t, w.listener.Close)
 	if created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": callerOtherProject, "name": "The other project",

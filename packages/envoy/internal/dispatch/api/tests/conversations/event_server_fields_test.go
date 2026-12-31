@@ -35,13 +35,16 @@ func TestEventAnswersCutServerFieldsAfterTheStoredEventIsRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, written.ID, payload); err != nil {
+			t.Fatal(err)
+		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		return written
 	}
-	issueEvent := appendEvent(model.Event{IssueKey: &issue, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: json.RawMessage(payload)})
-	artifactEvent := appendEvent(model.Event{ArtifactID: &document.ID, Type: "artifact.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: json.RawMessage(payload)})
+	issueEvent := appendEvent(model.IssueUpdated.New(model.Event{IssueKey: &issue}, model.Actor{Kind: "user", ID: "alice"}, model.IssueEventPayload{}))
+	artifactEvent := appendEvent(model.ArtifactRenamed.New(model.Event{ArtifactID: &document.ID}, model.Actor{Kind: "user", ID: "alice"}, model.ArtifactRenamedEventPayload{}))
 	assertCut := func(where string, payload json.RawMessage) {
 		t.Helper()
 		var fields map[string]json.RawMessage

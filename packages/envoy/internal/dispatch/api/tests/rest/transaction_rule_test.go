@@ -28,12 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -444,7 +446,7 @@ const (
 
 type postgresProxy struct {
 	listener               net.Listener
-	network, address       string
+	postgres               *testdb.PlaintextEndpoint
 	armed                  atomic.Uint32
 	commitAnswerDropped    chan struct{}
 	statementArmed         atomic.Uint32
@@ -469,14 +471,18 @@ type postgresProxy struct {
 func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
 	t.Helper()
 	config := deps.Store.Pool.Config().ConnConfig
+	config.DialFunc = nil
+	postgres, err := testdb.PlaintextObserverEndpoint(t.Context(), &config.Config)
+	if err != nil {
+		t.Fatalf("approve the test's Postgres for the proxy: %v", err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
-	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
+	proxy := &postgresProxy{listener: listener, postgres: postgres, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
 		messageHeld: make(chan struct{}), heldReleased: make(chan struct{}), readyHeld: make(chan struct{}), readyReleased: make(chan struct{}),
 		stopped: make(chan struct{}), closeAnswerDropped: make(chan struct{})}
-	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
 		_ = listener.Close()
@@ -541,7 +547,7 @@ func (p *postgresProxy) Serve(client net.Conn) {
 	if code == postgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
 		return
 	}
-	upstream, err := net.Dial(p.network, p.address)
+	upstream, _, err := p.postgres.Dial(context.Background())
 	if err != nil {
 		return
 	}
@@ -553,8 +559,10 @@ func (p *postgresProxy) Serve(client net.Conn) {
 	var pid atomic.Uint32
 	var dropping, splitting atomic.Bool
 	p.served.Go(func() {
-		defer func() { _ = client.Close() }()
 		p.Answer(upstream, client, &pid, &dropping, &splitting)
+		if !dropping.Load() {
+			_ = client.Close()
+		}
 	})
 	holdNext := false
 	for {
@@ -595,7 +603,7 @@ func (p *postgresProxy) Serve(client net.Conn) {
 			dropping.Store(true)
 			close(p.closeAnswerDropped)
 		}
-		if _, err := upstream.Write(message); err != nil {
+		if _, err := upstream.Write(message); err != nil || message[0] == 'X' {
 			return
 		}
 	}
@@ -681,7 +689,7 @@ func isCommitQuery(body []byte) bool {
 	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
 
-// A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
+// A failure is answered 503 only where the request's own transaction bound (BoundedTransaction)
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
 // read before the bound's deadline or after it, lock_not_available for lock_timeout, and
@@ -704,7 +712,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	other, endOther := context.WithDeadline(context.Background(), past)
 	defer endOther()
 	commit := func(ctx context.Context, err error) error {
-		return api.CommitUnderBoundForTest(ctx, committerFunc(func(context.Context) error { return err }))
+		return documents.CommitUnderBoundForTest(ctx, committerFunc(func(context.Context) error { return err }))
 	}
 	for _, row := range []struct {
 		name   string
@@ -800,7 +808,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 }
 
 // A context that keeps the bound's mark and has lost its deadline, as context.WithoutCancel of a
-// boundedTransaction context has, sets no limits: there is no bound left to set, and the time left
+// BoundedTransaction context has, sets no limits: there is no bound left to set, and the time left
 // until no deadline would give every statement a limit of 1 ms. It returns before it sends a
 // statement, so the transaction is never read.
 func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {

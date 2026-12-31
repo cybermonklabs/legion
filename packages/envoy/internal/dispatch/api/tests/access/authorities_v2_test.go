@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -54,8 +56,8 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	transition := testserver.MadeUpRow()
 	transition.Versions, transition.Method, transition.Pattern, transition.Kind = core.OnlyV2ForTest, http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
 	transition.Scope = core.ScopeDeploymentForTest
-	transition.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{
-		"resolved": apitest.WidgetResolved{}, "accepted": widgetAccepted{}, "approved": widgetApproved{},
+	transition.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+		"resolved": reflect.TypeFor[apitest.WidgetResolved](), "accepted": reflect.TypeFor[widgetAccepted](), "approved": reflect.TypeFor[widgetApproved](),
 	}}
 	transition.Authorities = []core.AuthorityRuleForTest{
 		{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person},
@@ -145,7 +147,7 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	mark := testserver.MadeUpRow()
 	mark.Versions, mark.Method, mark.Pattern, mark.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widget-marks/{kind}/{id}", core.KindItemForTest
 	mark.Scope = core.ScopeSessionForTest
-	mark.Body = core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]any{"agent": widgetAgentMark{}, "issue": widgetIssueMark{}}}
+	mark.Body = core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"agent": reflect.TypeFor[widgetAgentMark](), "issue": reflect.TypeFor[widgetIssueMark]()}}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(rig.Served, &runs, mark)
 	pin := map[string]any{"pinned": true}
@@ -253,7 +255,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
 							}
 						} else {
-							if updates := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
+							if updates := apitest.DecodeBody[apiMoveInbox.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
 								t.Errorf("the own-session bulk pin updated %d marks, want 1", updates.Updated)
 							}
 							read := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me/marks/agent/"+apitest.BrokerTestSession, token, nil))

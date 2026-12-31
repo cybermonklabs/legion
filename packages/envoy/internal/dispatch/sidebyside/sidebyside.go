@@ -192,6 +192,7 @@ type State struct {
 	Receiving   *Receiving    `json:"receiving,omitempty"`
 	Evicted     string        `json:"evicted,omitempty"`
 	MergeWindow *MergeWindow  `json:"merge_window,omitempty"`
+	Move        *Move         `json:"move,omitempty"`
 }
 
 type Interests struct {
@@ -221,6 +222,11 @@ type Receiving struct {
 
 type MergeWindow struct {
 	Repositories []string `json:"repositories"`
+}
+
+type Move struct {
+	Session      string            `json:"session"`
+	Registration map[string]string `json:"registration"`
 }
 
 // Answer is an HTTP answer.

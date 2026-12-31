@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -79,6 +81,7 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, core.Dep
 		Settle:            time.Hour,
 		TestHooks:         true,
 		DocumentTestHooks: true,
+		Rooms:             roombus.None(),
 		Persistence: func(database *store.Store) docs.VersionedStore {
 			broken = &apitest.InvalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), Invalid: make(map[string]bool)}
 			return broken
@@ -211,7 +214,7 @@ func (f *contentWriteFixture) Send(route contentWriteRoute, caller staleContentC
 	return response
 }
 
-func (f *contentWriteFixture) text(document string) string {
+func (f *contentWriteFixture) Text(document string) string {
 	f.t.Helper()
 	if err := f.deps.Docs.Evict(context.Background(), document); err != nil {
 		f.t.Fatalf("evict %s's room: %v", document, err)
@@ -236,7 +239,7 @@ func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute
 	if after := apitest.ReadPageWriteState(f.t, f.database, route.document); after == before {
 		f.t.Fatalf("%s: %s left the document's history at %+v, want the write stored", what, route.name, after)
 	}
-	if text := f.text(route.document); !strings.Contains(text, words) {
+	if text := f.Text(route.document); !strings.Contains(text, words) {
 		f.t.Fatalf("%s: after %s the document reads %q, want %q in it", what, route.name, text, words)
 	}
 }
@@ -247,7 +250,7 @@ func (f *contentWriteFixture) requireRefused(what string, route contentWriteRout
 		f.t.Fatalf("%s: %s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
 			what, route.name, caller.name, response.Code, after, before)
 	}
-	if text := f.text(route.document); strings.Contains(text, words) {
+	if text := f.Text(route.document); strings.Contains(text, words) {
 		f.t.Fatalf("%s: a room loaded from Postgres after %s from %s reads %q, holding the write", what, route.name, caller.name, text)
 	}
 	if version := f.newestVersion(route.document); strings.Contains(version, words) {
@@ -355,7 +358,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			f.handler.ServeHTTP(response, request)
 			answered <- response
 		}()
-		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
+		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
 			t.Fatalf("%s did not park at after-read: %d %s", route.name, parked.Code, parked.Body.String())
 		}
 		f.restore(route.document)
@@ -378,7 +381,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		if after := apitest.ReadPageWriteState(t, f.database, f.spec); after == before {
 			t.Fatalf("the accept from %s left the spec's history at %+v, want it stored", caller.name, after)
 		}
-		if text := f.text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
+		if text := f.Text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
 			t.Fatalf("after the accept from %s the spec reads %q, want the accepted text", caller.name, text)
 		}
 	}
@@ -410,7 +413,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				f.handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
+			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
 				t.Fatalf("%s from %s did not park at after-read: %d %s", route.name, caller.name, parked.Code, parked.Body.String())
 			}
 			writeDeleteMark(t, f.handler, route.document, "mark")
@@ -425,7 +428,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				t.Fatalf("%s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
 					route.name, caller.name, response.Code, after, before)
 			}
-			if text := f.text(route.document); strings.Contains(text, words) {
+			if text := f.Text(route.document); strings.Contains(text, words) {
 				t.Fatalf("a room loaded from Postgres after %s from %s reads %q, holding the write", route.name, caller.name, text)
 			}
 			if version := f.newestVersion(route.document); strings.Contains(version, words) {
@@ -470,7 +473,7 @@ func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
 		t.Fatalf("arm the write pause: %d %s", armed.Code, armed.Body.String())
 	}
 	first := serve(guarded("The parked edit."))
-	if parked := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
+	if parked := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
 		t.Fatalf("the first guarded edit did not park: %d %s", parked.Code, parked.Body.String())
 	}
 	if second := testwait.Receive(t, "the second guarded edit, beside the parked one", serve(guarded("The edit beside it."))); second.Code != http.StatusOK {

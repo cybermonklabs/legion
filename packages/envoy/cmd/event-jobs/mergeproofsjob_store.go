@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const mergeProofBatchLimit = 200
@@ -45,7 +47,7 @@ func (row mergeProofStoreRow) validate(source mergeProofSource) error {
 	if row.Repo != source.Repository || row.RepositoryID == nil || *row.RepositoryID != source.RepositoryID {
 		return fmt.Errorf("proof row %s does not belong to the verified repository", row.SHA)
 	}
-	if !proofObjectID(row.SHA) || !proofObjectID(row.FirstParent) || row.Files == nil {
+	if !commitid.Valid(row.SHA) || !commitid.Valid(row.FirstParent) || row.Files == nil {
 		return fmt.Errorf("proof row %s lacks its exact Git comparison or files array", row.SHA)
 	}
 	switch row.Evidence {

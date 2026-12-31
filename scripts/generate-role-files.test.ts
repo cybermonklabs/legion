@@ -1313,8 +1313,6 @@ describe("launch-time activation", () => {
   const ACTIVATE_SCRIPT = join(REPO_ROOT, "scripts", "activate-role.sh");
   const INSTALL_SCRIPT = join(REPO_ROOT, "scripts", "install-role-files.sh");
 
-  let defaultStagedRoot: string;
-
   const REVIEWER_OVERLAY: Record<string, RoleSkills> = {
     ...SKILL_TABLE,
     reviewer: {
@@ -1323,7 +1321,7 @@ describe("launch-time activation", () => {
       "compound-engineering": [],
     },
   };
-  let overlayStagedRoot: string;
+  let sharedStagedRoot: string;
 
   let proxyInstallScript: string;
 
@@ -1341,20 +1339,19 @@ describe("launch-time activation", () => {
       throw new Error(`prebuild codex-skill-transform.js failed: ${buildResult.logs.join("\n")}`);
     }
     proxyInstallScript = join(proxyDir, "install-role-files.sh");
-
-    const [defaultResult, overlayResult] = await Promise.all([
-      stageAllRoles(join(work, "act-shared-staging")),
-      stageAllRoles(join(work, "act-shared-overlay"), REVIEWER_OVERLAY),
-    ]);
-    defaultStagedRoot = defaultResult.stagedRoot;
-    overlayStagedRoot = overlayResult.stagedRoot;
   });
+
+  for (const [role, row] of Object.entries(REVIEWER_OVERLAY)) {
+    beforeAll(async () => {
+      const staged = await stageAllRoles(join(work, "act-shared"), { [role]: row });
+      sharedStagedRoot = staged.stagedRoot;
+    });
+  }
 
   async function stageAllRoles(
     base: string,
-    table?: Record<string, RoleSkills>
+    useTable: Record<string, RoleSkills>
   ): Promise<{ stagedRoot: string }> {
-    const useTable = table ?? SKILL_TABLE;
     const stagedRoot = join(base, "staged");
     const spDir = join(base, "sp");
     const ceDir = join(base, "ce");
@@ -1492,7 +1489,7 @@ describe("launch-time activation", () => {
   test("activating a role creates symlinks to staged skills", async () => {
     const base = join(work, "act-basic");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const target = join(base, "discovery");
     const proc = activate([
@@ -1526,7 +1523,7 @@ describe("launch-time activation", () => {
     const overlayTable = REVIEWER_OVERLAY;
     const base = join(work, "act-all-overlay");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = overlayStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const jobs: Promise<void>[] = [];
     for (const role of Object.keys(overlayTable)) {
@@ -1568,7 +1565,7 @@ describe("launch-time activation", () => {
     const overlayTable = REVIEWER_OVERLAY;
     const base = join(work, "act-switch");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = overlayStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "switch-discovery");
 
     let proc = activate([
@@ -1795,7 +1792,7 @@ describe("launch-time activation", () => {
   test("idempotent: repeat activation preserves link inode", async () => {
     const base = join(work, "act-idempotent");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "idempotent-disc");
 
     let proc = activate([
@@ -1840,7 +1837,7 @@ describe("launch-time activation", () => {
   test("interrupted switch heals on repeat", async () => {
     const base = join(work, "act-heal");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "heal-disc");
 
     let proc = activate([
@@ -1901,7 +1898,7 @@ describe("launch-time activation", () => {
   test("previous-role links under same staged root are cleaned", async () => {
     const base = join(work, "act-prev-role");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "prev-role-disc");
 
     let proc = activate([
@@ -1952,7 +1949,7 @@ describe("launch-time activation", () => {
     const overlayTable = REVIEWER_OVERLAY;
     const base = join(work, "act-same-home");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = overlayStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const pane1Target = join(base, "shared-home", "pane1-skills");
     const pane2Target = join(base, "shared-home", "pane2-skills");
@@ -1998,7 +1995,7 @@ describe("launch-time activation", () => {
   test("concurrent roles: isolated CLAUDE_CONFIG_DIR targets", async () => {
     const base = join(work, "act-concurrent-claude");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const pane1Target = join(base, "pane1-claude", "skills");
     const pane2Target = join(base, "pane2-claude", "skills");

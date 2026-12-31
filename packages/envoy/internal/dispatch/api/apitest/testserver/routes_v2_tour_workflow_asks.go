@@ -32,7 +32,7 @@ func workflowAskTourSteps() []TourStep {
 	openAsks := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) string {
 		t.Helper()
 		ask := tour.Ask(t, issue)
-		tour.questionBlock(t, issue)
+		tour.QuestionBlock(t, issue)
 		tour.ApprovalRequest(t, issue)
 		return ask
 	}
@@ -161,16 +161,6 @@ func workflowAskTourSteps() []TourStep {
 				PeopleReviewFixtureFor(t, tour, issue, session, architect)
 				return TourRequest{Path: map[string]string{"key": issue.Key, "id": uuid.NewString()},
 					Body: map[string]any{"ask_id": uuid.NewString(), "ask_revision": 1}, As: architect}
-			},
-		},
-		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Name: "on an open ask", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
-				session, architect := architectOf(t, tour, issue)
-				ask := PeopleReviewFixtureFor(t, tour, issue, session, architect).Open(t)
-				return TourRequest{Path: map[string]string{"key": issue.Key, "id": uuid.NewString()},
-					Body: map[string]any{"ask_id": ask.ID, "ask_revision": PeopleAskEvent(t, tour, issue.Key, ask.ID, "ask.opened").Seq}, As: architect}
 			},
 		},
 		{

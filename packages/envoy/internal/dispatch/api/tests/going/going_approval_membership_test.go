@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -160,7 +161,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			const original, revised = "Original ferry timetable", "Approved ferry timetable"
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, original)
 			before := w.Issues(t)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			var started string
 			wantGrant := "sign_in"
 			var token apitest.AgentTokenResponse
@@ -216,7 +217,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			requireUnavailable := func(stage string, err error) {
 				t.Helper()
 				var refusal *agentwire.Error
-				if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
+				if !errors.As(err, &refusal) || refusal.Code != apicode.AgentSignInUnavailable.FrameName() {
 					t.Fatalf("%s: got %v, want temporary sign-in refusal", stage, err)
 				}
 				if got := issuer.Refreshes(); got != refreshes {
@@ -295,8 +296,8 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			result, err := client.Call(ctx, call)
 			if tc.endBeforeCall {
 				var refusal *agentwire.Error
-				if !errors.As(err, &refusal) || (refusal.Code != agentwire.CodeWriteNotApproved &&
-					(refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != "SESSION_ENDED")) {
+				if !errors.As(err, &refusal) || (refusal.Code != apicode.AgentWriteNotApproved.FrameName() &&
+					(refusal.Code != apicode.AgentGrantEnded.FrameName() || refusal.Reason != "SESSION_ENDED")) {
 					t.Fatalf("approved call after the approver signed out: HTTP %d %s, err=%v; want sign-in refusal", result.Status, result.Body, err)
 				}
 				w.Unchanged(t, before)
@@ -435,8 +436,8 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 				t.Fatalf("the call met %d failed reads, want 1: HTTP %d %s, %v", got, answer.Status, answer.Body, err)
 			}
 			var refusal *agentwire.Error
-			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallFailed {
-				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeCallFailed)
+			if !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() {
+				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, apicode.AgentCallFailed.FrameName())
 			}
 			again, err := client.Call(t.Context(), call)
 			if err != nil || again.Status != http.StatusOK {
@@ -456,7 +457,7 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 			before := w.Issues(t)
 			token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
 			apitest.RequireCommandStatus(t, "start token-origin run", created, http.StatusCreated)
 			id := apitest.DecodeBody[struct{ ID string }](t, created).ID
@@ -530,8 +531,8 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			apitest.SeedExec(t, w.Db, "restore the approval generation column",
 				`alter table going_plans rename column approver_generation_unreadable to approver_generation`)
 			var refusal *agentwire.Error
-			if !errors.As(fault, &refusal) || refusal.Code != agentwire.CodeCallFailed {
-				t.Errorf("%s during a PostgreSQL approval read fault: got %v, want %s", stage, fault, agentwire.CodeCallFailed)
+			if !errors.As(fault, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() {
+				t.Errorf("%s during a PostgreSQL approval read fault: got %v, want %s", stage, fault, apicode.AgentCallFailed.FrameName())
 			}
 			w.Unchanged(t, before)
 			saved := w.ReadPlan(t, path)

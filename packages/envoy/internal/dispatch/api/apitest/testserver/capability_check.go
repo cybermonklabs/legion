@@ -19,12 +19,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -87,7 +87,7 @@ func capabilityRequestCaller(t *testing.T, rig *BrokerTokenRig, database *store.
 		}
 		caller.proofID, caller.proofTarget = proof.ID, proof.Target
 	case strings.EqualFold(scheme, "Bearer"):
-		if !strings.HasPrefix(token, api.PersonalAgentTokenPrefix) {
+		if !strings.HasPrefix(token, access.PersonalAgentTokenPrefix) {
 			break
 		}
 		hash := sha256.Sum256([]byte(token))
@@ -156,6 +156,42 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 	}
 }
 
+func (caller capabilityCaller) markSessionUse(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
+	begin := apitest.NormalizedStatement(core.SessionUseBeginForTest)
+	first := apitest.CheckBegins(statements)
+	if caller.session == "" || first < 0 || apitest.NormalizedStatement(statements[first].Sql) != begin {
+		return
+	}
+	limit, known, record := store.SessionUseStatementsForTest()
+	recorded, previous := false, ""
+	for i := first; i < len(statements); i++ {
+		sql := apitest.NormalizedStatement(statements[i].Sql)
+		completesTheSameText := sql == previous
+		if statements[i].Connection != statements[first].Connection || statements[i].Failed || !statements[i].Traced && !completesTheSameText {
+			return
+		}
+		previous = sql
+		switch sql {
+		case begin, apitest.NormalizedStatement(limit):
+		case apitest.NormalizedStatement(known), apitest.NormalizedStatement(record):
+			if session, ok := sent[i].Text(0); !ok || session != caller.session {
+				return
+			}
+			recorded = recorded || sql == apitest.NormalizedStatement(record)
+		case "commit":
+			if !recorded {
+				return
+			}
+			for j := first; j <= i; j++ {
+				statements[j].CallerResolution, statements[j].CallerTransaction, statements[j].Traced = true, true, true
+			}
+			return
+		default:
+			return
+		}
+	}
+}
+
 func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
 	if !caller.tieSession || caller.session == "" || caller.person == "" {
 		return
@@ -194,7 +230,7 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 		}
 		if j == 3 {
 			lock, ok := sent[i+j].Text(2)
-			if !ok || lock != accessrule.SessionOwnerLock {
+			if !ok || lock != store.SessionOwnerLock {
 				return
 			}
 		}

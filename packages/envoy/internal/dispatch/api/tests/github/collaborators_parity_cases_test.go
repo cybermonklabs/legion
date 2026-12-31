@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -36,7 +36,7 @@ type collaboratorsParityGolden struct {
 
 type collaboratorsParityPublication struct {
 	at      time.Time
-	holders []api.IssueRoleHolderForTest
+	holders []issues.IssueRoleHolderForTest
 }
 
 type collaboratorsParityEvent struct {
@@ -73,7 +73,7 @@ func collaboratorsParityTesterCase(name string, listener *testserver.Collaborato
 		name:     name,
 		listener: listener,
 		publications: []collaboratorsParityPublication{
-			{collaboratorsParityAt(0, 30), []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}},
+			{collaboratorsParityAt(0, 30), []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}},
 		},
 		events: []collaboratorsParityEvent{
 			{collaboratorsParityAt(1, 0), "comment.created", collaboratorsParityPerson("bob")},
@@ -87,10 +87,10 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		name:     "every source",
 		listener: &testserver.CollaboratorsListener{},
 		publications: []collaboratorsParityPublication{
-			{collaboratorsParityAt(0, 30), []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}},
-			{collaboratorsParityAt(1, 0), []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"}}},
-			{collaboratorsParityAt(2, 0), []api.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-new-reviewer"}, {Role: "tester", Session: "ses-tester"}}},
-			{collaboratorsParityAt(2, 30), []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"}}},
+			{collaboratorsParityAt(0, 30), []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}},
+			{collaboratorsParityAt(1, 0), []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"}}},
+			{collaboratorsParityAt(2, 0), []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-new-reviewer"}, {Role: "tester", Session: "ses-tester"}}},
+			{collaboratorsParityAt(2, 30), []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"}}},
 		},
 		events: []collaboratorsParityEvent{
 			{collaboratorsParityAt(3, 0), "issue.claimed", collaboratorsParitySession("ses-claimer", "Implementer worker")},
@@ -110,8 +110,8 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		name:     "planner and implementer",
 		listener: &testserver.CollaboratorsListener{},
 		publications: []collaboratorsParityPublication{
-			{collaboratorsParityAt(0, 30), []api.IssueRoleHolderForTest{{Role: "planner", Session: "ses-planner"}}},
-			{collaboratorsParityAt(1, 0), []api.IssueRoleHolderForTest{{Role: "planner", Session: "ses-planner"}, {Role: "implementer", Session: "ses-implementer"}}},
+			{collaboratorsParityAt(0, 30), []issues.IssueRoleHolderForTest{{Role: "planner", Session: "ses-planner"}}},
+			{collaboratorsParityAt(1, 0), []issues.IssueRoleHolderForTest{{Role: "planner", Session: "ses-planner"}, {Role: "implementer", Session: "ses-implementer"}}},
 		},
 		events: []collaboratorsParityEvent{
 			{collaboratorsParityAt(1, 10), "ask.opened", collaboratorsParitySession("ses-planner", "Legion planner")},
@@ -123,9 +123,9 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		name:     "roles the plan defines",
 		listener: &testserver.CollaboratorsListener{},
 		publications: []collaboratorsParityPublication{
-			{collaboratorsParityAt(0, 30), []api.IssueRoleHolderForTest{{Role: "code-checker", Session: "ses-code-checker"}}},
-			{collaboratorsParityAt(1, 0), []api.IssueRoleHolderForTest{{Role: "code-checker", Session: "ses-code-checker"}, {Role: "architect", Session: "ses-architect"}}},
-			{collaboratorsParityAt(1, 30), []api.IssueRoleHolderForTest{
+			{collaboratorsParityAt(0, 30), []issues.IssueRoleHolderForTest{{Role: "code-checker", Session: "ses-code-checker"}}},
+			{collaboratorsParityAt(1, 0), []issues.IssueRoleHolderForTest{{Role: "code-checker", Session: "ses-code-checker"}, {Role: "architect", Session: "ses-architect"}}},
+			{collaboratorsParityAt(1, 30), []issues.IssueRoleHolderForTest{
 				{Role: "code-checker", Session: "ses-code-checker"}, {Role: "architect", Session: "ses-architect"}, {Role: "checker", Session: "ses-checker"},
 			}},
 		},
@@ -139,9 +139,9 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		name:     "a role held, released, then held by another",
 		listener: &testserver.CollaboratorsListener{},
 		publications: []collaboratorsParityPublication{
-			{collaboratorsParityAt(0, 30), []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-first-reviewer"}}},
-			{collaboratorsParityAt(1, 0), []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}}},
-			{collaboratorsParityAt(2, 0), []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-second-reviewer"}}},
+			{collaboratorsParityAt(0, 30), []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-first-reviewer"}}},
+			{collaboratorsParityAt(1, 0), []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}}},
+			{collaboratorsParityAt(2, 0), []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-second-reviewer"}}},
 		},
 		events: []collaboratorsParityEvent{
 			{collaboratorsParityAt(0, 45), "comment.created", collaboratorsParitySession("ses-first-reviewer", "First reviewer")},
@@ -167,24 +167,24 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 	}
 	writes := make([]write, 0, len(c.publications)+len(c.events))
 	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(key)}
-	stored := []api.IssueRoleHolderRecordForTest{}
+	stored := []model.IssueRoleHolderRecord{}
 	for _, publication := range c.publications {
-		next := make([]api.IssueRoleHolderRecordForTest, 0, len(publication.holders))
+		next := make([]model.IssueRoleHolderRecord, 0, len(publication.holders))
 		for _, holder := range publication.holders {
 			recordedAt := publication.at
-			if kept := slices.IndexFunc(stored, func(pair api.IssueRoleHolderRecordForTest) bool {
+			if kept := slices.IndexFunc(stored, func(pair model.IssueRoleHolderRecord) bool {
 				return pair.Role == holder.Role && pair.Session == holder.Session
 			}); kept >= 0 {
 				recordedAt = stored[kept].RecordedAt
 			}
-			next = append(next, api.IssueRoleHolderRecordForTest{Role: holder.Role, Session: holder.Session, RecordedAt: recordedAt})
+			next = append(next, model.IssueRoleHolderRecord{Role: holder.Role, Session: holder.Session, RecordedAt: recordedAt})
 		}
-		slices.SortFunc(next, func(left, right api.IssueRoleHolderRecordForTest) int {
+		slices.SortFunc(next, func(left, right model.IssueRoleHolderRecord) int {
 			return legionclaim.CompareRoles(left.Role, right.Role)
 		})
-		if !api.SameRoleHoldersForTest(stored, next) {
+		if !issues.SameRoleHoldersForTest(stored, next) {
 			writes = append(writes, write{publication.at, "issue.role_holders_changed", daemon,
-				api.IssueRoleHoldersChangeForTest{Key: key, Holders: next, PreviousHolders: stored}})
+				model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: next, PreviousHolders: stored}})
 		}
 		stored = next
 	}

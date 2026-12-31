@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -121,9 +122,9 @@ func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome strin
 	return record
 }
 
-func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) api.IssueCloseRefusalBodyForTest {
+func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) issues.IssueCloseRefusalBodyForTest {
 	t.Helper()
-	body := apitest.DecodeBody[api.IssueCloseRefusalBodyForTest](t, response)
+	body := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, response)
 	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
 		body.Reason == "" || body.Error != body.Reason {
 		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
@@ -149,10 +150,10 @@ func (rig CloseRig) Status(t *testing.T) string {
 	return apitest.ReadMarkedIssueState(t, rig.Database, rig.Issue).Status
 }
 
-func (rig CloseRig) CloseState(t *testing.T, caller TourCaller) api.IssueCloseStateForTest {
+func (rig CloseRig) CloseState(t *testing.T, caller TourCaller) issues.IssueCloseStateForTest {
 	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
-	return apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", rig.Serve(rig.Request(t, route, TourRequest{As: caller}, "")), http.StatusOK))
+	return apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", rig.Serve(rig.Request(t, route, TourRequest{As: caller}, "")), http.StatusOK))
 }
 
 func (rig CloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -24,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -176,7 +180,7 @@ type sideBySideServed struct {
 	handler  http.Handler
 	database *store.Store
 	outbox   *apitest.RecordingOutboxPublisher
-	agents   *api.AgentPublishRecorder
+	agents   *conversations.AgentPublishRecorder
 	read     struct{ outbox, agents int }
 	resumed  []string
 	urls     map[string]string
@@ -333,7 +337,8 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	var options testserver.TestServerOptions
 	if of.Writes {
 		listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
-		world.Listener, fakes.Envoy = listener, testserver.TourDeliveryListener(t, listenerURL)
+		world.Listener, world.Moves = listener, &sync.Map{}
+		fakes.Envoy = testserver.TourDeliveryListener(t, listenerURL, world.Moves)
 		options = callerWritesOptions(t, setting, fakes, database, of.AppKey)
 	} else {
 		fakes.Envoy = callerReadsListener(t)
@@ -362,7 +367,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 		signedDeps := (*api.ServerDepsForTest(registered))
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()
-		signedServer := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(registered)), signedDeps)
+		signedServer := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(registered)), signedDeps)
 		world.tags.Watch(signedServer)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, signedServer) })
 		world.urls[name] = sideBySideListen(t, mux)
@@ -384,7 +389,7 @@ func openSideBySideRooms(t *testing.T, served *api.ServerForTest) []string {
 func holdSideBySideRooms(t *testing.T, served *api.ServerForTest, rooms []string) {
 	t.Helper()
 	mux := http.NewServeMux()
-	api.DocumentSocketPathForTest.Handle(mux, api.ServerDocumentSocketHandlerForTest(served, api.ServerDepsForTest(served).Docs.(api.DocumentSocketForTest)))
+	api.DocumentSocketPathForTest.Handle(mux, api.ServerDocumentSocketHandlerForTest(served, api.ServerDepsForTest(served).Docs.(documents.DocumentSocketForTest)))
 	pages := httptest.NewServer(mux)
 	testcleanup.Add(t, pages.Close)
 	for _, room := range rooms {

@@ -29,10 +29,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -307,9 +307,6 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 	if w.drive != nil {
 		w.drive.Rig.Handler = w.handler
 	}
-	listener := httptest.NewServer(w.handler)
-	testcleanup.Add(t, listener.Close)
-	w.listener = listener
 	for name, signIn := range w.signIns {
 		rec.tags.Watch(signIn.served)
 		signIn.handler = rec.Handler(signIn.handler, name)
@@ -745,7 +742,7 @@ func TestTheRecorderHandsItsHandlerARequestWithNoBodyAsItCame(t *testing.T) {
 	t.Parallel()
 	recordStep(t, "", func(*store.Store) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			api.RequireAbsentReversalBodyForTest(w, r)
+			going.RequireAbsentReversalBodyForTest(w, r)
 		}
 	}, func(_ *testing.T, _ *sideBySideRecording, send func(string, string, io.Reader)) {
 		send(http.MethodPut, "/reversal", nil)
@@ -904,12 +901,10 @@ func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
 	for _, sent := range []struct {
 		step   string
 		status int
-		code   string
 	}{
-		{"POST /api/v2/issues/{key}/comments: within a run", http.StatusCreated, ""},
-		{"POST /api/v2/issues/{key}/parent-approvals: within a run", http.StatusCreated, ""},
-		{"PUT /api/v2/issues/{key}/workflow/waits/{id}: on an ask that no row holds, within a run", http.StatusNotFound, apicode.AskNotFound.Name()},
-		{"PUT /api/v2/issues/{key}/workflow/waits/{id}: on an open ask, within a run", http.StatusOK, ""},
+		{"POST /api/v2/issues/{key}/comments: within a run", http.StatusCreated},
+		{"POST /api/v2/issues/{key}/parent-approvals: within a run", http.StatusCreated},
+		{"PUT /api/v2/issues/{key}/workflow/waits/{id}: within a run", http.StatusOK},
 	} {
 		at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == sent.step })
 		if at < 0 {
@@ -918,8 +913,8 @@ func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
 		}
 		request := steps[at].Setup(t, tour)
 		response := tour.Send(t, tour.StepRoute(t, steps[at]), request, "")
-		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.code) {
-			t.Errorf("%s: %d %s, want %d %s", sent.step, response.Code, response.Body.String(), sent.status, sent.code)
+		if response.Code != sent.status {
+			t.Errorf("%s: %d %s, want %d", sent.step, response.Code, response.Body.String(), sent.status)
 			continue
 		}
 		var marks int

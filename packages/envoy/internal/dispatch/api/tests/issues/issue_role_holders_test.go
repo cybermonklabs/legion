@@ -18,10 +18,12 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -42,18 +44,18 @@ func TestTheDaemonPublishesTheRoleHoldersOfAnIssue(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
-	published := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
+	published := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
 	if published.Issue != issue || len(published.Holders) != 1 || published.Holders[0].Role != "tester" || published.Holders[0].Session != "ses-a" {
 		t.Fatalf("the publish answered %#v, want %s with tester ses-a", published, issue)
 	}
 	testserver.RequireHeldRole(t, database, issue, "ses-a", "tester")
 	testserver.RequireHeldRole(t, database, issue, "", "")
 
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-b"}})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-b"}})
 	testserver.RequireHeldRole(t, database, issue, "ses-a", "")
 	testserver.RequireHeldRole(t, database, issue, "ses-b", "tester")
 
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{})
 	testserver.RequireHeldRole(t, database, issue, "ses-a", "")
 	testserver.RequireHeldRole(t, database, issue, "ses-b", "")
 }
@@ -65,8 +67,8 @@ func TestTwoSessionsThatChangeRolesInOnePublication(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}})
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-b"}, {Role: "implementer", Session: "ses-a"}})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-b"}, {Role: "implementer", Session: "ses-a"}})
 	testserver.RequireHeldRole(t, database, issue, "ses-a", "implementer")
 	testserver.RequireHeldRole(t, database, issue, "ses-b", "tester")
 }
@@ -78,12 +80,12 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
-	first := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
+	first := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
 	if len(first.Holders) != 1 || first.Holders[0].RecordedAt.IsZero() {
 		t.Fatalf("the first publish answered %#v, want tester ses-a with its time", first)
 	}
 	apitest.AwaitDatabasePast(t, database, first.Holders[0].RecordedAt)
-	again := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
+	again := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
 	if len(again.Holders) != 1 || !again.Holders[0].RecordedAt.Equal(first.Holders[0].RecordedAt) {
 		t.Fatalf("the second publish answered %#v, want the time %s of the first", again, first.Holders[0].RecordedAt)
 	}
@@ -98,9 +100,9 @@ type roleHolderEvent struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"actor"`
-	Notify    bool                              `json:"notify"`
-	CreatedAt time.Time                         `json:"created_at"`
-	Payload   api.IssueRoleHoldersChangeForTest `json:"payload"`
+	Notify    bool                                      `json:"notify"`
+	CreatedAt time.Time                                 `json:"created_at"`
+	Payload   model.IssueRoleHoldersChangedEventPayload `json:"payload"`
 }
 
 func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []roleHolderEvent {
@@ -138,17 +140,17 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
-	first := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}})
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}})
-	second := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-c"}, {Role: "architect", Session: "ses-b"}})
-	third := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{})
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{})
+	first := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}})
+	second := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-c"}, {Role: "architect", Session: "ses-b"}})
+	third := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{})
 
 	changes := roleHolderEvents(t, handler, issue)
 	want := []struct {
-		previous, holders []api.IssueRoleHolderRecordForTest
+		previous, holders []model.IssueRoleHolderRecord
 	}{
-		{[]api.IssueRoleHolderRecordForTest{}, first.Holders},
+		{[]model.IssueRoleHolderRecord{}, first.Holders},
 		{first.Holders, second.Holders},
 		{second.Holders, third.Holders},
 	}
@@ -179,10 +181,10 @@ func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
-	holders := []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}
+	holders := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}
 
 	forbidden := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": holders, "actor": map[string]any{"kind": "session", "id": "ses-a"}})
-	invalid := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": []api.IssueRoleHolderForTest{{Role: "controller", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")})
+	invalid := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "controller", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")})
 	if forbidden.Code != http.StatusForbidden || invalid.Code != http.StatusBadRequest {
 		t.Fatalf("the refusals answered %d and %d, want 403 and 400", forbidden.Code, invalid.Code)
 	}
@@ -200,7 +202,7 @@ func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
-	set := []api.IssueRoleHolderForTest{{Role: "designer", Session: "ses-d"}, {Role: "design-review", Session: "ses-r"}}
+	set := []issues.IssueRoleHolderForTest{{Role: "designer", Session: "ses-d"}, {Role: "design-review", Session: "ses-r"}}
 	testserver.PublishRoleHolders(t, handler, issue, set)
 	testserver.PublishRoleHolders(t, handler, issue, set)
 	if changes := roleHolderEvents(t, handler, issue); len(changes) != 1 {
@@ -214,12 +216,12 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
-	first := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-x"}})
+	first := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-x"}})
 	if len(first.Holders) != 1 {
 		t.Fatalf("the first publish answered %#v, want ses-x as tester", first)
 	}
 	apitest.AwaitDatabasePast(t, database, first.Holders[0].RecordedAt)
-	moved := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-x"}})
+	moved := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-x"}})
 	if len(moved.Holders) != 1 || moved.Holders[0].Role != "reviewer" {
 		t.Fatalf("the move answered %#v, want ses-x as reviewer", moved)
 	}
@@ -237,7 +239,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
-	holders := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}}
+	holders := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}}
 
 	refusals := map[string]*httptest.ResponseRecorder{
 		"a role session": apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
@@ -318,7 +320,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	rig := testserver.NewLegionStatusRig(t)
 	issue := rig.Issue(t, nil, "", "")
 	path := "/api/v1/issues/" + issue + "/role-holders"
-	set := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
+	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
 
 	if taken := rig.Credential(t, sharedAsTheDaemon).Send(t, http.MethodPut, path, map[string]any{"holders": set}); taken.Code != http.StatusOK {
 		t.Fatalf("%s publishes %v: status=%d body=%s", sharedAsTheDaemon, set, taken.Code, taken.Body.String())
@@ -341,7 +343,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 			continue
 		}
 		t.Run(credential.Name, func(t *testing.T) {
-			response := credential.Send(t, http.MethodPut, path, map[string]any{"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-c"}}})
+			response := credential.Send(t, http.MethodPut, path, map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-c"}}})
 			if credential.Verdict == apitest.LegionRefusedFirst {
 				apitest.RequireRefused(t, response, http.StatusForbidden, credential.Code)
 			} else {
@@ -386,7 +388,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedDaemonToken, unscoped)
 
-	set := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
+	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
 	published := rig.Serve(caller.Presenting(t, http.MethodPut, path, daemonToken, map[string]any{"holders": set}))
 	apitest.RequireTaken(t, "the publication of another project's daemon", published, http.StatusOK)
 	stored := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
@@ -395,7 +397,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	for _, token := range []string{roleToken, unscopedDaemonToken} {
 		t.Run(token, func(t *testing.T) {
 			response := rig.Serve(caller.Presenting(t, http.MethodPut, path, token, map[string]any{
-				"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-c"}},
+				"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-c"}},
 			}))
 			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != "ROLE_HOLDER_FORBIDDEN" {
 				t.Fatalf("status=%d body=%s, want 403 ROLE_HOLDER_FORBIDDEN", response.Code, response.Body.String())
@@ -423,12 +425,12 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	daemon := core.LegionDaemonSessionOfForTest(issue)
 	path := "/api/v1/issues/" + issue + "/role-holders"
 	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
-	published := []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}
-	next := []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-reviewer"}}
-	shared := func(holders []api.IssueRoleHolderForTest) *httptest.ResponseRecorder {
+	published := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}
+	next := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-reviewer"}}
+	shared := func(holders []issues.IssueRoleHolderForTest) *httptest.ResponseRecorder {
 		return apitest.PutRoleHoldersAs(t, rig.Handler, issue, map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(apitest.BrokerTestProject)})
 	}
-	requireHolders := func(what string, want []api.IssueRoleHolderForTest) {
+	requireHolders := func(what string, want []issues.IssueRoleHolderForTest) {
 		t.Helper()
 		if held := sortedPairs(testserver.ReadRoleHolders(t, rig.Handler, issue).Holders); !slices.Equal(held, want) {
 			t.Errorf("%s: %s's role holders are %v, want %v", what, issue, held, want)
@@ -480,14 +482,14 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 
 	refused := map[string]map[string]any{
 		"no holders":              {"actor": apitest.DaemonSessionOf("ACME")},
-		"the role controller":     {"holders": []api.IssueRoleHolderForTest{{Role: "controller", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")},
-		"a role with a capital":   {"holders": []api.IssueRoleHolderForTest{{Role: "Checker", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")},
-		"a role of 33 characters": {"holders": []api.IssueRoleHolderForTest{{Role: "c" + strings.Repeat("h", 32), Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")},
-		"an empty session":        {"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "  "}}, "actor": apitest.DaemonSessionOf("ACME")},
-		"a role named twice": {"holders": []api.IssueRoleHolderForTest{
+		"the role controller":     {"holders": []issues.IssueRoleHolderForTest{{Role: "controller", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")},
+		"a role with a capital":   {"holders": []issues.IssueRoleHolderForTest{{Role: "Checker", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")},
+		"a role of 33 characters": {"holders": []issues.IssueRoleHolderForTest{{Role: "c" + strings.Repeat("h", 32), Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")},
+		"an empty session":        {"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "  "}}, "actor": apitest.DaemonSessionOf("ACME")},
+		"a role named twice": {"holders": []issues.IssueRoleHolderForTest{
 			{Role: "tester", Session: "ses-a"}, {Role: "tester", Session: "ses-b"},
 		}, "actor": apitest.DaemonSessionOf("ACME")},
-		"a session named twice": {"holders": []api.IssueRoleHolderForTest{
+		"a session named twice": {"holders": []issues.IssueRoleHolderForTest{
 			{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-a"},
 		}, "actor": apitest.DaemonSessionOf("ACME")},
 	}
@@ -502,7 +504,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
 	}
 
-	unknown := apitest.PutRoleHoldersAs(t, handler, "ACME-999", map[string]any{"holders": []api.IssueRoleHolderForTest{}, "actor": apitest.DaemonSessionOf("ACME")})
+	unknown := apitest.PutRoleHoldersAs(t, handler, "ACME-999", map[string]any{"holders": []issues.IssueRoleHolderForTest{}, "actor": apitest.DaemonSessionOf("ACME")})
 	if code, _ := testserver.RefusalOf(t, unknown); unknown.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
 		t.Fatalf("an unknown issue: status=%d body=%s, want 404 ISSUE_NOT_FOUND", unknown.Code, unknown.Body.String())
 	}
@@ -515,7 +517,7 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	issue := testserver.RoleHolderIssue(t, handler)
 	apitest.SetIssueStatus(t, handler, issue, "done")
 
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
 	testserver.RequireHeldRole(t, database, issue, "ses-a", "tester")
 }
 
@@ -531,15 +533,15 @@ func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	issue := testserver.RoleHolderIssue(t, handler)
 	longest := "a" + strings.Repeat("b", 31)
 
-	published := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{
+	published := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{
 		{Role: "linter", Session: "ses-l"}, {Role: "checker", Session: "ses-c"}, {Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
 	})
-	want := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
+	want := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
 		{Role: "checker", Session: "ses-c"}, {Role: "linter", Session: "ses-l"}}
-	pairs := func(answer api.IssueRoleHoldersForTest) []api.IssueRoleHolderForTest {
-		got := []api.IssueRoleHolderForTest{}
+	pairs := func(answer issues.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
+		got := []issues.IssueRoleHolderForTest{}
 		for _, holder := range answer.Holders {
-			got = append(got, api.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
+			got = append(got, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
 		}
 		return got
 	}
@@ -557,7 +559,7 @@ func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 		"a name of 33 characters": "c" + strings.Repeat("h", 32),
 	} {
 		response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
-			"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t2"}, {Role: role, Session: "ses-x"}},
+			"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t2"}, {Role: role, Session: "ses-x"}},
 			"actor":   apitest.DaemonSessionOf("ACME"),
 		})
 		code, message := testserver.RefusalOf(t, response)
@@ -582,13 +584,13 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 		t.Fatalf("the read of an issue with no holder answered %#v, want %s with []", none, issue)
 	}
 
-	published := testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-r"}, {Role: "implementer", Session: "ses-i"},
+	published := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-r"}, {Role: "implementer", Session: "ses-i"},
 		{Role: "tester", Session: "ses-t"}})
-	want := []api.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-i"}, {Role: "tester", Session: "ses-t"}, {Role: "reviewer", Session: "ses-r"}}
-	pairs := func(answer api.IssueRoleHoldersForTest) []api.IssueRoleHolderForTest {
-		got := []api.IssueRoleHolderForTest{}
+	want := []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-i"}, {Role: "tester", Session: "ses-t"}, {Role: "reviewer", Session: "ses-r"}}
+	pairs := func(answer issues.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
+		got := []issues.IssueRoleHolderForTest{}
 		for _, holder := range answer.Holders {
-			got = append(got, api.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
+			got = append(got, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
 		}
 		return got
 	}
@@ -602,7 +604,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	if bearer.Code != http.StatusOK {
 		t.Fatalf("the bearer's read: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
-	if got := pairs(apitest.DecodeBody[api.IssueRoleHoldersForTest](t, bearer)); !slices.Equal(got, want) {
+	if got := pairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, bearer)); !slices.Equal(got, want) {
 		t.Fatalf("the bearer's read answered %#v, want %#v", got, want)
 	}
 
@@ -612,12 +614,12 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	}
 }
 
-func sortedPairs(holders []api.IssueRoleHolderRecordForTest) []api.IssueRoleHolderForTest {
-	pairs := []api.IssueRoleHolderForTest{}
+func sortedPairs(holders []model.IssueRoleHolderRecord) []issues.IssueRoleHolderForTest {
+	pairs := []issues.IssueRoleHolderForTest{}
 	for _, holder := range holders {
-		pairs = append(pairs, api.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
+		pairs = append(pairs, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
 	}
-	slices.SortFunc(pairs, func(a, b api.IssueRoleHolderForTest) int { return strings.Compare(a.Role, b.Role) })
+	slices.SortFunc(pairs, func(a, b issues.IssueRoleHolderForTest) int { return strings.Compare(a.Role, b.Role) })
 	return pairs
 }
 
@@ -633,22 +635,22 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	issue := testserver.RoleHolderIssue(t, handler)
 	shapes := []struct {
 		name string
-		a, b []api.IssueRoleHolderForTest
+		a, b []issues.IssueRoleHolderForTest
 	}{
-		{"disjoint roles", []api.IssueRoleHolderForTest{{Role: "tester", Session: "a1"}}, []api.IssueRoleHolderForTest{{Role: "implementer", Session: "b1"}}},
+		{"disjoint roles", []issues.IssueRoleHolderForTest{{Role: "tester", Session: "a1"}}, []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "b1"}}},
 		{"the same roles, other sessions",
-			[]api.IssueRoleHolderForTest{{Role: "implementer", Session: "a2"}, {Role: "tester", Session: "a1"}},
-			[]api.IssueRoleHolderForTest{{Role: "implementer", Session: "b2"}, {Role: "tester", Session: "b1"}}},
+			[]issues.IssueRoleHolderForTest{{Role: "implementer", Session: "a2"}, {Role: "tester", Session: "a1"}},
+			[]issues.IssueRoleHolderForTest{{Role: "implementer", Session: "b2"}, {Role: "tester", Session: "b1"}}},
 		{"two sessions that swap roles",
-			[]api.IssueRoleHolderForTest{{Role: "implementer", Session: "s1"}, {Role: "tester", Session: "s2"}},
-			[]api.IssueRoleHolderForTest{{Role: "implementer", Session: "s2"}, {Role: "tester", Session: "s1"}}},
+			[]issues.IssueRoleHolderForTest{{Role: "implementer", Session: "s1"}, {Role: "tester", Session: "s2"}},
+			[]issues.IssueRoleHolderForTest{{Role: "implementer", Session: "s2"}, {Role: "tester", Session: "s1"}}},
 	}
 	for round := range 80 {
 		shape := shapes[round%len(shapes)]
-		testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "architect", Session: "z0"}})
-		sets := [][]api.IssueRoleHolderForTest{shape.a, shape.b}
+		testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "z0"}})
+		sets := [][]issues.IssueRoleHolderForTest{shape.a, shape.b}
 		codes := make([]int, 2)
-		answers := make([][]api.IssueRoleHolderForTest, 2)
+		answers := make([][]issues.IssueRoleHolderForTest, 2)
 		var start, done sync.WaitGroup
 		start.Add(1)
 		for index, set := range sets {
@@ -659,7 +661,7 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 				response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": set, "actor": apitest.DaemonSessionOf("ACME")})
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
-					answers[index] = sortedPairs(apitest.DecodeBody[api.IssueRoleHoldersForTest](t, response).Holders)
+					answers[index] = sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response).Holders)
 				}
 			}()
 		}
@@ -686,7 +688,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
-	before := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}}
+	before := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}}
 	random := rand.New(rand.NewPCG(7, 7))
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	long := make([]byte, 3000)
@@ -696,7 +698,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	for _, session := range []string{"ses\nx", " ses-t", "ses t", "ses\tx", "ses/x", "ses#x", string(long)} {
 		testserver.PublishRoleHolders(t, handler, issue, before)
 		response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
-			"holders": []api.IssueRoleHolderForTest{{Role: "reviewer", Session: session}}, "actor": apitest.DaemonSessionOf("ACME"),
+			"holders": []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: session}}, "actor": apitest.DaemonSessionOf("ACME"),
 		})
 		label := session
 		if len(label) > 20 {
@@ -710,13 +712,13 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 		}
 	}
 
-	atBound := string(long[:api.MaxRoleHolderSessionBytesForTest])
-	testserver.PublishRoleHolders(t, handler, issue, []api.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound}})
+	atBound := string(long[:issues.MaxRoleHolderSessionBytesForTest])
+	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound}})
 	if stored := sortedPairs(testserver.ReadRoleHolders(t, handler, issue).Holders); len(stored) != 1 || stored[0].Session != atBound {
 		t.Fatalf("a session of %d bytes: the issue stores %v, want it stored", len(atBound), stored)
 	}
 	over := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
-		"holders": []api.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound + "x"}}, "actor": apitest.DaemonSessionOf("ACME"),
+		"holders": []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound + "x"}}, "actor": apitest.DaemonSessionOf("ACME"),
 	})
 	if code, _ := testserver.RefusalOf(t, over); over.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {
 		t.Fatalf("a session of %d bytes: status=%d body=%.300s, want 400 INVALID_ROLE_HOLDER", len(atBound)+1, over.Code, over.Body.String())
