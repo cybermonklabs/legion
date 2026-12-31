@@ -12272,7 +12272,10 @@ function installEnvoyToolExecute(
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();
       const { releasedStart } = vars;
-      if (releasedStart?.sessionID === context.sessionManager.getSessionId()) {
+      if (
+        releasedStart !== undefined &&
+        releasedStart.sessionID === context.sessionManager.getSessionId()
+      ) {
         await untilRecordsOpen(vars, releasedStart.opened, signal);
       }
       switch (operation) {
