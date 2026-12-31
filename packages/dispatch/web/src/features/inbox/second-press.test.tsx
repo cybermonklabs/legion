@@ -331,6 +331,7 @@ test("slow clicks while the next question loads do not let one beside the click 
 
 test.each([
   ["a click beside the one that sent it", [], 310],
+  ["a click at the very pixel of the one that sent it", [], 300],
   ["a click after refused ones beside the one that sent it", [320, 277], 340],
 ] as const)("%s opens a question again and takes no second press", async (_, before, opening) => {
   const { sent, show } = onePlace();
@@ -359,11 +360,113 @@ test("an answer that lands after its question was opened again lets no second pr
   await tick(500);
   await pressBeside(310);
   show("first");
-  await tick(100);
+  await tick(900);
   act(() => landing.get("first")?.());
-  await tick(100);
+  await tick(200);
   await press("Answer first", { ...SPOT, clientX: 310 });
   expect(sent).toEqual(["first"]);
+});
+
+function rowsPlace(first: readonly string[]) {
+  const { sent } = outbox();
+  let set: (ids: readonly string[]) => void = () => {};
+  function Row({ id }: { id: string }): ReactNode {
+    const { cancel, press: retry } = useItemPress(id);
+    return (
+      <>
+        <button onClick={() => retry(() => sent.push(id))} type="button">
+          Retry {id}
+        </button>
+        <button onClick={() => cancel(() => sent.push(`-${id}`))} type="button">
+          Discard {id}
+        </button>
+      </>
+    );
+  }
+  function Rows(): ReactNode {
+    const [ids, setIds] = useState(first);
+    set = setIds;
+    return ids.map((id) => <Row id={id} key={id} />);
+  }
+  renderIn(<Rows />);
+  return { sent, show: (...ids: string[]) => act(() => set(ids)) };
+}
+
+test.each([
+  ["Retry B", "", ["A", "B"], ["A", "B"]],
+  ["Discard B", "", ["A", "B"], ["A", "B"]],
+  ["Discard B", " when a row above them leaves between the two taps", ["Z", "A", "B"], ["A", "B"]],
+] as const)(
+  "Retry A after its row left and came back works at once though a refused tap near it came before it left, and %s waits its second%s",
+  async (next, _, first, last) => {
+    const { sent, show } = rowsPlace(first);
+    const above = first.filter((id) => id === "Z");
+    await tap("Retry A");
+    await tick(200);
+    await tap("Discard A", { ...SPOT, clientX: 360 });
+    await tick(300);
+    show(...above, "B");
+    await tick(200);
+    show(...first);
+    await tick(800);
+    await tap("Retry A");
+    expect(sent).toEqual(["A", "A"]);
+
+    await tick(150);
+    show(...last);
+    await tick(150);
+    await tap(next, { ...SPOT, clientX: 340 });
+    expect(sent).toEqual(["A", "A"]);
+  }
+);
+
+test("a kept Retry of a question that left and came back works at once though a click beside it came before it left", async () => {
+  const { landing, sent, show } = onePlace();
+  await press("Retry kept first");
+  await tick(100);
+  act(() => landing.get("first")?.());
+  await tick(200);
+  await pressBeside(310);
+  await tick(1_590);
+  show(undefined);
+  await tick(10);
+  show("first");
+  await tick(300);
+  await press("Retry kept first");
+  expect(sent).toEqual(["first", "first"]);
+
+  await tick(750);
+  await press("Retry kept first");
+  expect(sent).toEqual(["first", "first", "first"]);
+});
+
+test("a kept Retry works at once when another control of its question appears after a click beside the one that sent it", async () => {
+  const box = outbox();
+  let open = () => {};
+  function Other(): ReactNode {
+    useAskSubmitGuard("first");
+    return null;
+  }
+  function Question(): ReactNode {
+    const [more, setMore] = useState(false);
+    open = () => setMore(true);
+    return (
+      <>
+        <Card askId="first" {...box} />
+        {more ? <Other /> : null}
+      </>
+    );
+  }
+  renderIn(<Question />);
+  await press("Retry kept first");
+  await tick(100);
+  act(() => box.landing.get("first")?.());
+  await tick(200);
+  await pressBeside(310);
+  act(() => open());
+  await tick(300);
+  await press("Retry kept first");
+  expect(box.sent).toEqual(["first", "first"]);
 });
 
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {

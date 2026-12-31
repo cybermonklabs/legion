@@ -18,7 +18,9 @@ interface Run {
 
 interface Presses {
   run?: Run;
-  sent?: { readonly item: string; readonly repeats: boolean; at: number } | undefined;
+  sent?:
+    | { readonly item: string; left?: Act | undefined; readonly repeats: boolean; at: number }
+    | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
@@ -105,7 +107,13 @@ function useItemPresses(item: string) {
       came: () => {
         const { run, sent } = presses;
         const at = performance.now();
-        if (sent?.item === item && run !== undefined && run.acts.length > 1) {
+        const left = sent?.left;
+        if (
+          sent?.item === item &&
+          left !== undefined &&
+          run !== undefined &&
+          run.acts[0] !== left
+        ) {
           presses.sent = { at, item, repeats: false };
         }
         came.current = { at, by: run };
@@ -117,6 +125,12 @@ function useItemPresses(item: string) {
       },
       cancelled: () => start(false),
       isSecond: () => isSecond(true),
+      leave: () => {
+        const { run, sent } = presses;
+        if (sent?.item !== item) return;
+        sent.at = performance.now();
+        sent.left = run?.acts[0];
+      },
       press: (fn: () => void) => {
         if (isSecond(true)) return;
         start(true);
@@ -133,7 +147,7 @@ function useItemPresses(item: string) {
   }, [item, queryClient]);
   useLayoutEffect(() => {
     press.came();
-    return press.restart;
+    return press.leave;
   }, [press]);
   return press;
 }
