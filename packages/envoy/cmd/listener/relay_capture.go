@@ -34,6 +34,8 @@ type relayCapture struct {
 	logger    *logging.Logger
 	copies    chan *nats.Msg
 	queued    atomic.Int64
+	drops     atomic.Int64
+	droppedAt atomic.Int64
 	drains    chan chan struct{}
 
 	mu        sync.Mutex
@@ -77,15 +79,25 @@ func newRelayCapture(consumers *bus.SessionConsumers, prefix string, clk clock.C
 
 func (c *relayCapture) offer(msg *nats.Msg) {
 	size := int64(msg.Size())
-	if c.queued.Add(size) > relayCaptureQueueBytes {
-		c.queued.Add(-size)
+	if c.queued.Add(size) <= relayCaptureQueueBytes {
+		select {
+		case c.copies <- msg:
+			return
+		default:
+		}
+	}
+	c.queued.Add(-size)
+	c.dropped(msg)
+}
+
+func (c *relayCapture) dropped(msg *nats.Msg) {
+	drops := c.drops.Add(1)
+	now, last := c.clock.Now().UnixNano(), c.droppedAt.Load()
+	if (last != 0 && now-last < int64(time.Minute)) || !c.droppedAt.CompareAndSwap(last, now) {
 		return
 	}
-	select {
-	case c.copies <- msg:
-	default:
-		c.queued.Add(-size)
-	}
+	c.logger.Warn("relay capture dropped a copy of a relay delivery, as its queue was full; a take-over makes that consumer's relay restart as for a request it cannot reach",
+		slog.String("subject", msg.Subject), slog.Int64("dropped_total", drops))
 }
 
 func (c *relayCapture) take(msg *nats.Msg) {

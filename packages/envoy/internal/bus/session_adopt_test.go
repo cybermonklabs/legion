@@ -154,9 +154,10 @@ func TestARestartAdoptingTheRequestsOnItsInboxKeepsTheConsumer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("restart: %v", err)
 			}
-			if start.Created != row.wantCreated || start.HeldThrough != row.wantHeld || start.Requeued != row.wantRequeued {
-				t.Fatalf("restart = created %v, held through %d, requeued %d; want created %v, held through %d, requeued %d",
-					start.Created, start.HeldThrough, start.Requeued, row.wantCreated, row.wantHeld, row.wantRequeued)
+			wantAdopted := row.adopting && !row.wantCreated && row.wantRequeued == 0
+			if start.Created != row.wantCreated || start.HeldThrough != row.wantHeld || start.Requeued != row.wantRequeued || start.AdoptedRequests != wantAdopted {
+				t.Fatalf("restart = created %v, held through %d, requeued %d, adopted requests %v; want created %v, held through %d, requeued %d, adopted requests %v",
+					start.Created, start.HeldThrough, start.Requeued, start.AdoptedRequests, row.wantCreated, row.wantHeld, row.wantRequeued, wantAdopted)
 			}
 			if row.wantCreated {
 				return

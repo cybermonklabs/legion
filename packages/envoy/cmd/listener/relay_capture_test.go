@@ -136,21 +136,37 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 	c := runningCapture(t, consumers, fake)
 
 	t.Run("queue", func(t *testing.T) {
-		if relayCaptureQueueBytes+relayCaptureHeldBytes != relayCaptureBytes {
-			t.Fatalf("the queue holds %d bytes and the copies %d, want %d in all", relayCaptureQueueBytes, relayCaptureHeldBytes, relayCaptureBytes)
+		var logs bytes.Buffer
+		stopped := newRelayCapture(consumers, c.prefix, fake, logging.NewWithWriter("test", &logs))
+		queuedCopy := func(seq uint64, data []byte) *natsgo.Msg {
+			return &natsgo.Msg{Subject: "notifications.agent.ses_queued", Data: data, Reply: fmt.Sprintf("$JS.ACK.%s.s-ses_queued.1.%d.%d.0.0", bus.Stream, 1000+seq, seq)}
 		}
-		stopped := newRelayCapture(consumers, c.prefix, fake, logging.NewWithWriter("test", io.Discard))
 		const queued = 16
 		data := bytes.Repeat([]byte("q"), relayCaptureQueueBytes/queued-1024)
 		for seq := uint64(1); seq <= queued+1; seq++ {
-			stopped.offer(&natsgo.Msg{Subject: "notifications.agent.ses_queued", Data: data, Reply: fmt.Sprintf("$JS.ACK.%s.s-ses_queued.1.%d.%d.0.0", bus.Stream, 1000+seq, seq)})
+			stopped.offer(queuedCopy(seq, data))
 		}
-		if len(stopped.copies) != queued || stopped.queued.Load() > relayCaptureQueueBytes {
-			t.Fatalf("a capture that records nothing queues %d copies of %d bytes, %d bytes in all; want %d copies and at most %d bytes", len(stopped.copies), len(data), stopped.queued.Load(), queued, relayCaptureQueueBytes)
+		if len(stopped.copies) != queued || stopped.queued.Load() > relayCaptureQueueBytes || stopped.drops.Load() != 1 {
+			t.Fatalf("a capture that records nothing queues %d copies of %d bytes, %d bytes in all, and dropped %d; want %d copies, at most %d bytes, and 1 dropped", len(stopped.copies), len(data), stopped.queued.Load(), stopped.drops.Load(), queued, relayCaptureQueueBytes)
 		}
 		stopped.drainCopies()
 		if len(stopped.copies) != 0 || stopped.queued.Load() != 0 {
 			t.Fatalf("after its queue is read the capture counts %d copies and %d bytes queued, want none", len(stopped.copies), stopped.queued.Load())
+		}
+		stopped.copies = make(chan *natsgo.Msg, 1)
+		first := queuedCopy(1, []byte("copy"))
+		stopped.offer(first)
+		stopped.offer(queuedCopy(2, []byte("copy")))
+		if queuedBytes := stopped.queued.Load(); queuedBytes != int64(first.Size()) || stopped.drops.Load() != 2 {
+			t.Fatalf("with its channel full the capture counts %d bytes queued and %d dropped, want the %d bytes of the one copy it holds and 2 dropped", queuedBytes, stopped.drops.Load(), first.Size())
+		}
+		if warned := bytes.Count(logs.Bytes(), []byte("relay capture dropped a copy of a relay delivery")); warned != 1 {
+			t.Fatalf("the capture wrote %d warnings for 2 dropped copies within a minute, want 1", warned)
+		}
+		fake.Advance(time.Minute)
+		stopped.offer(queuedCopy(3, []byte("copy")))
+		if warned := bytes.Count(logs.Bytes(), []byte("relay capture dropped a copy of a relay delivery")); warned != 2 {
+			t.Fatalf("the capture wrote %d warnings for a third dropped copy a minute later, want 2 in all", warned)
 		}
 	})
 
@@ -201,7 +217,8 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 }
 
 // One stored message on a subject many sessions follow reaches each of their requests at once, so
-// the capture takes a copy for each consumer in one burst. It holds every copy.
+// the capture takes a copy for each consumer in one burst. Its queue holds every copy until the
+// capture reads it: this capture reads it only once all of them came.
 func TestTheRelayCaptureHoldsEachCopyOfOneMessageToManySessions(t *testing.T) {
 	t.Parallel()
 	const sessions = 128
@@ -213,7 +230,8 @@ func TestTheRelayCaptureHoldsEachCopyOfOneMessageToManySessions(t *testing.T) {
 	}
 	t.Cleanup(owner.Close)
 	consumers, lost := captureConsumers(t, url), captureConsumers(t, url)
-	c := runningCapture(t, consumers, clock.Real())
+	c := newRelayCapture(consumers, relayInboxPrefix(consumers.NewInbox()), clock.Real(), logging.NewWithWriter("test", io.Discard))
+	c.follow(captureTestToken)
 	shared := []string{contracts.LegacyAgentSubject("ses_fan_out_shared")}
 	names := make([]string, sessions)
 	pulls := make([]*bus.SessionPull, sessions)
@@ -244,9 +262,7 @@ func TestTheRelayCaptureHoldsEachCopyOfOneMessageToManySessions(t *testing.T) {
 	if err := consumers.ReadDelivered(ctx); err != nil {
 		t.Fatalf("read what the capture's connection was sent: %v", err)
 	}
-	if !c.drain(ctx) {
-		t.Fatalf("the capture did not read its queue")
-	}
+	c.drainCopies()
 	pending := bus.PendingDeliveries{LastConsumer: 1, LastStream: ack.Sequence, Messages: 1}
 	missing := 0
 	for _, name := range names {
