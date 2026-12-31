@@ -35,6 +35,8 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_files", frozenset())
     monkeypatch.setattr(_stage, "_dirs", frozenset())
+    # As where this process had notes before, which the kernel knew of: these have no process.
+    monkeypatch.setitem(_library._knows_mapped, str(tmp_path.parent), True)
     return tmp_path
 
 
@@ -86,6 +88,20 @@ def test_where_the_kernel_does_not_say_who_has_the_notes_they_stay_for_a_stage_w
         raise OSError(errno.EINVAL, "no leases here")
 
     monkeypatch.setattr(_library.fcntl, "fcntl", refuses)
+    path = tmp_path / "notes"
+    path.write_bytes(whole_file([line]))
+    kept = _library.Notes(str(path))
+    kept.read()
+    assert (kept.goes_on, path.exists()) == (stays, stays)
+
+
+@pytest.mark.parametrize(("line", "stays"), [("r/a", False), ("P7 8", True), ("k1", True)])
+def test_a_kernel_that_knew_of_nobody_as_this_process_had_them_is_not_believed(
+    line: str, stays: bool, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an overlay it gives the lease to whoever asks."""
+    monkeypatch.setattr(_library.fcntl, "fcntl", lambda *given: 0)
+    monkeypatch.setitem(_library._knows_mapped, str(tmp_path), False)
     path = tmp_path / "notes"
     path.write_bytes(whole_file([line]))
     kept = _library.Notes(str(path))
@@ -229,6 +245,16 @@ def test_a_directory_whose_names_somebody_else_changed_is_not(
     found = record(root, *noted, "w~/there/own", "d~/there")
     assert found["dirs"] == ["there"]
     assert found["as_of"] == {}
+
+
+@pytest.mark.parametrize(("noted", "is_same"), [("da\0", True), ("fa\0", False)])
+def test_a_directory_in_the_place_of_a_file_is_another_name(
+    noted: str, is_same: bool, root: pathlib.Path
+) -> None:
+    (root / "there/a").mkdir(parents=True)
+    (root / "there/own").write_text("x")
+    found = record(root, f"n~/there\0{noted}", "w~/there/own", "d~/there")
+    assert found["as_of"].keys() == ({"there"} if is_same else set())
 
 
 def test_what_is_installed_and_what_the_host_keeps_does_not_count(root: pathlib.Path) -> None:
@@ -391,3 +417,48 @@ def test_what_a_forked_process_told_of_its_variables_and_connections(root: pathl
         "it took all variables at once; which of them it used is not compared",
         "it used the network; what came back is not compared",
     ]
+
+
+OWN = {
+    "it read what it wrote": (["w~/x", "r~/x"], ["x"]),
+    "it looked whether what it wrote is there": (["w~/x", "s~/x"], ["x"]),
+    "it looked for what it took away": (["g~/x", "s~/x"], ["x"]),
+    "it looked before it wrote": (["s~/x", "w~/x"], []),
+    "it only wrote": (["w~/x", "g~/x", "w~/x", "a~/log", "a~/log"], []),
+    "it wrote beside it and put that in its place": (["w~/x.1", "h~/x.1", "w~/x", "g~/x.1"], []),
+    "it listed what it wrote": (["w~/d/x", "d~/d"], ["d/x"]),
+    "it listed first": (["d~/d", "w~/d/x"], []),
+    "it looked below its own directory": (["m~/d", "l~/d/x"], ["d/x"]),
+    "it read one name of a file that has two": (["w~/x", "H~/x\0~/y", "w~/y", "r~/x"], ["x", "y"]),
+}
+
+
+@pytest.mark.parametrize("case", OWN)
+def test_where_it_looked_after_a_change_of_its_own(case: str, root: pathlib.Path) -> None:
+    lines, seen = OWN[case]
+    assert record(root, *lines)["own_seen"] == seen
+
+
+def test_an_own_directory_that_it_listed(root: pathlib.Path) -> None:
+    found = record(root, "m~/d", "w~/d/x", "d~/d", "d~/e", "g~/d/x")
+    assert (found["own_listed"], found["own_changed"]) == (["d"], ["d/", "d/x"])
+
+
+def test_a_directory_that_it_put_in_the_place_of_another_changed_all_that_lies_there(
+    root: pathlib.Path,
+) -> None:
+    lines = ("m~/new", "g~/d", "m~/d", "h~/e.1", "w~/e", "g~/e.1")
+    assert record(root, *lines)["own_changed"] == ["d", "e", "e.1", "new/"]
+
+
+def test_a_lock_file_that_it_opened_again_is_no_look_at_it(root: pathlib.Path) -> None:
+    """Two stages that lock each other out by one file take nothing from it."""
+    lines = ("b~/lock", "b~/lock", "b~/base", "b~/base")
+    (root / "lock").write_text(""), (root / "base").write_text("x")
+    assert record(root, *lines)["own_seen"] == ["base"]
+
+
+def test_what_it_changed_has_its_real_name(root: pathlib.Path) -> None:
+    (root / "real").mkdir(), (root / "led").symlink_to("real")
+    found = record(root, "w~/led/x", "r~/led/x", "w~/real/../led/y")
+    assert (found["own_changed"], found["own_seen"]) == (["real/x", "real/y"], ["real/x"])
