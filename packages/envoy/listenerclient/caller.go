@@ -97,6 +97,9 @@ type Result[T any] struct {
 // "conflict". The same caller reusing its own key gets its earlier message back with duplicate set,
 // which is done. Unknown: a write whose request may have reached the listener and whose answer was
 // lost, or was a 5xx or 408 after the last attempt (Applied "unknown", with the key to send again).
+// No receipt: a 2xx answer to a send or publish that is no listener receipt, because it names no
+// event_id or cannot be read, is code INVALID_ANSWER, Applied "answer_lost", with the key, and is
+// neither done nor kept.
 //
 // Each request is a Client's: Client's code builds it with the bearer, sends it and reads its
 // answer. The Caller adds its User-Agent and, on a keyed write, the Envoy-Reads header; its own Doer
@@ -197,7 +200,10 @@ func (c *Caller) checkOwner(source string) error {
 	return nil
 }
 
-const sendRoute = "/v1/messages/send"
+const (
+	sendRoute    = "/v1/messages/send"
+	publishRoute = "/v1/messages/publish"
+)
 
 // Send sends one direct message (POST /v1/messages/send) with source "agent" and an idempotency
 // key (a random one when the request has none).
@@ -214,7 +220,7 @@ func (c *Caller) Publish(ctx context.Context, body listenerwire.PublishRequest) 
 	if err := c.prepare(&body.MessageBody); err != nil {
 		return Result[listenerwire.PublishResponse]{}, err
 	}
-	return call[listenerwire.PublishResponse](ctx, c, http.MethodPost, "/v1/messages/publish", body, body.IdempotencyKey)
+	return call[listenerwire.PublishResponse](ctx, c, http.MethodPost, publishRoute, body, body.IdempotencyKey)
 }
 
 // Subscribe adds the named topics to the session's topics (POST /v1/interests/subscribe).
@@ -380,6 +386,11 @@ func (c *Caller) classify(method, path, key string, result Result[struct{}]) *Er
 		if key != "" && keyTaken(result.Raw) {
 			return &Error{Code: "KEY_TAKEN", Detail: "another sender's message holds this idempotency key", Applied: AppliedConflict, Status: status, RequestID: id, IdempotencyKey: key}
 		}
+		if path == sendRoute || path == publishRoute {
+			if problem := receiptProblem(result.Raw); problem != "" {
+				return &Error{Code: "INVALID_ANSWER", Detail: problem, Applied: AppliedAnswerLost, Status: status, RequestID: id, IdempotencyKey: key}
+			}
+		}
 		if status != http.StatusAccepted {
 			return nil
 		}
@@ -414,6 +425,19 @@ func (c *Caller) classify(method, path, key string, result Result[struct{}]) *Er
 func keyTaken(raw []byte) bool {
 	var held listenerwire.SendResponse
 	return json.Unmarshal(raw, &held) == nil && held.Duplicate && held.EventID != "" && held.Source == "" && held.SourceSession == "" && held.PayloadSummary == ""
+}
+
+func receiptProblem(raw []byte) string {
+	var receipt struct {
+		EventID string `json:"event_id"`
+	}
+	if json.Unmarshal(raw, &receipt) != nil {
+		return "the listener's answer could not be read"
+	}
+	if strings.TrimSpace(receipt.EventID) == "" {
+		return "the listener's answer is no receipt of a stored message: it names no event_id"
+	}
+	return ""
 }
 
 func (c *Caller) redact(text string) string { return c.credentials.redact(text) }
