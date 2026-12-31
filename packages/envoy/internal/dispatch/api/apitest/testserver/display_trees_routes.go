@@ -188,9 +188,7 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, 
 }
 
 var pieceFields = map[reflect.Type]apitest.PieceField{
-	reflect.TypeOf(displaymodel.ItemBlock{}):                  {Field: "Text", Of: func(map[string]any) bool { return true }},
-	reflect.TypeOf(displaymodel.ReferenceTargetPin{}):         {Field: "Text", Of: func(map[string]any) bool { return true }},
-	reflect.TypeOf(issues.DecisionReadingForTest{}):           {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(issues.DecisionReadingForTest{}):   {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {

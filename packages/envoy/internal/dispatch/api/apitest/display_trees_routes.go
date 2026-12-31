@@ -185,6 +185,8 @@ var textsNoReadFills = map[reflect.Type][]string{
 var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
 
 var nodeTextsAReadFills = map[string][]string{
+	"GET /api/v1/references":             {"node.text"},
+	"GET /api/v2/references":             {"node.text"},
 	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
 	"GET /api/v2/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "items.[].links.[].to.text"},
 }

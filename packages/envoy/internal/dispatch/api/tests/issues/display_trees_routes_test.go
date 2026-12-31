@@ -297,6 +297,14 @@ var storedTextReads = map[string]storedTextRead{
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
 	},
+	"GET /api/v1/references": {
+		also: []string{"/api/v1/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
+	"GET /api/v2/references": {
+		also: []string{"/api/v2/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
 			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
