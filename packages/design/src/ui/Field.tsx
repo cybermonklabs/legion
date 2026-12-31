@@ -12,8 +12,8 @@ import {
   FIELD_LOOK,
   FIELD_STACK,
   INPUT_FRAME,
-  INPUT_LIST_LOOK,
   INPUT_LOOK,
+  LIST_ARROW_HIDDEN,
 } from "./field-look";
 import { usePaletteMark } from "./PaletteScope";
 
@@ -119,6 +119,7 @@ export type InputProps = Omit<
   "aria-describedby" | "aria-invalid" | "children" | "className" | "id" | "style" | "type"
 > & {
   readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "password";
+  readonly listArrowHidden?: boolean;
   readonly mono?: boolean;
 };
 
@@ -127,7 +128,13 @@ function assign<T>(ref: Ref<T> | undefined, node: T | null): void {
   else if (ref !== null && ref !== undefined) ref.current = node;
 }
 
-export function Input({ type = "text", mono = false, ref, ...props }: InputProps) {
+export function Input({
+  type = "text",
+  listArrowHidden = false,
+  mono = false,
+  ref,
+  ...props
+}: InputProps) {
   const { id, describedBy, invalid } = useFieldControl();
   const input = useRef<HTMLInputElement | null>(null);
   return (
@@ -145,7 +152,7 @@ export function Input({ type = "text", mono = false, ref, ...props }: InputProps
         {...usePaletteMark()}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        className={`${INPUT_LOOK} ${props.list === undefined ? "" : INPUT_LIST_LOOK} ${mono ? "font-mono" : ""}`}
+        className={`${INPUT_LOOK} ${listArrowHidden ? LIST_ARROW_HIDDEN : ""} ${mono ? "font-mono" : ""}`}
         id={id}
         ref={(node) => {
           input.current = node;

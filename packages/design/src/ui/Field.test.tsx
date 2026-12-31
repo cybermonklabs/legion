@@ -116,14 +116,23 @@ test("an input ends a value longer than its box with an ellipsis", () => {
   expect(input.classList.contains("text-ellipsis")).toBe(true);
 });
 
-test("an input with a list of suggestions draws no arrow of the browser's and keeps no room for it, and only then", () => {
+test("an input that is off is drawn at half strength", () => {
+  render(
+    <Field label="Name">
+      <Input disabled />
+    </Field>
+  );
+  expect(screen.getByLabelText("Name").classList.contains("disabled:opacity-50")).toBe(true);
+});
+
+test("an input with a list of suggestions keeps the browser's arrow unless it is told to hide it", () => {
   render(
     <>
       <Field label="Repository">
-        <Input list="repositories" />
+        <Input list="repositories" listArrowHidden />
       </Field>
-      <Field label="Day">
-        <Input type="date" />
+      <Field label="Owner">
+        <Input list="owners" />
       </Field>
     </>
   );
@@ -133,7 +142,7 @@ test("an input with a list of suggestions draws no arrow of the browser's and ke
       screen.getByLabelText(label).classList.contains(`${arrow}${look}`)
     );
   expect(read("Repository")).toEqual(["hidden", "w-0"]);
-  expect(read("Day")).toEqual([]);
+  expect(read("Owner")).toEqual([]);
 });
 
 test("a placeholder takes the empty state's colour, not the value's", () => {

@@ -58,9 +58,27 @@ export type SelectionBarPlace =
   | { readonly at: "lead" | "line" }
   | { readonly at: "overflow"; readonly close: () => void; readonly id: string };
 
-export interface SelectionBarProps {
+interface SelectionBarPhone {
+  readonly lead?: boolean;
+  readonly overflowAction?: { readonly label: string; readonly run: () => void };
+  readonly overflowActions?: readonly string[];
+  readonly overflowRef?: RefObject<SelectionOverflow | null>;
+}
+
+type SelectionBarContent =
+  | {
+      readonly children: (place: SelectionBarPlace) => ReactNode;
+      readonly phone?: SelectionBarPhone;
+    }
+  | {
+      readonly children: ReactNode;
+      readonly phone?: Pick<SelectionBarPhone, "overflowAction"> & {
+        readonly [placed in Exclude<keyof SelectionBarPhone, "overflowAction">]?: undefined;
+      };
+    };
+
+export type SelectionBarProps = SelectionBarContent & {
   readonly barRef?: RefObject<HTMLElement | null>;
-  readonly children: ReactNode | ((place: SelectionBarPlace) => ReactNode);
   readonly count: number;
   readonly countAction?: {
     readonly label: string;
@@ -70,18 +88,12 @@ export interface SelectionBarProps {
   readonly label: string;
   readonly marked: () => readonly Element[];
   readonly notice?: string;
-  readonly phone?: {
-    readonly lead?: boolean;
-    readonly overflowAction?: { readonly label: string; readonly run: () => void };
-    readonly overflowActions?: readonly string[];
-    readonly overflowRef?: RefObject<SelectionOverflow | null>;
-  };
   readonly returnFocus?: () => HTMLElement | null;
   readonly roomProperty?: string;
   readonly rows?: () => readonly Element[];
   readonly size?: ControlSize;
   readonly state?: string;
-}
+};
 
 export interface MarkedList {
   readonly order: () => readonly string[];
