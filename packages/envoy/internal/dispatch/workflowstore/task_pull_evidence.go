@@ -535,7 +535,8 @@ const taskPullEvidenceQuery = `
 	               and c.landed_sha = h.merge_commit_sha),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.carry_kept),
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.carry_kept
+	               and h.state = 'open' and c.base_sha = r.base_sha),
 	       w.github_readiness, w.github_readiness_invalidated_at, watched.repo is not null,
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
