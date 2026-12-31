@@ -13,13 +13,16 @@ import (
 func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	const receipt = "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c"
+	const (
+		receipt = "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c"
+		built   = "dispatch://ACME-1/artifact/attests-md#b-built"
+	)
 	held := []struct{ field, content, kept string }{
 		{"role", ":::plan_task{#built role=\"implementer\"}\nShip it.\n:::\n", `role="implementer"`},
 		{"agent", ":::plan_task{#built agent=\"builder\"}\nShip it.\n:::\n", `agent="builder"`},
 		{"model", ":::plan_task{#built model=\"example-model\"}\nShip it.\n:::\n", `model="example-model"`},
 		{"fixes_defect", ":::plan_task{#built fixes_defect=\"" + receipt + "\"}\nShip it.\n:::\n", `fixes_defect="` + receipt + `"`},
-		{"attests", ":::plan_task{#built}\nShip it.\n:::\n\n:::plan_task{#read attests=\"built\"}\nRead it.\n:::\n", `attests="built"`},
+		{"attests", ":::plan_task{#built}\nShip it.\n:::\n\n:::plan_task{#read attests=\"" + built + "\"}\nRead it.\n:::\n", `attests="` + built + `"`},
 	}
 	staged := []struct{ element, content string }{
 		{"a task's workspace", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
