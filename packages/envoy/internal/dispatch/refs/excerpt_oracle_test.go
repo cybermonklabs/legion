@@ -338,7 +338,7 @@ type excerptBuild struct {
 	clear       func(*store.WriteBatch, string)
 	stored      func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error)
 	drifted     func(context.Context, store.Queryer, int, *time.Time) ([]ExcerptDrift, error)
-	mark        func(context.Context, Pool) (int64, error)
+	mark        func(context.Context, *store.Pool) (int64, error)
 }
 
 func (build excerptBuild) plan(ctx context.Context, q store.Queryer, replacement Replacement, document string, version int, excerpts map[Target]model.GraphExcerpt, queued bool) ([]Target, func(*store.WriteBatch), error) {
@@ -360,12 +360,13 @@ var (
 			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
 		},
-		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt,
+		mark: func(ctx context.Context, pool *store.Pool) (int64, error) { return MarkStaleExcerpts(ctx, pool) },
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
 		moved: mainExcerptsMoved, clear: mainClearExcerpts, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
-		mark: func(ctx context.Context, pool Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
+		mark: func(ctx context.Context, pool *store.Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
 	}
 	wholeBuild = excerptBuild{
 		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,

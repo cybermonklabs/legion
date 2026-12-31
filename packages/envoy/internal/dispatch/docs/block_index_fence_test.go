@@ -563,6 +563,7 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	ctx := context.Background()
 	const writer = "the reconciliation tick (ReconcileBlockIndex)"
 	const own = 1
+	storetest.StandInLineAtOnce(service.store)
 	fenced := createOwedDocument(t, database, service, "CORE-1", "", "fenced", "- alpha\n- beta\n", "")
 	settle(t, database, fenced)
 	holder, err := database.Pool.Begin(ctx)
@@ -656,6 +657,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	}
 
 	backfiller := storetest.SingleConnection(t, database)
+	storetest.StandInLineAtOnce(backfiller)
 	var pid uint32
 	if err := backfiller.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backfill's backend: %v", err)

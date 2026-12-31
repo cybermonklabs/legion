@@ -115,7 +115,9 @@ type DecisionStep struct {
 	recount          bool
 	countedThrough   int64
 	countedIndexOwed bool
-	owed             atomic.Pointer[DecisionStepOwed]
+	// hold is the BackgroundStep.Hold of an issue's restore.
+	hold time.Duration
+	owed atomic.Pointer[DecisionStepOwed]
 }
 
 // DecisionStepOwed is what the step's last pass found the restore and the conversion owe: the

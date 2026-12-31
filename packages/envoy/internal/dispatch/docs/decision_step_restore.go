@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -141,31 +142,41 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
-	began := time.Now()
-	tx, err := s.database.Pool.Begin(ctx)
-	if err != nil {
-		return DecisionIssue{Issue: issue}, fmt.Errorf("begin the restore of %s: %w", issue, err)
-	}
-	defer tx.Rollback(context.Background())
-	if other, err := s.anotherBuildLive(ctx, tx); err != nil || other {
-		if err == nil {
-			err = ErrAnotherBuildLive
-		}
-		return DecisionIssue{Issue: issue}, err
-	}
-	joined, ledger := s.documents.joinAtOnce(ctx, tx)
-	defer ledger.Discard()
-	result, err := s.documents.restoreIssueDecisions(joined, tx, issue, work, convert)
-	if err == nil && !dryRun {
-		if err = ledger.Commit(ctx); err != nil {
-			err = fmt.Errorf("commit the restore of %s: %w", issue, err)
-		}
-	}
-	if err == nil {
-		result.Rebuilt = ledger.stepRebuilt
-	}
-	s.log().Info("dispatch: decisions step ended the transaction of an issue's restore",
-		"issue", issue, "held", time.Since(began), "committed", err == nil && !dryRun, "dry_run", dryRun)
+	result := DecisionIssue{Issue: issue}
+	err := s.database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "decisions", Subject: issue, Hold: s.hold,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			other, err := s.anotherBuildLive(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if other {
+				return ErrAnotherBuildLive
+			}
+			return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			began := time.Now()
+			joined, ledger := s.documents.joinAtOnce(ctx, tx)
+			defer ledger.Discard()
+			result, err = s.documents.restoreIssueDecisions(joined, tx, issue, work, convert)
+			switch {
+			case err != nil:
+			case dryRun:
+				err = tx.Rollback(ctx)
+			default:
+				if err = ledger.Commit(ctx); err != nil {
+					err = fmt.Errorf("commit the restore of %s: %w", issue, err)
+				}
+			}
+			if err == nil {
+				result.Rebuilt = ledger.stepRebuilt
+			}
+			s.log().Info("dispatch: decisions step ended the transaction of an issue's restore",
+				"issue", issue, "held", time.Since(began), "committed", err == nil && !dryRun, "dry_run", dryRun)
+			return err
+		},
+	})
 	return result, err
 }
 
@@ -206,6 +217,8 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 		return DecisionPass{}, ErrDryRunSchedulesCompaction
 	}
 	ctx = poolguard.WithTransactionTracking(ctx)
+	// An issue whose restore does not end in the time of the server's own step needs this run.
+	s.hold = -1
 	conn, err := s.acquireStepConn(ctx)
 	if err != nil {
 		return DecisionPass{}, err

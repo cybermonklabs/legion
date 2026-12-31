@@ -230,6 +230,7 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	ask, issue := seedCatchUpAsk(t, database, "CATCH")
 	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
 	runner := storetest.SingleConnection(t, database)
+	storetest.StandInLineAtOnce(runner)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
 
@@ -261,6 +262,7 @@ func TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock(t *testing.T) {
 	ask, issue := seedCatchUpAsk(t, database, "GAP")
 	answerAsThePreviousBuild(t, database, issue, ask, "Ship")
 	runner := storetest.SingleConnection(t, database)
+	storetest.StandInLineAtOnce(runner)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
 

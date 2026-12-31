@@ -18,9 +18,11 @@ import (
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
-	"stored-attribution",
+	"block-index", "check-states", "decisions", "deleted-room", "delivery-sweep", "deploy-fan-out",
+	"deployed-event", "edit-notices", "event-cursor", "graph-repair", "issue-ask-repair",
+	"item-blocks", "item-windows", "merge-bot-tell", "parent-statuses", "pull-request-close",
+	"pull-request-heads", "reference-excerpts", "references", "relay-intents", "role-copies",
+	"search-windows", "stale-excerpts", "stored-attribution",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -39,6 +41,10 @@ var BackgroundStepNames = []string{
 // leave owners to its next run does so, and one that cannot ignores it. Work does the rest. It may
 // end tx itself. InBackground commits a transaction that Work leaves open without an error, and
 // rolls each other one back.
+//
+// Completes tells, after a run that ended without an error, whether the step is done with its
+// subject. While it is not, the next end at the limit is still in a row with those before it. A step
+// with none is done after each such run.
 type BackgroundStep struct {
 	Name          string
 	Subject       string
@@ -48,6 +54,25 @@ type BackgroundStep struct {
 	Options       pgx.TxOptions
 	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
 	Work          func(ctx context.Context, tx pgx.Tx) error
+	Completes     func() bool
+}
+
+// OwnersOfFirst answers how many of the first rows a step may work on that may lock most owners
+// (BackgroundStep.Opening), and which owners those rows have. rows holds the owner of each row, and
+// the zero Owner for a row without one.
+func OwnersOfFirst(rows []Owner, most int) (taken int, owners []Owner) {
+	held := map[Owner]struct{}{{}: {}}
+	for _, owner := range rows {
+		if _, found := held[owner]; !found {
+			if most > 0 && len(owners) == most {
+				break
+			}
+			held[owner] = struct{}{}
+			owners = append(owners, owner)
+		}
+		taken++
+	}
+	return taken, owners
 }
 
 // HoldEndedError is the end of a step that kept its locks for as long as it may
@@ -129,7 +154,7 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 		w.queue.noteHoldEnded(step, held)
 		return &HoldEndedError{Step: step.Name, Subject: step.Subject, Limit: step.Hold, err: err}
 	}
-	if err == nil {
+	if err == nil && (step.Completes == nil || step.Completes()) {
 		w.queue.noteStepDone(step)
 	}
 	return err
@@ -361,7 +386,9 @@ func (q *turnQueue) knownOwners(t *turn) int {
 	return owners
 }
 
-const holdEndsKept = time.Hour
+// holdEndsKept is longer than the longest wait between two tries of a step, 6 h for the excerpts of a
+// document that failed before, so that the ends of a step that is still owed stay in a row.
+const holdEndsKept = 24 * time.Hour
 
 type holdEnds struct {
 	inARow int
@@ -376,7 +403,7 @@ func (q *turnQueue) noteHoldEnded(step BackgroundStep, held time.Duration) {
 	key := [2]string{step.Name, step.Subject}
 	ends := holdEnds{inARow: q.holdsEnded[key].inARow + 1, last: now}
 	q.holdsEnded[key] = ends
-	q.metrics.holdEnded(step.Name, ends.inARow)
+	q.metrics.holdEnded(step.Name, ends.inARow, now)
 	slog.Warn("dispatch: a step kept its locks for as long as it may and was stopped",
 		"step", step.Name, "subject", step.Subject, "held", held, "limit", step.Hold, "in_a_row", ends.inARow)
 }

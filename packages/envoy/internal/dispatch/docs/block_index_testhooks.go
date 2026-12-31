@@ -21,13 +21,13 @@ func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases 
 }
 
 type blockIndexSeams struct {
-	afterBlockIndexWrite func(artifactID string, writes int) error
+	afterBlockIndexWrite func(artifactID string, writes int, last bool) error
 	afterBlockBatch      func(artifactID string, last bool) error
 }
 
-func (seams *blockIndexSeams) afterWrite(artifactID string, writes int) error {
+func (seams *blockIndexSeams) afterWrite(artifactID string, writes int, last bool) error {
 	if seams.afterBlockIndexWrite != nil {
-		return seams.afterBlockIndexWrite(artifactID, writes)
+		return seams.afterBlockIndexWrite(artifactID, writes, last)
 	}
 	return nil
 }

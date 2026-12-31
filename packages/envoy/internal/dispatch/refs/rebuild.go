@@ -23,6 +23,12 @@ type Pool interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+// Background runs the server's own steps that lock owners (store.Pool.InBackground).
+type Background interface {
+	store.Queryer
+	InBackground(ctx context.Context, step store.BackgroundStep) error
+}
+
 type Rebuild struct {
 	Documents  int
 	Asks       int
@@ -495,7 +501,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(ctx context.Context, pool Background, source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
@@ -505,38 +511,44 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &body, &author, &writtenAt)
-	if err != nil {
-		return false, err
-	}
-	owes, err := StillOwed(ctx, tx, source)
-	if err != nil || !owes {
-		return false, err
-	}
-	plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
-	if err != nil {
-		return false, err
-	}
-	reindexPlanned()
-	if pmdoc.ServedSchema() != schema {
-		return false, nil
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueSettleOwed(b, source)
-		plan.queue(b)
-		return nil
-	}); err != nil {
-		return false, fmt.Errorf("re-index %s %s with this build's grammar: %w", source.Kind, source.ID, err)
-	}
-	return true, tx.Commit(ctx)
+	var found, reindexed bool
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "references", Subject: source.Kind + " " + source.ID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			found, err = readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &body, &author, &writtenAt)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			owes, err := StillOwed(ctx, tx, source)
+			if err != nil {
+				return err
+			}
+			if !owes {
+				return tx.Rollback(ctx)
+			}
+			plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
+			if err != nil {
+				return err
+			}
+			reindexPlanned()
+			if pmdoc.ServedSchema() != schema {
+				return tx.Rollback(ctx)
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				QueueSettleOwed(b, source)
+				plan.queue(b)
+				return nil
+			}); err != nil {
+				return fmt.Errorf("re-index %s %s with this build's grammar: %w", source.Kind, source.ID, err)
+			}
+			reindexed = true
+			return nil
+		},
+	})
+	return reindexed && err == nil, err
 }
 
 type reindexPlan struct {
@@ -611,7 +623,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // wrote nothing, and its source is left for the next pass to re-index under the installed schema.
 var ErrSchemaOvertaken = errors.New("refs: a block schema install overtook the re-index, which wrote nothing")
 
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+func ReindexScopeSource(ctx context.Context, pool Background, kind, id string, origins text.Origins) (bool, error) {
 	schema := pmdoc.ServedSchema()
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
@@ -621,36 +633,38 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
-	if err != nil || !found {
-		return false, err
-	}
-	if !HoldsQuestionCandidate(body, origins) {
-		return false, nil
-	}
-	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
-	if err != nil {
-		return false, err
-	}
-	reindexPlanned()
-	if pmdoc.ServedSchema() != schema {
-		return false, ErrSchemaOvertaken
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		plan.queue(b)
-		return nil
-	}); err != nil {
-		return false, fmt.Errorf("re-index %s %s against the questions of its document: %w", kind, id, err)
-	}
-	return true, tx.Commit(ctx)
+	asks := false
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "references", Subject: kind + " " + id,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if asks = found && HoldsQuestionCandidate(body, origins); !asks {
+				return tx.Rollback(ctx)
+			}
+			plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
+			if err != nil {
+				return err
+			}
+			reindexPlanned()
+			if pmdoc.ServedSchema() != schema {
+				return ErrSchemaOvertaken
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				plan.queue(b)
+				return nil
+			}); err != nil {
+				return fmt.Errorf("re-index %s %s against the questions of its document: %w", kind, id, err)
+			}
+			return nil
+		},
+	})
+	return asks && err == nil, err
 }
 
 func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {

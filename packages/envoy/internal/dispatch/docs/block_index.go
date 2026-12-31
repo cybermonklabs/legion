@@ -504,21 +504,26 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 	return full, nil
 }
 
-func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
+func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (windowed bool, err error) {
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	windowed, err := refs.WriteItemWindows(ctx, tx, kind, id)
-	if err != nil {
-		return false, err
-	}
-	if s.overtaken(id, schema) {
-		return false, nil
-	}
-	return windowed, tx.Commit(ctx)
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "item-windows", Subject: string(kind) + " " + id,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			_, err := refs.LockItemOwner(ctx, tx, kind, id)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if windowed, err = refs.WriteItemWindows(ctx, tx, kind, id); err != nil {
+				return err
+			}
+			if s.overtaken(id, schema) {
+				windowed = false
+				return tx.Rollback(ctx)
+			}
+			return nil
+		},
+	})
+	return windowed && err == nil, err
 }
 
 func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
@@ -596,70 +601,47 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, err
 		}
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	if owner.Retired {
-		switch unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); {
+	windowed := false
+	err = s.underDocumentLock(ctx, "search-windows", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
+		if owner.Retired {
+			if unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); err != nil || unindexed {
+				return unindexed, err
+			}
+		}
+		var locked string
+		err := tx.QueryRow(ctx, latestWindowSource, artifactID).Scan(&locked)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return false, nil
 		case err != nil:
-			return false, err
-		case unindexed:
-			return false, tx.Commit(ctx)
+			return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
+		case locked != source:
+			return false, nil
 		}
-	}
-	var locked string
-	err = tx.QueryRow(ctx, latestWindowSource, artifactID).Scan(&locked)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
-	case locked != source:
-		return false, nil
-	}
-	if unreadable || !hasState {
-		if replaced, err := documentReplaced(ctx, tx, artifactID, read); err != nil || replaced {
+		if unreadable || !hasState {
+			if replaced, err := documentReplaced(ctx, tx, artifactID, read); err != nil || replaced {
+				return false, err
+			}
+		}
+		if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
 			return false, err
 		}
-	}
-	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
-		return false, err
-	}
-	if s.overtaken(artifactID, schema) {
-		return false, nil
-	}
-	return true, tx.Commit(ctx)
+		windowed = !s.overtaken(artifactID, schema)
+		return windowed, nil
+	})
+	return windowed && err == nil, err
 }
 
 func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID string) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return true, nil
-	case err != nil:
-		return false, err
-	case !owner.Retired:
-		return false, nil
-	}
-	unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
-	if err != nil || !unindexed {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	settled := true
+	err := s.underDocumentLock(ctx, "search-windows", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
+		var err error
+		if settled = owner.Retired; settled {
+			settled, err = refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
+		}
+		return settled, err
+	})
+	return settled && err == nil, err
 }
 
 type wholeTextOwner struct{ kind, windowKind, ownerPrefix string }

@@ -692,6 +692,7 @@ func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t 
 	deps := testServiceDeps(database)
 	deps.TestHooks, deps.Settle, deps.Clock, deps.MaxLiveRooms = true, time.Hour, fake, len(ids)
 	service := newSeamService(t, deps)
+	storetest.StandInLineAtOnce(service.store)
 	server := newTestServer(t, service)
 	holdRoomsResident(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
@@ -732,7 +733,7 @@ func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t 
 	}
 	setRoomFaults(t, service, roombus.FaultSettings{})
 	service.Reread()
-	storetest.WaitForLockWaiters(t, holder, 6)
+	storetest.WaitForLockWaiters(t, holder, 1)
 
 	committed := fake.Now()
 	writeIssueClosed(t, database, "DOC-2", true)

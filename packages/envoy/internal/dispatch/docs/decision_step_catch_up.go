@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // kept for one release: catch-up
@@ -185,58 +186,58 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the owner of ask %s: %w", askID, err)
 	}
-	tx, err := s.database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer tx.Rollback(ctx)
-	owners := events.OwnerRows{}
-	owners.Add(issue, document)
-	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
-		return 0, nil, err
-	}
-	var marked bool
-	var heldIssue, heldDocument string
-	err = tx.QueryRow(ctx, `
-		select node_kind is not null, coalesce(issue_key, ''), coalesce(artifact_id::text, '')
-		from asks where id = $1::uuid for no key update
-	`, askID).Scan(&marked, &heldIssue, &heldDocument)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !marked) {
-		return 0, nil, nil
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("lock ask %s: %w", askID, err)
-	}
-	if heldIssue != issue || heldDocument != document {
-		return 0, nil, fmt.Errorf("ask %s moved to another owner while its catch-up took the owner's row", askID)
-	}
+	var applied int
 	var later []caughtUpEvent
-	if read := unstated[0]; read.issue != "" || read.document != "" {
-		since, owner := caughtUpSinceOnIssue, read.issue
-		if read.issue == "" {
-			since, owner = caughtUpSinceOnDocument, read.document
-		}
-		rows, err := tx.Query(ctx, since, owner, read.ownerSeq, askID)
-		if err != nil {
-			return 0, nil, fmt.Errorf("read the events of ask %s appended since the pass read it: %w", askID, err)
-		}
-		if later, err = pgx.CollectRows(rows, scanCaughtUpEvent); err != nil {
-			return 0, nil, fmt.Errorf("read the events of ask %s appended since the pass read it: %w", askID, err)
-		}
-		unstated = append(slices.Clip(unstated), later...)
-	}
-	applied := 0
-	for _, event := range unstated {
-		done, err := applyCaughtUpEvent(ctx, tx, askID, event)
-		if err != nil {
-			return 0, nil, fmt.Errorf("apply event %d (%s): %w", event.id, event.eventType, err)
-		}
-		if done {
-			applied++
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, fmt.Errorf("commit the catch-up of ask %s: %w", askID, err)
+	if err := s.database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "decisions", Subject: askID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			owners := events.OwnerRows{}
+			owners.Add(issue, document)
+			return events.LockOwnerRows(ctx, tx, owners)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			var marked bool
+			var heldIssue, heldDocument string
+			err := tx.QueryRow(ctx, `
+				select node_kind is not null, coalesce(issue_key, ''), coalesce(artifact_id::text, '')
+				from asks where id = $1::uuid for no key update
+			`, askID).Scan(&marked, &heldIssue, &heldDocument)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !marked) {
+				return tx.Rollback(ctx)
+			}
+			if err != nil {
+				return fmt.Errorf("lock ask %s: %w", askID, err)
+			}
+			if heldIssue != issue || heldDocument != document {
+				return fmt.Errorf("ask %s moved to another owner while its catch-up took the owner's row", askID)
+			}
+			if read := unstated[0]; read.issue != "" || read.document != "" {
+				since, owner := caughtUpSinceOnIssue, read.issue
+				if read.issue == "" {
+					since, owner = caughtUpSinceOnDocument, read.document
+				}
+				rows, err := tx.Query(ctx, since, owner, read.ownerSeq, askID)
+				if err != nil {
+					return fmt.Errorf("read the events of ask %s appended since the pass read it: %w", askID, err)
+				}
+				if later, err = pgx.CollectRows(rows, scanCaughtUpEvent); err != nil {
+					return fmt.Errorf("read the events of ask %s appended since the pass read it: %w", askID, err)
+				}
+				unstated = append(slices.Clip(unstated), later...)
+			}
+			for _, event := range unstated {
+				done, err := applyCaughtUpEvent(ctx, tx, askID, event)
+				if err != nil {
+					return fmt.Errorf("apply event %d (%s): %w", event.id, event.eventType, err)
+				}
+				if done {
+					applied++
+				}
+			}
+			return nil
+		},
+	}); err != nil {
+		return 0, nil, fmt.Errorf("catch up ask %s: %w", askID, err)
 	}
 	return applied, later, nil
 }

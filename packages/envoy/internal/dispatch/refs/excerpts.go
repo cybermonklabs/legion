@@ -3,6 +3,7 @@ package refs
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -453,6 +454,19 @@ func DeferExcerptsAt(ctx context.Context, q Execer, fromID string, version int, 
 	return nil
 }
 
+// RestartExcerptBackoffsAt makes each deferred document due within base, as if it had not failed yet.
+// A process counts the ends of a step at its limit by itself (store.Pool.InBackground), so three in a
+// row must fit in its life, however long an earlier process had put the document off.
+func RestartExcerptBackoffsAt(ctx context.Context, q Execer, base time.Duration, at *time.Time) error {
+	if _, err := q.Exec(ctx, `
+		update reference_excerpt_backoff set attempts = 0,
+			next_attempt_at = least(next_attempt_at, coalesce($2::timestamptz, now()) + make_interval(secs => $1::float8))
+	`, base.Seconds(), at); err != nil {
+		return fmt.Errorf("restart the backoff of the deferred reference excerpts: %w", err)
+	}
+	return nil
+}
+
 func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 	if _, err := q.Exec(ctx, `delete from reference_excerpt_backoff where artifact_id = $1::uuid`, fromID); err != nil {
 		return fmt.Errorf("clear the reference excerpt backoff of %s: %w", fromID, err)
@@ -560,7 +574,7 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
 }
 
-func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
+func MarkStaleExcerpts(ctx context.Context, pool Background) (int64, error) {
 	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
 	size := staleExcerptsBatch
@@ -571,7 +585,12 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	after := staleExcerptsWalkStart
 	for {
 		started := time.Now()
-		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		documents, marked, more, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		var ended *store.HoldEndedError
+		if errors.As(err, &ended) && size > 1 {
+			size /= 2
+			continue
+		}
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}
@@ -585,7 +604,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 		if len(documents) > 0 && seams.between != nil {
 			seams.between(documents)
 		}
-		if len(documents) < size {
+		if !more {
 			return owed, nil
 		}
 		after = documents[len(documents)-1]
@@ -630,60 +649,64 @@ var markStaleDocumentStatement = `
 	)
 	select count(*) from owed`
 
-func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+// markStaleExcerptsBatch answers the documents that it took of the next size, and whether more can
+// be left after them.
+func markStaleExcerptsBatch(ctx context.Context, pool Background, after string, size int, locked func(pgx.Tx, []string)) (documents []string, owed int64, more bool, err error) {
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "stale-excerpts",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			listed, owners, err := listStaleExcerpts(ctx, tx, after, size)
+			if err != nil {
+				return err
+			}
+			taken, owners := store.OwnersOfFirst(owners, most)
+			documents, more = listed[:taken], taken < len(listed) || len(listed) == size
+			return store.LockOwners(ctx, tx, owners...)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if len(documents) == 0 {
+				return tx.Rollback(ctx)
+			}
+			if locked != nil {
+				locked(tx, documents)
+			}
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
+				for _, document := range documents {
+					b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
+						var marked int64
+						if err := row.Scan(&marked); err != nil {
+							return err
+						}
+						owed += marked
+						return nil
+					})
+				}
+				restore()
+				return nil
+			})
+		},
+	})
+	return documents, owed, more, err
+}
+
+func listStaleExcerpts(ctx context.Context, tx pgx.Tx, after string, size int) (documents []string, owners []store.Owner, err error) {
 	rows, err := tx.Query(ctx, staleExcerptDocumentsQuery, after, size)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+		return nil, nil, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
 	}
-	var documents []string
-	var owners []store.Owner
+	defer rows.Close()
 	for rows.Next() {
 		var document string
 		var issueKey *string
 		if err := rows.Scan(&document, &issueKey); err != nil {
-			rows.Close()
-			return nil, 0, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
+			return nil, nil, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
 		}
 		documents = append(documents, document)
 		owners = append(owners, *store.OwnerOf(issueKey, &document))
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+		return nil, nil, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
 	}
-	if len(documents) == 0 {
-		return nil, 0, nil
-	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, 0, err
-	}
-	if locked != nil {
-		locked(tx, documents)
-	}
-	var owed int64
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
-		for _, document := range documents {
-			b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
-				var marked int64
-				if err := row.Scan(&marked); err != nil {
-					return err
-				}
-				owed += marked
-				return nil
-			})
-		}
-		restore()
-		return nil
-	}); err != nil {
-		return nil, 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, err
-	}
-	return documents, owed, nil
+	return documents, owners, nil
 }

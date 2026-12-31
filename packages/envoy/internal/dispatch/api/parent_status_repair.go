@@ -104,7 +104,7 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 
 func (s *server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (core.IssueWriteResult, error) {
 	for attempt := 1; ; attempt++ {
-		written, err := s.WriteIssue(ctx, repair.call(ctx))
+		written, err := s.WriteParentStatusRepair(ctx, repair.call(ctx))
 		refusal, refused := errors.AsType[*apicode.Refused](err)
 		if !refused || refusal.Code != apicode.WriteConflict || attempt == parentStatusRepairAttempts {
 			return written, err

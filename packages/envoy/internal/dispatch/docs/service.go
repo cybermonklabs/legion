@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -170,7 +171,6 @@ type Service struct {
 	blockIndexBound             int
 	blockBatchSize              int
 	blockPassRun                time.Duration
-	lockedReadBound             time.Duration
 	blockPasses                 blockPasses
 	formsDutyIdle               time.Duration
 	horizonOnce                 sync.Once
@@ -373,6 +373,34 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	ledger.holdOwner(artifactID, owner, open)
 	return owner, open, nil
+}
+
+// underDocumentLock runs work as one background step that holds the lock of the document's owner,
+// and commits when work answers that it is done with the document. A document that is gone has no
+// work.
+func (s *Service) underDocumentLock(ctx context.Context, step, artifactID string, work func(ctx context.Context, tx pgx.Tx, owner artifactOwner, open bool) (done bool, err error)) error {
+	var owner artifactOwner
+	var open, done bool
+	return s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: step, Subject: artifactID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if done = errors.Is(err, pgx.ErrNoRows); done {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if done {
+				return tx.Rollback(ctx)
+			}
+			if done, err = work(ctx, tx, owner, open); err != nil || done {
+				return err
+			}
+			return tx.Rollback(ctx)
+		},
+		Completes: func() bool { return done },
+	})
 }
 
 type suppressSlot struct {
@@ -672,7 +700,6 @@ func New(deps Deps) *Service {
 		settle:            settle,
 		blockBatchSize:    blockBatchSize,
 		blockPassRun:      defaultBlockPassRun,
-		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		writerWait:        coldReadTimeout + publishedLossTimeout,
@@ -1921,10 +1948,13 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 	}
 }
 
-const deletedRoomCloseTimeout = time.Minute
+// missingRoomCloseTimeout bounds the close of a document that has no row, which holds no lock.
+const missingRoomCloseTimeout = time.Minute
 
-// CloseDeletedRoom waits at most a minute for a deleted document's room to be free. A close
-// that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
+// CloseDeletedRoom waits for a deleted document's room to be free only for as long as a background
+// step may keep its locks. The reread of the stored rooms asks again for a room that it left. A close
+// that has begun runs to its end and may outlive the document's lock. It closes only the room that it
+// took.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1932,27 +1962,30 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	if !s.roomHeld(artifactID) {
 		return nil
 	}
-	var owner artifactOwner
-	var missing bool
-	return s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
-		var err error
-		owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
-		missing = errors.Is(err, pgx.ErrNoRows)
-		if missing {
-			return nil
-		}
-		return err
-	}, func(tx pgx.Tx) error {
-		if !missing && !owner.Removed && !owner.Retired {
-			return nil
-		}
-		if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
+	return roomwork.Wait(ctx, func() error {
+		missing := true
+		err := s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
+			missing = false
+			if !owner.Removed && !owner.Retired {
+				return true, nil
+			}
+			if err := store.AllowIdle(ctx, tx, s.store.Pool.TurnLimits().Hold); err != nil {
+				return false, err
+			}
+			if owner.Removed {
+				s.closeDeletedRoomSockets(artifactID)
+			}
+			if err := s.Evict(ctx, artifactID); err != nil {
+				return false, err
+			}
+			// There is nothing to store, and a close that outlived the session is done all the same.
+			_ = tx.Rollback(ctx)
+			return true, nil
+		})
+		if err != nil || !missing {
 			return err
 		}
-		if !missing && owner.Removed {
-			s.closeDeletedRoomSockets(artifactID)
-		}
-		return store.Within(ctx, s.log(), deletedRoomCloseTimeout, "a deleted document's room to be free", func(ctx context.Context) error {
+		return store.Within(ctx, s.log(), missingRoomCloseTimeout, "the room of a document without a row to be free", func(ctx context.Context) error {
 			return s.Evict(ctx, artifactID)
 		})
 	})
