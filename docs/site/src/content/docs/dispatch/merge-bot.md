@@ -681,8 +681,6 @@ once for that push; the records survive new runs, attempts and process restarts.
 with no result, counted from the staging's pushes whichever jobs it names, ends
 `cancelled_three_times` and records the affected work names for all members. This does not create
 an own-failure exclusion, but it starts an infrastructure cooldown.
-The run's `private-names` job is no recovery evidence, so a run whose only cancelled job is
-`private-names` is not counted, and a staging can then take a fourth push.
 If no matching run appears more than **10 database-time minutes** after a sent push, that run has
 no result and is recorded for the work `start`. A selected run that disappears from a successfully
 read listing on its ref after that grace takes the same path, retaining its selected run id.

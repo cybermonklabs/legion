@@ -661,7 +661,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	if !ok {
 		return true, nil
 	}
-	if noResultRuns(s, push.N, works) >= CancelLimit {
+	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {
 			numbers[i] = m.Number
@@ -671,32 +671,14 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }
 
-// noResultRuns counts the runs of the staging's pushes up to n that ended with no result, the run
-// of push n, whose lost work is works, among them. A run whose only cancelled job is the run's
-// private-names is not counted: that job is no recovery evidence.
-func noResultRuns(s Staging, n int, works []string) int {
-	lost := make(map[int][]string, len(s.Pushes))
+func noResultRuns(s Staging, n int) int {
+	runs := 1
 	for _, p := range s.Pushes {
-		lost[p.N] = p.Cancelled
-	}
-	runs := 0
-	if !privateNamesOnly(works) {
-		runs++
-	}
-	for _, p := range s.Pushes {
-		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) && !privateNamesOnly(lost[p.N-1]) {
+		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) {
 			runs++
 		}
 	}
 	return runs
-}
-
-// privateNamesOnly reports lost work whose only cancelled job is the run's private-names, beside the
-// name of the run's own end.
-func privateNamesOnly(works []string) bool {
-	return slices.Contains(works, PrivateNamesCheck) && !slices.ContainsFunc(works, func(work string) bool {
-		return work != PrivateNamesCheck && work != "workflow" && !strings.HasPrefix(work, "workflow (")
-	})
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)
