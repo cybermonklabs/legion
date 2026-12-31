@@ -85,6 +85,7 @@ import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
+  changeOfNames,
   lostProjectsNotice,
   type NativeStep,
   savedListOf,
@@ -247,6 +248,7 @@ export interface OpenSessionMail {
     wanted: readonly Pick<TopicChange, "topic" | "kind">[],
     handOn: (changes: readonly TopicChange[]) => void
   ): Promise<{ readonly refused: readonly string[] }>;
+  saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
@@ -1971,6 +1973,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         await keep(step);
         handOn(changes);
         return { refused };
+      }),
+    saveAsked: (asked) =>
+      inOrder(async () => {
+        const payload = changeOfNames(await view(), asked);
+        if (payload !== undefined) await append({ kind: "follow-change", payload });
       }),
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,

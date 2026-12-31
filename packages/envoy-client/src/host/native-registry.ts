@@ -2,7 +2,13 @@ import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
-import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
+import {
+  type EnvoyClient,
+  formsNoLongerFollowed,
+  listenerRoleKey,
+  type RoleInfo,
+  UNNAMED_HOLDER,
+} from "../transport";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
@@ -114,7 +120,10 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
         }
       }
       const saved = await follows();
-      const unwanted = input.topics.filter((topic) => saved.has(topic));
+      const ended = input.exactTopics
+        ? input.topics
+        : formsNoLongerFollowed(input.topics, input.followed);
+      const unwanted = ended.filter((topic) => saved.has(topic));
       if (unwanted.length === 0) return;
       await native.change(unwanted.map((topic) => ({ topic, kind: "unfollow" })));
       for (const topic of unwanted) known?.delete(topic);

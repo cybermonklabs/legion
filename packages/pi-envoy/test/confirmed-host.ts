@@ -12,6 +12,7 @@ import {
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
@@ -308,6 +309,7 @@ export interface RecordedHostOptions {
   readonly mode?: "rpc";
   readonly native?: StandInEnvoy;
   readonly refusesRegistrations?: () => boolean;
+  readonly listener?: FollowListener;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
@@ -375,6 +377,7 @@ export async function bootRecordedHost(
   }[] = [];
   const releases: string[] = [];
   const publishedTo: string[] = [];
+  const leftAtListener: (readonly string[])[] = [];
   const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
@@ -385,7 +388,10 @@ export async function bootRecordedHost(
       const refusal = await met;
       if (refusal !== undefined) return refusal;
     }
-    if (init?.method === "DELETE") await options.leaving;
+    if (init?.method === "DELETE") {
+      await options.leaving;
+      await options.listener?.leave();
+    }
     const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
     const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
     if (url.pathname === "/v1/interests/subscribe") {
@@ -393,6 +399,8 @@ export async function bootRecordedHost(
         return Response.json({ error: "the listener takes no registration" }, { status: 400 });
       }
       const topics = body.topics ?? [];
+      const failure = options.listener?.failure(topics);
+      if (failure !== undefined) return failure;
       registrations.push({ session: id, topics, confirmedGap: body.delivery?.confirmed_gap });
       const kept = listed.get(id) ?? new Set<string>();
       listed.set(id, kept);
@@ -401,6 +409,7 @@ export async function bootRecordedHost(
         ...row,
         topics,
         delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
+        ...options.listener?.warnings(id),
         ...(options.subagentDirect && { subagent_direct: true }),
         warnings: topics
           .filter((topic) => options.uncaptured?.includes(topic))
@@ -408,8 +417,11 @@ export async function bootRecordedHost(
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
+      const failure = options.listener?.failure();
+      if (failure !== undefined) return failure;
       for (const topic of body.topics ?? []) listed.get(id)?.delete(topic);
       releases.push(...(body.topics ?? []));
+      leftAtListener.push([...(listed.get(id) ?? [])]);
       return response({});
     }
     if (url.pathname.startsWith("/v1/interests/")) {
@@ -609,6 +621,7 @@ export async function bootRecordedHost(
     dispatch,
     registrations,
     releases,
+    leftAtListener,
     typed,
     aborts: () => aborts,
     journal: () => journal,
@@ -617,6 +630,7 @@ export async function bootRecordedHost(
         ({ content, customType }) => customType === "envoy-message" && content.includes(text)
       ),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
+    listedTopics: (): readonly string[] => [...(listed.get(journal.sessionId) ?? [])],
     queued: (tag: string) => queued.some((input) => input.tag === tag),
     queuedCards: () => queued.filter(({ kind }) => kind === "card").length,
     replies: published,
@@ -722,6 +736,8 @@ export async function bootRecordedHost(
     getRole: (role: string) => useTool(fixture, context, "envoy_role_get", { role }),
     publish: (topic: string) =>
       useTool(fixture, context, "envoy_publish", { topic, message: "done" }),
+    callTool: (name: string, parameters: Record<string, unknown>) =>
+      useTool(fixture, context, name, parameters),
     follow: (topic: string | readonly string[], signal?: AbortSignal) =>
       useTool(fixture, context, "envoy_subscribe", { topics: [topic].flat() }, signal),
     unfollow: (topic: string, signal?: AbortSignal) =>

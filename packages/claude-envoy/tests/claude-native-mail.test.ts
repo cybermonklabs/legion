@@ -242,9 +242,9 @@ test("a session without a path keeps a follow, and the native path gets it once 
   envoy.modes = { kind: "pending" }
   const started = await startSession({ envoy })
   const { process } = started
-  const { added, registrationError } = await process.session.follow([ISSUE_MESSAGE_TOPIC])
+  const { added, registration_error } = await process.session.follow([ISSUE_MESSAGE_TOPIC])
   expect(added).toEqual([ISSUE_MESSAGE_TOPIC])
-  expect(registrationError).toBeDefined()
+  expect(registration_error).toBeDefined()
   const other = await startNative()
   expect([other.envoy.libraries.length, envoy.libraries.length]).toEqual([1, 0])
 
@@ -364,6 +364,35 @@ test.each([
   expect(wishesOf(run.envoy.library)).toMatchObject([
     { id: asked?.id, topic: ISSUE_MESSAGE_TOPIC, kind: "follow" },
     { topic: ISSUE_MESSAGE_TOPIC, kind: "unfollow" },
+  ])
+})
+
+test.each([
+  { when: "with a list", start: startNative },
+  { when: "before the list came", start: startUnlisted },
+])("a topic that the agent named itself stays when it ends the wider form after a restart, $when", async ({
+  start,
+}) => {
+  const wide = `${TEAM_TOPIC}.>`
+  const first = await start()
+  expect(await tool(first, "envoy_subscribe", { topics: [wide] })).toEqual({
+    added: [TEAM_TOPIC, wide],
+    already: [],
+    refused: [],
+    warnings: [],
+  })
+  expect(await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })).toMatchObject({
+    added: [],
+    already: [TEAM_TOPIC],
+  })
+  await first.process.kill()
+  const again = await startNative({ machine: first.machine })
+  expect(await tool(again, "envoy_unsubscribe", { topics: [wide] })).toEqual({
+    removed: [wide],
+    kept: [],
+  })
+  expect(again.envoy.library.changes.map(({ topic, kind }) => ({ topic, kind }))).toEqual([
+    { topic: wide, kind: "unfollow" },
   ])
 })
 

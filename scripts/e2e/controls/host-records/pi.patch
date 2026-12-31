@@ -182,7 +182,7 @@ diff --git a/packages/envoy-client/src/host/record-runtime.ts b/packages/envoy-c
 +    row?: RowReference
 +  ): Promise<void>;
    shown(identity: HandledIdentity): Promise<ConfirmedOutcome | undefined>;
-@@ -196,2 +204,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -200,2 +208,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
  
 +  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
 +    await settled(
@@ -192,28 +192,28 @@ diff --git a/packages/envoy-client/src/host/record-runtime.ts b/packages/envoy-c
 +  };
 +
    const shown = async (identity: HandledIdentity): Promise<ConfirmedOutcome | undefined> => {
-@@ -202,2 +217,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -206,2 +221,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
        if (listed.kind === "found") {
 +        await reach("after-confirmRow", identity, row.value);
          return { kind: "conversation", shown: true, effect: listed.value };
-@@ -297,2 +313,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -306,2 +322,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
      takeBack: (work) => coordinator.takeBack(work),
 +    reach,
      shown,
 diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
 --- a/packages/pi-envoy/extensions/envoy.ts
 +++ b/packages/pi-envoy/extensions/envoy.ts
-@@ -4879,2 +4879,3 @@ function installDelivery(
+@@ -4905,2 +4905,3 @@ function installDelivery(
          await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
 +        if (kind === "shell") await owner.records.reach("before-spawn", identity);
          checkCommandTime(owner, input);
-@@ -5352,2 +5353,5 @@ function installDelivery(
+@@ -5378,2 +5379,5 @@ function installDelivery(
            }
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;
 +          });
            const note = () => owner.records.save("hand-over", { identity });
-@@ -5374,2 +5378,5 @@ function installDelivery(
+@@ -5400,2 +5404,5 @@ function installDelivery(
            await untilAnswering();
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;
@@ -226,8 +226,18 @@ diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/rec
    noticeIdentity,
 +  provenRecords,
    type RecordRuntime,
-@@ -27,3 +28,3 @@ export function createEntryRuntime({
- }: EntryRuntimeOptions): RecordRuntime {
--  const records = createEntryRecords(host, manager);
-+  const records = provenRecords(createEntryRecords(host, manager));
+@@ -45,7 +46,9 @@ export function createEntryRuntime({
+   let isClosed = false;
+-  const records = createEntryRecords(host, manager, {
+-    slice,
+-    yielded: () => release?.(),
+-    stopped: () => isClosed,
+-  });
++  const records = provenRecords(
++    createEntryRecords(host, manager, {
++      slice,
++      yielded: () => release?.(),
++      stopped: () => isClosed,
++    })
++  );
    let isEmptyTopicTold = false;

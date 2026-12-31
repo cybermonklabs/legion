@@ -12,7 +12,7 @@ import {
   type NativeSessionPayload,
   type Notice,
 } from "./records-native";
-import { followChange, savedFollows } from "./saved-follows";
+import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
   addedBackWords,
@@ -91,7 +91,7 @@ function followed(topics: Iterable<string>, changes: Iterable<TopicChange>): Rea
 
 function followStep(
   sessionId: string,
-  saved: LedgerState | undefined,
+  { state: saved, asked }: SavedFollows,
   next: ReadonlySet<string>
 ): FollowPayload | undefined {
   const unfollowed = new Set(saved?.unfollowed);
@@ -100,7 +100,21 @@ function followStep(
       unfollowed.add(normalizeSubscriptionTopic(topic));
   for (const topic of next) unfollowed.delete(normalizeSubscriptionTopic(topic));
   const state: LedgerState = { ...saved, topics: [...next], unfollowed: [...unfollowed] };
-  return saved === undefined ? { operation: "replace", ...state } : followChange(saved, state);
+  if (saved !== undefined) return followChange(saved, state);
+  const names = asked.filter((topic) => next.has(topic));
+  return { operation: "replace", ...state, ...(names.length === 0 ? {} : { asked: names }) };
+}
+
+export function changeOfNames(
+  view: RecordView,
+  asked: readonly string[]
+): FollowPayload | undefined {
+  const saved = savedFollows(view);
+  const topics = new Set(saved.state?.topics ?? unlistedWishes(view).follow);
+  return followChange(
+    { topics: [], asked: [...saved.asked] },
+    { topics: [], asked: asked.filter((topic) => topics.has(topic)) }
+  );
 }
 
 function step(native: NativeSessionPayload, follows: FollowPayload | undefined): NativeStep {
@@ -281,7 +295,8 @@ export function stepOfNews(
   writer: NewsWriter
 ): NativeStep | undefined {
   const { native } = view;
-  const saved = savedFollows(view).state;
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
   const { list } = news;
   const closed = new Set(
     news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
@@ -326,7 +341,8 @@ export function stepOfNews(
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
     ...(notices.length === 0 ? {} : { notices }),
   };
-  const follows = next === undefined ? undefined : followStep(view.binding.sessionId, saved, next);
+  const follows =
+    next === undefined ? undefined : followStep(view.binding.sessionId, savedBefore, next);
   return follows === undefined && Object.keys(payload).length === 0
     ? undefined
     : step(payload, follows);
@@ -337,7 +353,8 @@ export function stepOfWishes(
   wanted: readonly Pick<TopicChange, "topic" | "kind">[],
   newId: () => string
 ): { readonly step: NativeStep; readonly changes: readonly TopicChange[] } {
-  const saved = savedFollows(view).state;
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
   const newest = newestChanges(view);
   const changes = wanted.map(({ topic, kind }) => {
     const waiting = newest.get(topic);
@@ -359,7 +376,7 @@ export function stepOfWishes(
       { changes },
       saved === undefined
         ? undefined
-        : followStep(view.binding.sessionId, saved, followed(saved.topics, changes))
+        : followStep(view.binding.sessionId, savedBefore, followed(saved.topics, changes))
     ),
     changes,
   };

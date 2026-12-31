@@ -5554,6 +5554,26 @@ describe("what a start gives back", () => {
     }
   );
 
+  test("a name that the agent asked for makes no list, and lasts as long as its topic", async () => {
+    const topic = "notifications.team.deploys";
+    const wide = `${topic}.>`;
+    const world = new World();
+    const saved = async () => savedFollows(await world.view());
+    const { mail } = await world.start();
+    await handedOn(mail, [
+      { topic, kind: "follow" },
+      { topic: wide, kind: "follow" },
+    ]);
+    await mail.saveAsked([topic, "notifications.team.alerts"]);
+    expect((await saved()).state).toBeUndefined();
+    expect((await saved()).asked).toEqual([topic]);
+    const next = (await world.start()).mail;
+    await next.host.save(news({ list: list(topic, wide) }));
+    expect((await saved()).state).toMatchObject({ topics: [topic, wide], asked: [topic] });
+    await handedOn(next, [{ topic, kind: "unfollow" }]);
+    expect((await saved()).state).toEqual({ topics: [wide], unfollowed: [topic] });
+  });
+
   describe("a role that moves from the session before", () => {
     const copy = roleCopy(message("m-1", "for the role"));
     const nextAfter = (...sessions: readonly (readonly [string, World])[]): World => {

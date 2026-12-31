@@ -17,6 +17,7 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import {
   answeredByListener,
+  changeOfNames,
   stepOfWishes,
   unlistedWishes,
 } from "@legion/envoy-client/host/session-mail-news"
@@ -93,6 +94,7 @@ export interface NativeChannelHost {
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
   readonly began: (topics: readonly string[]) => void
   readonly ended: (topics: readonly string[]) => void
+  readonly asked: () => readonly string[]
   readonly pathMoved: () => void
   readonly tell: (
     runtime: ClaudeRecordRuntime,
@@ -331,6 +333,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       }
       await current.registry.sync()
       await current.registry.follow(topics)
+      await current.session.saveAsked(host.asked())
       saved(topics, "follow")
     },
     answeredByListener(topics) {
@@ -353,13 +356,16 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         const wishes = Array.from(unsaved, ([topic, kind]) => ({ topic, kind })).filter(
           ({ topic, kind }) => followed.includes(topic) !== (kind === "follow"),
         )
-        if (wishes.length === 0) return
-        const { step } = stepOfWishes(view, wishes, randomUUID)
-        await runtime.append([
-          step.kind === "follow-change"
-            ? runtime.record(step.kind, step.payload)
-            : runtime.record(step.kind, step.payload),
-        ])
+        if (wishes.length > 0) {
+          const { step } = stepOfWishes(view, wishes, randomUUID)
+          await runtime.append([
+            step.kind === "follow-change"
+              ? runtime.record(step.kind, step.payload)
+              : runtime.record(step.kind, step.payload),
+          ])
+        }
+        const names = changeOfNames(await runtime.read(), host.asked())
+        if (names !== undefined) await runtime.append([runtime.record("follow-change", names)])
       } catch (error) {
         failed("the last change of the followed topics was not saved before the stop")(error)
       }

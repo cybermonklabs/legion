@@ -54,6 +54,7 @@ export function unlistedFollows(
 ): SavedFollows["state"] {
   const { follow, unfollow } = unlistedWishes(view);
   if (follow.length + unfollow.length === 0) return undefined;
-  const state = { topics: [...follow], unfollowed: [...unfollow] };
-  return ownFollows({ ...savedFollows(view), state }, borrowed).state;
+  const saved = savedFollows(view);
+  const state = { topics: [...follow], asked: [...saved.asked], unfollowed: [...unfollow] };
+  return ownFollows({ ...saved, state }, borrowed).state;
 }

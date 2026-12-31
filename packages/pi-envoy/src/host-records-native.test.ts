@@ -719,6 +719,35 @@ describe("a topic followed before Envoy has given a list", () => {
       })()
   );
 
+  test.each([
+    ["with a list", "listed", start],
+    ["before the list came", "unlisted", startUnlisted],
+  ] as const)(
+    "a topic that the agent named itself stays when it ends the wider form after a restart, %s",
+    async (_when, label, begin) =>
+      await inRow(async () => {
+        const wide = `${TOPIC}.>`;
+        const { host } = await begin(`named-${label}`);
+        expect((await host.follow(wide)).details).toEqual({
+          added: [TOPIC, wide],
+          already: [],
+          refused: [],
+          warnings: [],
+        });
+        expect((await host.follow(TOPIC)).details).toMatchObject({ added: [], already: [TOPIC] });
+        const { host: back, envoy } = await startAgain(
+          `named-again-${label}`,
+          host,
+          new StandInEnvoy(),
+          "all"
+        );
+        expect((await back.unfollow(wide)).details).toEqual({ removed: [wide], kept: [] });
+        expect(envoy.library.changes.map(({ topic, kind }) => ({ topic, kind }))).toEqual([
+          { topic: wide, kind: "unfollow" },
+        ]);
+      })()
+  );
+
   test(
     "is the session's own after a restart on the native path, which ends it at Envoy",
     inRow(async () => {

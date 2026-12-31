@@ -140,7 +140,7 @@ test("a role that moved after this session read its holder stays there, and the 
   const { run } = await startSession({ roleHolder: LAST })
   await run.native.call("giveRole", THIRD)
   await run.native.call("moveRoleBeforeClaim", THREAD, LAST)
-  const claim = run.callToolOnce("envoy_role_set", { role: ROLE })
+  const claim = run.askServer("envoy_role_set", { role: ROLE })
   const { error } = await during(run, "the claim to be refused", claim)
   expect(error?.message).toContain(LAST)
   expect((await run.native.look()).holder).toBe(LAST)

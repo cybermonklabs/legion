@@ -234,9 +234,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A removal event without an id ends no follow, and the log names its topics.
-  It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, since a follow of `X.>` registers both.
+  It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.
   So a request that names one spelling ends both (`topicForms`), and a follow made again in either one stays.
+  One spelling of `X.>` also leaves an `X` that the agent asked for in the other.
   The request is saved in one batch with an ordinary `follow-change` (`removalClaim`), so a fork and an older plugin read it as any other unfollow.
   The follow change is the first record of the batch, so a kill that cuts the batch leaves the topic out and the request open.
   Only the first process on a session's records writes the batch; a second one ends in its memory only what the records no longer follow.
@@ -339,6 +340,22 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
   On the relay, a follow or an end saves only what changed since its process last read or saved the follows (`followChange`).
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
+
+- A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
+  The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
+  `createRemovals` asks it before it saves the request, so a restart or a second process ends the saved topics and no others.
+  The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
+  On the native path the host saves the names in a change of their own after the follow (`saveAsked`), and such a change does not count as a list of topics.
+  An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
+  A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
+  An unsubscribe request names only topics that the session no longer follows, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
+
+- `src/host/follow-answers.ts` builds the answers of `envoy_subscribe` and `envoy_unsubscribe`, and decides when a session refuses them, so an agent reads the same on each host.
+  `test/follow-answers-conformance.ts` holds one table of cases for a session with its messages on, with them off, and while it stops.
+  The tests of Oh My Pi, Claude Code and Codex each run the whole table, so a host that leaves a case out fails.
+  Oh My Pi also writes the answer as text.
+  Where the session's records do not hold the change yet, Oh My Pi adds `saved: false`, and Claude Code and Codex say it in `warnings`.
+  Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
 
 - A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
   Each completion also notes when the log stored the oldest own message that is still open (`oldestOpenStoredAt`) and when Envoy last confirmed the session's own list (`listConfirmedAt`), since nothing else can name them after a kill.

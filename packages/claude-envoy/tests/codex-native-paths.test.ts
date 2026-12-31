@@ -87,6 +87,19 @@ test.each([
   expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
 })
 
+test("a topic that the agent named itself stays when it ends the wider form after a restart", async () => {
+  const wide = `${TEAM_TOPIC}.>`
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await run.callTool("envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await run.kill()
+  await run.start(journal, { native: NATIVE })
+  const { content } = await run.callTool("envoy_unsubscribe", { topics: [wide] })
+  expect(JSON.parse(content[0]?.text ?? "")).toEqual({ removed: [wide], kept: [] })
+})
+
 test.each([
   { how: "in one program", isStopped: false },
   { how: "with a stop at both moves", isStopped: true },
