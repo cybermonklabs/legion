@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
@@ -31,11 +32,13 @@ type Pending interface {
 }
 
 // Events are what a Connection tells the session, each from a goroutine of the connection's. Push is a message
-// on the session's live subject. Lost says once that the connection has broken. Failed is an error that ends
-// neither the connection nor a request, such as a subject that the rights do not allow: its request only gets
-// no answer.
+// on the session's live subject that comes from no stream, and Live one that a stream has stored, with its headers.
+// Live is nil for a session without mail of its own. Lost says once that the connection has broken. Failed is an
+// error that ends neither the connection nor a request, such as a subject that the rights do not allow: its request
+// only gets no answer.
 type Events struct {
 	Push   func(body []byte)
+	Live   func(header nats.Header, body []byte)
 	Lost   func(error)
 	Failed func(error)
 }
@@ -46,11 +49,12 @@ type Dial func(ctx context.Context, rights Rights, events Events) (Connection, e
 
 // Rights are what one sign-in gave the session, as the contracts write them (NewRights). The zero Rights are
 // those of a session that no sign-in has given any. Context is the session's context under them, the last part
-// of each subject. Authority is the text that states them in each role call. NATS are the options that sign a
-// connection in under them.
+// of each subject. Authority is the text that states them in each call. Projects are the projects that they name.
+// NATS are the options that sign a connection in under them.
 type Rights struct {
 	Context   string
 	Authority string
+	Projects  []string
 	NATS      []nats.Option
 }
 
@@ -65,5 +69,5 @@ func NewRights(session string, answer native.TokenAnswer, options ...nats.Option
 	if err != nil {
 		return Rights{}, fmt.Errorf("nativeclient: the session's rights: %w", err)
 	}
-	return Rights{Context: id, Authority: string(authority), NATS: options}, nil
+	return Rights{Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects), NATS: options}, nil
 }

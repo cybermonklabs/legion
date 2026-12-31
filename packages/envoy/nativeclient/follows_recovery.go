@@ -346,6 +346,16 @@ func (f *follows) recovers(now time.Time) {
 	f.sendsWhole(f.recovery.topics, nil, now)
 }
 
+func (f *follows) endsUnnamed(named []followChange) {
+	f.changes = slices.DeleteFunc(f.changes, func(c *followChange) bool {
+		if c.ends || !c.isNamed || slices.ContainsFunc(named, func(n followChange) bool { return n.topic == c.topic }) {
+			return false
+		}
+		f.unnamed[c.topic] = append(slices.Clone(c.before), *c)
+		return true
+	})
+}
+
 func (f *follows) mayHaveFollowed(c *followChange) bool {
 	return slices.Contains(f.willHave().topics, c.topic) || slices.ContainsFunc(append(slices.Clone(c.before), *c), func(wish followChange) bool {
 		return !wish.ends && (wish.wasFollowed || wish.wasSaved || wish.number >= madeHere)
