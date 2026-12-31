@@ -53,7 +53,6 @@ _PENDING = [
     "internal/dispatch/store/internal/sqlclass",
     "internal/dispatch/store/sqlstate",
     # keep: pmdoc
-    "internal/dispatch/pmdoc",
     # keep: refs
     "internal/dispatch/graphcensus",
     "internal/dispatch/inbox",

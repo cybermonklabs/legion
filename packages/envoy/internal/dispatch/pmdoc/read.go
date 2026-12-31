@@ -18,13 +18,6 @@ func ReadForRendering(frag *crdt.YXmlFragment) (*Node, error) {
 	return readDocument(frag, readLiveText, false)
 }
 
-func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
-	if e == nil {
-		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
-	}
-	return readElement(e, readLiveText, 1, false, nil)
-}
-
 func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement) (*Node, error) {
 	if element == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)

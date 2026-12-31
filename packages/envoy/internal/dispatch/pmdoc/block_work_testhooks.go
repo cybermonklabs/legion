@@ -11,6 +11,17 @@ var (
 
 func countBlockWork(bytes int) { countWork(&blockWork, bytes) }
 
+type renderCounts struct {
+	copied int
+}
+
+func (c *renderCounts) countCopied(bytes int) { c.copied += bytes }
+
+func (c *renderCounts) countRendered(bytes int) {
+	countBlockWork(bytes - c.copied)
+	c.copied = 0
+}
+
 func countReadBack(bytes int) { countWork(&readBacks, bytes) }
 
 func countWork(counter *atomic.Pointer[func(bytes int)], bytes int) {

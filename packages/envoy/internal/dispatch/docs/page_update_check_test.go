@@ -1443,9 +1443,9 @@ func sizeHoldRows() []struct {
 
 func requireSizeCreated(t *testing.T) {
 	t.Helper()
-	size := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"}
-	if versions, declared := size.Versions(); !declared || versions.CreatableSince > pmdoc.SchemaVersion() {
-		t.Fatalf("this build, at block schema %d, does not create %s (%+v)", pmdoc.SchemaVersion(), size, versions)
+	attributes, _ := pmdoc.BlockTypeAttributes("plan_task")
+	if size, declared := attributes.Lookup("size"); !declared || size.CreatableSince > pmdoc.SchemaVersion() {
+		t.Fatalf("this build, at block schema %d, does not create the size of a plan_task (%+v)", pmdoc.SchemaVersion(), size)
 	}
 }
 

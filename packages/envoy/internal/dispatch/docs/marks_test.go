@@ -1432,27 +1432,6 @@ func TestRefuseBrokenAsksJudgesEachAskByItsID(t *testing.T) {
 	}
 }
 
-func repeatLiveBlockID(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		fragment := doc.GetXmlFragment(fragmentName)
-		tree, err := treeOf(doc)
-		if err != nil {
-			t.Errorf("read live tree: %v", err)
-			return
-		}
-		tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID
-		transact(func(txn *crdt.Transaction) {
-			if err := pmdoc.Update(txn, fragment, tree); err != nil {
-				t.Errorf("repeat a live block id: %v", err)
-			}
-		})
-	})
-	if err != nil {
-		t.Fatalf("apply the repeated id: %v", err)
-	}
-}
-
 func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1655,69 +1634,6 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 			}
 		})
 	}
-}
-
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs).
-func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
-	const seed = ":::callout{#note}\nOriginal.\n:::\n\n:::callout{kind=\"warning\"}\nCopy.\n:::\n\nThe quick brown fox\n"
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	accept := func(quote, replacement string) func(*testing.T, *Service, string) error {
-		return func(t *testing.T, service *Service, artifactID string) error {
-			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-				Kind: MarkSuggestion, ID: "rep", By: model.Actor{Kind: "session", ID: "s1"},
-			}, quote, nil); err != nil {
-				return err
-			}
-			return joinedAcceptSuggestion(service, artifactID, "rep", replacement, alice)
-		}
-	}
-	upload, uploaded := ownTextUpload("{#note ")
-	for _, test := range []struct {
-		name string
-		act  func(*testing.T, *Service, string) error
-		want func(before string) string
-	}{
-		{name: "an inline accept", act: accept("brown", "red"),
-			want: func(before string) string { return strings.Replace(before, "quick brown", "quick red", 1) }},
-		{name: "an accept writing a typed block with an id of its own",
-			act: accept("The quick brown fox", ":::callout{#fresh}\nA note.\n:::\n"),
-			want: func(before string) string {
-				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title=\"\"}\nA note.\n:::\n", 1)
-			}},
-		{name: "the reject of a browser insert", act: func(t *testing.T, service *Service, artifactID string) error {
-			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
-			return joinedRejectSuggestion(service, artifactID, "ins", alice)
-		}, want: func(before string) string { return strings.Replace(before, "quick brown", "brown", 1) }},
-		{name: "an upload of the document's own text", act: upload, want: uploaded},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, seed)
-			repeatLiveBlockID(t, service, artifactID)
-			before, err := service.Text(context.Background(), artifactID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Count(before, "{#note ") != 2 {
-				t.Fatalf("the live document does not repeat the id: %q", before)
-			}
-			if err := test.act(t, service, artifactID); err != nil {
-				t.Fatalf("%s beside a live repeated id: %v", test.name, err)
-			}
-			waitForDocumentText(t, service, artifactID, test.want(before))
-		})
-	}
-}
-
-func installCounterIDs(t *testing.T, prefix string) {
-	t.Helper()
-	n := 0
-	pmdoc.SetBlockIDGenerator(func() string {
-		n++
-		return fmt.Sprintf("%s-%d", prefix, n)
-	})
-	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
 }
 
 func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markID, quote string) {

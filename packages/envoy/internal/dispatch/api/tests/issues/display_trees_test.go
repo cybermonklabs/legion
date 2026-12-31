@@ -158,8 +158,8 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 				t.Fatalf("decode %s: %v", log.target, err)
 			}
 			want := map[string]json.RawMessage{
-				"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
-				"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
+				"comment.created": pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayLatest, nil),
+				"message.created": pmdoc.DisplayJSONWithout(messageBody, pmdoc.DisplayLatest, nil),
 			}
 			seen := map[string]bool{}
 			for _, event := range events {
@@ -170,16 +170,16 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 					}
 				}
 				if event.Type == "ask.opened" || event.Type == "ask.answered" {
-					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
+					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSONWithout(askQuestion, pmdoc.DisplayLatest, nil)) {
 						t.Errorf("%s trees[payload.question] = %s", event.Type, event.Trees["payload.question"])
 					}
-					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
+					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSONWithout(optionLabel, pmdoc.DisplayLatest, nil)) {
 						t.Errorf("%s trees[payload.options.0.label] = %s", event.Type, event.Trees["payload.options.0.label"])
 					}
 					seen[event.Type] = true
 				}
 				if event.Type == "ask.answered" {
-					if want := pmdoc.DisplayJSON(answerText, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.answer.text"], want) {
+					if want := pmdoc.DisplayJSONWithout(answerText, pmdoc.DisplayLatest, nil); !bytes.Equal(event.Trees["payload.answer.text"], want) {
 						t.Errorf("ask.answered trees[payload.answer.text] = %s, want %s", event.Trees["payload.answer.text"], want)
 					}
 				}
@@ -242,10 +242,10 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 		if event.Payload.AskQuestion != question {
 			t.Fatalf("comment.created ask_question = %q, want the ask's question", event.Payload.AskQuestion)
 		}
-		if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.ask_question"], want) {
+		if want := pmdoc.DisplayJSONWithout(question, pmdoc.DisplayLatest, nil); !bytes.Equal(event.Trees["payload.ask_question"], want) {
 			t.Errorf("comment.created trees[payload.ask_question] = %s, want %s", event.Trees["payload.ask_question"], want)
 		}
-		if want := pmdoc.DisplayJSON(reply, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.body"], want) {
+		if want := pmdoc.DisplayJSONWithout(reply, pmdoc.DisplayLatest, nil); !bytes.Equal(event.Trees["payload.body"], want) {
 			t.Errorf("comment.created trees[payload.body] = %s, want %s", event.Trees["payload.body"], want)
 		}
 	}
@@ -256,7 +256,7 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 	frame := core.EventDisplayTreesForTest(model.Event{Type: "comment.created", Payload: model.CommentEventPayload{
 		Comment: model.Comment{Body: reply}, AskQuestion: question,
 	}})
-	if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(frame["payload.ask_question"], want) {
+	if want := pmdoc.DisplayJSONWithout(question, pmdoc.DisplayLatest, nil); !bytes.Equal(frame["payload.ask_question"], want) {
 		t.Errorf("a live frame's trees[payload.ask_question] = %s, want %s", frame["payload.ask_question"], want)
 	}
 }
@@ -264,7 +264,7 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 // A handoff's card draws each string of its body through the renderer: every top-level field
 // that holds one, and each entry of a `proof` list that is one (handoffFields). So a read of one
 // handoff with its body carries, under the header alone, the tree of each such string keyed by
-// its JSON Pointer into the body (`/summary`, `/proof/0`), each the tree pmdoc.DisplayJSON makes
+// its JSON Pointer into the body (`/summary`, `/proof/0`), each the tree pmdoc.DisplayJSONWithout makes
 // of exactly that string, and no tree of a value the card draws as JSON - a number, a boolean, an
 // object, a proof entry that is an object - or of an empty string. A field named `proof.0` and
 // the first proof entry each keep their own tree under their own pointer, and a field whose name
@@ -310,7 +310,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	}
 
 	trees := func(text string) json.RawMessage {
-		return apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 	}
 	node, _ := testserver.ReadOpenAPITree(t)
 	document, _ := node.(map[string]any)
@@ -493,7 +493,7 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 		if read.ID != comments[index].ID {
 			t.Fatalf("row %d is %s, want %s", index, read.ID, comments[index].ID)
 		}
-		want := pmdoc.DisplayJSON(comments[index].Body, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(comments[index].Body, pmdoc.DisplayLatest, nil)
 		if !bytes.Equal(read.BodyTree, want) {
 			t.Errorf("row %d reads %s, want %s", index, read.BodyTree, want)
 		}
