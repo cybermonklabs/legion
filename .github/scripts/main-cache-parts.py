@@ -56,7 +56,7 @@ PARTS = {
     'listener': ('packages/envoy/cmd/listener',),
     'events': ('packages/envoy/cmd/event-jobs',),
     'server': ('packages/envoy/cmd/dispatch',),
-    'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
+    'telemetry': ('packages/envoy/internal/dispatch/telemetry', 'packages/claude-envoy'),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
     'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
@@ -77,6 +77,8 @@ def part_of(label):
         return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
+    if local == WEB + 'e2e_multiprocess' or local.startswith(WEB + 'e2e_multiprocess_'):
+        return 'events'
     if local.startswith(LISTENER + 'control_'):
         return 'controls'
     package = local.removeprefix('//').partition(':')[0]
