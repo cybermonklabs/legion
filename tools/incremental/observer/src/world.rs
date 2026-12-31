@@ -949,6 +949,8 @@ impl World {
         let mut turns = 0;
         while !to.by.is_empty() {
             drop(state);
+            #[cfg(test)]
+            scenes::stand(path, scenes::Moment::Changes);
             self.by_way_of(tid, &to);
             if to.goes_by_proc()
                 && let Some((kind, what)) = by_way_of_proc(true)
