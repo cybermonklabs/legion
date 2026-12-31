@@ -476,7 +476,7 @@ func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
 			unread.answer()
 			w.stepAfter(t, mergebot.MergeCallWait-time.Second)
 			w.requireMerges(t, "in the minute after the refusal", row.call)
-			w.stepAfter(t, time.Second)
+			w.stepAfter(t, mergebot.MergeCallWait)
 			unread.answer()
 			w.step(t)
 			w.requireMerges(t, "after the second refusal", append([]string{row.call, row.call}, row.others...)...)

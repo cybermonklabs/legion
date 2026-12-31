@@ -14,7 +14,7 @@ import (
 
 func (l *landing) untestedTree(layer MergeLayer) {
 	l.b.log().Error("dispatch: merge bot: a merge gave an untested tree",
-		"repo", l.s.Repo, "staging", l.s.ID, "number", layer.Number, "commit", layer.Commit, "tree", layer.Tree, "tested", layer.TestedTree)
+		"repo", l.s.Repo, "staging", l.s.ID, "group", l.s.Group, "member", layer.Number, "commit", layer.Commit, "tree", layer.Tree, "tested", layer.TestedTree)
 }
 
 func (b *Bot) compareMerges(ctx context.Context, repo string) error {
@@ -73,7 +73,7 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 			if layer.TestedTree == "" {
 				tree, err := l.testedTree(ctx, *layer, differs)
 				if err != nil {
-					failed = errors.Join(failed, err)
+					failed, differs = errors.Join(failed, err), true
 					continue
 				}
 				layer.TestedTree, compared = tree, true

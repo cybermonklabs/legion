@@ -124,6 +124,7 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.\nRun: https://github.com/acme/widgets/actions/runs/401\n", "Cancelled work:\n```\nshard (x86-64-3)\n```", 401},
 		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.\nRun: none (no staging run was selected)\n", "Cancelled work:\n```\nstart\n```", 0},
 		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402},
+		{"check not proven", mergebot.ModeLand, mergebot.LeftOwnFailure, "c-exact", "Reason: the test of its group did not prove a check of its issue.", "Run: https://github.com/acme/widgets/actions/runs/402\nUnproven check:\n```\nc-exact\n```", 402},
 		{"build_service_failure", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: build:<staging>/2\nFailed test:\n```\n//pkg:x_test\n```", 0},
 		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403\nNot ready:\n```\ndesign_gate_not_open\n```", 403},
 		{"not_ready_before_run", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
@@ -445,10 +446,13 @@ func TestMergeBotTellerTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T
 	if len(left) != 1 || left[0].IssueKey != "" || left[0].Log != line {
 		t.Fatalf("setup: stored departures %+v", left)
 	}
-	pulls := &pullRequestComments{err: &githubapp.StatusError{Status: 502}}
+	pulls := &pullRequestComments{}
 	teller = teller.OnPullRequests(pulls)
-	if told, err := teller.Tell(t.Context(), left[0]); told || err == nil || len(untold()) != 1 {
-		t.Fatalf("Tell while GitHub does not answer = %t %v; want an error and the notice still owed", told, err)
+	for _, status := range []int{502, 408, 401} {
+		pulls.err = &githubapp.StatusError{Status: status}
+		if told, err := teller.Tell(t.Context(), left[0]); told || err == nil || len(untold()) != 1 {
+			t.Fatalf("Tell while GitHub answers %d = %t %v; want an error and the notice still owed", status, told, err)
+		}
 	}
 	pulls.err = nil
 	if told, err := teller.Tell(t.Context(), left[0]); !told || err != nil || len(untold()) != 0 {

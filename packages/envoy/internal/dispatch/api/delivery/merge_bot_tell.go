@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -113,6 +115,9 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 	if inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, ""); err != nil || !inserted {
 		return false, err
 	}
+	if told {
+		return t.commentAndCommit(ctx, tx, left.Repo, left.Number, "")
+	}
 	if left.Reason != mergebot.LeftFromFork {
 		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
 			return false, err
@@ -125,9 +130,6 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 	body, err := mergeBotTellBody(left, mode)
 	if err != nil {
 		return false, err
-	}
-	if told {
-		body = ""
 	}
 	return t.commentAndCommit(ctx, tx, left.Repo, left.Number, body)
 }
@@ -157,7 +159,7 @@ func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, 
 		_, err = t.pulls.CreateIssueComment(ctx, token, owner, name, number, body)
 	}
 	var status *githubapp.StatusError
-	refused := errors.As(err, &status) && status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError
+	refused := errors.As(err, &status) && status.Status >= http.StatusBadRequest && status.Status != http.StatusUnauthorized && !httpoutage.Is(status.Status)
 	if _, limited := githubapp.AsRateLimit(err); !limited && (refused || errors.Is(err, githubapp.ErrNoPullRequestsWrite)) {
 		slog.WarnContext(ctx, "dispatch: merge bot: GitHub refused a comment on a pull request with no issue, and the bot does not send it again", "repo", repo, "number", number, "error", err)
 		return nil
@@ -236,6 +238,8 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
+var checkID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
@@ -243,10 +247,14 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 			"Run: none (the merge bot does not stage code from a fork)\n", left.Number, left.Head, left.Staging, left.Repo, left.Repo), nil
 	}
 	var reason string
+	unproven := left.Reason == mergebot.LeftOwnFailure && checkID.MatchString(left.Test)
 	ran := left.Run > 0 || left.BuildPush > 0
 	switch left.Reason {
 	case mergebot.LeftOwnFailure:
 		reason = "the failed test reads a file that this pull request changes"
+		if unproven {
+			reason = "the test of its group did not prove a check of its issue"
+		}
 	case mergebot.LeftCancelledThrice:
 		reason = "the staging work was cancelled 3 times"
 	case mergebot.LeftConflict:
@@ -306,7 +314,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		if ran {
 			body += mergeBotTellRunLine(left)
 		}
-		body += "Failed test:\n"
+		if unproven {
+			body += "Unproven check:\n"
+		} else {
+			body += "Failed test:\n"
+		}
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {

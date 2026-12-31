@@ -102,48 +102,52 @@ func (w *waitingLanding) requireLeft(t *testing.T, number int, want string) {
 }
 
 // Whatever a landing waits for, it keeps its tested staging, and each LandingWaitLimit without a merge
-// it warns of the reason. It goes on in one case: it waits for one member, and the bot's next group
-// goes on without that member. The member then leaves alone, and the others merge with no new test.
-func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *testing.T) {
+// it warns of the reason. A member that it waits for leaves alone where the bot's next group goes on
+// without that member, and the others merge with no new test. Where GitHub answers another member and
+// not that one, it leaves at the first limit, whatever the next group takes
+// (dispatch://INFRA-7964/spec#b-r-land).
+func TestAMemberThatALandingWaitsForLeavesAlone(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		hold   func(*waitingLanding)
 		reason string
 		member int
+
+		unanswered bool
 	}{
 		{"the rules do not let the bot land", func(w *waitingLanding) {
 			w.readiness.Snapshot.Rules.MergeQueue = true
-		}, "the rules of the default branch do not let the merge bot land", 0},
+		}, "the rules of the default branch do not let the merge bot land", 0, false},
 		{"the start sweep cannot read the pull requests", func(w *waitingLanding) {
 			w.g.listFail = true
-		}, "the merge bot has not taken back every success", 0},
+		}, "the merge bot has not taken back every success", 0, false},
 		{"the window did not judge what it reads now", func(w *waitingLanding) {
 			w.readiness.Evaluation.InputFingerprint = "an earlier input"
-		}, "the facts of the repository changed again after each judgment", 0},
+		}, "the facts of the repository changed again after each judgment", 0, false},
 		{"a later member has no GitHub facts", func(w *waitingLanding) {
 			w.pull(2).GitHubReadiness = nil
-		}, "Dispatch holds no GitHub facts of #2", 2},
+		}, "Dispatch holds no GitHub facts of #2", 2, true},
 		{"a later member's rank is not read", func(w *waitingLanding) {
 			w.pull(2).Rank.Known = false
-		}, "the delivery rank of #2 is not read", 2},
+		}, "the delivery rank of #2 is not read", 2, false},
 		{"a later member's issue is missing", func(w *waitingLanding) {
 			w.pull(2).ClaimIssueMissing = true
-		}, "Dispatch does not hold the issue that #2 claims", 2},
+		}, "Dispatch does not hold the issue that #2 claims", 2, false},
 		{"the window still reads a member's conflicts", func(w *waitingLanding) {
 			w.readiness.Evaluation.Admissions = slices.DeleteFunc(w.readiness.Evaluation.Admissions,
 				func(a mergewindow.Admission) bool { return a.Number == 2 })
 			w.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", PullRequests: []mergewindow.PullRequestVerdict{
 				{Number: 2, Kind: mergewindow.NotJudged, ConflictReadPending: true}}}}
-		}, "the merge window still reads whether #2 conflicts", 2},
+		}, "the merge window still reads whether #2 conflicts", 2, false},
 		{"the window has no verdict of a member", func(w *waitingLanding) {
 			w.noVerdict(2)
-		}, "the merge window has no verdict of #2 at its tested head, since it has not read the revisions of the CI records", 2},
+		}, "the merge window has no verdict of #2 at its tested head, since it has not read the revisions of the CI records", 2, false},
 		{"GitHub does not answer for a member", func(w *waitingLanding) {
 			delete(w.g.pulls, 1)
-		}, "GitHub does not answer the merge bot's read of #1", 1},
+		}, "GitHub does not answer the merge bot's read of #1", 1, true},
 		{"a step fails each time", func(w *waitingLanding) {
 			w.g.failPrepare = true
-		}, "a step of the landing fails each time", 0},
+		}, "a step of the landing fails each time", 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -155,6 +159,10 @@ func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *
 				t.Fatalf("the bot warned before the limit:\n%s", w.logs.String())
 			}
 			w.stepAfter(t, time.Second)
+			if row.unanswered {
+				w.requireLeft(t, row.member, "no merge for 10 minutes: "+row.reason)
+				return
+			}
 			w.stepAfter(t, mergebot.LandingWaitLimit)
 			w.requireOpen(t, "after two limits, with every member in the next group,")
 			if got := w.warnings(row.reason); got != 2 || len(w.g.merges()) != 0 {
@@ -173,7 +181,12 @@ func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *
 
 func (w *waitingLanding) noVerdict(numbers ...int) {
 	e := &w.readiness.Evaluation
-	e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return slices.Contains(numbers, a.Number) })
+	e.Admissions = slices.Clone(e.Admissions)
+	for i := range e.Admissions {
+		if slices.Contains(numbers, e.Admissions[i].Number) {
+			e.Admissions[i].Kind = mergewindow.NotJudged
+		}
+	}
 	for _, number := range numbers {
 		e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: w.pull(number).Head, PullRequests: []mergewindow.PullRequestVerdict{
 			{Number: number, Kind: mergewindow.NotJudged, Unread: []string{"the revisions of the CI records"}}}})
@@ -240,8 +253,8 @@ func TestALandingWaitsForIssueResultsThatItCannotRead(t *testing.T) {
 // test run. The same landing then merges from its staging.
 func TestALandingGoesOnFromItsStagingOnceTheFactIsThere(t *testing.T) {
 	w := newWaitingLanding(t, 2)
-	held := w.pull(2).GitHubReadiness
-	w.pull(2).GitHubReadiness = nil
+	rank := &w.pull(2).Rank
+	rank.Known = false
 	w.step(t)
 	w.nextGroup(t, 1)
 	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
@@ -249,7 +262,7 @@ func TestALandingGoesOnFromItsStagingOnceTheFactIsThere(t *testing.T) {
 	w.nextGroup(t, 1, 2)
 	w.stepAfter(t, 3*mergebot.LandingWaitLimit)
 	w.requireOpen(t, "long after the limit, with every member in the next group,")
-	w.pull(2).GitHubReadiness = held
+	rank.Known = true
 	w.landSteps(t, w.g, 2)
 	if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
 		t.Fatalf("the landing did not go on from its tested staging: merges=%v stagings=%d", got, len(w.all(t)))
@@ -294,7 +307,8 @@ func TestALandingsWaitGoesOnAcrossARestart(t *testing.T) {
 		t.Fatalf("the bot warned %d times before the limit:\n%s", got, w.logs.String())
 	}
 	w.stepAfter(t, time.Second)
-	if got := w.warnings("the delivery rank of #2 is not read"); got != 1 {
+	group := w.first(t).Group.String()
+	if got := len(logLines(w.logs.String(), "level=WARN", "landing stands still", "repo="+stagingRepo, "group="+group, "member=2", "waited=10m0s", "the delivery rank of #2 is not read")); got != 1 {
 		t.Fatalf("the bot warned %d times at the limit, want once:\n%s", got, w.logs.String())
 	}
 }
@@ -307,7 +321,7 @@ func TestALandingThatEveryMemberLeftOwesNoSecondNotice(t *testing.T) {
 	holdNewStagings(w.stagingRig)
 	w.step(t)
 	w.stepAfter(t, mergebot.MergeCallWait)
-	w.step(t)
+	w.stepAfter(t, mergebot.MergeCallWait)
 	left := departures(t, w.stagingRig, w.staging)
 	if w.open(t) || len(left) != 2 || !left[1].told || !left[2].told {
 		t.Fatalf("setup: open=%t left=%+v\n%s", w.open(t), left, w.logs.String())
@@ -338,7 +352,7 @@ func TestAMemberThatLeavesShowsNoErrorOfAFailedRead(t *testing.T) {
 // One limit is enough for each member that the landing waits for: they leave in one step, and the
 // others merge in it. A member that the next group takes stays, and the bot warns of it at that limit.
 func TestALandingLeavesOutEachMemberThatItWaitsForAtOneLimit(t *testing.T) {
-	const reason = "Dispatch holds no GitHub facts of #"
+	reason := func(number int) string { return fmt.Sprintf("the delivery rank of #%d is not read", number) }
 	for _, row := range []struct {
 		name            string
 		next, left      []int
@@ -351,21 +365,39 @@ func TestALandingLeavesOutEachMemberThatItWaitsForAtOneLimit(t *testing.T) {
 			t.Parallel()
 			w := newWaitingLanding(t, 4)
 			for number := 2; number <= 4; number++ {
-				w.pull(number).GitHubReadiness = nil
+				w.pull(number).Rank.Known = false
 			}
 			w.step(t)
 			w.nextGroup(t, row.next...)
 			w.stepAfter(t, mergebot.LandingWaitLimit)
 			left := departures(t, w.stagingRig, w.staging)
-			if got := slices.Sorted(maps.Keys(left)); !slices.Equal(got, row.left) || len(w.g.merges()) != row.merges || w.warnings(reason+"3") != row.warning {
-				t.Fatalf("at the limit %v left, with %v merged and %d warnings; want %v, %d and %d\n%s", got, w.g.merges(), w.warnings(reason+"3"), row.left, row.merges, row.warning, w.logs.String())
+			if got := slices.Sorted(maps.Keys(left)); !slices.Equal(got, row.left) || len(w.g.merges()) != row.merges || w.warnings(reason(3)) != row.warning {
+				t.Fatalf("at the limit %v left, with %v merged and %d warnings; want %v, %d and %d\n%s", got, w.g.merges(), w.warnings(reason(3)), row.left, row.merges, row.warning, w.logs.String())
 			}
 			for number, d := range left {
-				if want := fmt.Sprintf("no merge for 10 minutes: %s%d", reason, number); d.reason != mergebot.LeftNotReady || d.test != want {
+				if want := "no merge for 10 minutes: " + reason(number); d.reason != mergebot.LeftNotReady || d.test != want {
 					t.Errorf("#%d left as %q for %q, want not ready for %q", number, d.reason, d.test, want)
 				}
 			}
 		})
+	}
+}
+
+// While GitHub answers for no member, none leaves: the fault is not one member's.
+func TestALandingWaitsForEachMemberWhileGitHubAnswersNone(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	pulls := maps.Clone(w.g.pulls)
+	clear(w.g.pulls)
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireOpen(t, "while GitHub answers for nobody")
+	if got := w.warnings("GitHub does not answer the merge bot's read of #1"); got != 1 {
+		t.Fatalf("the bot warned %d times, want once:\n%s", got, w.logs.String())
+	}
+	maps.Copy(w.g.pulls, pulls)
+	w.landSteps(t, w.g, 3)
+	if !landed(t, w.stagingRig) || len(w.g.merges()) != 3 {
+		t.Fatalf("the landing did not go on once GitHub answered: %v\n%s", w.g.merges(), w.logs.String())
 	}
 }
 

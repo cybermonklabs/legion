@@ -590,7 +590,7 @@ func landed(t *testing.T, r *stagingRig) bool {
 	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&discarded); err != nil {
 		t.Fatal(err)
 	}
-	return s.Verdict == mergebot.StagingPassed && !s.EndedAt.IsZero() && !discarded
+	return (s.Verdict == mergebot.StagingPassed || s.Verdict == mergebot.StagingLands) && !s.EndedAt.IsZero() && !discarded
 }
 
 func landingFailure(t *testing.T, r *stagingRig) string {
@@ -1122,6 +1122,8 @@ func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.wrongTree = true
 	r.landSteps(t, g, 4)
+	holdNewStagings(r)
+	r.step(t)
 	if len(g.merges()) != len(r.group.Members) || !landed(t, r) || !strings.Contains(r.logs.String(), "another-tree") {
 		t.Fatalf("an untested tree on main was not reported, or stopped the landing: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
 	}

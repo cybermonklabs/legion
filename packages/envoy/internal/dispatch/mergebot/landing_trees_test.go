@@ -32,7 +32,7 @@ func TestALandingGoesOnWhereAMergeGivesATreeThatNoStagingTested(t *testing.T) {
 	if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3"}) || !landed(t, w.stagingRig) {
 		t.Fatalf("the difference stopped the landing: %v\n%s", got, w.logs.String())
 	}
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=partial-2", "tested=tested-2"); len(got) != 1 || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=2", "tree=partial-2", "tested=tested-2"); len(got) != 1 || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
 		t.Fatalf("want one error that names #2 and both trees:\n%s", w.logs.String())
 	}
 	w.step(t)
@@ -78,22 +78,23 @@ func TestALandingComparesATreeOnceGitHubAnswersIt(t *testing.T) {
 	w.g.commits["member-commit-1"] = tested
 	w.now = w.now.Add(mergebot.MergeCallWait)
 	w.landSteps(t, w.g, 1)
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || !landed(t, w.stagingRig) {
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=1"); len(got) != 1 || !landed(t, w.stagingRig) {
 		t.Fatalf("landed=%t, %d errors name #1, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
 	}
 }
 
-// A staging commit that GitHub never answers hides no difference of the last merge, whose tested tree
-// the bot holds itself.
-func TestALandingComparesItsLastTreeWithNoReadOfGitHub(t *testing.T) {
-	w := newTreeLanding(t, "partial-1", "tree")
+// While GitHub does not answer one staging commit, the bot does not know whether that merge differed.
+// So it compares each later one by its own change. A last merge that brings the tested tree back can
+// still hold a change that nobody tested, and it is told.
+func TestALandingComparesTheChangeOfAMergeAfterOneThatItCannotCompare(t *testing.T) {
+	w := newTreeLanding(t, "tested-1", "tree")
 	delete(w.g.commits, "member-commit-1")
-	w.g.wrongTree = true
+	w.builder.changeTree = "own-change"
 	w.landSteps(t, w.g, 2)
 	for range 2 {
 		w.stepAfter(t, mergebot.MergeCallWait)
 	}
-	got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree")
+	got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=2", "tree=tree", "tested=own-change")
 	if len(got) != 1 || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
 		t.Fatalf("%d errors name #2, want 1 and no other:\n%s", len(got), w.logs.String())
 	}
@@ -113,7 +114,7 @@ func TestALandingThatEndedIsStillComparedWithItsTestedTrees(t *testing.T) {
 	for range 2 {
 		w.stepAfter(t, mergebot.MergeCallWait)
 	}
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || len(w.told) != 1 || w.told[0].Number != 1 {
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=1"); len(got) != 1 || len(w.told) != 1 || w.told[0].Number != 1 {
 		t.Fatalf("told=%+v and %d errors name #1, want one of each:\n%s", w.told, len(got), w.logs.String())
 	}
 }
@@ -142,9 +143,10 @@ func TestAStacksUnreadLayerHidesNoDifferenceOfAnother(t *testing.T) {
 	r.builder.memberCommits = true
 	r, g := finishLandingRig(t, r, 2, 1, 2)
 	w := waitingLandingOn(t, r, g)
-	g.wrongTree = true
+	g.wrongTree, w.builder.changeTree = true, "tree"
 	w.landSteps(t, g, 2)
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree"); len(got) != 1 {
+	w.step(t)
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=2", "tree=another-tree", "tested=tree"); len(got) != 1 {
 		t.Fatalf("%d errors name #2, want 1: calls=%v\n%s", len(got), g.calls, w.logs.String())
 	}
 }
@@ -180,7 +182,7 @@ func TestALandingComparesTheChangeOfAMergeAfterAMemberLeft(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || !strings.Contains(got[0], "number=3") || len(w.told) != 1 || w.told[0].Number != row.number || w.told[0].TestedTree != row.tree {
+			if len(got) != 1 || !strings.Contains(got[0], "member=3") || len(w.told) != 1 || w.told[0].Number != row.number || w.told[0].TestedTree != row.tree {
 				t.Fatalf("told=%+v, want one error and one notice of #3\n%s", w.told, w.logs.String())
 			}
 		})

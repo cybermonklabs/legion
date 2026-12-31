@@ -310,7 +310,7 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 				t.Fatal(err)
 			}
 			if moved {
-				if lowerDepartures != 1 || rows[1].RefusedKind == mergebot.RefusedByGitHub || !strings.Contains(landingFailure(t, r), "is not one commit on") {
+				if lowerDepartures != 1 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedByGitHub || !strings.Contains(landingFailure(t, r), "is not one commit on") {
 					t.Fatalf("a lower layer merged on another parent counted as the bot's: lower departures=%d row=%+v failure=%q", lowerDepartures, rows[1], landingFailure(t, r))
 				}
 				return

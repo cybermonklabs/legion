@@ -353,7 +353,7 @@ func TestTheEndOfALandingOwesNothingToAMemberThatLeft(t *testing.T) {
 		t.Fatalf("DiscardStaging = %v, %v", ok, err)
 	}
 	owed, err := s.UntoldLeft(ctx, g.Repo, 10)
-	if err != nil || len(owed) != 1 || owed[0].Number != stayed.Number || owed[0].Reason != mergebot.StagingStalled {
+	if err != nil || len(owed) != 1 || owed[0].Number != stayed.Number || owed[0].Reason != mergebot.LeftStalled {
 		t.Fatalf("owed %+v (%v), want one notice of the stall, to #%d", owed, err, stayed.Number)
 	}
 }

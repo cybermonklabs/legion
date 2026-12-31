@@ -736,8 +736,10 @@ the pull requests that group leaves out as `cooling_down` or `beyond_size`, and 
 begins it builds the group again, without waiting for the window's next pass. The window takes a
 waiting pull request as one that the bot will not take, so it holds no other pull request. When
 the wait ends, the pull request returns with the window's next judgment. A start of a staging reads
-its members' waits again in its own transaction. Each member's issue notice includes its own
-database-derived retry deadline; the current staging API schema does not expose that deadline.
+its members' waits again in its own transaction. The notice of a `stalled` or
+`cancelled_three_times` ending includes the member's own database-derived retry deadline. The notice
+of a member whose merge GitHub refused twice has none, since its staging has not ended by then. The
+current staging API schema does not expose the deadline.
 
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
 [StagingMemberCooldowns](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
@@ -877,9 +879,10 @@ the two trees. A difference stops nothing: the bot logs the error
 `dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
 rest of the group. One different tree makes the trees of the later merges different too. So after it
 the bot compares each later merge as after a departure, by its own change, and reports each one that
-differs. The comparison holds no merge and no landing. Each staging step makes the ones that are owed,
-also after their landing ended, and one minute after a comparison that failed it tries again. A
-merge that could not be compared for 24 hours is not compared.
+differs. It does so too after a merge that it could not compare yet. The comparison holds no merge
+and no landing. Each staging step makes the comparisons that are owed, also after their landing
+ended. One minute after a comparison that failed, the bot tries again. It gives up on a merge that
+it could not compare for 24 hours.
 
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
@@ -989,10 +992,12 @@ A member leaves:
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
 - after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
   member and the group that the bot recorded last, in the same mode and on the same base, goes
-  without it. Each such member leaves in that one step.
+  without it. Where the landing waits for GitHub's answer for that member, it also leaves if GitHub
+  answers for another member. Each such member leaves in that one step.
 
-Where every member left and none merged, the bot discards the staging, which ends `not_ready`, so the
-same heads can be tested again on the same base.
+Where every member left and none merged, the bot discards the staging, which ends `not_ready`. The
+bot can then test the same group again on the same base, without the heads that it excludes or that
+wait.
 
 ### Waits
 
@@ -1004,12 +1009,14 @@ merge (`mergebot.GitMergeLimit`). A merge call that did not reach GitHub is also
 calls again each minute, and the member does not leave for it.
 
 After 10 minutes without a merge or a departure, and again every 10 minutes, the bot logs the warning
-`dispatch: merge bot: landing stands still` with the reason. It logs the same line where it can start
-no staging, and where a passed staging is open in a mode in which the bot does nothing. From one
-minute on, `GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with its reason, its
-pull request where it waits for one, and the time of the last merge or departure, or of the pass. A
-bot that restarts goes on from that time, and counts the minute after a refusal from the refusal. A
-reader who misses a project sees that there is a wait, and not its words.
+`dispatch: merge bot: landing stands still` with the reason. The fields `repo`, `group`, `member` and
+`waited` give the repository, the group, the pull request that it waits for (0 for none) and the
+length of the wait. The bot logs the same line, with no group, where it can start no staging, and
+also where a passed staging is open in a mode in which the bot does nothing. From one minute on,
+`GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with its reason, its pull request
+where it waits for one, and the time of the last merge or departure, or of the pass. A bot that
+restarts goes on from that time, and counts the minute after a refusal from the refusal. A reader who
+misses a project sees that there is a wait, and not its words.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
