@@ -372,8 +372,7 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 
 // TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,
 // named by its id, answers the unlisted person a private project's document exactly as a document
-// that does not exist, before any model call, at both versions; the owner's Define of it is not
-// refused as one.
+// that does not exist, before any model call; the owner's Define of it is not refused as one.
 // If this test fails because it is brittle, delete it.
 func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
@@ -381,12 +380,12 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	define := func(path, document, login string) *httptest.ResponseRecorder {
+	const path = "/api/v2/definitions"
+	define := func(document, login string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"document": document, "words": []string{"handbook"}}, login)
 	}
-	const path = "/api/v2/definitions"
 	before := len(stand.Requests())
-	hidden, missing := define(path, rig.Private.Document, apitest.UnlistedPerson), define(path, apitest.MissingDocument, apitest.UnlistedPerson)
+	hidden, missing := define(rig.Private.Document, apitest.UnlistedPerson), define(apitest.MissingDocument, apitest.UnlistedPerson)
 	for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
 		t.Errorf("POST %s of the private project's document: %s", path, difference)
 	}
@@ -394,7 +393,7 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 		t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
 	}
 	owned := apitest.WantStatus(t, "the owner's Define of the private document",
-		define(path, rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
+		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
 	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
 	apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)

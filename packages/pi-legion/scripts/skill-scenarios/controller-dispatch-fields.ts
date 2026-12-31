@@ -571,7 +571,10 @@ const SCOPED_BODY = [
     fields: exclusions(["action", "test-only control input"]),
   },
   {
-    match: routes([["POST", "/api/v2/definitions"]]),
+    match: routes([
+      ["POST", "/api/v1/definitions"],
+      ["POST", "/api/v2/definitions"],
+    ]),
     fields: exclusions(
       [
         "document",

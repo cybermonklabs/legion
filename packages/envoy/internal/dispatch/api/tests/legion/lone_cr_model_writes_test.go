@@ -42,15 +42,14 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 		Reply: modeltest.Reply{Text: string(reply)},
 	})
 	askID := rig.Ask(apitest.RewriteQuestion)
-	define := func(t *testing.T, path, selection string) core.DefinitionReadForTest {
+	define := func(t *testing.T, selection string) core.DefinitionReadForTest {
 		t.Helper()
-		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 			map[string]any{"ask_id": askID, "words": []string{selection}}, "alice"), http.StatusCreated)
 		return apitest.DecodeBody[core.DefinitionReadForTest](t, response)
 	}
-	const path = "/api/v2/definitions"
 	t.Run("selection", func(t *testing.T) {
-		id := define(t, path, selected).ID
+		id := define(t, selected).ID
 		var kept, asked []string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select words from definitions where id = $1::uuid`, id).Scan(&kept); err != nil {
 			t.Fatalf("read the definition's words: %v", err)
@@ -67,7 +66,7 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 		}
 	})
 	t.Run("definitions", func(t *testing.T) {
-		id := rig.CompletedDefinition("alice", define(t, path, modelSelection)).ID
+		id := rig.CompletedDefinition("alice", define(t, modelSelection)).ID
 		var encoded []byte
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select definitions from definitions where id = $1::uuid`, id).Scan(&encoded); err != nil {
 			t.Fatalf("read the definition's definitions: %v", err)

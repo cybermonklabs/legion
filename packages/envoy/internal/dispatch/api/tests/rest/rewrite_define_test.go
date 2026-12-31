@@ -1618,14 +1618,15 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 
 // A Define of words in a document a database holds marked deleted is refused 410 ARTIFACT_DELETED,
 // naming who deleted the document and when, before any model call and with no definition stored
-// (defineSubject): the document named by its id, and an ask whose record reads
-// the document - the decision block it holds, a question of the issue anchored to its words, and a
-// question of a project document, its owner. Each mark is one a build of the marked delete left
+// (defineSubject): an issue's document and a project's document, each named by its id, and an ask
+// whose record reads the document - the decision block it holds, a question of the issue anchored to
+// its words, and a question of a project document, its owner. Each mark is one a build of the marked delete left
 // (markDeleted); the control: each is defined once the mark is gone (unmarkDeleted).
 func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	guide := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/RWD", "guide.md", "# Guide\n\nThe store holds the held texts.\n").Artifact
 	anchored := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
@@ -1634,7 +1635,8 @@ func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 		body           map[string]any
 	}
 	rows := []defineRow{
-		{"the document named by its id", notes.ID, map[string]any{"document": notes.ID, "words": []string{"store"}}},
+		{"an issue's document named by its id", notes.ID, map[string]any{"document": notes.ID, "words": []string{"store"}}},
+		{"a project's document named by its id", guide.ID, map[string]any{"document": guide.ID, "words": []string{"store"}}},
 		{"a question anchored to the document's words", notes.ID, map[string]any{"ask_id": anchored, "words": []string{"store"}}},
 	}
 	for _, subject := range rig.AsksOfDeletableDocuments() {
