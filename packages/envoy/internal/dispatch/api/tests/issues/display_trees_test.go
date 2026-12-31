@@ -24,14 +24,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func openAPIDocuments(t *testing.T) map[string]map[string]any {
+type openAPIDocuments map[core.ApiVersionForTest]map[string]any
+
+func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
 	t.Helper()
-	documents := map[string]map[string]any{}
+	documents := openAPIDocuments{}
 	for _, version := range testserver.OpenAPIVersions {
 		node, _ := testserver.ReadOpenAPITreeOf(t, version)
-		documents[fmt.Sprintf("/api/v%d", version)], _ = node.(map[string]any)
+		documents[version], _ = node.(map[string]any)
 	}
 	return documents
+}
+
+func (d openAPIDocuments) of(t *testing.T, pattern string) map[string]any {
+	t.Helper()
+	for version, document := range d {
+		if strings.HasPrefix(pattern, fmt.Sprintf("/api/v%d/", version)) {
+			return document
+		}
+	}
+	t.Fatalf("no OpenAPI document is of the version of %s", pattern)
+	return nil
 }
 
 // Every route class the dashboard reads stored text from carries that text's display tree beside
@@ -88,7 +101,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		"body": commentBody, "reply_to": commentID,
 	})
 
-	documents := openAPIDocuments(t)
+	documents := readOpenAPIDocuments(t)
 	for _, test := range []struct{ name, pattern, target, textPath, treePath string }{
 		{"the issue's comment list", "/api/v1/issues/{key}/comments",
 			"/api/v1/issues/" + issue.Key + "/comments", "0.body", "0.body_tree"},
@@ -130,7 +143,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			if test.target != "" {
 				apitest.RequireDisplayTree(t, handler, test.target, test.textPath, test.treePath)
 			}
-			apitest.RequireTreeInAnswerSchema(t, documents[test.pattern[:len("/api/v1")]], test.pattern, test.treePath)
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, test.pattern), test.pattern, test.treePath)
 		})
 	}
 
@@ -322,7 +335,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	trees := func(text string) json.RawMessage {
 		return apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
 	}
-	documents := openAPIDocuments(t)
+	documents := readOpenAPIDocuments(t)
 	byID := map[string]json.RawMessage{
 		"/summary": trees(summary), "/notes": trees(notes), "/proof/0": trees(first), "/proof/2": trees(third),
 	}
@@ -365,7 +378,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 			if !reflect.DeepEqual(got, read.want) {
 				t.Errorf("GET %s %s =\n\t%s\nwant the tree of each string the card draws\n\t%s", read.target, read.trees, got, read.want)
 			}
-			apitest.RequireTreeInAnswerSchema(t, documents[read.pattern[:len("/api/v1")]], read.pattern, read.trees+".summary")
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, read.pattern), read.pattern, read.trees+".summary")
 		})
 	}
 }

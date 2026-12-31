@@ -74,14 +74,19 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	if response.Code != http.StatusOK {
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[collaboratorsAnswer](t, response)
-	if answer.IssueKey != key {
-		t.Fatalf("collaborators issue_key = %q, want %q", answer.IssueKey, key)
+	read := apitest.DecodeBody[struct {
+		IssueKey       string `json:"issue_key"`
+		LegionRegistry string `json:"legion_registry"`
+		Items          []struct {
+			core.CollaboratorAgent
+			Login string `json:"login"`
+		} `json:"items"`
+	}](t, response)
+	if read.IssueKey != key {
+		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	for _, row := range apitest.DecodeBody[core.PageForTest[struct {
-		core.CollaboratorAgent
-		Login string `json:"login"`
-	}]](t, response).Items {
+	answer := collaboratorsAnswer{issues.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
 			answer.People = append(answer.People, core.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})

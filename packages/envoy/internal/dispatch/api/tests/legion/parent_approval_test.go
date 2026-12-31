@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -65,9 +64,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 	f.RequireReview(t, draft.Artifact.ID, 2)
 	f.RequireNoAsk(t, child.Key)
 
-	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/issues/"+child.Key+"/checks", nil, "alice")
-	apitest.RequireTaken(t, "read the child's checks", read, http.StatusOK)
-	checks := apitest.DecodeBody[core.PageForTest[displaymodel.CheckBlock]](t, read).Items
+	checks := testserver.ReadChecksV2(t, f.Rig.Handler, child.Key).Checks
 	if len(checks) != 1 || checks[0].BlockID != "carried" || checks[0].Version != 2 || checks[0].Text != apitest.ParentApprovalReadCheck {
 		t.Fatalf("checks after the draft = %+v, want only the approved v2 check", checks)
 	}
@@ -89,9 +86,7 @@ func TestTheFormerParentApprovalDoesNotAuthorizeTheChild(t *testing.T) {
 	newParent := apitest.AsOfIssue(t, f.Rig.Handler, map[string]any{"project": apitest.BrokerTestProject, "title": "Report the archive location"})
 	changed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": newParent.Key}, "alice")
 	apitest.RequireTaken(t, "move the approved child under a different parent", changed, http.StatusOK)
-	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/issues/"+child.Key+"/checks", nil, "alice")
-	apitest.RequireTaken(t, "read checks after changing the parent", read, http.StatusOK)
-	checks := apitest.DecodeBody[core.PageForTest[displaymodel.CheckBlock]](t, read).Items
+	checks := testserver.ReadChecksV2(t, f.Rig.Handler, child.Key).Checks
 	if len(checks) != 1 || checks[0].Version != 2 || checks[0].Text != parentApprovalDraftCheck {
 		t.Fatalf("checks after changing the parent = %+v, want latest v2, not the former parent's v1", checks)
 	}
