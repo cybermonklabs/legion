@@ -265,7 +265,6 @@ go_library(
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/githubrate",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
