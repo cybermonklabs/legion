@@ -3398,10 +3398,8 @@ impl<'a> Engine<'a> {
         left: &Leftovers,
         mut what: For<'_>,
     ) -> Result<Placing> {
-        self.left.remove(unit);
-        self.refused.remove(unit);
-        if let Some(why) = self.other_maker(unit, outputs, ats) {
-            return Ok(Placing::Runs(Why::Excluded(why)));
+        if let Some(runs) = self.begins_placing(unit, outputs, ats) {
+            return Ok(runs);
         }
         let mut gone = Vec::new();
         for (name, kept) in outputs {
@@ -3508,6 +3506,14 @@ impl<'a> Engine<'a> {
             return Ok(Placing::Keeps);
         }
         Ok(Placing::Puts(puts))
+    }
+
+    /// Forgets what the plug-in said of these outputs when they were placed before. Gives why the unit has to run where another one makes one
+    /// of them too.
+    fn begins_placing(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>, ats: &[Option<At>]) -> Option<Placing> {
+        self.left.remove(unit);
+        self.refused.remove(unit);
+        self.other_maker(unit, outputs, ats).map(|why| Placing::Runs(Why::Excluded(why)))
     }
 
     /// The outputs of a unit as they are once it is given out or foreseen: without those that the plug-in left as they are
@@ -3967,6 +3973,15 @@ impl<'a> Engine<'a> {
     ) -> Result<Option<Placing>> {
         if !self.is_quiet() || self.races.is_open() {
             return Ok(None);
+        }
+        let is_there = |kept: &Kept| match kept {
+            Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
+            Kept::Text(_) => true,
+        };
+        if round.units.is_empty() && outputs.values().all(is_there) {
+            // It has nothing to wait for. In most runs that is nearly each unit, so nothing more is asked or noted of it than
+            // [`Engine::placing`] does.
+            return Ok(Some(self.begins_placing(unit, outputs, ats).unwrap_or(Placing::Keeps)));
         }
         for (kept, at) in outputs.values().zip(ats) {
             let Kept::Path(path, content) = kept else { continue };
