@@ -1,7 +1,9 @@
 package cievents
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -514,4 +516,202 @@ func TestAListingsResultComparesItsRunsWithTheRecord(t *testing.T) {
 			t.Errorf("%s: the listing's result is %q, want %q", row.name, got, row.want)
 		}
 	}
+}
+
+const waitsForALock = `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`
+
+func (rig *needsRig) hold(lock string) (release func()) {
+	rig.t.Helper()
+	ctx := context.WithoutCancel(rig.t.Context())
+	tx, err := rig.pool.Begin(ctx)
+	if err != nil {
+		rig.t.Fatalf("open the holder of a lock: %v", err)
+	}
+	release = sync.OnceFunc(func() {
+		if err := tx.Rollback(ctx); err != nil {
+			rig.t.Errorf("release the lock of %q: %v", lock, err)
+		}
+	})
+	rig.t.Cleanup(release)
+	if _, err := tx.Exec(ctx, lock); err != nil {
+		rig.t.Fatalf("take the lock of %q: %v", lock, err)
+	}
+	return release
+}
+
+func (rig *needsRig) closedConnections() int64 {
+	stat := rig.pool.Stat()
+	return stat.NewConnsCount() - int64(stat.TotalConns())
+}
+
+func (rig *needsRig) holds(when, query string, want int) {
+	rig.t.Helper()
+	var got int
+	if err := rig.pool.QueryRow(rig.t.Context(), query).Scan(&got); err != nil {
+		rig.t.Fatalf("%s: %v", when, err)
+	}
+	if got != want {
+		rig.t.Errorf("%s: %q counts %d, want %d", when, query, got, want)
+	}
+}
+
+func (rig *needsRig) quietRunGivenUp(n int) {
+	rig.t.Helper()
+	sha := headSHA(n)
+	rig.openHead(testRepo, n, sha)
+	rig.openRun(int64(n), int64(n), sha, otherApp, mins(0))
+	rig.readRun(int64(n), mins(1430), 200)
+}
+
+func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
+	rig.t.Helper()
+	text := string(rig.metrics.Text("envoy_dispatch_ci_repair_gave_up_objects"))
+	if want := fmt.Sprintf(`envoy_dispatch_ci_repair_gave_up_objects{can_hold="false",head_open="true"} %d`, objects); !strings.Contains(text, want+"\n") {
+		rig.t.Errorf("%s the gauge reads\n%s\nwant %s", when, text, want)
+	}
+	if got := strings.Count(rig.logs.String(), `"msg":"dispatch ci repair: gave up"`); got != lines {
+		rig.t.Errorf("%s the passes logged %d give-ups, want %d", when, got, lines)
+	}
+}
+
+// Each of the three reads of ci_repair_needs hangs in turn on a lock that no other part of the pass
+// needs: the view's own for the list of what is due and for the objects that gave up, and one that
+// refuses writes to the gaps for the note of a gap's reads. The same pass publishes the stored answer
+// and reads the lost object. PostgreSQL has ended the read while the lock still stands, and the pool
+// closed no connection for it. One WARN and the counter name the read. The gauge of the objects that
+// gave up keeps its value, no object is reported twice, and no gap is marked. A gap whose mark is
+// missing has none of its statuses read, or their 24 hours would count from the gap. The next pass does
+// what was left. The pass is shorter than the time after which PostgreSQL ends the idle holder of the
+// lock. Controls: one of the reads has no limit; the context's end stands in for the statement's limit;
+// the gauge falls to 0, or the seen objects are forgotten, after a read that ran out of time; the
+// statuses of an unmarked gap are read.
+func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
+	t.Parallel()
+	const (
+		viewLock = `alter view ci_repair_needs set (security_invoker = on)`
+		gapsLock = `lock table ci_event_gaps in share mode`
+		marked   = `select count(*) from ci_event_gaps where reads_started_at is not null`
+		limit    = 300 * time.Millisecond
+		pass     = 10 * time.Second
+	)
+	lost, unsettled, held := runRead(2), runRead(1001), statusRead(headSHA(761), "ci/old")
+	for _, row := range []struct {
+		name, read, lock  string
+		afterPublish      bool
+		reads, left       []string
+		gaveUp, gaveUpLog int
+		marked            int
+	}{
+		{name: "the list of what is due", read: readOfDue, lock: viewLock,
+			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 2, gaveUpLog: 1},
+		{name: "the note of a gap's reads", read: readOfGapReads, lock: gapsLock,
+			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
+		{name: "the objects that gave up", read: readOfGaveUp, lock: viewLock, afterPublish: true,
+			reads: []string{lost, unsettled, held}, gaveUp: 1, marked: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStreamRig(t, 0, 0)
+			rig.quietRunGivenUp(3001)
+			rig.loseCopies(2)
+			rig.receipt(1, headSHA(7600), contracts.GithubCheckRun, 1, "", 0)
+			rig.set(runRead(1), rig.answer(1, headSHA(7600)))
+			rig.step.publishRefused = func() error { return errors.New("the broker refuses the publish") }
+			if got := rig.passAt(rig.at(0), time.Minute); !slices.Equal(got, runReads(1)) || rig.stored() != 1 {
+				t.Fatalf("the first pass read %q and left %d answers stored, want the first lost run and its answer\n%s", got, rig.stored(), rig.logs)
+			}
+			rig.wantGaveUp("after the first pass", 1, 0)
+
+			rig.receipt(2, headSHA(7601), contracts.GithubCheckRun, 2, "", 0)
+			rig.set(lost, rig.answer(2, headSHA(7601)))
+			rig.doneSuite(2000, rig.openedHead, 1, 1, rig.at(-60))
+			rig.unsettledRun(1001, 2000, rig.openedHead, rig.at(-60))
+			rig.set(unsettled, rig.answer(1001, rig.openedHead))
+			rig.deliver(rig.openedHead, "ci/old", testStart, rig.at(-120))
+			rig.gap(rig.epoch, rig.at(-30), true)
+			rig.set(held, githubFailure("ci/old"))
+			rig.quietRunGivenUp(3002)
+
+			failures, closed := rig.logs.Lines(`"level":"ERROR"`), rig.closedConnections()
+			rig.step.needsReads.limits = map[string]time.Duration{row.read: limit}
+			var release func()
+			if !row.afterPublish {
+				release = rig.hold(row.lock)
+			}
+			unlock := sync.OnceFunc(func() {
+				rig.holds("while the lock stands", waitsForALock, 0)
+				release()
+			})
+			atPublish := unlock
+			if row.afterPublish {
+				atPublish = sync.OnceFunc(func() { release = rig.hold(row.lock) })
+			}
+			rig.step.publishRefused = func() error { atPublish(); return nil }
+			got := rig.passAt(rig.at(5), pass)
+			if release == nil {
+				t.Fatalf("the pass published no stored answer\n%s", rig.logs)
+			}
+			unlock()
+			rig.step.publishRefused = nil
+
+			slices.Sort(got)
+			if want := slices.Sorted(slices.Values(row.reads)); !slices.Equal(got, want) || rig.stored() != 0 {
+				t.Errorf("the pass read %q and left %d answers stored, want %q and none\n%s", got, rig.stored(), want, rig.logs)
+			}
+			if after := rig.logs.Lines(`"level":"ERROR"`); after != failures {
+				t.Errorf("the pass logged a failure:\n%s", strings.TrimPrefix(after, failures))
+			}
+			if after := rig.closedConnections(); after != closed {
+				t.Errorf("the pool closed %d connections, want none", after-closed)
+			}
+			lines := rig.logs.Lines("ran out of time")
+			if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, `"level":"WARN"`) ||
+				!strings.Contains(lines, fmt.Sprintf(`"read":%q,"limit_seconds":%g`, row.read, limit.Seconds())) {
+				t.Errorf("the pass logged %q, want one WARN with the read %s and its limit", lines, row.read)
+			}
+			rig.wantGaveUp("after the slow read", row.gaveUp, row.gaveUpLog)
+			rig.holds("after the slow read", marked, row.marked)
+
+			rig.applyWithReceipts()
+			left := rig.passAt(rig.at(10), time.Minute)
+			slices.Sort(left)
+			if want := slices.Sorted(slices.Values(row.left)); !slices.Equal(left, want) {
+				t.Errorf("the next pass read %q, want %q\n%s", left, want, rig.logs)
+			}
+			rig.wantGaveUp("after the next pass", 2, 1)
+			rig.holds("after the next pass", marked, 1)
+			for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
+				rig.wantTimeouts(read, read == row.read)
+			}
+		})
+	}
+}
+
+func (rig *needsRig) wantTimeouts(read string, once bool) {
+	rig.t.Helper()
+	n := 0
+	if once {
+		n = 1
+	}
+	text := string(rig.metrics.Text("envoy_dispatch_ci_repair_needs_read_timeouts_total"))
+	if want := fmt.Sprintf("envoy_dispatch_ci_repair_needs_read_timeouts_total{read=%q} %d\n", read, n); !strings.Contains(text, want) {
+		rig.t.Errorf("the counter reads\n%s\nwant %s", text, want)
+	}
+}
+
+// A pass that ends while a read of the needs runs has not met the read's limit: it logs the failure of
+// the list and counts nothing. Control: the end of the pass counts as the limit.
+func TestAPassThatEndsInAReadOfTheNeedsCountsNoLimit(t *testing.T) {
+	t.Parallel()
+	rig := newNeedsRig(t)
+	release := rig.hold(`alter view ci_repair_needs set (security_invoker = on)`)
+	rig.passAt(time.Now(), time.Second)
+	release()
+	if lines := rig.logs.Lines("dispatch ci repair: list the owed objects"); !strings.Contains(lines, "read the needs") {
+		t.Errorf("the pass did not end in the list of what is due:\n%s", rig.logs)
+	}
+	if lines := rig.logs.Lines("ran out of time"); lines != "" {
+		t.Errorf("the pass logged a limit: %s", lines)
+	}
+	rig.wantTimeouts(readOfDue, false)
 }

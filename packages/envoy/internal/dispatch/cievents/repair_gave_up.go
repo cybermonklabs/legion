@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -40,8 +42,8 @@ type givenUp struct {
 	canHold, headOpen        bool
 }
 
-func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
-	all, err := collect(ctx, s.Pool, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
+func givenUpObjects(ctx context.Context, q store.Queryer, now time.Time) ([]givenUp, error) {
+	return collect(ctx, q, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
 			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
 			coalesce(n.read_at, n.gave_up_at), n.can_hold,
 			exists (select 1 from pull_request_heads h
@@ -52,7 +54,14 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 		return []any{&g.key.kind, &g.repo, &g.key.sha, &g.key.id, &g.key.name, &g.key.attempt, &g.need, &g.origin,
 			&g.gaveUp, &g.lastRead, &g.canHold, &g.headOpen}
 	}, now)
-	if err != nil {
+}
+
+func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
+	var all []givenUp
+	if err := s.underNeedsLimit(ctx, readOfGaveUp, "begin read only", func(ctx context.Context, tx pgx.Tx) (err error) {
+		all, err = givenUpObjects(ctx, tx, now)
+		return err
+	}); err != nil {
 		return err
 	}
 	s.mu.Lock()

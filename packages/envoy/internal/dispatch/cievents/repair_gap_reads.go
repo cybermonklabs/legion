@@ -3,7 +3,11 @@ package cievents
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
+
+const statusBeforeGap = 12
 
 const presentEpoch = `(select p.stream_epoch from ci_event_positions p
 	where p.durable in ('dispatch-ci-copies', 'dispatch-ci') and p.worker = 0
@@ -51,8 +55,10 @@ func (s *RepairStep) noteGapReads(ctx context.Context, answersThrough, now time.
 	var started, ended bool
 	var heads int
 	stream := s.Publisher.CopyStream()
-	if err := s.Pool.QueryRow(ctx, gapReads, now, copyPositionKey(stream), stream, s.Waits.W.Microseconds(), answersThrough).
-		Scan(&started, &ended, &heads); err != nil {
+	if err := s.underNeedsLimit(ctx, readOfGapReads, "begin", func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, gapReads, now, copyPositionKey(stream), stream, s.Waits.W.Microseconds(), answersThrough).
+			Scan(&started, &ended, &heads)
+	}); err != nil {
 		return err
 	}
 	const endLine = "dispatch ci repair: the reads after a gap ended"

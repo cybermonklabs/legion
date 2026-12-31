@@ -1,19 +1,68 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const stuckAfter = 2 * time.Minute
+
+// CIRepairNeedsReadLimit is the statement_timeout of each of the three statements of a pass that read
+// ci_repair_needs. The view's cost grows with the record, and after each of these reads the pass has
+// lost objects to read, so at the limit it goes on without the answer.
+const CIRepairNeedsReadLimit = 20 * time.Second
+
+const needsReadOverrun = 5 * time.Second
+
+const (
+	readOfDue      = "due"
+	readOfGapReads = "gap_reads"
+	readOfGaveUp   = "gave_up"
+)
+
+var errNeedsReadLimit = errors.New("a read of the needs reached its limit")
+
+type needsReads struct {
+	timeouts *metrics.Counter
+	limits   map[string]time.Duration
+}
+
+func (s *RepairStep) registerNeedsReads(registry *metrics.Registry) {
+	s.needsReads.timeouts = registry.NewCounter("envoy_dispatch_ci_repair_needs_read_timeouts_total",
+		"Reads of the view of the owed CI objects that a pass of the CI repair went on without, as they reached their limit, by read")
+	for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
+		s.needsReads.timeouts.Declare([2]string{"read", read})
+	}
+}
+
+func (s *RepairStep) underNeedsLimit(ctx context.Context, read, begin string, run func(context.Context, pgx.Tx) error) error {
+	limit := cmp.Or(s.needsReads.limits[read], CIRepairNeedsReadLimit)
+	bounded, cancel := context.WithTimeout(ctx, limit+needsReadOverrun)
+	defer cancel()
+	err := pgx.BeginTxFunc(bounded, s.Pool, pgx.TxOptions{BeginQuery: begin + "; " + store.StatementTimeoutSetting(limit)},
+		func(tx pgx.Tx) error { return run(bounded, tx) })
+	if err == nil || ctx.Err() != nil || bounded.Err() == nil && store.ReadCancellation(ctx, err) != store.TimedOut {
+		return err
+	}
+	s.needsReads.timeouts.Inc([2]string{"read", read})
+	s.log().Warn("dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it",
+		"read", read, "limit_seconds", limit.Seconds(), "error", err)
+	return errNeedsReadLimit
+}
 
 var reasons = map[int]string{3: contracts.RepairSuiteShort, 4: contracts.RepairUnresolved, 5: contracts.RepairBodyOmitted}
 
@@ -35,12 +84,16 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the position of the repair's answers: %w", err)
 	}
-	due, err := s.dueNeeds(ctx, cutoff, answersThrough, now)
-	if err != nil {
+	var due []owed
+	if err := s.underNeedsLimit(ctx, readOfDue, "begin read only", func(ctx context.Context, tx pgx.Tx) (err error) {
+		due, err = s.dueNeeds(ctx, tx, cutoff, answersThrough, now)
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the needs: %w", err)
 	}
 	if err := s.noteGapReads(ctx, answersThrough, now); err != nil {
-		return nil, fmt.Errorf("note the reads after a gap: %w", err)
+		due = slices.DeleteFunc(due, func(n owed) bool { return n.need == statusBeforeGap })
+		return due, fmt.Errorf("note the reads after a gap: %w", err)
 	}
 	return due, nil
 }

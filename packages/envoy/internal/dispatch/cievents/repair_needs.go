@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -52,8 +53,8 @@ func (n owed) key() lanerepair.Object {
 	return receiptObjectKey(o)
 }
 
-func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, answersThrough, now time.Time) ([]owed, error) {
-	rows, err := s.Pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
+func (s *RepairStep) dueNeeds(ctx context.Context, q store.Queryer, cutoff, answersThrough, now time.Time) ([]owed, error) {
+	rows, err := q.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
 			origin, due, never_read, can_hold, requests
 		from (
 			select n.*, (n.read_at is null or n.read_at < n.origin) as never_read,

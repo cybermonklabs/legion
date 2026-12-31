@@ -54,6 +54,8 @@ So one lost copy starts one read, not two, and no head waits longer for that, be
 An answer such as a 404 settles no receipt: the objects then wait 10 minutes from the start of that read (`Waits.W`), and longer while the answer is still in `ci_repair_outbox` or the intake has not taken every answer of that time.
 A receipt that the recovery will never read holds nothing back.
 A pass decides all this before it publishes the stored answers.
+It reads the view with three statements: for the objects that are due, for the reads after a recorded gap, and for the objects that the repair gave up on.
+PostgreSQL ends each of them after 20 seconds (`cievents.CIRepairNeedsReadLimit`), and the pass goes on without that answer, so a slow view does not stop the publish of the stored answers or the reads of the lost objects.
 
 An owed object has no claim and its answer is not stored in `ci_repair_outbox`.
 Where the process stops between the read and the publish, or the intake has not applied the answer when the next pass starts, the next pass reads the object again.
@@ -370,6 +372,16 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   A new process logs those of the last 24 hours again.
 
 - `dispatch ci repair: report the objects that gave up` and `dispatch ci repair: list the owed objects` (ERROR): a database or broker read failed, so the pass leaves that part out and the next one tries again.
+
+- `dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it` (WARN): a statement on the view `ci_repair_needs` reached its limit (`limit_seconds`), and the next pass tries again.
+  Where `read` is `due`, the pass reads no object that the record proves owed and does not look at the reads after a gap.
+  Where it is `gap_reads`, the pass reads no status that a gap holds.
+  Where it is `gave_up`, the gauge of the objects that gave up keeps its last value, and a new give-up is not logged and owes no check states until a later pass reads it.
+
+- `envoy_dispatch_ci_repair_needs_read_timeouts_total{read}`: how often that line was written, for each `read`.
+  While it rises for `due` in every pass, no object that the record proves owed is read, and heads that lack one stay not whole.
+  The lost objects are still read and the stored answers are still published.
+  Run no full CI backfill on this release ([needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits)): it gives every commit in the repair's scope rows, and the reads of the view then take longer.
 
 - `dispatch ci repair: the stream of the answers is too full, so these reads stop for this pass` (WARN): once in a pass for each stop, with `reads` (`lost` or `owed`), the bytes that the stream holds (`stream_bytes`), its limit (`stream_limit`) and the share in percent (`stop_percent`).
   The gauge `envoy_dispatch_ci_repair_stream_stop` is 1 for each `reads` that the last pass stopped, else 0.

@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -99,6 +100,7 @@ type RepairStep struct {
 	gaveUp            []metrics.GaugeSample
 	owed              owedReport
 	streamStops       streamStops
+	needsReads        needsReads
 	lastPass          time.Time
 	staleHolds        staleHolds
 	aloneNext         map[lanerepair.Object]bool
@@ -116,13 +118,15 @@ type RepairStep struct {
 // pass's interval, what each installation owes in proven loss ranges and how long that takes to read
 // (envoy_dispatch_ci_repair_owed_objects, envoy_dispatch_ci_repair_drain_seconds_estimate), and which
 // reads the last pass stopped for the fill of the answers' stream
-// (envoy_dispatch_ci_repair_stream_stop).
+// (envoy_dispatch_ci_repair_stream_stop). It also counts the reads of ci_repair_needs that ended at
+// CIRepairNeedsReadLimit (envoy_dispatch_ci_repair_needs_read_timeouts_total).
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, waits Waits, logger *slog.Logger,
 	registry *metrics.Registry) *RepairStep {
 	s := &RepairStep{Pool: pool, Publisher: publisher, Waits: waits, Logger: logger, answers: RepairAnswers(registry)}
 	s.registerGaveUp(registry)
 	s.registerOwed(registry)
 	s.registerStreamStops(registry)
+	s.registerNeedsReads(registry)
 	return s
 }
 
@@ -264,7 +268,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	needs, err := s.listNeeds(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNeedsReadLimit) {
 		s.log().Error("dispatch ci repair: list the owed objects", "error", err)
 	}
 	pass := newRepairPass(start, deadline.Sub(start))
@@ -275,7 +279,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
-	if err := s.noteGaveUp(ctx, s.now()); err != nil {
+	if err := s.noteGaveUp(ctx, s.now()); err != nil && !errors.Is(err, errNeedsReadLimit) {
 		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
 	}
 	pass.due = needs
