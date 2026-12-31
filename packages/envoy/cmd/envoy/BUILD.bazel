@@ -80,6 +80,14 @@ go_binary(
     srcs = ["testdata/emptymain/main.go"],
 )
 
+# keep
+go_binary(
+    name = "envoy_test_serverprobe",
+    testonly = True,
+    srcs = ["testdata/serverprobe/main.go"],
+    deps = ["//packages/envoy/clikit/problem"],
+)
+
 _ENVOY_TEST_BINARIES = json.encode([
     {
         "command": "envoy",
@@ -111,6 +119,13 @@ _ENVOY_TEST_BINARIES = json.encode([
             "path": "$(rlocationpath :envoy_test_emptymain)",
         }],
     },
+    {
+        "command": "serverprobe",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :envoy_test_serverprobe)",
+        }],
+    },
 ])
 
 _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
@@ -118,6 +133,7 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     ":envoy_testhooks",
     ":envoy_test_emptymain",
     ":envoy_test_natsprobe",
+    ":envoy_test_serverprobe",
     ":go_files",
     "//packages/envoy/clikit:go_files",
 ]
