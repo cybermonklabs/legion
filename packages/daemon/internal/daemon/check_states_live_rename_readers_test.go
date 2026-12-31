@@ -26,7 +26,7 @@ func init() {
 
 const (
 	statesOrderName  = "`Legion merge order`"
-	statesWindowName = "`merge-window`"
+	statesWindowName = "merge-window"
 )
 
 var statesMergerWindowRead = []string{
