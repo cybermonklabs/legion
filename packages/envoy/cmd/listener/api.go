@@ -578,7 +578,7 @@ func (d *listenerDeps) deliberateSessionSend(r *http.Request, record *requestRec
 		return false
 	}
 	if caller, ok := brokerCaller(r); ok {
-		return caller.Session != "" && !daemonCaller(r)
+		return false && caller.Session != "" && !daemonCaller(r) // CONTROL: no session send is deliberate
 	}
 	if principal := verifiedPrincipal(r); principal != "" {
 		return d.dispatchFieldRefusal(r, "source") != ""
