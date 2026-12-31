@@ -4,10 +4,16 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -107,7 +113,64 @@ func requireReopenedRuleParent(t *testing.T, rig testserver.RuleRig, parent stri
 
 func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	var profiling sync.Mutex
+	markedAt, current := started, "server start"
+	phases := make(map[string]time.Duration)
+	type tally struct {
+		count int
+		spent time.Duration
+	}
+	tallies := make(map[string]*tally)
+	var row map[string]*tally
+	keyed := regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
+	seconds := func(d time.Duration) string { return fmt.Sprintf("%.6f", d.Seconds()) }
+	mark := func(next string) {
+		profiling.Lock()
+		defer profiling.Unlock()
+		now := time.Now()
+		phases[current] += now.Sub(markedAt)
+		markedAt, current = now, next
+	}
+	t.Cleanup(func() {
+		mark("")
+		var sum time.Duration
+		for _, phase := range slices.Sorted(maps.Keys(phases)) {
+			sum += phases[phase]
+			t.Logf("reopen profile phase=%s seconds=%s", strings.ReplaceAll(phase, " ", "_"), seconds(phases[phase]))
+		}
+		for _, class := range slices.Sorted(maps.Keys(tallies)) {
+			t.Logf("reopen profile requests=%s count=%d seconds=%s", class, tallies[class].count, seconds(tallies[class].spent))
+		}
+		t.Logf("reopen profile total seconds=%s phase_sum=%s", seconds(markedAt.Sub(started)), seconds(sum))
+	})
+	defer mark("test cleanup")
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.RuleProject}, DocumentClock: clocktest.Held()})
+	t.Cleanup(func() { mark("rig cleanup") })
+	mark("rig setup")
+	served := rig.Handler
+	rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		served.ServeHTTP(w, r)
+		spent := time.Since(began)
+		status := 0
+		if recorder, ok := w.(*httptest.ResponseRecorder); ok {
+			status = recorder.Code
+		}
+		profiling.Lock()
+		defer profiling.Unlock()
+		class := fmt.Sprintf("%s|%s|%s|%d", strings.ReplaceAll(current, " ", "_"), r.Method, keyed.ReplaceAllString(r.URL.Path, "{key}"), status)
+		for _, counted := range []map[string]*tally{tallies, row} {
+			if counted == nil {
+				continue
+			}
+			if counted[class] == nil {
+				counted[class] = &tally{}
+			}
+			counted[class].count++
+			counted[class].spent += spent
+		}
+	})
 	agent := testserver.NewBrokerCaller(t)
 	for _, project := range []string{apitest.RuleProject, ruleUnlistedProject} {
 		apitest.CreateTestProject(t, rig.Handler, project)
@@ -141,6 +204,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		}},
 	}
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
+	mark("between rows")
 	for _, tree := range []struct {
 		name, parentProject, childProject, parentStatus string
 		refused                                         bool
@@ -168,6 +232,28 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						continue
 					}
 					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
+						mark("tree setup")
+						profiling.Lock()
+						row = make(map[string]*tally)
+						before := maps.Clone(phases)
+						profiling.Unlock()
+						rowStarted := time.Now()
+						defer func() {
+							mark("between rows")
+							profiling.Lock()
+							defer profiling.Unlock()
+							line := ""
+							for _, phase := range slices.Sorted(maps.Keys(phases)) {
+								if spent := phases[phase] - before[phase]; spent > 0 {
+									line += fmt.Sprintf(" %s=%s", strings.ReplaceAll(phase, " ", "_"), seconds(spent))
+								}
+							}
+							for _, class := range slices.Sorted(maps.Keys(row)) {
+								line += fmt.Sprintf(" [%s]=%d/%s", class, row[class].count, seconds(row[class].spent))
+							}
+							row = nil
+							t.Logf("reopen profile row=%s wall=%s%s", t.Name(), seconds(time.Since(rowStarted)), line)
+						}()
 						label := door.name + " " + writer.name + " " + tree.name
 						parent := issues.FileIn(t, tree.parentProject, label+" parent", "in_progress", "")
 						under := parent
@@ -181,6 +267,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						if tree.parentStatus == "done" {
 							apitest.SetIssueStatus(t, rig.Handler, parent, "done")
 						}
+						mark("request input")
 						body := map[string]any{"status": "todo"}
 						if door.suffix == "/status-writes" {
 							body["write_id"] = uuid.NewString()
@@ -190,7 +277,9 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 							body["include_children"] = true
 						}
 						path := "/api/" + door.version + "/issues/" + child + door.suffix
+						mark("request")
 						got := writer.serve(t, door.method, path, tree.childProject, body)
+						mark("checks")
 						want := "todo"
 						if tree.refused && !writer.person {
 							want = "done"
@@ -198,6 +287,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						} else {
 							apitest.RequireTaken(t, "reopen by the "+writer.name, got, http.StatusOK)
 						}
+						mark("read back")
 						read := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
 						apitest.RequireTaken(t, "read child status", read, http.StatusOK)
 						if status := apitest.DecodeBody[model.Issue](t, read).Status; status != want {
