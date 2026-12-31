@@ -500,7 +500,8 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 	if served.Session == "" || served.LastTurnStart == nil {
 		s.fail("the daemon lists no session or turn start for the implementer: %s", r.claimLine())
 	}
-	r.session, r.turnStart = served.Session, *served.LastTurnStart
+	// Recovery reads the turn start back from PostgreSQL, which keeps microseconds.
+	r.session, r.turnStart = served.Session, served.LastTurnStart.Truncate(time.Microsecond)
 	r.taskRef = r.activeTask(s)
 	r.publishAsk(s)
 	s.await(2*time.Minute, "the daemon's record of the implementer's open question", func() (bool, string) {
@@ -703,7 +704,8 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 		}
 		served := operatorClaimOf(listed)
 		return served.Session == r.session && claimHeldIn(served, supervise.StateWorking, nil) &&
-			served.LastTurnStart != nil && served.LastTurnStart.Equal(r.turnStart), upgradeClaimLine(listed)
+			served.LastTurnStart != nil && served.LastTurnStart.Truncate(time.Microsecond).Equal(r.turnStart),
+			fmt.Sprintf("%s, want turn start %s", upgradeClaimLine(listed), r.turnStart.Format(time.RFC3339Nano))
 	})
 	mark := r.model.last()
 	action := upgradeAction{kind: "verify", held: []string{r.work1}, discardWork: r.control == "discard-work"}
@@ -750,7 +752,8 @@ func (r *upgradeRun) awaitTurnEnd(s *upgradeStep) {
 	s.await(3*time.Minute, "the new daemon to record the implementer's turn end", func() (bool, string) {
 		listed := r.listed(r.implementer)
 		served := operatorClaimOf(listed)
-		return served.Session == r.session && served.LastTurnStart != nil && served.LastTurnStart.Equal(r.turnStart) &&
+		return served.Session == r.session && served.LastTurnStart != nil &&
+			served.LastTurnStart.Truncate(time.Microsecond).Equal(r.turnStart) &&
 			served.LastTurnEnd != nil && served.LastTurnEnd.After(r.turnStart) &&
 			(claimHeldIn(served, supervise.StateReady, nil) || claimHeldIn(served, supervise.StateIdle, nil)), upgradeClaimLine(listed)
 	})
@@ -864,7 +867,8 @@ func (r *upgradeRun) listed(token claim.Token) map[string]any {
 func (r *upgradeRun) claimLine() string { return upgradeClaimLine(r.listed(r.implementer)) }
 
 func upgradeClaimLine(listed map[string]any) string {
-	return fmt.Sprintf("state %v, session %v", listed["state"], listed["session"])
+	return fmt.Sprintf("state %v, session %v, last turn start %v, last turn end %v",
+		listed["state"], listed["session"], listed["lastTurnStart"], listed["lastTurnEnd"])
 }
 
 func (r *upgradeRun) operator(s *upgradeStep, op string, body any) {
