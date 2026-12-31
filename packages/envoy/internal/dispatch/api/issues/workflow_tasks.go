@@ -159,7 +159,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 			attempt.LatestLaunch() == nil && number != 1 {
 			return nil
 		}
-		latest, err := retainedTaskLaunch(ctx, tx, write.Issue, attempt, number)
+		latest, err := retainedTaskLaunch(ctx, tx, workflow, attempt, number)
 		if err != nil || latest != nil {
 			return err
 		}
@@ -238,15 +238,15 @@ func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
 			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
 }
 
-func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
+func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, number) || workflowstore.ConvertedMerger(a) {
+	if !mayTakeNewTaskPlace(a, number) || workflow.ConvertedMerger(a) {
 		return latest, nil
 	}
 	if latest == nil {
 		return nil, nil
 	}
-	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
+	imported, err := importedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
 	if err != nil || !imported {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if workflowstore.ConvertedMerger(a) && !workflow.ConvertedMergerMayLaunch(a.LatestLaunch(), placement) {
+	if workflow.ConvertedMerger(a) && !workflow.ConvertedMergerMayLaunch(a.LatestLaunch(), placement) {
 		return nil, core.ErrReportStale
 	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, number) {
@@ -543,13 +543,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
 		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests })
-	latest, err := retainedTaskLaunch(ctx, tx, workflow.Issue, a, number)
+	latest, err := retainedTaskLaunch(ctx, tx, workflow, a, number)
 	if err != nil {
 		return nil, err
 	}
 	if latest != nil {
 		p := latest.Placement
-		if p != nil && latest.Retired && number == latest.Number+1 && workflowstore.ConvertedMerger(a) {
+		if p != nil && latest.Retired && number == latest.Number+1 && workflow.ConvertedMerger(a) {
 			moved := *p
 			moved.Revision = currentHead
 			p = &moved
@@ -690,7 +690,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
 	generated := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
-	converted := workflowstore.ConvertedMerger(attempt)
+	converted := workflow.ConvertedMerger(attempt)
 	if !generated && !converted || placement.PullRequest == 0 {
 		if recordedMerge {
 			return core.Errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")

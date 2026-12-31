@@ -18,10 +18,25 @@ func GeneratedMerger(key string) bool {
 
 // ConvertedMerger reports whether a is an attempt of a merger of a pull request that the import of
 // a legacy workflow converted: the stored import, or a continuation of it, holds the attempt
-// (TaskAttempt.Imported). A merger that a plan names keeps the rules of an ordinary task, whatever
-// its id.
-func ConvertedMerger(a *TaskAttempt) bool {
-	return a.Imported && a.Definition.Role == "merger" && a.Definition.PullRequest > 0
+// (TaskAttempt.Imported), or a follows such an attempt of the same task through Previous. A
+// return, a retake and a release each make a new attempt of the merger's task, and that attempt
+// keeps these rules. A merger that a plan names keeps the rules of an ordinary task, whatever its
+// id.
+func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
+	if a == nil || a.Definition.Role != "merger" || a.Definition.PullRequest <= 0 {
+		return false
+	}
+	for range len(w.Attempts) {
+		if a.Imported {
+			return true
+		}
+		previous := w.Attempt(a.Previous)
+		if previous == nil || previous.TaskKey != a.TaskKey {
+			return false
+		}
+		a = previous
+	}
+	return false
 }
 
 // MergerSource returns the work a generated merger attempt merges: its input of the task the
@@ -43,7 +58,7 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 }
 
 func (w *TaskWorkflow) mergedWork(merger *TaskAttempt) *TaskAttempt {
-	if source := w.MergerSource(merger); source != nil || merger == nil || !ConvertedMerger(merger) {
+	if source := w.MergerSource(merger); source != nil || !w.ConvertedMerger(merger) {
 		return source
 	}
 	return w.MergeProducer(merger.Definition.Repository, merger.Definition.PullRequest)
