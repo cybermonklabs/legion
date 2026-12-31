@@ -7,7 +7,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
 
 export interface OfferRow {
-  readonly doing?: string;
+  readonly busy?: boolean;
   readonly id: string;
   readonly kind: "offer";
   readonly label: string;

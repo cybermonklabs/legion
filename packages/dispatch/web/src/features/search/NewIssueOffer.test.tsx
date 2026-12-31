@@ -3,7 +3,7 @@ import { screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import type { SearchResult } from "../../api/types";
+import { keptFiling, resetFiling } from "../going/page/filing-store";
 import { panelState, resetPanel } from "../going/panel/panel-store";
 import {
   type Bar,
@@ -30,6 +30,7 @@ afterEach(() => {
   realClock();
   resetKeptRun();
   resetPanel();
+  resetFiling();
 });
 
 const words = "the sextant rota is nowhere written down";
@@ -125,40 +126,51 @@ test("Ctrl+Enter, Cmd+Enter, a Ctrl+click and a Cmd+click on File as a new issue
   }
 });
 
-test("the run that files the issue names it with its title, and the row then opens it", async () => {
+test("once the issue is filed, the bar closes and hands the filing to the page's notice, and the page stays where it was", async () => {
   const bar = openBar();
 
   try {
     await fileIt(bar);
-    expect(said()).toContain("Filed “Write down the sextant rota” DEMO-31.");
-    await bar.user.click(screen.getByRole("option", { name: "Open DEMO-31" }));
-    await flush();
     expect(bar.onClose).toHaveBeenCalled();
+    expect(keptFiling()).toMatchObject({ project: "DEMO", run: "run-1", words });
+    expect(screen.queryByTestId("search-new-issue-said")).toBeNull();
+    expect(screen.queryByRole("option", { name: "Open DEMO-31" })).toBeNull();
   } finally {
     bar.restore();
   }
 });
 
-test("once the issue is filed, the keys under the list say that Enter opens it, not that Enter files it", async () => {
+test("while it files, the File row turns into Filing in its project with a spinner, Enter does nothing, and nothing else changes", async () => {
   const bar = openBar();
 
   try {
-    await fileIt(bar);
-    const open = screen.getByRole("option", { name: "Open DEMO-31" });
+    await typeWords(bar, words);
+    const before = screen.getAllByRole("option").map((one) => one.id);
+    await bar.user.click(await screen.findByRole("option", { name: FILE_ROW }));
+    await flush();
+    const row = screen.getByRole("option", { name: "Filing in DEMO…" });
+    expect(row.id).toBe("search-option-new-issue");
+    expect(row.querySelector("[aria-busy='true']")).not.toBeNull();
+    expect(screen.getAllByRole("option").map((one) => one.id)).toEqual(before);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByTestId("search-new-issue-said")).toBeNull();
     const box = screen.getByRole("combobox", { name: "Search" });
-    for (let step = 0; step < 6 && box.getAttribute("aria-activedescendant") !== open.id; step++) {
+    for (let step = 0; step < 6 && box.getAttribute("aria-activedescendant") !== row.id; step++) {
       await bar.user.keyboard("{ArrowDown}");
     }
-    expect(box.getAttribute("aria-activedescendant")).toBe(open.id);
-    const hints = screen.getByTestId("search-keyboard-hints").textContent ?? "";
-    expect(hints).toContain("Enterto open");
-    expect(hints).not.toContain("to file it");
+    expect(screen.getByTestId("search-keyboard-hints").textContent?.startsWith("Enter")).toBe(
+      false
+    );
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
+    expect(bar.onClose).not.toHaveBeenCalled();
   } finally {
     bar.restore();
   }
 });
 
-test("while the run still writes the issue's other values, the notice says it is filing, not that it filed", async () => {
+test("while the run still writes the issue's other values, the row says it is filing and the bar stays open", async () => {
   const bar = openBar();
 
   try {
@@ -170,63 +182,11 @@ test("while the run still writes the issue's other values, the notice says it is
       state: "working",
     });
     await give(bar, "run-1", "row", {});
-    expect(screen.getByRole("status").textContent).toContain(
-      "Filing “Write down the sextant rota” DEMO-31…"
-    );
-    expect(screen.queryByTestId("search-new-issue-said")).toBeNull();
+    expect(screen.getByRole("option", { name: "Filing in DEMO…" })).toBeTruthy();
+    expect(bar.onClose).not.toHaveBeenCalled();
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done", undoable: true });
     await give(bar, "run-1", "end", { state: "done" });
-    expect(said()).toContain("Filed “Write down the sextant rota” DEMO-31.");
-  } finally {
-    bar.restore();
-  }
-});
-
-test("the notice of a filed issue offers Undo, and says so once the run closes it", async () => {
-  const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({
-    fields: [{ field: "issue", message: "closed", ok: true }],
-    state: "undone",
-  }));
-
-  try {
-    await fileIt(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Undo" }));
-    await flush();
-    expect(said()).toContain("Filed DEMO-31 and closed it again.");
-    expect(screen.queryByRole("option", { name: "Open DEMO-31" })).toBeNull();
-  } finally {
-    bar.restore();
-  }
-});
-
-test("the notice of a filed issue keeps the same Undo button once the search finds the issue it filed", async () => {
-  const bar = openBar();
-  const filed: SearchResult = {
-    href: "/issues/DEMO-31",
-    id: "DEMO-31",
-    kind: "issue",
-    owner: {
-      key: "DEMO-31",
-      kind: "issue",
-      status: "triage",
-      title: "Write down the sextant rota",
-    },
-    rank: 1,
-    snippet: "Write down the sextant rota",
-  };
-
-  try {
-    await fileIt(bar);
-    const undo = screen.getByRole("button", { name: "Undo" });
-    await bar.searchAgain([filed]);
-    expect(screen.queryByRole("option", { name: FILE_ROW })).toBeNull();
-    expect(screen.getAllByRole("option").map((one) => one.textContent ?? "")).toContain(
-      "DEMO-31Write down the sextant rotaTriageissueWrite down the sextant rota"
-    );
-    expect(undo.isConnected).toBe(true);
-    expect(screen.getByRole("button", { name: "Undo" })).toBe(undo);
-    expect(said()).toContain("Filed “Write down the sextant rota” DEMO-31.");
+    expect(bar.onClose).toHaveBeenCalled();
   } finally {
     bar.restore();
   }
@@ -263,6 +223,8 @@ test("a create that copies an issue says why it filed nothing, links the copied 
       state: "failed",
     });
     expect(said()).toBe(`Dispatch filed no issue: ${copied}`);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(bar.onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     expect(screen.queryByRole("option", { name: /^Open / })).toBeNull();
     const link = screen.getByRole("link", { name: "DEMO-7" });
@@ -286,26 +248,6 @@ test("a run that plans no issue says why from its end, and offers no Undo", asyn
     expect(said()).toBe(`Dispatch filed no issue: ${refused}`);
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
-  } finally {
-    bar.restore();
-  }
-});
-
-test("what the run left out of the filed issue is part of its notice", async () => {
-  const bar = openBar();
-
-  try {
-    await pressFile(bar);
-    await give(bar, "run-1", "call", { label: "Left out: the spec of DEMO-31" });
-    bar.runs.set("run-1", {
-      ...runOf(bar, "run-1"),
-      issues: ["DEMO-31"],
-      plan: filing,
-      state: "done",
-      undoable: true,
-    });
-    await give(bar, "run-1", "end", { state: "done" });
-    expect(said()).toContain("Left out: the spec of DEMO-31");
   } finally {
     bar.restore();
   }
@@ -339,6 +281,7 @@ test("a filing whose run waits with a plan says that nothing is filed yet, and o
 
 test("a refused start says the issue could not be made and leaves the row to press again", async () => {
   const bar = openBar();
+  const start = bar.answers.get("POST /api/v2/going-runs");
   bar.answers.set("POST /api/v2/going-runs", () => {
     throw new ApiError(429, { code: "GOING_RUNS_BUSY", error: "too many runs at once" });
   });
@@ -347,6 +290,10 @@ test("a refused start says the issue could not be made and leaves the row to pre
     await pressFile(bar);
     expect(said()).toContain("Could not make the issue: too many runs at once");
     expect(screen.getByRole("option", { name: FILE_ROW })).toBeTruthy();
+    if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    expect(screen.getByRole("option", { name: "Filing in DEMO…" })).toBeTruthy();
   } finally {
     bar.restore();
   }

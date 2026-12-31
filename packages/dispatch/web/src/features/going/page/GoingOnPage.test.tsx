@@ -153,7 +153,8 @@ test("with no run kept, the page takes no update when the network drops", () => 
   );
   try {
     onlineManager.setOnline(false);
-    expect(view.container.childElementCount).toBe(0);
+    expect(view.container.textContent).toBe("");
+    expect(view.container.querySelectorAll("*")).toHaveLength(1);
   } finally {
     act(() => onlineManager.setOnline(online));
     view.unmount();

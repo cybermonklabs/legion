@@ -26,6 +26,7 @@ import {
   subscribeKeptRuns,
 } from "../plan-card/run-store";
 import { useRun, useRunRead } from "../plan-card/useRun";
+import { FilingNotice } from "./FilingNotice";
 import { chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
 import { setPagePlan, useDrawnOnPage } from "./page-plan";
@@ -58,6 +59,24 @@ export function GoingOnPage({
 }): ReactNode {
   const [host, setHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setHost(corner?.current ?? null), [corner]);
+  const notice = <FilingNotice barOpen={barOpen} />;
+  return (
+    <>
+      {host === null ? notice : createPortal(notice, host)}
+      <RunOnPage barOpen={barOpen} host={host} onOpen={onOpen} />
+    </>
+  );
+}
+
+function RunOnPage({
+  barOpen,
+  host,
+  onOpen,
+}: {
+  readonly barOpen: boolean;
+  readonly host: HTMLElement | null;
+  readonly onOpen: () => void;
+}): ReactNode {
   const login = useQuery(whoAmIQuery()).data?.login;
   const kept = useSyncExternalStore(subscribeKeptRuns, keptRuns);
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);

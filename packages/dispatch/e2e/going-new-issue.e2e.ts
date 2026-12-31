@@ -86,9 +86,12 @@ test("the bar offers unmatched words as a new issue, and one Enter files it with
     expect(await listIssues("CORE")).toHaveLength(1);
 
     await offer(page).click();
-    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("Filed");
+    const notice = page.getByTestId("going-filing");
+    await expect(bar(page), "the bar once the issue is filed").toBeHidden();
+    await expect(notice, "the page's notice of the filed issue").toContainText("Filed");
 
     const key = await filedIssue();
+    await expect(notice).toContainText(key);
     const issue = await getIssue(key);
     expect(issue.title).toBe(title);
     expect(issue.parent).toBeNull();
@@ -103,8 +106,8 @@ test("the bar offers unmatched words as a new issue, and one Enter files it with
     ).toHaveLength(0);
     expect(await getSentMessages(), "the messages sent to any session").toHaveLength(0);
 
-    await bar(page).getByRole("button", { name: "Undo" }).click();
-    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("closed it again");
+    await notice.getByRole("button", { name: "Undo" }).click();
+    await expect(notice).toContainText("closed it again");
     await expect.poll(async () => (await getIssue(key)).status).toBe("done");
   } finally {
     await context.close();
@@ -128,7 +131,7 @@ test("a filing that names no session still files the issue, and sends no first m
     const page = await context.newPage();
     await typeWords(page);
     await offer(page).click();
-    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("Filed");
+    await expect(page.getByTestId("going-filing")).toContainText("Filed");
 
     const key = await filedIssue();
     expect((await getIssue(key)).route).toBeNull();
