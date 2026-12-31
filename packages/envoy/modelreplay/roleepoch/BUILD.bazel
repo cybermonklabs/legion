@@ -21,7 +21,7 @@ go_test(
         "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
-    shards = 2,  # keep
+    shards = 3,  # keep
     shared_inner = True,  # keep
     tools = ["quint"],  # keep
     deps = [

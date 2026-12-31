@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamInterruptAnswer,
@@ -6,6 +7,7 @@ import {
   agentStreamFramesSubject,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
+  uncapturedTopicWarning,
 } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
@@ -18,6 +20,7 @@ import type { EnvoyModule } from "./envoy-module";
 import { createPi, rowSessionShutdown, sessionContext, settle } from "./extension-harness";
 import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
+import type { StandInEnvoy } from "./stand-in-envoy";
 
 export const RECORDED_SESSION = "ses_recorded";
 export const RECORDED_AGENT = `notifications.agent.${RECORDED_SESSION}`;
@@ -37,6 +40,7 @@ interface HostMessage {
   readonly content: string;
   readonly display: boolean;
   readonly details?: Readonly<Record<string, unknown>>;
+  readonly tag?: string;
 }
 
 export class ConfirmedJournal {
@@ -217,6 +221,7 @@ export interface PersonMail {
   readonly message?: string;
   readonly mode?: "aside" | "btw" | "steer";
   readonly post?: boolean;
+  readonly session?: string;
 }
 
 export function personMail(mail: PersonMail = {}): string {
@@ -226,15 +231,16 @@ export function personMail(mail: PersonMail = {}): string {
   const issuedAt = mail.issuedAt ?? Date.now();
   const message = mail.message ?? RECORDED_MESSAGE;
   const person = { id: "alice", kind: "user" };
-  const target = `session:${RECORDED_SESSION}`;
+  const session = mail.session ?? RECORDED_SESSION;
+  const target = `session:${session}`;
   const post = mail.post === true;
   const owner = post
     ? {
         artifact_id: null,
         artifact_name: "",
         ask_id: null,
-        direct_session_id: RECORDED_SESSION,
-        mentions: [{ target, delivery: mode, session_id: RECORDED_SESSION }],
+        direct_session_id: session,
+        mentions: [{ target, delivery: mode, session_id: session }],
         reply_to: null,
       }
     : { in_reply_to: null, target };
@@ -242,8 +248,8 @@ export function personMail(mail: PersonMail = {}): string {
     event_id: mail.event ?? `dispatch-send-${attempt}`,
     source: "dispatch",
     source_event_id: String(attempt),
-    topic: RECORDED_AGENT,
-    dedupe_key: `agent.${RECORDED_SESSION}.${message}:${mode}`,
+    topic: `notifications.agent.${session}`,
+    dedupe_key: `agent.${session}.${message}:${mode}`,
     issued_at: issuedAt,
     payload_summary: body,
     trace_id: `trace-send-${attempt}`,
@@ -269,18 +275,40 @@ export function personMail(mail: PersonMail = {}): string {
 }
 
 export interface RecordedHostOptions {
+  readonly abort?: () => void;
+  readonly dropsCardTags?: boolean;
   readonly tellsSaves?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
   readonly leaving?: Promise<void>;
+  readonly mode?: "rpc";
+  readonly native?: StandInEnvoy;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
   readonly serverAheadMs?: number;
+  readonly sessionDirectory?: string;
+  readonly subagentDirect?: boolean;
+  readonly uncaptured?: readonly string[];
 }
 
+export async function useTool(
+  { tools }: Pick<ReturnType<typeof createPi>, "tools">,
+  context: SessionContext,
+  name: string,
+  parameters: Record<string, unknown>,
+  signal?: AbortSignal
+) {
+  const tool = tools.find((each) => each.name === name);
+  if (tool === undefined) throw new Error(`${name} was not registered`);
+  return await tool.execute("", parameters, signal, undefined, context);
+}
+
+export const NO_HOLDER = "no holder for role reviewer";
+
 interface QueuedInput {
+  readonly kind: "card" | "typed";
   readonly tag: string | undefined;
   readonly write: () => Promise<void>;
 }
@@ -295,6 +323,7 @@ export async function bootRecordedHost(
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
   const tellsSaves = options.tellsSaves !== false;
+  const { sessionDirectory = "/sessions" } = options;
   const dispatch = options.dispatch ?? new RecordedDispatch();
   const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
   const registrations: {
@@ -302,6 +331,7 @@ export async function bootRecordedHost(
     readonly topics: readonly string[];
     readonly confirmedGap: unknown;
   }[] = [];
+  const publishedTo: string[] = [];
   const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
@@ -312,6 +342,7 @@ export async function bootRecordedHost(
       readonly dir?: string;
       readonly role?: string;
       readonly session_id?: string;
+      readonly topic?: string;
       readonly topics?: readonly string[];
     };
     const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
@@ -326,6 +357,10 @@ export async function bootRecordedHost(
         ...row,
         topics,
         delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
+        ...(options.subagentDirect && { subagent_direct: true }),
+        warnings: topics
+          .filter((topic) => options.uncaptured?.includes(topic))
+          .map((topic) => uncapturedTopicWarning(topic, id)),
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
@@ -334,6 +369,10 @@ export async function bootRecordedHost(
     }
     if (url.pathname.startsWith("/v1/interests/")) {
       return response({ ...row, topics: [...(listed.get(id) ?? [])] });
+    }
+    if (url.pathname === "/v1/messages/publish") {
+      if (body.topic !== undefined) publishedTo.push(body.topic);
+      return Response.json({ error: NO_HOLDER, reason: "unclaimed" }, { status: 404 });
     }
     const holder = options.roleHolder;
     if (url.pathname === "/v1/roles/set") {
@@ -363,10 +402,15 @@ export async function bootRecordedHost(
   stillOn(ownRow, "starting the session on its journal");
   const fixture = createPi();
   let journal = first;
+  const { native } = options;
+  if (native !== undefined) native.session = first.sessionId;
+  let aborts = 0;
   let started = false;
   let busy = false;
   let inboxes = 0;
   const queued: QueuedInput[] = [];
+  const taken = new Set<string>();
+  const takenByRun = new Set<string>();
   const intervals: (() => void)[] = [];
   const typed: { readonly text: string; readonly tag: string | undefined }[] = [];
   const onDisk = new Set<string>();
@@ -378,7 +422,7 @@ export async function bootRecordedHost(
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
     getLeafId: () => journal.branch().at(-1)?.id ?? null,
-    getSessionFile: () => `/sessions/${journal.sessionId}.jsonl`,
+    getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
     getSessionId: () => journal.sessionId,
     isHistoryLoaded: () => journal.isReadable(),
     loadHistory: () => Promise.reject(journal.refusal()),
@@ -395,22 +439,30 @@ export async function bootRecordedHost(
     ...base,
     cwd: options.cwd ?? base.cwd,
     sessionManager,
-    abort: () => undefined,
+    abort: () => {
+      aborts += 1;
+      options.abort?.();
+    },
+    ...(options.mode !== undefined && { mode: options.mode }),
     hasPendingMessages: () => queued.length > 0,
     isIdle: () => !busy,
     setInterval: (callback) => {
       intervals.push(callback);
     },
-    withdrawQueued: (tags) => {
+    withdrawQueued: (tags, withdrawal) => {
       const withdrawn = queued.flatMap(({ tag }) =>
         tag !== undefined && tags.includes(tag) ? [{ tag }] : []
       );
+      if (withdrawal?.forInterrupt === true) {
+        for (const tag of tags) if (takenByRun.delete(tag)) withdrawn.push({ tag });
+      }
       for (let index = queued.length - 1; index >= 0; index -= 1) {
         const tag = queued[index]?.tag;
         if (tag !== undefined && tags.includes(tag)) queued.splice(index, 1);
       }
-      return { withdrawn };
+      return { withdrawn, taken: tags.filter((tag) => taken.has(tag) || takenByRun.has(tag)) };
     },
+    ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
   const emit = async (name: string, event: unknown = {}): Promise<void> => {
@@ -427,9 +479,13 @@ export async function bootRecordedHost(
     const timestamp = Date.parse(row.timestamp);
     await emit("message_end", { message: { ...message, role: "custom", timestamp } });
   };
-  const sendMessage = async (message: HostMessage, sendOptions: unknown): Promise<void> => {
+  const sendMessage = async (sent: HostMessage, sendOptions: unknown): Promise<void> => {
+    const { tag, ...untagged } = sent;
+    const keepsTag = options.dropsCardTags !== true;
+    const message: HostMessage = keepsTag ? sent : untagged;
     await takeOrQueue({
-      tag: undefined,
+      kind: "card",
+      tag: keepsTag ? tag : undefined,
       write: () => insert(message, sendOptions, journal.append("custom_message", { ...message })),
     });
   };
@@ -437,6 +493,7 @@ export async function bootRecordedHost(
     const tag = sendOptions?.tag;
     typed.push({ text, tag });
     await takeOrQueue({
+      kind: "typed",
       tag,
       write: async () => {
         const message = {
@@ -453,29 +510,40 @@ export async function bootRecordedHost(
     return { handled: "prompt" };
   };
 
-  await envoyExtension({
-    ...fixture.pi,
-    appendEntry: (customType: string, data: unknown) => {
-      if (!tellsSaves) journal.refuse({ customType });
-      journal.append("custom", { customType, data });
-    },
-    getCommands: () => [],
-    sendMessage,
-    sendUserInput: options.sendUserInput ?? sendUserInput,
-  } as unknown as PiApi);
+  await envoyExtension(
+    {
+      ...fixture.pi,
+      appendEntry: (customType: string, data: unknown) => {
+        if (!tellsSaves) journal.refuse({ customType });
+        journal.append("custom", { customType, data });
+      },
+      getCommands: () => [],
+      sendMessage,
+      sendUserInput: options.sendUserInput ?? sendUserInput,
+    } as unknown as PiApi,
+    native?.nativePath
+  );
   const stop = rowSessionShutdown(fixture, context);
   started = true;
   await emit("session_start");
   await settle();
 
-  const published = (subject: string): string[] =>
-    natsState.published
+  const published = (subject: string): string[] => [
+    ...natsState.published
       .filter((packet) => packet.subject === subject)
-      .map((packet) => new TextDecoder().decode(packet.data));
-  const control = () => {
+      .map((packet) => new TextDecoder().decode(packet.data)),
+    ...(native?.sent(subject) ?? []),
+  ];
+  const control = (): { readonly push: (data: string, inbox?: string) => void } => {
+    if (native?.isInUse() === true) return { push: (data, inbox) => native.order(data, inbox) };
     const subscribed = natsState.controls.get(agentStreamControlSubject(journal.sessionId));
     if (subscribed === undefined) throw new Error("the live view was never subscribed");
     return subscribed;
+  };
+  const leaveQueue = (tag: string): void => {
+    const index = queued.findIndex((input) => input.tag === tag);
+    if (index === -1) throw new Error(`the host queued nothing under ${tag}`);
+    queued.splice(index, 1);
   };
   let stopInbox: string | undefined;
   const stopAnswers = (inbox: string): AgentStreamInterruptAnswer[] =>
@@ -489,6 +557,7 @@ export async function bootRecordedHost(
     dispatch,
     registrations,
     typed,
+    aborts: () => aborts,
     journal: () => journal,
     shown: (text: string) =>
       fixture.deliveries.filter(
@@ -496,7 +565,7 @@ export async function bootRecordedHost(
       ),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
     queued: (tag: string) => queued.some((input) => input.tag === tag),
-    queuedCards: () => queued.filter(({ tag }) => tag === undefined).length,
+    queuedCards: () => queued.filter(({ kind }) => kind === "card").length,
     replies: published,
     settled: (inbox: string) =>
       published(inbox).filter((reply) => reply === "done" || reply === "nak"),
@@ -530,19 +599,25 @@ export async function bootRecordedHost(
       });
       return inbox;
     },
-    startTurn: async (): Promise<void> => {
+    startTurn: async (
+      request: "announced" | "answered" | "not sent" = "announced"
+    ): Promise<void> => {
       busy = true;
       control().push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
       await settle();
       await emit("agent_start");
+      if (request === "announced") await emit("before_provider_request");
+      if (request === "answered") {
+        await emit("message_start", { message: { role: "assistant", content: [] } });
+      }
       await settle();
     },
     step: async (): Promise<void> => {
-      const steer = queued.findIndex(({ tag }) => tag !== undefined);
-      const taken = steer === -1 ? [] : queued.splice(steer, 1);
-      const cards = queued.filter(({ tag }) => tag === undefined);
-      queued.splice(0, queued.length, ...queued.filter(({ tag }) => tag !== undefined));
-      for (const input of [...taken, ...cards]) await input.write();
+      const steer = queued.findIndex(({ kind }) => kind === "typed");
+      const steered = steer === -1 ? [] : queued.splice(steer, 1);
+      const cards = queued.filter(({ kind }) => kind === "card");
+      queued.splice(0, queued.length, ...queued.filter(({ kind }) => kind === "typed"));
+      for (const input of [...steered, ...cards]) await input.write();
       await settle();
     },
     endTurn: async (): Promise<void> => {
@@ -560,10 +635,16 @@ export async function bootRecordedHost(
       });
       await settle();
     },
+    dropQueuedCards: (): void => {
+      queued.splice(0, queued.length, ...queued.filter(({ kind }) => kind === "typed"));
+    },
     loseQueued: (tag: string): void => {
-      const index = queued.findIndex((input) => input.tag === tag);
-      if (index === -1) throw new Error(`the host queued nothing under ${tag}`);
-      queued.splice(index, 1);
+      leaveQueue(tag);
+      taken.add(tag);
+    },
+    takeIntoRun: (tag: string): void => {
+      leaveQueue(tag);
+      takenByRun.add(tag);
     },
     pressStop: async (): Promise<() => readonly string[]> => {
       const turn = published(agentStreamFramesSubject(journal.sessionId))
@@ -583,16 +664,23 @@ export async function bootRecordedHost(
       return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
     },
     stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
-    follow: async (topic: string): Promise<void> => {
-      const tool = fixture.tools.find(({ name }) => name === "envoy_subscribe");
-      if (tool === undefined) throw new Error("envoy_subscribe was not registered");
-      await tool.execute("", { topics: [topic] }, undefined, undefined, context);
-    },
+    publishedTo,
+    setRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
+    getRole: (role: string) => useTool(fixture, context, "envoy_role_get", { role }),
+    publish: (topic: string) =>
+      useTool(fixture, context, "envoy_publish", { topic, message: "done" }),
+    follow: (topic: string, signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_subscribe", { topics: [topic] }, signal),
+    unfollow: (topic: string, signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
+    announceSwitch: () => emit("session_before_switch", { reason: "new" }),
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+      if (native !== undefined) await emit("session_before_switch", { reason });
       journal.leave();
       queued.length = 0;
       busy = false;
       journal = next;
+      if (native !== undefined) native.session = next.sessionId;
       await emit("session_switch", { reason });
       await settle();
     },
