@@ -267,7 +267,7 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	if candidate.FirstLine == "" || candidate.FirstLineTree == nil {
 		t.Fatalf("candidate %+v, want a first line with its tree", candidate)
 	}
-	want := apitest.SameShape(t, pmdoc.DisplayJSON(candidate.FirstLine, pmdoc.DisplayLatest))
+	want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(candidate.FirstLine, pmdoc.DisplayLatest, nil))
 	if got := apitest.SameShape(t, json.RawMessage(candidate.FirstLineTree)); !bytes.Equal(got, want) {
 		t.Errorf("%s candidate %s: first_line_tree is\n\t%s\nwant the tree of %q\n\t%s", candidate.Kind, candidate.ID, got, candidate.FirstLine, want)
 	}
@@ -275,7 +275,7 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 
 // TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader: the dashboard draws a
 // candidate's first line through the renderer, so a caller that sends `Dispatch-Trees: 1` is
-// given its tree beside it - the tree pmdoc.DisplayJSON makes of exactly that line - for an
+// given its tree beside it - the tree pmdoc.DisplayJSONWithout makes of exactly that line - for an
 // ask's question, a comment's body, a message's body and a block's text, and a caller that sends
 // none is given no tree. A document's first line is its file's name, drawn as the characters it
 // is, and carries no tree under the header either.

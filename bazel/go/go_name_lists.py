@@ -92,7 +92,6 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
-SHARD_PARTITION_CHECK = "//bazel/go:shard-partition-check.sh"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
@@ -962,8 +961,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
         attributes = attributes_of(rule)
 
         srcs = strings(attributes, "srcs")
-        if SHARD_PARTITION_CHECK in srcs:
-            continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
                 and label.endswith("_test") and "ci-inner" not in tags):
@@ -989,19 +986,10 @@ def go_tests(saved=None, *, graph=None) -> dict:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         elif rule.get("ruleClass") == "sh_test" or label in by_hand:
-            args = strings(attributes, "args")
-            reported = (LABEL_VARIABLE.fullmatch(args[0])
-                        if "//bazel/sh:command-result.sh" in srcs and args else None)
-            reported_label = absolute(reported.group(1), package) if reported else None
-            if reported_label == SHARD_PARTITION_CHECK:
-                continue
             env = env_of(attributes)
             variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
             wrapped_label = absolute(variable.group(1), package) if variable else None
-            tools = "//bazel/tools:with-tools.sh"
-            if wrapped_label == SHARD_PARTITION_CHECK and (tools in srcs or reported_label == tools):
-                continue
-            wrappers.append((label, package, args, strings(attributes, "data"),
+            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
                              wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
     for label, package, args, data, wrapped_label, model_binary in wrappers:
         if label in internal:
