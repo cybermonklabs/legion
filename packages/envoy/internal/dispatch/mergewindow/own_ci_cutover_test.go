@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The own CI cutover reads the job that the deployment configures (ENVOY_MERGE_BOT_OWN_CI_JOB), here
-// verify beside the default ci. With no job configured there is no own CI, so no cutover.
 const cutoverRepo, ownCIJob = "cybermonklabs/legion", "verify"
 
 func TestOwnCIAfterCutoverAsksForTheConfiguredJob(t *testing.T) {
@@ -62,7 +60,6 @@ func TestWaitingOwnCINamesTheConfiguredJob(t *testing.T) {
 func TestRequiredCheckStartedAtTimesTheConfiguredJob(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
-	// Completed runs, so that only the run of the job, not a running Actions run, can start the wait.
 	reads := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: "ci", App: holderActions, Conclusion: "success"}}, nil, t0)
 	reads = reads.Add([]mergewindow.CheckRun{{Name: ownCIJob, App: holderActions, Conclusion: "success"}}, nil, t0.Add(time.Minute))
 	title := map[string][]int64{"title": {17}}

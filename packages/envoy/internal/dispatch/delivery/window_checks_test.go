@@ -755,7 +755,6 @@ func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
 			write(2, before, job, 15368, true, now)
 			write(2, cutover, job, 15368, true, now.Add(time.Minute))
 			expect(2, now)
-			// A completed run starts the wait only under the configured job's name.
 			write(3, cutover, "ci-main-record", 15368, false, now)
 			expect(3, time.Time{})
 			write(3, cutover, job, 15368, false, now.Add(time.Minute))

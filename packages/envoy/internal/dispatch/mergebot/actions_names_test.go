@@ -26,8 +26,6 @@ func TestNoHardcodedActionsNames(t *testing.T) {
 	}
 }
 
-// noHardcodedActionsNames reads the Go files below dir. A nested package whose name ends in test,
-// such as mergewindowtest, is test support and is not read.
 func noHardcodedActionsNames(t *testing.T, dir string, names map[string]struct{}, repo string) {
 	t.Helper()
 	workflowPath := regexp.MustCompile(`\.github/workflows/[\w.-]+\.ya?ml\b`)
@@ -66,8 +64,6 @@ func noHardcodedActionsNames(t *testing.T, dir string, names map[string]struct{}
 				}
 			}
 		}
-		// Legion's own CI cutover (mergewindow.OwnCIAfterCutover) names its repository as its
-		// subject, not as an Actions selector.
 		var cutover ast.Node
 		for _, decl := range source.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && dir != "." && fn.Recv == nil && fn.Name.Name == "OwnCIAfterCutover" {
