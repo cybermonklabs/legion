@@ -21,12 +21,14 @@ import sys
 import tempfile
 import threading
 import time
+import zipimport
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import NamedTuple, TypedDict
 
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
+import incremental_watch._ways as _ways
 from incremental_watch._heard import heard
 from incremental_watch._kept import Kept
 from incremental_watch._places import (
@@ -134,6 +136,9 @@ class Record(TypedDict):
     of which it had the names at any time, declared or not, by its real name. But not one of which it
     had them only before its first own change there, where they are those of now without its own.
     None where nobody can say that these are all, and where it changed no names there."""
+    ways: str
+    """In which ways it used things, as words of `_ways` with a space before and after each. For a
+    later build of this package, and nothing in it is of the project."""
 
 
 # They are other ones in each session, and say where the user is, not what the project does.
@@ -182,6 +187,33 @@ _GOES_ON = (
     "what was started before this stage still runs, and nobody hears what it uses now; "
     "it is one of these: {}"
 )
+_NETWORK = "it used the network; what came back is not compared"
+_EACH_SESSION = "it asked for {}, which is not compared: each session has its own"
+_CONTAINER = "started {}; nobody watched what it read"
+# The word for each text of `missed` and `unheard`. Where two fit, the first counts.
+_WAYS = {
+    _ALL_VARIABLES: "all-variables",
+    _FAILED: _ways.UNKNOWN,
+    _LINE: "line-number",
+    _UNREAD: "variables-unread",
+    _ABOVE: "listed-above",
+    _GOES_ON: "program-left",
+    _NETWORK: "network",
+    _EACH_SESSION: "session-variable",
+    _CONTAINER: "container",
+    _hooks.AT_ITS_END: "appends",
+    _hooks.REPLACED: "replaced",
+    _library.NOT_STARTED: "program-not-started",
+    _library.NO_LIBRARY: "no-library",
+    _library.DEAF: "no-library",
+    _c_code.UNHEARD: "no-library",
+    _library.UNWATCHED: "program-unheard",
+    _library.BY_NAME: "names-unheard",
+    _library.FAILED: "failed-now",
+    _library.LOST: _ways.UNKNOWN,
+    _library.OWN_CALLS: "own-calls",
+    _library.MODULES: "modules-unheard",
+}
 _CONTAINERS = {"docker", "podman", "nerdctl"}
 # How much older than its end a write can look: file systems take the time of the last tick.
 _TICK_NS = 10_000_000
@@ -221,6 +253,7 @@ class Seen:
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
         self.unheard: dict[str, None] = {}
+        self.ways: dict[str, None] = {}
         self.forks: set[str] = set()  # those that did not say yet that they tell the library
         self.has_forked = False
         self.of_process: set[str] = set()  # of both, what each later stage says for itself
@@ -296,7 +329,8 @@ class Seen:
             for path in self.hollow | other.hollow
             if all(path in one.hollow for one in both if path in one.reads)
         }
-        for what in ("reads", "links", "lists", "variables", "before_python", "missed", "unheard"):
+        whole = "reads", "links", "lists", "variables", "before_python", "missed", "unheard", "ways"
+        for what in whole:
             getattr(self, what).update(getattr(other, what))
         for what in ("of_project", "named_in", "searched"):
             getattr(self, what).update(getattr(other, what))
@@ -615,7 +649,11 @@ class Seen:
     def set_variable(self, name: str) -> None:
         self.set_by_project.add(name)
 
+    def attributes(self) -> None:
+        self.ways["attributes"] = None
+
     def imports(self) -> None:
+        self.ways["imports"] = None
         # What ran before that in the time between two stages is not heard, and need not be where
         # it used nothing.
         if self.is_between and not self.is_heard and not self.has_any():
@@ -631,9 +669,7 @@ class Seen:
 
     def _is_compared(self, name: str) -> None:
         if name in _OF_A_SESSION:
-            self.missed[f"it asked for {name}, which is not compared: each session has its own"] = (
-                None
-            )
+            self.missed[_EACH_SESSION.format(name)] = None
 
     def search(self, program: str) -> None:
         self.searched.add(program)
@@ -643,14 +679,19 @@ class Seen:
 
     def start(self, program: str) -> None:
         _started[program] = None
+        self.runs(program)
         if _notes is None:
             self.unwatched(program, _why_deaf)
+
+    def runs(self, program: str) -> None:
+        self.ways["forked" if program == _hooks.FORKED else _ways.program(program)] = None
 
     def network(self, address: object) -> None:
         """A Unix socket that was not there before the stage is taken for its own. A forked process
         hands on the address of one."""
+        self.ways["socket"] = None
         if isinstance(address, tuple) or _is_of_others(address, self.began):
-            self.missed["it used the network; what came back is not compared"] = None
+            self.missed[_NETWORK] = None
 
     def line_number(self) -> None:
         self.missed[_LINE] = None
@@ -756,7 +797,11 @@ class _Forked:
 
     def set_variable(self, name: str) -> None: ...
 
-    def imports(self) -> None: ...
+    def attributes(self) -> None:
+        self._tell(b"M", "attributes")
+
+    def imports(self) -> None:
+        self._tell(b"M", "imports")
 
     def imported(self, module: str) -> None: ...
 
@@ -958,7 +1003,8 @@ def _find_askers(path: str) -> None:
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
-    global _places, _running, _scratch
+    global _places, _running, _scratch, _threads_of_host
+    _threads_of_host = _threads() - _threads_left
     _places, _scratch = places(root, [*aside, scratch]), scratch
     _running = seen = Seen()
     _hear_left(seen)
@@ -1144,8 +1190,9 @@ def _taken_over(seen: Seen) -> Iterator[None]:
 # What each dictionary here gets goes to its end.
 _CAN_COME_LATE = (
     *("reads", "links", "lists", "variables", "before_python", "missed", "unheard"),
-    *("modules", "got", "given"),
+    *("modules", "got", "given", "ways"),
 )
+_stages = 0  # that this process ran
 _ended: tuple[tuple[Seen, collections.Counter[str]], ...] = ()
 """What heard the last stages, and the other threads after each, with how much of each was taken."""
 _MOST_ENDED = 4
@@ -1159,13 +1206,14 @@ def _hear_late() -> None:
             late = live.beyond({what: counts[what] for what in _CAN_COME_LATE})
             counts.update({what: len(getattr(late, what)) for what in _CAN_COME_LATE})  # adds
             _find_modules(late)
+            _find_unreachable(late)
             _find_ways(late)
             _earlier.take_over(late)
 
 
 def _settle() -> Seen | None:
     """Ends what goes on, and gives what was heard, with the notes of the library."""
-    global _running, _notes, _ended
+    global _running, _notes, _ended, _stages
     pause()
     seen, _running = _running, None
     if seen is not None:
@@ -1183,7 +1231,7 @@ def _settle() -> Seen | None:
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
         _find_modules(seen)
-        _find_ways(seen)
+        _find_unreachable(seen)
         if replaced := _hooks.replaced():
             seen.missed[_hooks.REPLACED.format(replaced)] = None
             seen.of_process.add(_hooks.REPLACED.format(replaced))
@@ -1195,8 +1243,57 @@ def _settle() -> Seen | None:
         elif _held is not None and not _held.hears_names:
             seen.unheard[_library.BY_NAME] = None
             seen.of_process.add(_library.BY_NAME)
+        _stages += not seen.is_between
+        _find_ways(seen)
+        _find_ways_of_process(seen)
     _notes = None
     return seen
+
+
+def _find_ways(seen: Seen) -> None:
+    seen.ways.update(dict.fromkeys(_ways.of_texts([*seen.missed, *seen.unheard], _WAYS)))
+
+
+def _find_ways_of_process(seen: Seen) -> None:
+    """Those that are the same for whatever the process does now."""
+    ways = seen.ways
+    of_c_code = {_ways.c_code(owner) for owner in _c_code.owners()}
+    ways.update(dict.fromkeys(of_c_code))
+    ways["no-library" if _notes is None else "library"] = None
+    if _notes is None and any(way.startswith(("c:", "program:")) for way in ways):
+        ways[_ways.UNKNOWN] = None
+    if _left or _unheard:
+        ways["program-left"] = None
+    if _stages > 1:
+        ways["after-others"] = None
+    if seen.changed():
+        ways["changes"] = None
+    if any(type(one) is zipimport.zipimporter for one in [*sys.path_importer_cache.values()]):
+        ways["archive-on-path"] = None
+    global _threads_left
+    _threads_left = _threads() - _threads_of_host
+    of_python = sum(isinstance(thread, int) for thread in _threads_left)
+    if of_python:
+        ways["thread-left"] = None
+    if len(_threads_left) > 2 * of_python or not os.path.isdir(_TASKS):
+        ways["c-thread-left"] = None
+
+
+_TASKS = "/proc/self/task"
+_threads_of_host: set[int | str] = set()
+_threads_left: set[int | str] = set()
+"""Of the stages of this process. Those of Python are here twice, as `_threads` has them."""
+
+
+def _threads() -> set[int | str]:
+    """Each by the number that the kernel gives it, as text, and those that Python knows by its
+    number too. The one that asks is of the host."""
+    with _hooks.quiet():
+        try:
+            of_kernel = posix.listdir(_TASKS)
+        except OSError:  # not on Linux
+            of_kernel = []
+    return {*of_kernel, *sys._current_frames()}
 
 
 def _find_searches(seen: Seen) -> None:
@@ -1227,7 +1324,7 @@ def _find_modules(seen: Seen) -> None:
                 seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
 
 
-def _find_ways(seen: Seen) -> None:
+def _find_unreachable(seen: Seen) -> None:
     """At a path below a link to itself, or where a name is too long, nobody can look, so no look
     could tell whether something changed there. The last part of the way there that is something
     says it: nothing can be at the path while that part is what it is."""
@@ -1302,6 +1399,8 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
             seen.failed(text)
         elif kind == "k":
             seen.forks.discard(text)
+        elif kind == "M":
+            seen.ways[text] = None
         elif kind == "e":
             seen.unheard[f"{text}: {_library.FAILED}"] = None
         elif kind == "n":
@@ -1456,6 +1555,7 @@ class _Programs:
                 self._seen.unwatched(path, why)
 
     def _start(self, path: str) -> None:
+        self._seen.runs(path)
         self._seen.programs[self._whole(path)] += 1
 
     def _whole(self, path: str) -> str:
@@ -1505,7 +1605,7 @@ def _of_container(words: list[str]) -> str:
     if command == "exec":
         inside, _ = _first(rest, _ALONE_IN_RUN)
         return f"started {name} in container {inside}; nobody watched what it read there"
-    return f"started {name} {command}; nobody watched what it read".replace("  ", " ")
+    return _CONTAINER.format(f"{name} {command}".strip())
 
 
 def _first(words: list[str], alone: set[str]) -> tuple[str, list[str]]:
@@ -1662,6 +1762,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     if unseen := list(itertools.islice(others, _NAMED + 1)):
         words = ", ".join(map(short, unseen[:_NAMED]))
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
+    of_files = before.size() or before.before_python or before.unseen
+    is_earlier = bool(of_files or before.missed or before.unheard)
     is_all_heard = not (seen.is_deaf or seen.missed or seen.unheard)
     is_all_heard &= not (before.missed or before.unheard)
     found_in = dict[str, str | None]()
@@ -1719,6 +1821,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
         "found_in": {short(path): answer for path, answer in found_in.items()},
         **_own(seen, counts, is_all_heard=is_all_heard),
+        "ways": _ways.said({*seen.ways, *before.ways, *(["earlier"] if is_earlier else [])}),
     }
 
 
@@ -2124,6 +2227,7 @@ def _put(earlier: Seen, seen: Seen, paths: Paths, is_left: Callable[[str], bool 
                 elif found is seen.reads and path not in seen.hollow:
                     earlier.hollow.discard(path)
                 left[path] = None
+                earlier.ways.update(seen.ways)
                 earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
                 earlier.since.setdefault(path, seen.since.get(path, seen.began))
                 if found is seen.lists:
@@ -2143,6 +2247,7 @@ def _put_all(earlier: Seen, seen: Seen, used: _Used) -> None:
 
 
 def _put_more(earlier: Seen, seen: Seen, used: _Used) -> None:
+    earlier.ways.update(seen.ways)
     earlier.before_python.update(seen.before_python)
     earlier.variables.update(dict.fromkeys(used.asked))
     earlier.of_project |= seen.of_project

@@ -173,6 +173,9 @@ class Listener(Protocol):
         """The stage opens this file to write, and it is there. Were it not, that would make it."""
 
     def sets_rights(self, path: str) -> None: ...
+    def attributes(self) -> None:
+        """The path that it was told last is one whose extended attributes somebody asks or sets."""
+
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def set_variable(self, name: str) -> None: ...
@@ -630,6 +633,8 @@ def _hear(
                 told.found(path, NOTHING if there(path) is None else SOMETHING)
                 if event == "os.chmod":
                     told.sets_rights(path)
+                elif event.endswith("xattr"):
+                    told.attributes()
         elif event == "os.truncate":
             if type(given[0]) is not int:
                 path = whole(given[0])
@@ -648,7 +653,7 @@ def _hear(
                 told.imports()
                 owner = _c_code.package(given[0], library)
             else:
-                owner = os.path.basename(os.fsdecode(library)) if is_name else "the C library"
+                owner = os.path.basename(os.fsdecode(library)) if is_name else _c_code.THE_C_LIBRARY
             if owner:
                 told.c_code(owner)
             if is_name and os.sep in os.fsdecode(library):

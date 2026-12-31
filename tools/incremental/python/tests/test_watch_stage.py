@@ -45,7 +45,7 @@ type Finish = Callable[..., watch.Record]
 OF_EACH = {
     *("earlier", "earlier_variables", "earlier_searched", "began", "ended", "as_of", "got"),
     *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed", "own_lists"),
-    *("may", "may_write"),
+    *("may", "may_write", "ways"),
 }
 
 
