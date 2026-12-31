@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9', 'LEGION-41');
@@ -206,12 +207,12 @@ func keptClaimVersions(t *testing.T, dsn string) (kept, rewritten int64) {
 func onCopiesOf(t *testing.T, template string) *planFixture {
 	t.Helper()
 	meter := pgplan.New(t, "claims", writesOnCopiesOf(template))
-	return &planFixture{st: meteredStore(t, pgplan.Copy(t, template), meter), meter: meter}
+	return &planFixture{st: meteredStore(t, vacuumedCopy(t, template), meter), meter: meter}
 }
 
 func writesOnCopiesOf(template string) pgplan.Option {
 	return pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
-		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
+		config, err := pg.PoolConfig(vacuumedCopy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -222,6 +223,30 @@ func writesOnCopiesOf(template string) pgplan.Option {
 		tb.Cleanup(pool.Close)
 		return pool
 	})
+}
+
+func vacuumedCopy(tb testing.TB, template string) string {
+	tb.Helper()
+	copied := pgplan.Copy(tb, template)
+	pool, err := pgxpool.New(context.Background(), copied)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer pool.Close()
+	ctx := testwait.Context(tb)
+	var kept int64
+	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+		if _, err := pool.Exec(ctx, "vacuum (index_cleanup on) claims"); err != nil {
+			tb.Fatalf("vacuum claims in the copy of the template: %v", err)
+		}
+		if err := pool.QueryRow(ctx, "select pg_stat_get_dead_tuples('claims'::regclass)").Scan(&kept); err != nil {
+			tb.Fatalf("read the replaced versions of claims that the vacuum kept: %v", err)
+		}
+		return kept == 0
+	}) {
+		tb.Fatalf("the copy of the template keeps %d replaced versions of claims after 30 s of vacuums", kept)
+	}
+	return copied
 }
 
 func (f *planFixture) inTx(ctx context.Context, body func(ctx context.Context, tx pgx.Tx) error) error {
