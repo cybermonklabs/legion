@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -13,11 +14,11 @@ import (
 
 // A person's request for new work on a closed issue starts the issue's next change only where the
 // issue is a root that stands at the close Dispatch verified (ClosedOnChecksAt;
-// record.Issue.VerifiedClosedRoot, workflow.Engine.StartRequestedChange), and only on the reopen
-// Dispatch commits. Any other closed issue, a root or a child of a running tree, takes today's path:
-// it is re-admitted at its next generation, a child in its parent's tree, and no next change starts
-// for it (INFRA-3570's Verification #v-new-work). A todo that is not the reopen leaves a root with a
-// verified close at its close.
+// record.Issue.VerifiedClosedRoot, workflow.Engine.StartRequestedChange), and admission starts it
+// only on a todo that carries the issue worker's reopen context. Any other closed issue, a root or a
+// child of a running tree, with or without a verified close, is re-admitted at its next generation,
+// a child in its parent's tree, and no next change starts for it (INFRA-3570's Verification
+// #v-new-work). A todo without the reopen context leaves a root with a verified close at that close.
 //
 // Each row takes the person's todo as the event Dispatch commits, read as the issue worker reads it;
 // where that read finds a reopen of a root, the row attaches the context the worker attaches. The
@@ -28,20 +29,15 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsCloseWasVerified(t *
 	t.Parallel()
 	const parent = "LEGION-7301"
 	type outcome struct {
-		phase       phase.Phase
-		status      string
-		tree        string
-		parent      string
-		generation  uint64
-		readmitted  uint64
-		nextChange  uint64
-		nextChanges int
-	}
-	parentOf := func(key *string) string {
-		if key == nil {
-			return "none"
-		}
-		return fmt.Sprintf("%q", *key)
+		phase         phase.Phase
+		status        string
+		tree          string
+		parent        string
+		generation    uint64
+		readmitted    uint64
+		nextChange    uint64
+		nextChanges   int
+		verifiedClose bool
 	}
 	for _, tc := range []struct {
 		name          string
@@ -53,19 +49,23 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsCloseWasVerified(t *
 	}{
 		{
 			name: "a closed root with no verified close", key: "LEGION-7302",
-			want: outcome{phase: phase.Admitted, status: "todo", tree: "LEGION-7302", parent: parentOf(nil), generation: 4, readmitted: 4},
+			want: outcome{phase: phase.Admitted, status: "todo", tree: "LEGION-7302", generation: 4, readmitted: 4},
 		},
 		{
 			name: "a closed child of a running tree with no verified close", key: "LEGION-7303", child: true,
-			want: outcome{phase: phase.Admitted, status: "todo", tree: parent, parent: parentOf(record.ParentOf(parent)), generation: 4, readmitted: 4},
+			want: outcome{phase: phase.Admitted, status: "todo", tree: parent, parent: strconv.Quote(parent), generation: 4, readmitted: 4},
+		},
+		{
+			name: "a closed child of a running tree with a verified close", key: "LEGION-7306", child: true, verifiedClose: true,
+			want: outcome{phase: phase.Admitted, status: "todo", tree: parent, parent: strconv.Quote(parent), generation: 4, readmitted: 4, verifiedClose: true},
 		},
 		{
 			name: "a closed root with a verified close starts one next change", key: "LEGION-7304", verifiedClose: true,
-			want: outcome{phase: phase.Admitted, status: "todo", tree: "LEGION-7304", parent: parentOf(nil), generation: 4, readmitted: 4, nextChange: 4, nextChanges: 1},
+			want: outcome{phase: phase.Admitted, status: "todo", tree: "LEGION-7304", generation: 4, readmitted: 4, nextChange: 4, nextChanges: 1, verifiedClose: true},
 		},
 		{
-			name: "a todo that is not the reopen leaves a closed root with a verified close at its close", key: "LEGION-7305", verifiedClose: true, notReopen: true,
-			want: outcome{phase: phase.Done, status: record.DoneStatus, tree: "LEGION-7305", parent: parentOf(nil), generation: 3},
+			name: "a todo without the reopen context leaves a closed root with a verified close at that close", key: "LEGION-7305", verifiedClose: true, notReopen: true,
+			want: outcome{phase: phase.Done, status: record.DoneStatus, tree: "LEGION-7305", generation: 3, verifiedClose: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsCloseWasVerified(t *
 					root.Generation, root.LastDispatchSeq = 3, 10
 				})
 				closed.Tree, closed.Parent = parent, record.ParentOf(parent)
-				eventParent = fmt.Sprintf("%q", parent)
+				eventParent = strconv.Quote(parent)
 			}
 			if tc.verifiedClose {
 				closed.ClosedOnChecksAt = new(fixedNow)
@@ -120,8 +120,11 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsCloseWasVerified(t *
 
 			got := issue(t, pool, tc.key)
 			gotOutcome := outcome{
-				phase: got.Phase, status: got.Status, tree: got.Tree, parent: parentOf(got.Parent), generation: got.Generation,
-				readmitted: got.ReadmittedGeneration, nextChange: got.NextChange, nextChanges: got.NextChanges,
+				phase: got.Phase, status: got.Status, tree: got.Tree, generation: got.Generation, readmitted: got.ReadmittedGeneration,
+				nextChange: got.NextChange, nextChanges: got.NextChanges, verifiedClose: got.ClosedOnChecksAt != nil,
+			}
+			if got.Parent != nil {
+				gotOutcome.parent = strconv.Quote(*got.Parent)
 			}
 			t.Logf("%s after the person's todo: %+v", tc.key, gotOutcome)
 			if gotOutcome != tc.want {
