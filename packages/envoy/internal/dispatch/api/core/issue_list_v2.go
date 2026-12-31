@@ -113,19 +113,14 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	if !steps || len(items) == 0 {
 		return nil
 	}
-	viewer, held := ViewerFrom(ctx)
-	if !held {
+	if _, held := ViewerFrom(ctx); !held {
 		return ErrNoRequestViewer
 	}
 	keys := make([]string, len(items))
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	var visibleProjects []string
-	if !access.SeesEveryRow(viewer) {
-		visibleProjects = append([]string{}, viewer.Sees...)
-	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI, visibleProjects)
+	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI, SeenProjects(ctx, nil))
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}

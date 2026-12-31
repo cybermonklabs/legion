@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch preserves the needs and issue attributes typed in a plan when its reader cannot see the named issue, so reading and saving the whole plan keeps its dependencies. Details that Dispatch adds about a hidden issue remain concealed. The Plan tab and the issue page's outline list each need of a role's task, also where one of them is a whole issue or an issue's default task.
+time: 2026-12-29T07:05:00Z
+custom:
+    Issue: INFRA-10020

@@ -114,6 +114,19 @@ func ShownIssueKey(ctx context.Context, key *string) *string {
 	return key
 }
 
+// SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
+// sees. It answers a filter that withholds nothing unchanged, and never nil where rows are hidden.
+func SeenProjects(ctx context.Context, named []string) []string {
+	viewer, held := ViewerFrom(ctx)
+	switch {
+	case !held || access.SeesEveryRow(viewer):
+		return named
+	case named == nil:
+		return append([]string{}, viewer.Sees...)
+	}
+	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
