@@ -43,6 +43,7 @@ var (
 var bootWorks = map[string]string{
 	"startStoreLoops: api.RunMeaningVectorsFill":                   "meaning_vectors",
 	"startStoreLoops: api.RunSearchCounts":                         "search_items_bm25_terms_fill",
+	"startStoreLoops: api.RunAnchorArtifactSpellingFill":           "anchor_artifact_spelling_fill",
 	"startStoreLoops: api.RunKeyFill":                              "key_fills",
 	"startStoreLoops: api.RunSessionTuples":                        "session_tuple_marks",
 	"buildSearchIndexesWhereSmall: database.BuildSearchIndexes":    "search_indexes",

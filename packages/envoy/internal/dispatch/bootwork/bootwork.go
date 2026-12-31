@@ -75,6 +75,13 @@ var Works = []Work{
 		count:  rowCount(`select case when exists (select from public.search_items_bm25_terms_fill where done) then 0 else 1 end`),
 	},
 	{
+		Name:   "anchor_artifact_spelling_fill",
+		What:   "the fill that gives the document of each comment's and ask's anchor its canonical spelling",
+		Needs:  []string{"anchor_artifact_spelling_fill"},
+		Tables: []string{"anchor_artifact_spelling_fill"},
+		count:  rowCount(`select case when exists (select from public.anchor_artifact_spelling_fill where done) then 0 else 1 end`),
+	},
+	{
 		Name:   "key_fills",
 		What:   "the key fill of the rows stored before their table had key columns, unless it is paused or its watch has ended",
 		Needs:  []string{"key_fills", "key_fill_control"},

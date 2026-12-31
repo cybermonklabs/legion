@@ -24,6 +24,8 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

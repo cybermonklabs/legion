@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,6 +38,11 @@ func settle(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	if _, err := database.RetireIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), BuildCommit: "bootwork-test"})
+	defer func() { _ = documents.Shutdown(context.Background()) }()
+	if _, err := documents.FillAnchorArtifactSpellings(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := texttreefill.RecordBuild(ctx, database.Pool, "bootwork-test"); err != nil {
@@ -116,8 +123,9 @@ const (
 )
 
 var owe = map[string][]string{
-	"meaning_vectors":              {`update meaning_vectors_fill set done = false, paused = false`},
-	"search_items_bm25_terms_fill": {`update search_items_bm25_terms_fill set done = false`},
+	"meaning_vectors":               {`update meaning_vectors_fill set done = false, paused = false`},
+	"search_items_bm25_terms_fill":  {`update search_items_bm25_terms_fill set done = false`},
+	"anchor_artifact_spelling_fill": {`update anchor_artifact_spelling_fill set done = false`},
 	"key_fills": {`update key_fill_control set paused = false`,
 		`insert into key_fills (table_name) values ('issues') on conflict (table_name) do update set done_at = null`},
 	"session_tuple_marks": {`update key_fill_control set paused = false`, `insert into session_tuple_marks (session_id) values ('session')`},
@@ -258,7 +266,7 @@ func TestOwedAnswersTheErrorOfAReadThatFails(t *testing.T) {
 // is null, owes the fill as an unfinished one does, through the store's own read of each fill.
 func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
 	t.Parallel()
-	for _, table := range []string{"search_items_bm25_terms_fill"} {
+	for _, table := range []string{"search_items_bm25_terms_fill", "anchor_artifact_spelling_fill"} {
 		for _, state := range []struct{ name, prepare string }{
 			{"missing", `delete from %s`},
 			{"null", `alter table %[1]s alter column done drop not null; update %[1]s set done = null`},

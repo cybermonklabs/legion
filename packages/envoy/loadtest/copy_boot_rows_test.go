@@ -105,6 +105,12 @@ var copyBootWork = map[string]copyBootWorkRun{
 		_, err := database.FillBM25CountsWhen(ctx, nil)
 		return err
 	}},
+	"anchor_artifact_spelling_fill": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
+		documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), BuildCommit: "copy-test"})
+		defer func() { _ = documents.Shutdown(context.Background()) }()
+		_, err := documents.FillAnchorArtifactSpellings(ctx)
+		return err
+	}},
 	"key_fills": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		return database.FillKeys(ctx, slog.Default())
 	}},
