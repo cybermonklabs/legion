@@ -5,6 +5,7 @@ import {
   createContext,
   memo,
   type ReactNode,
+  type RefObject,
   use,
   useCallback,
   useEffect,
@@ -33,7 +34,7 @@ import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../li
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
-import { placingBox, placingPort, putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
+import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
@@ -187,18 +188,25 @@ function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
   return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 }
 
-function showTheRow(scroller: HTMLElement | null, row: HTMLElement): void {
+function rowMove(row: HTMLElement, top: number, bottom: number): number {
   const at = row.getBoundingClientRect();
-  const list = scroller?.getBoundingClientRect() ?? at;
-  if (at.top >= Math.max(0, list.top) && at.bottom <= Math.min(window.innerHeight, list.bottom)) {
-    return;
-  }
+  if (at.top < top) return at.top - top;
+  return at.bottom > bottom ? Math.min(at.bottom - bottom, at.top - top) : 0;
+}
+
+function showTheRow(
+  scroller: HTMLElement | null,
+  row: HTMLElement,
+  jump: HTMLElement | null
+): boolean {
+  const foot = jump?.getBoundingClientRect().top ?? document.documentElement.clientHeight;
   if (scroller !== null) {
-    const top = Math.max(placingPort(scroller).top, placingPort(null).top);
-    scroller.scrollTop += placingBox(row).top - top;
+    const list = scroller.getBoundingClientRect();
+    scroller.scrollTop += rowMove(row, Math.max(0, list.top), Math.min(foot, list.bottom));
+    if (jump === null && scroller.scrollTop > AWAY_PX) return false;
   }
-  const now = row.getBoundingClientRect();
-  if (now.top < 0 || now.bottom > window.innerHeight) row.scrollIntoView({ block: "start" });
+  moveTheBox(null, rowMove(row, 0, foot));
+  return true;
 }
 
 const PRESSES = ["pointerdown", "pointercancel", "mousedown", "click"] as const;
@@ -240,7 +248,10 @@ function useSingleView(
   single: boolean,
   record: string | undefined,
   shown: boolean,
-  rowOf: (threadId: string) => string | undefined
+  rowOf: (threadId: string) => string | undefined,
+  jump: RefObject<HTMLDivElement | null>,
+  jumpShown: boolean,
+  setAway: (away: boolean) => void
 ): {
   readonly land: (threadId: string) => void;
   readonly openedBy: (opener: HTMLElement | undefined) => void;
@@ -265,6 +276,7 @@ function useSingleView(
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
   const landing = useRef<string | undefined>(undefined);
+  const showing = useRef<HTMLElement | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
     const was = left.current;
@@ -301,14 +313,24 @@ function useSingleView(
           ? null
           : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
       (row ?? listOf(box))?.focus({ preventScroll: true });
-      if (covered && row !== null) showTheRow(scroller, row);
+      if (covered && row !== null && !showTheRow(scroller, row, jump.current)) {
+        showing.current = row;
+        setAway(true);
+      }
       return;
     }
     if (phone && placed.current !== record) {
       placed.current = record;
       box.scrollIntoView({ block: "start" });
     }
-  }, [box, phone, record, single]);
+  }, [box, jump, phone, record, setAway, single]);
+  useLayoutEffect(() => {
+    const row = showing.current;
+    showing.current = undefined;
+    if (box === null || row === undefined || !jumpShown) return;
+    footPassNow();
+    showTheRow(box.querySelector<HTMLElement>(LIST_SCROLLER), row, jump.current);
+  }, [box, jump, jumpShown]);
   useLayoutEffect(() => {
     if (box === null || landing.current === undefined) return;
     if (!single || landing.current !== record || !shown) return;
@@ -738,7 +760,10 @@ export default function ThreadsTab({
     (id) => {
       const entry = list.rows.find((each) => entryRecord(each) === id);
       return entry === undefined ? undefined : threadsRowId(entry.row);
-    }
+    },
+    jumpRef,
+    jumpShown,
+    setAway
   );
   useOneBackPress(box, composing || record !== undefined);
   const [listWidth, setListWidth] = useListWidth();

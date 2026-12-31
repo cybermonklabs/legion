@@ -1432,7 +1432,7 @@ test("on a phone, after the back arrow of a thread its address opened, Jump to l
 });
 
 // SLOW(>=2s): it seeds 30 threads and opens the 15th from its row twice on a phone.
-test("on a phone a row tapped while it stood whole in the window comes back where it stood, and the list with it, after the back arrow and after the browser's Back @phone", async ({
+test("on a phone a row tapped while it stood whole above Jump to latest comes back where it stood, and the list with it, after the back arrow and after the browser's Back @phone", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(30);
@@ -1450,17 +1450,19 @@ test("on a phone a row tapped while it stood whole in the window comes back wher
     for (const leave of ["the back arrow", "the browser's Back"] as const) {
       await page.goto(threadsAt(key));
       await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
-      await page.evaluate(() => window.scrollTo({ top: 120 }));
+      await page.evaluate(() => window.scrollTo({ top: 200 }));
       await scroller.evaluate((element, id) => {
         const opened = element.querySelector(`[data-inbox-row="${id}"]`);
         const top = opened?.getBoundingClientRect().top ?? element.getBoundingClientRect().top;
         element.scrollTop += top - element.getBoundingClientRect().top;
       }, replyRowId(threadId));
+      await expect(page.locator("[data-issue-threads-jump]")).toBeVisible();
       const before = await place();
       const at = await row(page, threadId).boundingBox();
+      const foot = await page.locator("[data-issue-threads-jump]").boundingBox();
       expect(
-        at !== null && at.y >= 0 && at.y + at.height <= 844,
-        `the 15th row stands whole in the window before the tap, at ${JSON.stringify(before)}`
+        at !== null && foot !== null && at.y >= 0 && at.y + at.height <= foot.y,
+        `the 15th row stands whole above Jump to latest before the tap, at ${JSON.stringify(before)}`
       ).toBe(true);
       await row(page, threadId).locator("time").first().tap();
       await expectAt(page, threadsAt(key, threadId));
@@ -1592,6 +1594,154 @@ test("on a phone the back arrow of the last thread of a short list, opened by it
       at !== null && at.y >= 0 && at.y + at.height <= 844,
       "the row of the 3rd thread stands whole in the window"
     ).toBe(true);
+  } finally {
+    await alice.close();
+  }
+});
+
+interface PlaceAfterBack {
+  readonly bottom: number;
+  readonly foot: number;
+  readonly page: number;
+  readonly top: number;
+}
+
+async function backFromAddress(
+  page: Page,
+  key: string,
+  threadId: string,
+  words: string
+): Promise<PlaceAfterBack> {
+  await page.goto(threadsAt(key, threadId));
+  await expect(pane(page).getByText(words).first()).toBeVisible();
+  await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+  await expectAt(page, threadsAt(key));
+  await expect(row(page, threadId), "the row takes the focus").toBeFocused();
+  await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+  await settledScrollTop(page);
+  await nextFrames(page);
+  return row(page, threadId).evaluate((element) => {
+    const at = element.getBoundingClientRect();
+    const jump = document.querySelector("[data-issue-threads-jump]");
+    return {
+      bottom: Math.round(at.bottom),
+      foot: Math.round(jump === null ? window.innerHeight : jump.getBoundingClientRect().top),
+      page: Math.round(window.scrollY),
+      top: Math.round(at.top),
+    };
+  });
+}
+
+function standing(at: PlaceAfterBack): { readonly beyond: number; readonly whole: boolean } {
+  const beyond = at.page > 0 ? at.foot - at.bottom : 0;
+  return { beyond: Math.abs(beyond) <= 1 ? 0 : beyond, whole: at.top >= 0 && at.bottom <= at.foot };
+}
+
+const MIRROR_SIZES = [
+  [390, 844],
+  [360, 740],
+  [412, 915],
+] as const;
+
+// SLOW(>=2s): it seeds 30 threads and three more and opens seven by their address at three phone sizes.
+test("on a phone the back arrow of a thread its address opened near the end of the loaded list, or last in a short list, moves the page only as far as the row needs to stand whole above Jump to latest or the window's foot @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const short = await createIssue({ project: "CORE", title: "A short list" });
+  const shortIds: string[] = [];
+  for (const index of [1, 2, 3]) {
+    const written = await createComment(short.key, { body: `Short ${index} caught up.` });
+    shortIds.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of MIRROR_SIZES) {
+      await page.setViewportSize({ height, width });
+      for (const place of [16, 18]) {
+        const at = await backFromAddress(
+          page,
+          key,
+          nth(newest, place - 1),
+          `Mirror ${31 - place} caught up after the restart.`
+        );
+        expect(
+          standing(at),
+          `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
+        ).toEqual({ beyond: 0, whole: true });
+      }
+    }
+    await page.setViewportSize({ height: 740, width: 360 });
+    const at = await backFromAddress(page, short.key, nth(shortIds, 0), "Short 1 caught up.");
+    expect(standing(at), `360 by 740, row 3 of 3: ${JSON.stringify(at)}`).toEqual({
+      beyond: 0,
+      whole: true,
+    });
+    await expect(
+      page.getByRole("heading", { level: 1, name: "A short list" }),
+      "the issue's title over row 3 of 3"
+    ).toBeInViewport();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens three by their address on a phone 360 by 740.
+test("on a phone 360 by 740 the back arrow of a thread its address opened leaves no part of its row below the window @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 740, width: 360 });
+    for (const place of [2, 15, 3]) {
+      const at = await backFromAddress(
+        page,
+        key,
+        nth(newest, place - 1),
+        `Mirror ${31 - place} caught up after the restart.`
+      );
+      expect(
+        { below: Math.max(0, at.bottom - 740), whole: standing(at).whole },
+        `row ${place} of 30: ${JSON.stringify(at)}`
+      ).toEqual({ below: 0, whole: true });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens six by their address at three phone sizes.
+test("on a phone Jump to latest covers no part of the row the back arrow of a thread its address opened shows, the 14th and 15th rows and the last loaded one @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height, place] of [
+      [390, 844, 14],
+      [412, 915, 14],
+      [412, 915, 15],
+      [390, 844, 20],
+      [360, 740, 20],
+      [412, 915, 20],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      const threadId = nth(newest, place - 1);
+      const at = await backFromAddress(
+        page,
+        key,
+        threadId,
+        `Mirror ${31 - place} caught up after the restart.`
+      );
+      expect(
+        { taps: await underTheRow(page, threadId), whole: standing(at).whole },
+        `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
+      ).toEqual({ taps: { "lower right": "the row", middle: "the row" }, whole: true });
+    }
   } finally {
     await alice.close();
   }
