@@ -20,7 +20,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a question from a search. The server keeps no cache and no budget for them, so a page asks only after a pause " +
 			"in typing, and never twice for the same words. When the decisions give no answer within 500 ms the line is " +
 			"ask and decided is false. context is the page, as a command-bar run takes it. It writes nothing.",
-		Going:   goingapi.Declared{Row: "Name the first line of the command bar"},
 		Handler: (&server{Server: s}).postGoingLine,
 		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingLineInput{}},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: goingLine{}},
@@ -28,5 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal,
 		},
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 	}
 })

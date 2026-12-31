@@ -3,8 +3,10 @@ package question
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func factsOf(run *fakeRun) string {
@@ -192,5 +194,29 @@ func TestNoOpenIssueHasWorkOnlyWhereTheServersCountsAgreeWithTheWholeRead(t *tes
 				t.Errorf("the facts say no open issue has work, which the counts did not confirm:\n%s", facts)
 			}
 		})
+	}
+}
+
+func TestTheOpenAsksOfTheProjectAQuestionIsAboutAreReadAndCited(t *testing.T) {
+	const asks = "/api/v2/asks?limit=200&offset=0&project=OPS&state=open"
+	const rotate = "Should the quartz keys rotate weekly or monthly?"
+	const berth = "Which berth does the night ferry use?"
+	for _, open := range []int{2, 0} {
+		run := opsRun(3, "OPS has 2 open asks.")
+		run.reads["/api/v2/projects?limit=200&offset=0"] = fmt.Sprintf(`{"items":[{"key":"OPS","name":"Operations","open_asks":%d},{"key":"FERRY","name":"Ferry","open_asks":0}],"total":2}`, open)
+		run.reads[asks] = `{"items":[` +
+			`{"id":"k-1","issue_key":"OPS-1","state":"open","question":"` + rotate + `","waiting_on_person":"bo@example.com","created_at":"2026-11-17T09:00:00Z"},` +
+			`{"id":"k-2","issue_key":"OPS-2","state":"open","question":"` + berth + `","waiting_on_person":"ana@example.com","created_at":"2026-11-16T09:00:00Z"}],"total":2}`
+		run.picks = map[string]string{pickScope: "OPS"}
+		if _, err := Answer(t.Context(), run, Request{Words: "Who owns this project, who may see it, and what is open in it?", Project: "OPS", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
+			t.Fatal(err)
+		}
+		facts, read := factsOf(run), slices.Contains(slices.Collect(maps.Values(run.steps)), asks)
+		switch {
+		case open > 0 && (!read || !strings.Contains(facts, rotate) || !strings.Contains(facts, berth)):
+			t.Errorf("a project with %d open asks: read them %v, want both asks in the facts:\n%s", open, read, facts)
+		case open == 0 && read:
+			t.Errorf("a project with no open ask had its asks read: %v", run.steps)
+		}
 	}
 }

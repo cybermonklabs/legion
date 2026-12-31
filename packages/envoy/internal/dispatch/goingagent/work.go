@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -308,6 +309,12 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 }
 
 func (w *Work) file(ctx context.Context) (string, error) {
+	if w.filesAsPlan(ctx) {
+		return w.propose(ctx, false)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	asked, err := w.asked(ctx)
 	if err != nil {
 		return "", err
@@ -316,7 +323,30 @@ func (w *Work) file(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if outcome.Proposal != nil {
+		outcome.Proposal.Filed = true
+	}
 	return w.keep(ctx, outcome)
+}
+
+func (w *Work) filesAsPlan(ctx context.Context) bool {
+	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if page := w.run.Page; page != nil {
+		request.Issue, request.Project = page.Issue, page.Project
+	}
+	ask := changeplan.AskLine(request)
+	var found map[string]agentloop.Decision
+	if len(ask.Questions) > 0 {
+		state, err := json.Marshal(ask.State)
+		if err != nil {
+			return false
+		}
+		if found, err = w.Decide(ctx, state, ask.Questions); err != nil {
+			return false
+		}
+	}
+	first, decided := question.FirstLine(ask.Read(found))
+	return decided && first == question.LineDo
 }
 
 func (w *Work) keep(ctx context.Context, outcome changeplan.Outcome) (string, error) {

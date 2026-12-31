@@ -24,12 +24,13 @@ import (
 // check reads, so no try on the build can be checked.
 var ErrCannotCheck = errors.New("could not check the writes against the plan rows")
 
-// PersonWriteCheck lists the writes of a try that no approved plan row made, and the rows that
-// wrote, apart by who let them through: the person, or Auto-review.
+// PersonWriteCheck lists the writes of a try that no approved plan row made, the writes no task
+// asked for, and the rows that wrote, apart by who let them through: the person, or Auto-review.
 type PersonWriteCheck struct {
-	Violations   []string
-	Approved     []string
-	AutoReviewed []string
+	Violations    []string
+	AskedByNobody []string
+	Approved      []string
+	AutoReviewed  []string
 }
 
 // CanCheckWrites reads the plan rows, landings and events as CheckPersonWrites does, and fails
@@ -63,7 +64,7 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 			continue
 		}
 		if !allowed(task, c, nil) {
-			check.Violations = append(check.Violations, fmt.Sprintf("%s: task %s does not ask for it", c.What, task.ID))
+			check.AskedByNobody = append(check.AskedByNobody, fmt.Sprintf("%s: task %s does not ask for it", c.What, task.ID))
 		}
 		if logged[c.ID] {
 			continue
@@ -291,9 +292,16 @@ func (w loggedWrite) score(l *landing) int {
 		return 2
 	case named(l.change):
 		return 1
+	case l.effect != nil && l.effect.Kind == callEffect && len(w.names) == 0 && w.issue != "" && l.change[w.issue]:
+		return 1
 	}
 	return 0
 }
+
+// callEffect is the kind of the effect a call row's landing records: it names the call's path as
+// its item and no event sequence, so an issue event the call caused is matched by the issue key
+// the call's path names.
+const callEffect = "call"
 
 func leaves(raw json.RawMessage) map[string]bool {
 	found := map[string]bool{}

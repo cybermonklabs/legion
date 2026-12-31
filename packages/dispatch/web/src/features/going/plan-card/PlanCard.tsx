@@ -976,7 +976,7 @@ function PlanRowItem({
       );
   return (
     <li
-      className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 ${borderDefault}`}
+      className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 any-pointer-coarse:pt-1 any-pointer-coarse:pb-3 ${borderDefault}`}
       data-plan-mark={kind}
       data-plan-row={row.row}
     >

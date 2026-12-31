@@ -118,7 +118,7 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 	}
 	r := &catalogueReader{a: a, catalogue: a.request.Reads.Catalogue(), bound: bound, known: map[string]map[string]map[string]string{},
 		answers: map[string]heldAnswer{}, rendered: map[string]bool{}}
-	var left []string
+	left := r.madeBefore()
 	for tries := 0; tries < bound && r.used < bound && r.chars < readsChars; tries++ {
 		name, err := a.request.Reads.Choose(ctx, r, group, a.held(), left)
 		if r.stopped {
@@ -145,6 +145,10 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 		for _, note := range unsaid {
 			a.facts = append(a.facts, fmt.Sprintf("%s. So the read %q is of every one.", strings.TrimSuffix(note, "."), label))
 		}
+		calls = slices.DeleteFunc(calls, func(call goingapi.Call) bool {
+			_, made := a.madeAlready(call.Target(operation))
+			return made
+		})
 		switch {
 		case len(calls) > 1:
 			if err := r.readEach(ctx, operation, calls); err != nil {
@@ -157,6 +161,51 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+var pagingKeys = []string{"limit", "offset", "cursor"}
+
+// madeAlready gives the read of target that the answer made itself: of the same path, with the same
+// query or with a query of paging alone in both.
+func (a *answer) madeAlready(target string) (Read, bool) {
+	if read, made := a.made[target]; made {
+		return read, true
+	}
+	path, query, _ := strings.Cut(target, "?")
+	if !onlyPaging(query) {
+		return Read{}, false
+	}
+	for _, made := range slices.Sorted(maps.Keys(a.made)) {
+		if madePath, madeQuery, _ := strings.Cut(made, "?"); madePath == path && onlyPaging(madeQuery) {
+			return a.made[made], true
+		}
+	}
+	return Read{}, false
+}
+
+func onlyPaging(query string) bool {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	for key := range values {
+		if !slices.Contains(pagingKeys, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// madeBefore names the reads of the catalogue whose path takes no value that the answer made
+// already, so that the reads chosen go to what it has not read.
+func (r *catalogueReader) madeBefore() []string {
+	var names []string
+	for _, operation := range r.catalogue.Operations() {
+		if _, made := r.a.madeAlready(operation.Pattern); made && operation.Method == http.MethodGet && !strings.Contains(operation.Pattern, "{") {
+			names = append(names, operation.Name)
+		}
+	}
+	return names
 }
 
 func (r *catalogueReader) readEach(ctx context.Context, operation goingapi.Operation, calls []goingapi.Call) error {
@@ -229,12 +278,23 @@ func (r *catalogueReader) Projects() []string {
 }
 
 // Read makes a read that settles a value of the read chosen, and keeps one read of the bound for
-// that read itself. A read made before in this answer is not made again.
+// that read itself. A read made before in this answer, by the answer or for the catalogue, is not
+// made again.
 func (r *catalogueReader) Read(ctx context.Context, path string, values url.Values) (json.RawMessage, bool, error) {
 	operation, _, held := r.catalogue.Match(http.MethodGet, path, nil)
 	target := path
 	if len(values) != 0 {
 		target += "?" + values.Encode()
+	}
+	if made, read := r.a.madeAlready(target); held && read {
+		if made.Status/100 != 2 {
+			return nil, false, nil
+		}
+		if _, kept := r.answers[target]; !kept {
+			r.hold(operation, made.Body)
+			r.answers[target] = heldAnswer{body: made.Body, status: made.Status}
+		}
+		return made.Body, true, nil
 	}
 	if _, read := r.answers[target]; !held || !read && r.used+1 >= r.bound {
 		return nil, false, nil

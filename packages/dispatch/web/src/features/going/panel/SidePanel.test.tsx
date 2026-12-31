@@ -643,6 +643,43 @@ test("after a reload the panel opens again with every turn of its conversation",
   }
 });
 
+test("after a reload the panel's level is the level its conversation's last turn ran at", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    await followUp(first, "which waits longest");
+    await answered(first, "run-2", "DEMO-7 waits longest.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    saved: [
+      changeRun({ id: "run-1", level: "standard", line: "ask", state: "done", words: ASKED }),
+      changeRun({
+        id: "run-2",
+        level: "fast",
+        line: "ask",
+        state: "done",
+        words: "which waits longest",
+      }),
+    ],
+    tab: stored,
+  });
+  try {
+    await flush();
+    expect(within(panel()).getByRole("button", { name: "Level: Fast" })).toBeTruthy();
+    await followUp(shell, "who holds it");
+    expect(runsStarted(shell).at(-1)).toEqual(
+      expect.objectContaining({ continues: "run-2", level: "fast" })
+    );
+  } finally {
+    shell.restore();
+  }
+});
+
 test("after a reload the panel's conversation opens in the panel, not in a bar opened before sign-in is known", async () => {
   const first = openShell();
   let stored: ReadonlyMap<string, string> = new Map();

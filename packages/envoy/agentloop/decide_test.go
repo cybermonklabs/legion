@@ -305,8 +305,7 @@ type heardRequest struct {
 	body           int64
 }
 
-func TestWarmOpensTheConnectionTheFirstDecisionUsesAndSendsNothing(t *testing.T) {
-	t.Parallel()
+func TestWarmOpensTheConnectionTheFirstDecisionUsesAndSendsNothing(t *testing.T) { //nolint:paralleltest // a stand-in server that closes beside it closes every idle connection of the shared transport
 	slowToOpen := func(heard *[]heardRequest, mu *sync.Mutex) string {
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			read, _ := io.Copy(io.Discard, r.Body)

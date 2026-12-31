@@ -107,6 +107,7 @@ type projectRead struct {
 	Key        string  `json:"key"`
 	Name       string  `json:"name"`
 	Repository *string `json:"default_repository"`
+	OpenAsks   int     `json:"open_asks"`
 }
 
 type hit struct {
@@ -160,10 +161,12 @@ type answer struct {
 	me           string
 	meName       string
 	catalogued   bool
+	made         map[string]Read
 }
 
 func newAnswer(run Run, request Request) *answer {
-	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}, claimTitles: map[string]string{}}
+	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}, claimTitles: map[string]string{},
+		made: map[string]Read{}}
 }
 
 func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
@@ -171,6 +174,7 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	if err != nil {
 		return read, false, err
 	}
+	a.made[path] = read
 	if why := unreadWhy(read); why != "" {
 		a.unread(label, why)
 		return read, false, nil
@@ -252,6 +256,9 @@ func (a *answer) gather(ctx context.Context) error {
 		return ErrUnasked
 	}
 	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
+	if a.look.generalOnly() && a.searchMatches() {
+		a.look.records = true
+	}
 	if a.look.generalOnly() {
 		look := a.look
 		*a = *newAnswer(a.run, a.request)
@@ -299,8 +306,26 @@ func (a *answer) gather(ctx context.Context) error {
 	if err := a.readCatalogue(ctx); err != nil {
 		return err
 	}
+	if err := a.readScopeAsks(ctx); err != nil {
+		return err
+	}
 	a.citeSessions()
 	return a.readOutside(ctx)
+}
+
+func (a *answer) readScopeAsks(ctx context.Context) error {
+	scope := a.scope()
+	at := slices.IndexFunc(a.projects, func(p projectRead) bool { return p.Key == scope })
+	if scope == "" || at < 0 || a.projects[at].OpenAsks == 0 {
+		return nil
+	}
+	asks, err := a.listAll(ctx, openAsks, scope)
+	if err != nil || len(asks.steps) == 0 {
+		return err
+	}
+	a.sayPart(asks)
+	a.citeRows(asks.rows, true)
+	return nil
 }
 
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was
