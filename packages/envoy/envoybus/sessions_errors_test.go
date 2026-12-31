@@ -149,13 +149,17 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 		testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
 		client := connectSessions(t, hub.URL(), seed)
 		require.NoError(t, client.AwaitReplies(testwait.Context(t)))
-		for _, read := range []func(context.Context) error{
-			func(ctx context.Context) error { _, err := client.EverySession(ctx); return err },
-			func(ctx context.Context) error { _, err := client.Present(ctx, []string{"ses_missing"}); return err },
-		} {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-			err := read(ctx)
-			cancel()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+		defer cancel()
+		// A read that ended together with its limit would lose the refusal by chance, so many end at once.
+		const readers = 10
+		answers := make(chan error, 2*readers)
+		for range readers {
+			go func() { _, err := client.EverySession(ctx); answers <- err }()
+			go func() { _, err := client.Present(ctx, []string{"ses_missing"}); answers <- err }()
+		}
+		for range 2 * readers {
+			err := testwait.Receive(t, "a presence read without the right to it", answers)
 			var unavailable *envoybus.ErrUnavailable
 			var refused *presence.Refused
 			require.ErrorAs(t, err, &unavailable)
