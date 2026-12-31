@@ -118,12 +118,9 @@ var backfillHorizonBackoff = retry.Backoff{Base: backfillHorizonWaitMin, Cap: ba
 
 func recordBackfillHorizon(ctx context.Context, database *store.Store, rule int) (int64, error) {
 	horizon := events.NewHorizon(database.Pool)
-	mark, err := horizon.Mark(ctx)
-	if err != nil {
-		return 0, err
-	}
+	var marks events.EventMarks
 	for wait := backfillHorizonBackoff.Next(0); ; wait = backfillHorizonBackoff.Next(wait) {
-		floor, final, err := horizon.WriterFloor(ctx, mark)
+		floor, final, _, err := marks.WriterFloor(ctx, horizon)
 		if err != nil {
 			return 0, err
 		}

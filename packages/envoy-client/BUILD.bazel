@@ -945,7 +945,10 @@ filegroup(
 filegroup(
     name = "test_support",
     srcs = glob(
-        ["test/**"],
+        [
+            "src/native/**",
+            "test/**",
+        ],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",

@@ -1034,12 +1034,12 @@ for (const kind of ["comment", "message"] as const) {
   });
 
   test(`a person's page reads its rows again on a post's ${kind}.deleted, and keeps the mark and none of the words when that read fails`, async () => {
-    const page = { limit: 50, offset: 0, person: "alice", rows: [AUTHORED], total: 1 };
+    const page = { limit: 50, offset: 0, person: "alice", items: [AUTHORED], total: 1 };
     const read = await readAroundAFailedRefetch(
       ["people", "alice", "nodes"],
       { pageParams: [0], pages: [page] },
       correction(kind, POST, false),
-      (cached) => cached?.pages[0]?.rows[0]
+      (cached) => cached?.pages[0]?.items[0]
     );
     expect(read.before?.title).toBe(OLD_WORDS);
     expect(read.after).toMatchObject({ ...DELETION, title: "" });

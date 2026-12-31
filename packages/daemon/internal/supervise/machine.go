@@ -94,6 +94,7 @@ type Claim struct {
 	SessionRun                   SessionRun
 	EndedWork                    EndedWork
 	EndKeptTask                  bool
+	EndCause                     EndCause
 	ProjectReleaseStopped        bool
 	BootRelaunchOwed             bool `json:"-"`
 	BootRelaunchCancelled        bool `json:"-"`
@@ -680,6 +681,7 @@ type Machine struct {
 	endRetires            string
 	pauseOwed             int64
 	cutShortEnd           *RequestEnd
+	endAsk                *EndCause
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
@@ -959,6 +961,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	defer func() { m.launchWritten = nil }()
 	m.answering = answered
 	defer func() { m.answering = nil }()
+	defer m.askEnd(nil)
 	if stale, ok := ev.(StalePlugin); ok && stale.Credit != nil {
 		defer m.settleUntakenCredit(stale.Credit)
 	}
@@ -1276,6 +1279,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		return errors.Join(err, m.persist(ctx))
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+	m.endCauseFailedStart(m.claim.LastStartFailure)
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
 		return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}
@@ -1338,6 +1342,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 			return err
 		}
 		m.markObservedProcessEnd(observed)
+		m.recordEndCause(*daemonAsked("end", "the daemon stopped the task's process"))
 	}
 	m.finishTaskProcessEnd()
 	if IsGone(m.claim.State) {
@@ -1377,6 +1382,7 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 			return err
 		}
 		m.markObservedProcessEnd(observed)
+		m.recordEndCause(*daemonAsked("end", why))
 		m.finishTaskProcessEnd()
 		m.markTaskProcessQueued()
 	}
@@ -1783,6 +1789,12 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// Decided returns once the decision the machine is in, if any, has ended.
+func (m *Machine) Decided() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+}
+
 // SendReportReturn tells only the session still working under the report's process launch.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {
@@ -1948,6 +1960,7 @@ func (m *Machine) unlock() {
 		m.settleRefusal(m.worker())
 	}
 	m.armWindowEnd()
+	m.armPauseOwedRetry()
 	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
@@ -2505,6 +2518,7 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 	m.log.Info("supervise: the launch this start waited for is of work its issue has left; ending the claim's session with no process started", "error", err)
 	m.claim.Start = StartWork{}
 	m.claim.endSignOffMark()
+	m.askEnd(daemonAsked("end", "the work its start waited for has left its issue"))
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
@@ -2718,6 +2732,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.recordStartFailure(starting, err)
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
+		m.endCauseFailedStart(m.claim.LastStartFailure)
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
 		m.credentialSince = time.Time{}
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
@@ -2776,6 +2791,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
 	}
+	m.pauseOwed = 0
 	if m.launchWritten != nil {
 		close(m.launchWritten)
 		m.launchWritten = nil
@@ -2824,6 +2840,7 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 
 func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) error {
 	err := errors.Join(refusal, m.stopPrevious(starting))
+	m.endCauseFailedStart(m.claim.LastStartFailure)
 	m.log.Error("supervise: the role's system prompt is too large to launch; failing the claim, charging no launch failure",
 		"generation", m.claim.Generation, "error", err, "launchFailures", m.claim.Budgets.LaunchFailures)
 	return m.failLaunch(ctx, err, fmt.Sprintf("launch refused, charged no launch failure: %v", refusal))
@@ -3479,6 +3496,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
+	m.processEnded(m.claim.LastDeathCause)
 	m.claim.PodEnd = storetext.FarSideText(observation.PodEnd)
 	ended := endDied(observation)
 	m.recordGoneEnd(ctx, ended, observation.Cause.Kind, false, false, true)
@@ -3766,6 +3784,9 @@ func (m *Machine) stopProcess(ctx context.Context, cause string) error {
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
+	}
+	if m.claim.Locator != nil && !m.endsRecorded() {
+		m.recordEndCause(*daemonAsked("end", cmp.Or(cause, endEnded)))
 	}
 	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
 	if m.claim.Locator != nil && mayHaveLostBackground {

@@ -10310,7 +10310,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_7","go",["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]]
-//packages/envoy/cmd/listener:listener_group1_test	go	["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]]
@@ -23952,8 +23951,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/topology/realhub:realhub_test	go	["TestTopologyCommandsOnARealHub"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestThePresenceBucketIsTenTimesTheLiveInstancesAtTheirMaximum"]	300	-
-//packages/envoy/modelreplay/deliverypromise:deliverypromise_test	go	["TestEachOutcomeTraceDecodes"]	300	-
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	go	["TestEachOutcomeTraceDecodes"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAKeeperEndsWhenItsConnectionCloses"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAProxyHoldingAnNkeySeedIsRefused"]	300	-
