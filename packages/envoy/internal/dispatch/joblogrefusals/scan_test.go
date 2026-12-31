@@ -450,26 +450,48 @@ func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
 	}
 }
 
-// A LIMIT this reader does not fix, written down here so that a reader of its records knows it:
-// the test-value rule takes away only the line that names the installation. The fixture's other
-// lines of the same answer, printed apart from it (a status line, a rate header, gh's indented
-// "type": "RATE_LIMITED" member), wait for the next print of their step or count on their own, as
-// they do after any line that shows no evidence: a fixture's indented GraphQL errors read one
-// unclassified record. It is an over-count, never a refusal dropped. This test pins the bound, and
-// is no rule to keep.
-func TestATestsInstallationTakesAwayItsOwnLineAlone(t *testing.T) {
-	got := scanLines(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01",
-		"{",
-		`  "errors": [`,
-		"    {",
-		`      "type": "RATE_LIMITED",`,
-		`      "message": "API rate limit exceeded for installation ID 7."`,
-		"    }",
-		"  ]",
-		"}",
-	))...)
-	if want := []string{"unclassified unknown"}; !slices.Equal(got, want) {
-		t.Errorf("Scan = %q, want %q", got, want)
+// A JSON body whose message names a test's installation is a test's fixture as a whole: the line
+// that names the installation takes away the body's other lines, those before it whose evidence
+// waits for it (gh's indented "type": "RATE_LIMITED" member) and those after it (a REST body's
+// "status": "403" member). The same bodies naming a real installation are its refusals, and a real
+// body after a test's counts. Mutants: the body's waiting block kept (the GraphQL body of a test's
+// installation reads one unclassified record; fails); the body's later lines read (the REST body
+// of a test's installation reads one; fails); every later body taken away (the real body after a
+// test's counts nothing; fails).
+//
+// A LIMIT this reader does not fix, written down here so that a reader of its records knows it: a
+// line of the answer that is in no JSON body (gh's members printed with no "{" before them, curl's
+// status line and headers before a body that holds no member before the message) waits for the
+// next print of its step or counts on its own: the last row reads one unclassified record. It is an
+// over-count, never a refusal dropped. That row pins the bound, and is no rule to keep.
+func TestATestsInstallationTakesAwayItsJSONBody(t *testing.T) {
+	graphQL := func(id string) []string {
+		return []string{"{", `  "errors": [`, "    {", `      "type": "RATE_LIMITED",`,
+			`      "message": "API rate limit exceeded for installation ID ` + id + `."`, "    }", "  ]", "}"}
+	}
+	rest := func(id string) []string {
+		return []string{"{", `  "message": "API rate limit exceeded for installation ID ` + id + `.",`,
+			`  "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",`,
+			`  "status": "403"`, "}"}
+	}
+	for _, c := range []struct {
+		name        string
+		lines, want []string
+	}{
+		{"GraphQL body of a test's installation", graphQL("7"), nil},
+		{"REST body of a test's installation", rest("7"), nil},
+		{"GraphQL body of a real installation", graphQL("170684165"), []string{"primary installation:170684165"}},
+		{"REST body of a real installation", rest("170684165"), []string{"primary installation:170684165"}},
+		{"a real body after a test's", slices.Concat(rest("7"), graphQL("170684165")), []string{"primary installation:170684165"}},
+		{"LIMIT: gh's members with no body around them", []string{
+			`      "type": "RATE_LIMITED",`,
+			`      "message": "API rate limit exceeded for installation ID 7."`,
+		}, []string{"unclassified unknown"}},
+	} {
+		got := scanLines(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01", c.lines...))...)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: Scan = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
@@ -483,11 +505,11 @@ var unittestLines = []string{
 }
 
 // A line of Python unittest's report names a test, and its words are no refusal: the verbose
-// result line "NAME (DOTTED.PATH) [LABEL] ... RESULT" (ok, FAIL, ERROR, skipped, expected failure,
-// unexpected success) and the head of a failure "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...",
-// each with or without a label, a process prefix ("[1] ") and an indent. A label or a skip's reason
-// that names a real installation is a test's words too. Mutant: no unittest rule (each line counts;
-// fails).
+// result line "NAME (DOTTED.PATH) [LABEL] ... RESULT" (ok, FAIL, ERROR, skipped 'REASON', expected
+// failure, unexpected success) and the head of a failure "FAIL: NAME (DOTTED.PATH) [LABEL]" or
+// "ERROR: ...", each with or without a label, a process prefix ("[1] ") and an indent. A label or a
+// skip's reason that names a real installation is a test's words too. Mutant: no unittest rule
+// (each line counts; fails).
 func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
 	if got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), unittestLines,
 		[]string{"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1."})...); len(got) != 0 {
@@ -520,7 +542,9 @@ func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
 // counts nothing; fails); a head with text after its path (the ERROR: row; fails); a result line
 // with any result (the "... gh:" row; fails); a path of any text in parentheses (the "(HTTP 429)"
 // row; fails); a label up to the last "]" of the line (the "[ok] ... [retry]" row; fails); the
-// shape found anywhere in the line (the gh row that ends with a result line; fails).
+// shape found anywhere in the line (the gh row that ends with a result line; fails); a skip with
+// any text after "skipped" (the two skip rows; fails). A refusal on its own line after a skip line
+// counts too.
 func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
 	const test = "test_publish (scripts.publish_test)"
 	for _, c := range []struct {
@@ -537,6 +561,8 @@ func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
 		{"FAIL: test_publish (HTTP 429) [Too Many Requests]", "unclassified unknown"},
 		{"FAIL: " + test + " [ok] gh: Too Many Requests [retry]", "unclassified unknown"},
 		{"gh: Too Many Requests (HTTP 429) after " + test + " ... FAIL", "unclassified unknown"},
+		{test + " ... skipped 'no token' gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{test + " ... skipped gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
 	} {
 		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), []string{
 			"2026-12-28T03:00:01.0000000Z " + c.line,
@@ -545,6 +571,12 @@ func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
 		if got := scanLines(t, lines...); !slices.Equal(got, []string{c.want}) {
 			t.Errorf("%q: Scan = %q, want %q", c.line, got, []string{c.want})
 		}
+	}
+	skipThenRefusal := slices.Concat(runStep("bash .github/scripts/publish.sh"), stamped("03:00:01",
+		test+" ... skipped 'no token'", "gh: Too Many Requests (HTTP 429)"),
+		[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
+	if got, want := scanLines(t, skipThenRefusal...), []string{"unclassified unknown"}; !slices.Equal(got, want) {
+		t.Errorf("a refusal on its own line after a skip line: Scan = %q, want %q", got, want)
 	}
 }
 
