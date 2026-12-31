@@ -81,6 +81,9 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		}
 		return ctx.Err()
 	}
+	if l.b.Modes.Of(repo) == ModeLand && !l.b.landingRulesCurrent(ctx, repo, *seen) {
+		return nil, errLandingWaits
+	}
 	if err := observed(ctx); err != nil {
 		return nil, err
 	}
@@ -98,9 +101,6 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		// The rules GitHub applies now, read again at each guard after the merge call's grant,
 		// before each post and before the merge: a change since the judgment, or a read that fails,
 		// stops the post or the merge until the window judges again.
-		if l.b.Modes.Of(repo) == ModeLand && !l.b.landingRulesCurrent(ctx, repo, *seen) {
-			return errLandingWaits
-		}
 		if err := observed(ctx); err != nil {
 			return err
 		}
