@@ -454,11 +454,12 @@ func TestAReasonedCloseReadsTheTreeOfAnArchitectsIssueThatReportsNone(t *testing
 // as another tree. C and its parent P, and D, report tree X, and a person moves P and D under A. A's
 // architect may not cancel C, two levels below A, nor D, directly below it, where A is a Legion root
 // that has not reported, a Legion root whose report is null, or an issue below a Legion root Y where
-// neither A nor Y has reported; once A has no architect of its own, neither may Y's architect. An
-// ancestor whose key is the closed issue's tree counts as reporting that tree: where a leaf reports
-// its root's tree R and neither R nor the issue between them has reported, R's architect cancels the
-// leaf and a direct child that reports R. Where nobody on the chain has reported, the issue's tree is
-// unknown and stops nothing: the root's architect cancels a grandchild and a direct child.
+// neither A nor Y has reported; nor may Y's architect cancel C or D moved under another issue of Y
+// that has no architect. An ancestor whose key is the closed issue's tree counts as reporting that
+// tree: where a leaf reports its root's tree R and neither R nor the issue between them has
+// reported, R's architect cancels the leaf and a direct child that reports R. Where nobody on the
+// chain has reported, the issue's tree is unknown and stops nothing: the root's architect cancels a
+// grandchild and a direct child.
 func TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
@@ -527,9 +528,12 @@ func TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree(t *testing.T) 
 	p, c, d = moveUnder(a)
 	refused(silentA, c, "two levels below an issue of a tree in which nothing has reported")
 	refused(silentA, d, "directly below an issue of a tree in which nothing has reported")
-	rig.PublishRoles(t, a)
-	refused(silentY, c, "three levels below a Legion root in which nothing has reported")
-	refused(silentY, d, "two levels below a Legion root in which nothing has reported")
+	read.RequireIssue(t, c, "in_progress", p)
+	read.RequireIssue(t, d, "in_progress", a)
+	a = rig.Issue(t, nil, y, "testing")
+	p, c, d = moveUnder(a)
+	refused(silentY, c, "three levels below a Legion root in which nothing has reported, past an issue with no architect")
+	refused(silentY, d, "two levels below a Legion root in which nothing has reported, past an issue with no architect")
 	read.RequireIssue(t, c, "in_progress", p)
 	read.RequireIssue(t, d, "in_progress", a)
 
