@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -24,7 +23,7 @@ func (a *GoingAnswerTree) endingWithTree(event string, data map[string]json.RawM
 		return nil, false
 	}
 	text := a.text.String()
-	tree := texttrees.Build(pmdoc.TextSum(text), text, pmdoc.DisplayAnswer)
+	tree := pmdoc.DisplayJSONOf(pmdoc.TextSum(text), text, pmdoc.DisplayAnswer)
 	if tree == nil {
 		return nil, false
 	}

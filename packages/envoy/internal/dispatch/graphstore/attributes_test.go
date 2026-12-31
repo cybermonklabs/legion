@@ -208,3 +208,26 @@ func insertAttributeNode(t *testing.T, ctx context.Context, database *store.Stor
 	}
 	return id
 }
+
+func TestAllowingFutureAttributesStillRefusesWrongTypesAndNull(t *testing.T) {
+	t.Parallel()
+	const future = `{"source":"going_runs","conversation":"future","future_attribute":true}`
+	var value InteractionAttributes
+	if err := DecodeAttributes([]byte(future), &value); err == nil {
+		t.Fatal("the default decoder accepted an unknown attribute")
+	}
+	if err := DecodeAttributes([]byte(future), &value, AllowUnknownAttributes); err != nil {
+		t.Fatalf("the older reader refused a future attribute: %v", err)
+	}
+	if value.Source != "going_runs" || value.Conversation != "future" {
+		t.Fatalf("known attributes changed while ignoring a future one: %#v", value)
+	}
+	for _, raw := range []string{
+		`{"source":null,"future_attribute":true}`,
+		`{"source":42,"future_attribute":true}`,
+	} {
+		if err := DecodeAttributes([]byte(raw), &value, AllowUnknownAttributes); err == nil {
+			t.Errorf("the future-attribute reader accepted invalid known attributes: %s", raw)
+		}
+	}
+}

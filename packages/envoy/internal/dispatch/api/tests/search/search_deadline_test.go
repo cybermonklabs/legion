@@ -221,7 +221,7 @@ func prepareTheTreeReadOnEveryIdleConnection(t *testing.T, database *store.Store
 		}
 	}()
 	for _, conn := range idle {
-		if _, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+		if _, err := texttrees.ReadKeysOn(t.Context(), conn, pmdoc.ServedSchema(), []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
 			t.Fatalf("prepare the read of the display trees: %v", err)
 		}
 	}

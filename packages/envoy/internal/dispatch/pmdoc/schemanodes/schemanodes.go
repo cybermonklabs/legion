@@ -106,6 +106,12 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
+	return buildSchema(version, supertags, func(name string) (pmdoc.BlockAttributes, error) {
+		return typeAttributes(ctx, q, name, attributes)
+	})
+}
+
+func buildSchema(version int, supertags []graphstore.Node, attributesOf func(string) (pmdoc.BlockAttributes, error)) (pmdoc.BlockSchema, error) {
 	type placed struct {
 		position int
 		typ      pmdoc.BlockTypeSchema
@@ -120,7 +126,7 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 		if !carried.BlockType {
 			continue
 		}
-		declared, err := typeAttributes(ctx, q, node.ID, attributes)
+		declared, err := attributesOf(node.ID)
 		if err != nil {
 			return pmdoc.BlockSchema{}, err
 		}

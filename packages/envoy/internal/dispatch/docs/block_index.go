@@ -778,6 +778,7 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	if document.version == 0 {
 		return false, false, nil
 	}
+	schema := pmdoc.ServedSchema()
 	read, rendered, hasState, err := s.stampedText(ctx, document.id)
 	markdown, blocks := rendered.markdown, rendered.offsets
 	var unreadable error
@@ -811,23 +812,25 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	var stored string
 	var stamp *int
 	var declared int
+	var digest string
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
+		select v.number, v.text, v.renderer_version, v.declared, v.schema_digest, v.created_at,
 		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
 			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
+			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared,
+			       `+versions.SchemaDigestOf("latest")+` as schema_digest, latest.created_at
 			from artifact_versions latest
 			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
 			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &digest, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -848,7 +851,7 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		}
 		markdown, blocks = stored, nil
 	default:
-		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
+		switch judgeLive(holdsRenderingUnder(schema, stored, stamp, declared, digest, markdown), markedAt != nil && !owner.Removed) {
 		case liveIsAhead:
 			return false, true, nil
 		case liveIsStray:
