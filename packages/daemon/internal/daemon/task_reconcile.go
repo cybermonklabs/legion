@@ -2117,6 +2117,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	// The pass answers each start a claim's machine asked the roster for once its task graph decision has run, by the
 	// slots that decision launched (answerTaskStarts); a pass that stops before it keeps the asks for the next.
 	starts := w.takeTaskStartAsks(snapshot.Issue)
+	w.log.Info("diag: applyTaskSnapshot", "issue", snapshot.Issue, "asked", len(starts.asked), "project", snapshot.Project, "tasks", len(snapshot.Tasks))
 	defer w.keepUnanswered(starts)
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
@@ -2161,6 +2162,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
+	w.log.Info("diag: decide", "issue", snapshot.Issue, "actions", fmt.Sprintf("%+v", taskgraph.Decide(facts)), "facts", fmt.Sprintf("%+v", facts))
 	for _, action := range taskgraph.Decide(facts) {
 		var err error
 		switch action.Kind {

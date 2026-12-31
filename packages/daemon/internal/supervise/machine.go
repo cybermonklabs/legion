@@ -2335,6 +2335,9 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		if err != nil {
 			return err
 		}
+		m.log.Info("diag: launchGated", "exact", exact, "role", m.claim.Role, "state", m.claim.State, "requested", requested, "cause", cause,
+			"pending", pendingID(m.claim.Pending), "taskLaunchHeld", m.claim.Pending != nil && m.claim.Pending.TaskLaunch != nil,
+			"machineTask", holdsMachineTask(m.claim.Pending), "stopHolds", m.claim.StopHolds(), "processEnded", !m.claim.ProcessEndedAt().IsZero())
 		if exact {
 			c := m.claim
 			switch {
@@ -2432,6 +2435,8 @@ type askedTaskStart struct {
 // leaves a worker whose stop still holds. The machine keeps a start it was asked for until the pass answers whether
 // a slot of it serves the claim (AnswerTaskStart). A claim whose process still runs asks for nothing.
 func (m *Machine) askTaskStart(asked askedTaskStart) {
+	m.log.Info("diag: askTaskStart", "due", m.deps.TaskStartDue != nil, "requested", asked.requested, "cause", asked.cause,
+		"running", m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero())
 	if m.deps.TaskStartDue == nil || m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return
 	}
@@ -2452,6 +2457,8 @@ func (m *Machine) askTaskStart(asked askedTaskStart) {
 func (m *Machine) AnswerTaskStart(ctx context.Context, served bool) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.log.Info("diag: AnswerTaskStart", "served", served, "asked", m.taskStartAsked != nil, "state", m.claim.State,
+		"pending", pendingID(m.claim.Pending), "stopHolds", m.claim.StopHolds())
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
