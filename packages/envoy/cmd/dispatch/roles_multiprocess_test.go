@@ -46,7 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1353,7 +1353,7 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	rig := workerTakeoverRig{t: t, database: database}
 	settler := rig.begin()
 	rig.exec(settler, `select pg_advisory_xact_lock($1, hashtext($2))`,
-		duty.LeaseNamespace, delivery.CheckStatesLeasePrefixForTest+textversionstest.Issue)
+		duty.LeaseNamespace, apidelivery.CheckStatesLeasePrefixForTest+textversionstest.Issue)
 
 	took := logLine("dispatch delivery: took the CI record watch's hold")
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
