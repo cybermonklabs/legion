@@ -14,6 +14,7 @@ let listening: AbortController;
 
 beforeEach(() => {
   jest.useFakeTimers();
+  window.history.replaceState({ idx: 1 }, "", "/");
   stop = holdKeysOfALostText();
   heard = [];
   listening = new AbortController();
@@ -79,6 +80,32 @@ function lose(root: HTMLElement): void {
   root.remove();
 }
 
+function write(into: Element, key: string, init: KeyboardEventInit = {}) {
+  const pressed = press(key, init);
+  into.dispatchEvent(new Event("input", { bubbles: true }));
+  return pressed;
+}
+
+function openPage(path: string): void {
+  const { idx } = window.history.state as { idx: number };
+  window.history.pushState({ idx: idx + 1 }, "", path);
+}
+
+function click(target: Element, act: () => void = () => {}): void {
+  for (const type of ["pointerdown", "pointerup"]) {
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true }));
+  }
+  act();
+  target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+}
+
+function linkBox(): { box: HTMLFormElement; address: HTMLInputElement } {
+  const box = document.createElement("form");
+  box.className = "proof-link-box";
+  document.body.append(box);
+  return { address: field("input", box) as HTMLInputElement, box };
+}
+
 function turnReadOnly(root: HTMLElement): void {
   root.contentEditable = "false";
 }
@@ -108,11 +135,12 @@ test("a text that nobody had the cursor in holds nothing", () => {
   expect(press("a")).toEqual(free);
 });
 
-test("a hold outlasts any time and a focus that the page sets, on a control or in a field", async () => {
+test("a hold outlasts any time and a focus set by script, on a control or in a field", async () => {
   const root = editor();
   root.focus();
   lose(root);
   await settled();
+  jest.advanceTimersByTime(60 * 60 * 1000);
   for (const control of [field("button"), field("input"), field("textarea")]) {
     control.focus();
     expect(press("a")).toEqual(held);
@@ -246,6 +274,8 @@ test("the browser keeps its shortcuts, and no listener of the page hears them", 
     ["f", { metaKey: true }],
     ["c", { ctrlKey: true }],
     ["T", { ctrlKey: true, shiftKey: true }],
+    ["I", { ctrlKey: true, shiftKey: true }],
+    ["Tab", { ctrlKey: true }],
     ["1", { metaKey: true }],
     ["PageDown", { ctrlKey: true }],
     ["F5", {}],
@@ -270,8 +300,11 @@ test("a key with a modifier that moves or deletes in a text, or that the page or
     }
     expect(press("ArrowLeft", { ctrlKey: true, shiftKey: true })).toEqual(held);
     expect(press("j", { ctrlKey: true }), "bound by the page").toEqual(held);
-    for (const key of ["b", "i", "e", "k", "z", "y", "/", "[", "]"]) {
+    for (const key of ["a", "b", "i", "e", "k", "x", "z", "y", "/", "[", "]"]) {
       expect(press(key, { ctrlKey: true }), `bound by the editor: ${key}`).toEqual(held);
+    }
+    for (const key of ["B", "Z"]) {
+      expect(press(key, { ctrlKey: true, shiftKey: true }), `with Shift: ${key}`).toEqual(held);
     }
     expect(press("1", { altKey: true, ctrlKey: true })).toEqual(held);
     expect(press("a", { altKey: true })).toEqual(held);
@@ -348,6 +381,20 @@ for (const [where, markup, at] of [
   });
 }
 
+test("a list around the document does not make Tab typing in it", () => {
+  const item = document.body
+    .appendChild(document.createElement("ul"))
+    .appendChild(document.createElement("li"));
+  const place = documentPlace();
+  item.append(place);
+  const root = editor("<p>Some text.</p>", place);
+  root.focus();
+  placeCaret(root.querySelector("p")?.firstChild);
+  lose(root);
+  expect(press("Tab")).toEqual(free);
+  expect(press("s")).toEqual(free);
+});
+
 test("an answer box in the document counts as its text", () => {
   const root = editor();
   turnReadOnly(root);
@@ -368,27 +415,169 @@ test("an answer box in the document counts as its text", () => {
   expect(press("Tab"), "in a list of the box").toEqual(held);
 });
 
-test("an answer box that goes while its document stays holds nothing", async () => {
+for (const [name, value, at, typing] of [
+  ["before the marker of its line", "- first\n- second", 8, true],
+  ["on a line with a marker alone", "- first\n-", 9, true],
+  ["in a numbered line of a quote", "> 1. first", 4, true],
+  ["on a line of prose under a list", "- first\n\nthen", 11, false],
+  ["behind a dash in prose", "one - two", 6, false],
+] as const) {
+  test(`in an answer box Tab is ${typing ? "typing" : "the way out"} with the caret ${name}`, () => {
+    const root = editor();
+    const box = field("textarea", root) as HTMLTextAreaElement;
+    box.value = value;
+    box.focus();
+    box.setSelectionRange(at, at);
+    document.dispatchEvent(new Event("selectionchange"));
+    lose(root);
+    expect(press("Tab")).toEqual(typing ? held : free);
+    expect(press("s")).toEqual(typing ? held : free);
+  });
+}
+
+for (const [name, from, to, typing] of [
+  ["from a paragraph into a list", "p", "li p", true],
+  ["over a list between two paragraphs", "p", "p:last-child", true],
+  ["in a paragraph beside a list", "p", "p", false],
+] as const) {
+  test(`with a selection ${name} Tab is ${typing ? "typing" : "the way out"}`, () => {
+    const root = editor("<p>Before</p><ul><li><p>Item</p></li></ul><p>After</p>");
+    root.focus();
+    const [start, end] = [from, to].map((selector) => root.querySelector(selector)?.firstChild);
+    if (start == null || end == null) throw new Error("the text has no such place");
+    document.getSelection()?.setBaseAndExtent(start, 1, end, 2);
+    document.dispatchEvent(new Event("selectionchange"));
+    lose(root);
+    expect(press("Tab")).toEqual(typing ? held : free);
+  });
+}
+
+for (const [where, readOnly] of [
+  ["a document that takes text", false],
+  ["a read-only document", true],
+] as const) {
+  test(`an answer box that goes while the person writes in it holds the keys, though ${where} stays`, async () => {
+    const root = editor();
+    if (readOnly) turnReadOnly(root);
+    const box = field("textarea", root);
+    box.focus();
+    write(box, "a");
+    await settled();
+    box.remove();
+    await settled();
+    expect(press("s")).toEqual(held);
+  });
+}
+
+for (const [name, init] of [
+  ["Ctrl+Enter", { ctrlKey: true }],
+  ["Enter", {}],
+] as const) {
+  test(`an answer box that goes after the person sent it with ${name} holds nothing`, async () => {
+    const root = editor();
+    const box = field("textarea", root);
+    box.focus();
+    write(box, "a");
+    press("Enter", init);
+    await settled();
+    press("j");
+    box.remove();
+    await settled();
+    expect(press("s")).toEqual(free);
+  });
+
+  test(`what the person writes after ${name} in an answer box is no send`, async () => {
+    const root = editor();
+    const box = field("textarea", root);
+    box.focus();
+    press("Enter", init);
+    write(box, "a");
+    await settled();
+    box.remove();
+    expect(press("s")).toEqual(held);
+  });
+}
+
+test("an Enter that breaks the line in an answer box is no send", async () => {
   const root = editor();
   const box = field("textarea", root);
   box.focus();
-  press("a");
-  box.remove();
+  write(box, "Enter");
   await settled();
-  expect(press("a")).toEqual(free);
+  box.remove();
+  expect(press("s")).toEqual(held);
 });
 
-test("the address box of a link counts as the document's text", () => {
+for (const [how, focus] of [
+  ["", () => {}],
+  [" and focuses its row", (row: HTMLElement) => row.focus()],
+] as const) {
+  test(`a page that goes on to the next item${how} after the person sent an answer in its document hears the keys`, async () => {
+    const root = editor();
+    turnReadOnly(root);
+    const box = field("textarea", root);
+    box.focus();
+    write(box, "a");
+    press("Enter", { ctrlKey: true });
+    await settled();
+    const row = field("button");
+    root.parentElement?.remove();
+    focus(row);
+    await settled();
+    expect(press("j")).toEqual(free);
+  });
+}
+
+test("an answer box that goes after a click on its own button holds nothing", async () => {
   const root = editor();
-  root.focus();
-  const form = document.createElement("form");
-  form.className = "proof-link-box";
-  document.body.append(form);
-  field("input", form).focus();
-  form.remove();
-  lose(root);
-  expect(press("a")).toEqual(held);
+  const card = root.appendChild(document.createElement("div"));
+  card.contentEditable = "false";
+  const box = field("textarea", card);
+  const send = field("button", card);
+  box.focus();
+  write(box, "a");
+  click(send, () => box.blur());
+  await settled();
+  card.remove();
+  await settled();
+  expect(press("s")).toEqual(free);
 });
+
+for (const [how, open] of [
+  [
+    "with the mouse",
+    () => {
+      const item = field("button");
+      click(item, () => {
+        item.remove();
+        linkBox().address.focus();
+      });
+    },
+  ],
+  [
+    "with a key",
+    () => {
+      press("k", { ctrlKey: true });
+      linkBox().address.focus();
+    },
+  ],
+] as const) {
+  test(`the address box of a link, opened ${how}, counts as the document's text`, async () => {
+    const root = editor();
+    root.focus();
+    press("/");
+    await settled();
+    open();
+    await settled();
+    expect(press("h")).toEqual(free);
+    document.querySelector(".proof-link-box")?.remove();
+    lose(root);
+    await settled();
+    expect(press("s")).toEqual(held);
+    pointAt(field("button"));
+    expect(press("s")).toEqual(free);
+  });
+}
 
 test("a script that takes the focus out of a text that stays holds the keys", async () => {
   const root = editor();
@@ -409,19 +598,31 @@ test("a focus that moves on while the text still takes keys leaves the text", ()
   expect(press("a")).toEqual(free);
 });
 
-for (const [name, key, init] of [
-  ["Escape", "Escape", {}],
-  ["a shortcut", "o", { altKey: true }],
-] as const) {
-  test(`${name} that takes the text away is the person's own act`, async () => {
+test("Escape that takes the text away, or the cursor out of it, is the person's own act", async () => {
+  for (const come of [lose, (root: HTMLElement) => root.blur()]) {
     const root = editor();
     root.focus();
-    root.addEventListener("keydown", () => lose(root), { once: true });
-    press(key, init);
+    root.addEventListener("keydown", () => come(root), { once: true });
+    press("Escape");
     await settled();
     expect(press("a")).toEqual(free);
-  });
+  }
+});
 
+test("Tab that leaves the page's last field is the person's own act", async () => {
+  const root = editor();
+  root.focus();
+  press("Tab");
+  root.blur();
+  await settled();
+  expect(press("a")).toEqual(free);
+});
+
+for (const [name, key, init] of [
+  ["Escape", "Escape", {}],
+  ["Tab", "Tab", {}],
+  ["a shortcut", "o", { altKey: true }],
+] as const) {
   test(`${name} that leaves the cursor in the text does not excuse a later loss`, async () => {
     const root = editor();
     root.focus();
@@ -430,19 +631,128 @@ for (const [name, key, init] of [
     lose(root);
     expect(press("a")).toEqual(held);
   });
+}
 
-  test(`${name} that leads to another page is the person's own act, though the text goes later`, async () => {
+for (const [name, key, init] of [
+  ["Tab", "Tab", {}],
+  ["a shortcut", "b", { ctrlKey: true }],
+] as const) {
+  test(`a text that goes right after ${name} holds the keys, since that leads nowhere else`, async () => {
     const root = editor();
     root.focus();
-    root.addEventListener("keydown", () => window.history.pushState(null, "", "/other"), {
-      once: true,
-    });
     press(key, init);
-    await settled();
     lose(root);
-    expect(press("a")).toEqual(free);
+    await settled();
+    expect(press("s")).toEqual(held);
   });
 }
+
+for (const [how, act] of [
+  ["Alt+Enter", () => press("Enter", { altKey: true })],
+  ["a click", (root: HTMLElement) => click(root.querySelector("a") ?? root)],
+] as const) {
+  test(`a link that ${how} opens after a read leaves the next page's keys free at once`, async () => {
+    const root = editor('<p><a href="/other">Other</a></p>');
+    root.addEventListener("click", (event) => event.preventDefault());
+    root.focus();
+    press("a");
+    act(root);
+    await settled();
+    openPage("/issues/OTHER-1/spec");
+    lose(root);
+    await settled();
+    expect(press("s")).toEqual(free);
+    expect(press("j")).toEqual(free);
+  });
+}
+
+test("a page picked in a dialog leaves its keys free, though the dialog gave the focus back to the text", async () => {
+  const root = editor();
+  root.focus();
+  press("a");
+  press("k", { ctrlKey: true });
+  const search = field("input");
+  search.focus();
+  await settled();
+  press("Enter");
+  openPage("/issues/OTHER-1");
+  search.remove();
+  root.focus();
+  await settled();
+  lose(root);
+  expect(press("c")).toEqual(free);
+});
+
+test("a new address that the page gives itself excuses no loss", async () => {
+  const root = editor();
+  root.focus();
+  press("a");
+  window.history.replaceState({ idx: 1 }, "", "/renamed");
+  lose(root);
+  await settled();
+  expect(press("s")).toEqual(held);
+});
+
+test("a person who writes on after the address changed under the text is on that page", () => {
+  const root = editor();
+  root.focus();
+  openPage("/?panel=open");
+  press("a");
+  lose(root);
+  expect(press("s")).toEqual(held);
+});
+
+test("a person who clicks into the text after the address changed under it is on that page", () => {
+  const root = editor();
+  root.focus();
+  openPage("/?panel=open");
+  field("button").focus();
+  pointAt(root);
+  root.focus();
+  lose(root);
+  expect(press("s")).toEqual(held);
+});
+
+test("a text that goes while the pointer is down in it holds the keys", async () => {
+  for (const up of [document.body, field("button")]) {
+    const place = documentPlace();
+    const root = editor("<p>Some text.</p>", place);
+    place.getBoundingClientRect = () => new DOMRect(100, 50, 400, 0);
+    root.focus();
+    root.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    lose(root);
+    await settled();
+    up.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    const release = new MouseEvent("click", { bubbles: true, cancelable: true });
+    Object.defineProperty(release, "isTrusted", { value: true });
+    up.dispatchEvent(release);
+    await settled();
+    expect(press("s"), `let go over ${up.tagName}`).toEqual(held);
+    pointAt(field("button"));
+  }
+});
+
+test("a click that came with no pointer, as a screen reader's does, ends the hold", () => {
+  const root = editor();
+  root.focus();
+  lose(root);
+  const spoken = new MouseEvent("click", { bubbles: true, cancelable: true });
+  Object.defineProperty(spoken, "isTrusted", { value: true });
+  field("button").dispatchEvent(spoken);
+  expect(press("a")).toEqual(free);
+});
+
+test("a press on a button or a link in a read-only text ends the hold, and one on its words does not", () => {
+  for (const name of ["button", "a"]) {
+    const root = editor(`<p>Some text.</p><p><${name}>Act</${name}></p>`);
+    root.focus();
+    turnReadOnly(root);
+    pointAt(root.querySelector("p") ?? root);
+    expect(press("a")).toEqual(held);
+    pointAt(root.querySelector(name) ?? root);
+    expect(press("a"), name).toEqual(free);
+  }
+});
 
 test("a press on a control outside the text that leaves the cursor in it does not excuse a later loss", async () => {
   const root = editor();
@@ -456,36 +766,21 @@ test("a press on a control outside the text that leaves the cursor in it does no
   expect(press("a")).toEqual(held);
 });
 
-test("a link in the text that leads to another page is the person's own act", async () => {
-  const root = editor('<p><a href="/other">Other</a></p>');
-  root.focus();
-  const link = root.querySelector("a");
-  link?.addEventListener("click", (event) => {
-    event.preventDefault();
-    window.history.pushState(null, "", "/other");
-  });
-  link?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-  link?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
-  link?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  await settled();
-  lose(root);
-  expect(press("a")).toEqual(free);
-});
-
-test("Back out of the page is the person's own act, and a step between two places of it is not", () => {
+test("Back out of the page is the person's own act, before the loss and after it, and a step between two places of it is not", () => {
   const root = editor();
   root.focus();
   press("a");
-  window.history.replaceState(null, "", "/#place");
+  window.history.replaceState({ idx: 0 }, "", "/#place");
   window.dispatchEvent(new PopStateEvent("popstate"));
   lose(root);
   expect(press("a")).toEqual(held);
+  window.history.replaceState({ idx: 0 }, "", "/before");
+  expect(press("a"), "after the loss").toEqual(free);
 
   const next = editor();
   next.focus();
   press("a");
-  window.history.replaceState(null, "", "/before");
-  window.dispatchEvent(new PopStateEvent("popstate"));
+  window.history.replaceState({ idx: -1 }, "", "/first");
   lose(next);
-  expect(press("a")).toEqual(free);
+  expect(press("a"), "before the loss").toEqual(free);
 });

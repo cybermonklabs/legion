@@ -680,7 +680,7 @@ export function ProofDocument({
         if (whole !== linkedBlockId) {
           linkHash = blockFragment(whole);
           followedHashRef.current = linkHash;
-          window.history.replaceState(null, "", linkHash);
+          window.history.replaceState(window.history.state, "", linkHash);
         }
         return handle.focusBlock(whole, { reveal });
       });
