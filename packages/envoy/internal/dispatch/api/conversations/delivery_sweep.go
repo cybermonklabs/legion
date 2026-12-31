@@ -48,7 +48,9 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.Detached.Begin(1)
+	if !s.Detached.Begin(1) {
+		return nil
+	}
 	defer s.Detached.Done()
 	questions := &graph.Server{Server: s.Server}
 	if err := apiMoveCore.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {

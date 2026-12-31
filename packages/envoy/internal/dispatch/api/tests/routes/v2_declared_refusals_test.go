@@ -42,9 +42,10 @@ func writesCode(code apicode.Code) http.HandlerFunc {
 // declare is a violation, reported with the route, the scope it wrote in and the code; and so is
 // one that writes a code only a layer writes, or one the document publishes that its row's columns
 // do not derive. A layer's write outside what the document names for its row is a violation too,
-// and a declared code, the server's own fault and the missing store's DATABASE_UNAVAILABLE, from a
-// handler or a layer, are none. The writer answers a violation as it would have answered it. A row
-// in the plain form, which OfINFRA979 marks, is held to no policy: the same writes record nothing.
+// and a declared code, the server's own fault, the missing store's DATABASE_UNAVAILABLE and the
+// shutdown's SHUTTING_DOWN, from a handler or a layer, are none. The writer answers a violation as
+// it would have answered it. A row in the plain form, which OfINFRA979 marks, is held to no policy:
+// the same writes record nothing.
 func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Parallel()
 
@@ -72,6 +73,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			{"a code the document publishes and the columns do not derive", false, apicode.ResultsOnlyToken, http.StatusForbidden, true},
 			{"an actor code on a row that names no writer", false, apicode.ActorSessionMismatch, http.StatusForbidden, true},
 			{"the missing store", false, apicode.DatabaseUnavailable, http.StatusServiceUnavailable, false},
+			{"the shutdown", false, apicode.ShuttingDown, http.StatusServiceUnavailable, false},
 			{"a declared code", false, apicode.IssueNotFound, http.StatusNotFound, false},
 			{"the server's own fault", false, apicode.InternalError, http.StatusInternalServerError, false},
 			{"a caller's refusal", false, apicode.Unauthorized, http.StatusUnauthorized, false},
@@ -112,6 +114,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			{"a code the row declares", false, apicode.IssueNotFound, false},
 			{"a code the document leaves out on purpose", false, apicode.OriginRefused, false},
 			{"the missing store", false, apicode.DatabaseUnavailable, false},
+			{"the shutdown", false, apicode.ShuttingDown, false},
 			{"any code on a plain row", true, apicode.FileStoreUnavailable, false},
 		} {
 			t.Run(layer.name, func(t *testing.T) {

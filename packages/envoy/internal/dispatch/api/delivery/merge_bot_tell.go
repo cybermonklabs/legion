@@ -36,6 +36,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 
 func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
+	defer s.Detached.Wait()
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err

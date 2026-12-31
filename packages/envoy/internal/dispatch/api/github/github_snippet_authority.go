@@ -99,6 +99,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(key))
 				if err != nil {
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if !won {
@@ -109,11 +110,11 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				a, err = backing.Authority(ctx, repository, reader)
 				if err != nil {
-					_ = backing.Release(ctx, claim)
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if verdict, _ := githubauthority.Judge(a.State); verdict != want {
-					_ = backing.Release(ctx, claim)
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, nil
 				}
 				credential := as
@@ -122,7 +123,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					if tokenErr == nil {
 						credential = githubapp.InstallationCredential(token)
 					} else if !reader.Linked {
-						_ = backing.Release(ctx, claim)
+						core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 						return core.GitHubSnippetFile{}, tokenErr
 					}
 				}
@@ -137,7 +138,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				published, err := backing.Publish(ctx, claim, publication)
 				if err != nil {
-					_ = backing.Release(ctx, claim)
+					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if !published {
