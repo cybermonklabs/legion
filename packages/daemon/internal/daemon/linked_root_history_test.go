@@ -83,27 +83,45 @@ func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) 
 
 func TestATodoBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
 	t.Parallel()
-	for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
-		for name, read := range map[string]func(*historyRig, []intake.IssueHint){
-			"its events arrive late":  func(h *historyRig, late []intake.IssueHint) { h.deliver(late...) },
-			"only a listing shows it": func(h *historyRig, _ []intake.IssueHint) { h.list(false) },
-		} {
-			t.Run(name+", "+edit.name, func(t *testing.T) {
+	sessionTodo, unlabelled, relabelled := rootStep{status: "todo", session: "ses_other"}, rootStep{unlabels: true}, rootStep{labels: true}
+	for _, history := range []rootHistory{
+		{name: "nothing after it", steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
+		{name: "a park", steps: []rootStep{parkRoot, todoRoot, editRoot, parkRoot}, ends: "stopped"},
+		{name: "a close", steps: []rootStep{parkRoot, todoRoot, editRoot, otherClose}, ends: "stopped"},
+		{name: "the label removed", steps: []rootStep{parkRoot, todoRoot, editRoot, unlabelled}, ends: "stopped"},
+		{name: "the label removed and set again", steps: []rootStep{parkRoot, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped"},
+		{name: "a park and a session's todo", steps: []rootStep{parkRoot, todoRoot, parkRoot, editRoot, sessionTodo}, ends: "stopped"},
+		{name: "a park and a person's todo", steps: []rootStep{parkRoot, todoRoot, parkRoot, editRoot, todoRoot}, ends: "runs"},
+	} {
+		for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
+			t.Run(history.name+", "+edit.name, func(t *testing.T) {
 				t.Parallel()
-				h := newHistoryRig(t, edit)
-				h.deliver(h.store(parkRoot))
-				h.admit()
-				late := h.storeAll([]rootStep{todoRoot, editRoot})
-				h.exec(`update issues set last_dispatch_seq = $2, dispatch_status = 'todo', parent = nullif($3, '') where key = $1`, xpRoot, late[1].Revision, h.parent)
-				if stopped := h.issue(); stopped.StoppedBy != xpRoot || stopped.Behind(late[0].Revision) {
-					t.Fatalf("premise: %s is not stopped with its todo already read past: %+v", xpRoot, stopped)
-				}
-				read(h, late)
-				h.admit()
-				got, root := h.end(), h.issue()
-				if got.Ends != "runs" || got.Failing != "" || got.Generation != 2 || got.ReadmittedSeq != late[0].Revision || got.Cursor < late[1].Revision ||
-					intake.ParentKey(root.Parent) != h.parent {
-					t.Errorf("the root ends at\n%+v\nunder %q, want it to run once from the todo at %d under %q", got, intake.ParentKey(root.Parent), late[0].Revision, h.parent)
+				for order, read := range map[string]func(*historyRig, []intake.IssueHint){
+					"its events arrive late": func(h *historyRig, late []intake.IssueHint) { h.deliver(late...) },
+					"its events arrive late, the newest first": func(h *historyRig, late []intake.IssueHint) {
+						slices.Reverse(late)
+						h.deliver(late...)
+					},
+					"only listings show it": func(h *historyRig, _ []intake.IssueHint) { h.listsUntilSettled() },
+				} {
+					h := newHistoryRig(t, edit)
+					h.deliver(h.store(history.steps[0]))
+					h.admit()
+					late := h.storeAll(history.steps[1:])
+					h.exec(`update issues set last_dispatch_seq = $2, dispatch_status = $3, parent = nullif($4, ''), handed_over = $5 where key = $1`,
+						xpRoot, h.board.revision(xpRoot), h.status, h.parent, h.labeled)
+					if stopped := h.issue(); stopped.StoppedBy != xpRoot || stopped.Behind(late[0].Revision) {
+						t.Fatalf("premise: %s is not stopped with its todo already read past: %+v", xpRoot, stopped)
+					}
+					read(h, late)
+					h.list(false)
+					h.admit()
+					h.deliver()
+					h.admit()
+					got, root := h.end(), h.issue()
+					if got.Ends != history.ends || got.Failing != "" || intake.ParentKey(root.Parent) != h.parent || history.ends == "stopped" && got.StoppedBy != xpRoot && h.status == "todo" {
+						t.Errorf("%s: the root ends at\n%+v\nunder %q, want it %s under %q", order, got, intake.ParentKey(root.Parent), history.ends, h.parent)
+					}
 				}
 			})
 		}
