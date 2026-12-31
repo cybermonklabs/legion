@@ -31,12 +31,13 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	const death = "the pod's roles container, which runs every role of this issue, was killed because it used more than its 19 GiB " +
 		"memory limit. The runtime's detail: gone: " + detail
 	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		ended supervise.ClaimState
-		want  []toldNotice
+		name   string
+		role   claim.Role
+		inTurn bool
+		ended  supervise.ClaimState
+		want   []toldNotice
 	}{
-		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, ended: supervise.StateExhausted, want: []toldNotice{
+		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, inTurn: true, ended: supervise.StateExhausted, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 		{name: "the tree's own architect, which the daemon keeps launching", role: claim.RoleArchitect, ended: supervise.StateLaunching, want: []toldNotice{
@@ -69,14 +70,16 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			}
 			for death := 1; death <= sup.deps.Limits.LaunchFailures; death++ {
 				generation := machine.Claim().Generation
-				for _, ev := range []supervise.Event{
+				events := []supervise.Event{
 					supervise.StreamHello{Claim: token, Generation: generation},
 					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-1", SessionFile: "/tmp/ses-1.jsonl", CapabilityHash: []byte("capability")},
-					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-1"},
-					supervise.StreamTurnStart{Claim: token},
-				} {
+				}
+				if tc.inTurn {
+					events = append(events, supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-1"}, supervise.StreamTurnStart{Claim: token})
+				}
+				for _, ev := range events {
 					if err := machine.Handle(ctx, ev); err != nil {
-						t.Fatalf("death %d: bring the %s into a turn: handle %T: %v", death, tc.role, ev, err)
+						t.Fatalf("death %d: bring the %s up: handle %T: %v", death, tc.role, ev, err)
 					}
 				}
 				if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
