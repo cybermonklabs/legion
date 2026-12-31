@@ -40,6 +40,9 @@ type rosterAsks struct {
 	answered int
 	daemon   *workflowRuntime
 	logs     *syncBuffer
+	// restored, if not nil, changes the Deps of each supervisor that restoreTester makes, before it restores the
+	// tester's machine: the configure functions of newRosterAsksRig change only the first supervisor's.
+	restored func(*supervise.Deps)
 }
 
 // newRosterAsksRig starts the native task tester of newTaskReadyWorkerRig, or of newSeededTaskReadyWorkerRig when
@@ -516,6 +519,9 @@ func restoreTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks, change f
 	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
 	sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: rig.records}).stepStands
 	sup.deps.TaskStartDue, sup.deps.Log = asks.ask, jsonLogger(asks.logs)
+	if asks.restored != nil {
+		asks.restored(&sup.deps)
+	}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: rig.records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).claimDurableState)
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
