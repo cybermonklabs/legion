@@ -432,7 +432,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
-| `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not agree, or one of them is missing or cannot be read. The roles go on with the other one, and the next minute pass puts it right. If it stays 1 for some minutes, the log says which bucket and why ("The two buckets of the groups' records"). |
+| `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not agree, or one of them is missing or cannot be read. The roles go on with the other one, and the next minute pass puts it right. After 5 minutes the alert `envoy_role_group_stores_differ` fires (`alerts/README.md`), and the log says which bucket and why ("The two buckets of the groups' records"). |
 
 ### An older lease
 

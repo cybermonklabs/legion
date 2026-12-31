@@ -889,6 +889,48 @@ tests:
               summary: A role message was stored whose projects cannot be read, so nobody gets it.
       - {eval_time: 13m, alertname: envoy_role_message_unplaced, exp_alerts: []}
 
+  # One of two replicas reads two stores that differ from 2m on. The difference stands for 5 minutes at 7m,
+  # where the alert first fires, and the alert ends once a pass has written the lost record again.
+  - name: 'envoy_role_group_stores_differ: a store that stays lost'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_group_stores_differ{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0 0 1x6 0x3'
+      - series: 'envoy_role_service_group_stores_differ{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '0x11'
+    promql_expr_test:
+      - expr: max(envoy_role_service_group_stores_differ)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: max(envoy_role_service_group_stores_differ)
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_role_group_stores_differ
+        exp_alerts:
+          - exp_annotations:
+              summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
+      - {eval_time: 10m, alertname: envoy_role_group_stores_differ, exp_alerts: []}
+
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
   # exactly 90 s old and the alert stays empty. It fires at 4m, and it still fires two days later, when
