@@ -2168,13 +2168,19 @@ func TestAPullWhoseCallEndsAfterA503KeepsItsWaitAndItsBound(t *testing.T) {
 	})
 	t.Run("the call ends during the read, and a later call before the bound waits out the wait", func(t *testing.T) {
 		t.Parallel()
-		renewals := &countedRenewals{}
+		release := make(chan struct{})
+		renewals := &countedRenewals{hold: release}
 		rig := newUntakenPull(t, "ses_untaken_ended_reading", nil, renewals)
 		began := rig.beats.Now()
 		rig.endCall(t, "the pull's read of the consumer to reach the relay that withholds it", rig.readWithheld)
 		answered := rig.next(testwait.Context(t))
 		rig.waitsBeforeRenewing(t, answered, renewals, began.Add(50*time.Millisecond))
+		// The move to the bound fires the wait at the wait's own time, and the pull may renew at that
+		// reading of its clock, before the move reaches the bound. The observer holds that renewal
+		// until the move has ended, so the pull checks the bound after the move, at any speed of the
+		// runner.
 		rig.beats.Set(began.Add(2 * time.Second))
+		close(release)
 		got := testwait.Receive(t, "the end of the later call", answered)
 		if !errors.Is(got.err, ErrSessionPullStalled) || errors.Is(got.err, context.Canceled) {
 			t.Fatalf("the later Next = %+v, %v; want ErrSessionPullStalled, and not the ended call's context.Canceled", got.msg, got.err)
@@ -2391,11 +2397,24 @@ func (rig untakenPull) waitsBeforeRenewing(t *testing.T, answered <-chan nextAns
 	}
 }
 
-type countedRenewals struct{ atomic.Int32 }
+// countedRenewals counts the renewals a pull is about to send. Where hold is set, each renewal waits
+// in BeforeRequest until hold closes or the call's context ends.
+type countedRenewals struct {
+	atomic.Int32
+	hold <-chan struct{}
+}
 
-func (c *countedRenewals) BeforeRequest(_ context.Context, request PullRequest) {
-	if request.Kind == PullRequestRenewal {
-		c.Add(1)
+func (c *countedRenewals) BeforeRequest(ctx context.Context, request PullRequest) {
+	if request.Kind != PullRequestRenewal {
+		return
+	}
+	c.Add(1)
+	if c.hold == nil {
+		return
+	}
+	select {
+	case <-c.hold:
+	case <-ctx.Done():
 	}
 }
 
