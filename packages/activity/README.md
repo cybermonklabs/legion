@@ -19,6 +19,11 @@ bun run build:server -- ./dist/server
 
 To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
 
+The store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`) send SQL to a ClickHouse kept for tests.
+They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:8123/`, and they never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store.
+The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) and no credential.
+A URL whose host is not a loopback address is refused unless `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1` is also set.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
@@ -46,6 +51,17 @@ Set `ACTIVITY_MODEL_GATEWAY_URL` to the HTTPS gateway URL and `ACTIVITY_ASK_MODE
 Set one identity: `ACTIVITY_MODEL_GATEWAY_AUDIENCE` for a Google metadata identity, or `ACTIVITY_MODEL_TOKEN_FILE` for a token file.
 Ask uses the same store configuration as other Activity reads. Configure a store identity with no broader grants than the team reader.
 Set `ACTIVITY_ASK_SCOPE_NAMES` to comma-separated names that Ask refuses as wider scopes, such as the deployment's own company name; the built-in list holds only common words.
+
+The Experiment page shows the record that each experiment writes of itself in MLflow.
+Without these settings that record reads unknown, and the page names the missing setting.
+
+- `ACTIVITY_MLFLOW_URL`: HTTPS address of the MLflow server, for example `https://mlflow.example.com`.
+- `ACTIVITY_MLFLOW_EXPERIMENT`: name of the MLflow experiment that holds one run for each experiment ID.
+- `ACTIVITY_MLFLOW_AUDIENCE`: audience of the Google ID token that the service sends to MLflow, when an identity-aware proxy is in front of it. The service gets the token from its host's metadata server.
+- `ACTIVITY_MLFLOW_IMPERSONATE`: email of a service account that the proxy admits, for a host whose own account the proxy refuses. With `ACTIVITY_MLFLOW_AUDIENCE`, the service gets an access token for the host's own account from the metadata server, and with it asks IAM Credentials for an ID token of this account. The host's account needs leave to make ID tokens for that account.
+- `ACTIVITY_MLFLOW_TOKEN_FILE`: file that holds a bearer token for MLflow, in place of the audience.
+
+Set one identity: `ACTIVITY_MLFLOW_TOKEN_FILE`, or `ACTIVITY_MLFLOW_AUDIENCE` with an optional `ACTIVITY_MLFLOW_IMPERSONATE`.
 
 Set `ACTIVITY_DISPATCH_URL` in a browser deployment so issue links open Dispatch on the web.
 

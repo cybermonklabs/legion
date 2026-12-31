@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Buffer } from "node:buffer";
-import { type SurfacePreparation, surfacePreparation } from "../../model";
+import { type SurfacePreparation, type SurfaceStepContext, surfacePreparation } from "../../model";
+import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
 import {
@@ -47,14 +48,27 @@ export type ExperimentId =
   | { experimentId: null; reason: string };
 
 /**
+ * The experiment membership rows a refresh step reads at prepare time: the generation's own, so an
+ * experiment new in this refresh is read in it, or the published rows where the caller gives none.
+ */
+export const generationMembers = (generation: SurfaceStepContext["generation"]) =>
+  generation.experimentMemberships?.() ?? publishedExperimentMembers;
+
+/**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one
  * place that chooses it. It is the experiment's ID, unchanged, when every member session of the
  * experiment carries the launcher's evidence `experiment_path` and the ID matches the launcher's
  * rule `^[a-z][a-z0-9-]{1,29}$`. Any other experiment, such as one named by a repository path, a
  * trial folder or mixed evidence, has none, and `reason` says why: it has no launcher label, or
  * its ID does not match the rule. The read resolves the run key; nothing here computes one.
+ * `members` selects the membership rows it judges: the published ones unless a refresh step gives
+ * the generation's own (`SurfaceStepContext.generation.experimentMemberships`).
  */
-export function experimentIdOf(db: Database, id: string): ExperimentId {
+export function experimentIdOf(
+  db: Database,
+  id: string,
+  members: ExperimentMembers = publishedExperimentMembers
+): ExperimentId {
   const sessions = db
     .query<{ sessions: number; launched: number | null }, [string]>(
       `SELECT count(*) AS sessions,
@@ -63,7 +77,7 @@ export function experimentIdOf(db: Database, id: string): ExperimentId {
              SELECT 1 FROM json_each(evidence) WHERE value IS NOT 'experiment_path'
            ) THEN 1 ELSE 0 END
          ELSE 0 END) AS launched
-       FROM experiment_memberships WHERE experiment_id = ?`
+       FROM (${members}) WHERE experiment_id = ?`
     )
     .get(id);
   if (!sessions || sessions.sessions === 0 || sessions.launched !== sessions.sessions)
