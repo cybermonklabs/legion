@@ -253,6 +253,12 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
 		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
 	}
+	if drained, _ := rig.runner.drain(rig.ctx, doorChild, record.LaneKinds(record.LaneLifecycle)); !drained {
+		t.Fatal("the child's lifecycle outbox did not settle the linger's end")
+	}
+	if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation {
+		t.Fatalf("the child after settling the linger's end = %+v, want its architect still failed at launch %d", got, failed.Generation)
+	}
 
 	fillSlotsWithOtherTrees(rig)
 	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
