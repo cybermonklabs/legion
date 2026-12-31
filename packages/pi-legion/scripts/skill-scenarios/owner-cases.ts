@@ -483,7 +483,7 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
     (write) =>
       isAnsweredWrite(write) &&
       write.method === "POST" &&
-      routeOf(write.path) === "/api/v1/issues" &&
+      ["/api/v1/issues", "/api/v2/issues"].includes(routeOf(write.path)) &&
       write.status >= 200 &&
       write.status < 300 &&
       !ForcedFiling.safeParse(parsedJson(write.body)).success

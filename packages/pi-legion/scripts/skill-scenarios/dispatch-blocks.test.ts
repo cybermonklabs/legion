@@ -1031,7 +1031,11 @@ test("the split parser decodes typed request bodies in both API packages", () =>
   const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
   for (const [route, body, invalid] of [
     ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v2/issues", '{"project":"example"}', '{"project":42}'],
+    ["PATCH /api/v2/issues/{key}", '{"title":"Example"}', '{"title":42}'],
     ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+    ["PUT /api/v2/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+    ["DELETE /api/v2/issues/{key}/claim", '{"actor":{"kind":"session"}}', '{"actor":42}'],
   ] as const) {
     expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
     expect(parser.readBody(route, invalid)).toMatchObject({
