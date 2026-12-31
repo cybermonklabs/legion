@@ -1350,7 +1350,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   A completion marker that the NATS server wrote or that holds no time in RFC3339Nano is unknown at every read, until Dispatch's next pass writes it again (`bus.PrivateProjectsMarker`).
   An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again, and after a failed full read each refresh does until one succeeds.
-  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
+  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch answers `200` to a switch to private only after the project's entry stands.
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
@@ -1410,6 +1410,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A pass that needs a full comparison reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
+
+- Dispatch answers a switch to private once `envoy_private_projects` has held the key of that switch for 3 seconds.
+  Each listener reads the bucket every 2 seconds, so a change of the listeners' interval (`privateProjectsRefresh` in `cmd/listener/private_projects.go`) also changes that wait (`listenersRead` in `internal/dispatch/privateprojects`).
+  When the bucket does not hold the key in time, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.
   While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.

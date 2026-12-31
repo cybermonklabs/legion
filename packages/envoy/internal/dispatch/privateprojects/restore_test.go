@@ -86,10 +86,14 @@ func (r *rig) setVisibility(t *testing.T, key, visibility string) {
 	require.NoError(t, switchTo(t.Context(), r.database, key, visibility))
 }
 
-func switchTo(ctx context.Context, database *store.Store, key, visibility string) error {
+func switchTo(ctx context.Context, database *store.Store, key string, visibilities ...string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), key, visibility, model.Actor{Kind: "user", ID: owner})
-		return err
+		for _, visibility := range visibilities {
+			if _, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), key, visibility, model.Actor{Kind: "user", ID: owner}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

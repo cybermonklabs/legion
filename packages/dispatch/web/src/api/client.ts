@@ -627,12 +627,14 @@ export function projectAccessRequest(
   key: string,
   input: Body<"/api/v2/projects/{key}/access", "put">
 ) {
-  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  const request = writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  return { ...request, underKey: true } as const;
 }
 
 export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
   const path = "/api/v2/projects/{key}/access/persons/{email}";
-  return writeRequest(listed ? "put" : "delete", path, { key, email });
+  const request = writeRequest(listed ? "put" : "delete", path, { key, email });
+  return { ...request, underKey: true } as const;
 }
 
 export function askSnoozeRequest(id: string, snoozedUntil: string) {

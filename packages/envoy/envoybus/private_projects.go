@@ -43,11 +43,15 @@ type ForeignEntry struct {
 }
 
 // PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
-// after that, the project keys it wrote and deleted, the entries that Dispatch did not write and
-// that it replaced, and the projects it left as they were because no switch explains them. A key
-// that it wrote over such an entry is in Put too, and a deletion of one is in Foreign alone.
+// after that, whether another process wrote or deleted a key that it was about to, whether the bucket
+// carries the mark without which a listener that has just started takes every project for public, the
+// project keys it wrote and deleted, the entries that Dispatch did not write and that it replaced, and
+// the projects it left as they were because no switch explains them. A key that it wrote over such an
+// entry is in Put too, and a deletion of one is in Foreign alone.
 type PrivateProjectsSync struct {
 	Compared     bool
+	Overtaken    bool
+	Marked       bool
 	Put, Deleted []string
 	Foreign      []ForeignEntry
 	Unexplained  []UnexplainedProject
@@ -107,7 +111,7 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 		}
 		return says, nil
 	})
-	result := PrivateProjectsSync{Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted}
+	result := PrivateProjectsSync{Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Put: synced.Put, Deleted: synced.Deleted}
 	for _, entry := range synced.Foreign {
 		result.Foreign = append(result.Foreign, ForeignEntry(entry))
 	}
