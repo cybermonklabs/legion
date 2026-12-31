@@ -278,7 +278,7 @@ func TestTheSummaryShowsTheDisksOfTheWindowBesideTheMachinesLimit(t *testing.T) 
 	r.Servers.Clocks = []fanouttest.ClockReading{{At: began, Ahead: []float64{0.001, -0.002, 0}, Unknown: []float64{0.0005, 0.0005, 0.0005}}}
 	r.Limits.Use = &fanouttest.MachineUse{CPUMax: "200000 100000", Usable: 2, NodeCores: 16}
 	for i, name := range []string{"loader", "n1", "n2", "n3"} {
-		r.Servers.Use = append(r.Servers.Use, fanouttest.PlaceUse{Process: fanouttest.ProcessUse{Process: name}, Machine: fanouttest.MachineUse{NodeCores: 16, Usable: 16}})
+		r.Servers.Use = append(r.Servers.Use, fanouttest.PlaceUse{Process: fanouttest.ProcessUse{Process: name}, Machine: fanouttest.MachineUse{CPUMax: "max 100000", NodeCores: 16, Usable: 16}})
 		if i > 0 {
 			r.Servers.Members = append(r.Servers.Members, fanouttest.MemberAbout{Machine: "machine of " + name, Node: "node-" + name, MachineType: "c3d-highmem-8", Program: fanouttest.File{SHA256: "sum of " + name}})
 			r.Servers.DiskUse = append(r.Servers.DiskUse, fanouttest.DiskUse{Disk: "/data, ext4 on /dev/sdb", Device: "sdb"})
