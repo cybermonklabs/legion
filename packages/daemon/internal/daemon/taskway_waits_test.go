@@ -427,6 +427,49 @@ func TestAWaitStandsWhileItsAgentIsCompacted(t *testing.T) {
 	rig.wantWaits(t, "in the next turn of work")
 }
 
+func TestACompactionHidesNoTurnOfWorkThatEndedTheWait(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		restarts bool
+		declares []string
+	}{
+		"the turn declares no wait":                                  {},
+		"the turn declares another wait":                             {declares: []string{"wait-2"}},
+		"the daemon starts again during the compaction":              {restarts: true},
+		"it starts again and the turn has declared another wait too": {restarts: true, declares: []string{"wait-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			compacts := func() {
+				rig.notices.agents.Took(rig.token, taskway.AgentState{Connection: 1, Generation: rig.generation, Session: startTaskSession,
+					Conversation: startTaskSession, Turn: "turn-3", Ended: "turn-2", Compacting: true})
+			}
+			rig.endsTurn("turn-1", rig.saysItWaits("wait-1", true))
+			rig.passes(time.Minute)
+			rig.wantWaits(t, "after its turn", "wait-1")
+			rig.beginsTurn("turn-2")
+			var end func(*shimwire.LauncherTurnEnd)
+			for _, id := range tc.declares {
+				end = rig.saysItWaits(id, false)
+			}
+			rig.endsTurn("turn-2", end)
+			compacts()
+			if tc.restarts {
+				rig.newDaemon(rig.notices.launches, givesWork)
+				compacts()
+			}
+			rig.passes(time.Minute)
+			rig.wantWaits(t, "during the compaction", tc.declares...)
+			rig.wantRests(t, "during the compaction", true)
+			rig.says("", "turn-2")
+			rig.passes(time.Hour)
+			rig.wantWaits(t, "after the compaction", tc.declares...)
+			rig.wantRests(t, "after the compaction", true, false)
+		})
+	}
+}
+
 func TestAWaitOfATurnThatEndsWhileTheDaemonLooksStands(t *testing.T) {
 	t.Parallel()
 	for name, runs := range map[string]bool{"its agent rested when the look began": false, "its turn ran when the look began": true} {
