@@ -2628,10 +2628,10 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 
 // pendingListFrom is the select list and the joins of both of PendingForApprover's statements and of
 // a page's (pendingPageQuery), and pendingOfApprover the approver filter of the first two, which
-// differ only in what they keep of the approver's records and in their order. The approver scan is credential_requests_approver
-// (store/migrations/0011_credential_requests_approver.up.sql) in both: either one reads every
-// record of the approver, as the one statement before records had a state already did, and
-// keeps those of the states it lists. Each row's state is recordStateSQL's, read once in a
+// differ only in what they keep of the approver's records and in their order. The approver scan is
+// credential_requests_page (store/migrations/0078_credential_requests_page.up.sql) in each: either of
+// the first two reads every record of the approver and keeps those of the states it lists, and a
+// page's stops at its size. Each row's state is recordStateSQL's, read once in a
 // lateral of its own, so a statement that filters on it, orders by it and answers it reads one
 // value. The lateral's `offset 0` keeps the planner from pulling it up into the statement, which
 // would copy recordStateSQL into the filter, the select list and the sort key and run a machine
@@ -2773,8 +2773,8 @@ var pendingOrExpiredForApproverQuery = pendingListFrom + pendingOfApprover + `(
 // login has no request row and is pending while it carries no terminal decision event, matching
 // credential_request_decision's own partial index — see pendingForApproverQuery's own comment for
 // why that match requires a literal predicate, not record.TerminalEventNames() bound as a
-// parameter. The approver scan itself is credential_requests_approver
-// (store/migrations/0011_credential_requests_approver.up.sql): with 300,000 historical rows and
+// parameter. The approver scan itself is credential_requests_page
+// (store/migrations/0078_credential_requests_page.up.sql): with 300,000 historical rows and
 // no index, this was one sequential scan of the whole table on every 15 s poll tick of every open
 // Dispatch tab (336 ms).
 //
