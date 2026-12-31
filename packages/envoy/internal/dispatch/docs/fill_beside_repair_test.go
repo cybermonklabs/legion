@@ -115,6 +115,9 @@ func besideStore(t *testing.T, database *store.Store, name string) *store.Store 
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["application_name"] = "role-" + name
+		if early := os.Getenv("BESIDE_DEADLOCK_TIMEOUT"); early != "" {
+			config.ConnConfig.RuntimeParams["deadlock_timeout"] = early
+		}
 	})
 }
 
