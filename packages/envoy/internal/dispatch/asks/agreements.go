@@ -139,12 +139,16 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 	return marked, err
 }
 
-// AgreementsUnchecked are the marks that a person put on answers, the newest first, on the asks with
-// the ids or, where ids is nil, on any, with how many there are beside the page. It checks nobody
-// against the asks: a person reads their own marks.
-func (r *Reads) AgreementsUnchecked(ctx context.Context, login string, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
+// Agreements are the marks that a person put on the answers of asks that viewer reads, the newest
+// first, on the asks with the ids or, where ids is nil, on any, with how many there are beside the page.
+func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewer, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
 	marks = []model.MyAgreementRow{}
-	found, err := r.db.Query(ctx, agreementsStatement, login, ids, page.Limit, page.Offset)
+	statement, args := agreementsOf(""), []any{login, ids, page.Limit, page.Offset}
+	if !access.SeesEveryRow(viewer) {
+		statement = agreementsOf(` and exists (select from ` + rows.Sight("$5") + ` seen where seen.id = g.ask_id and seen.sees)`)
+		args = append(args, access.VisibilityArgument(viewer))
+	}
+	found, err := r.db.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
@@ -207,11 +211,12 @@ func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAg
 	return nil
 }
 
-var agreementsStatement = `
+func agreementsOf(seen string) string {
+	return `
 	with page as (
 		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 		from answer_agreements g
-		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
+		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
 		order by g.agreed_at desc, g.answer_event_id desc
 		limit $3 offset $4
 	)
@@ -225,10 +230,11 @@ var agreementsStatement = `
 		select x.event_id, x.at, x.actor
 		from (
 			` + rows.AnswerEvents(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
-	`events e`, `e.payload->>'id' = g.ask_id::text`) + `
+		`events e`, `e.payload->>'id' = g.ask_id::text`) + `
 		) x
 		where x.at > g.answer_at
 		order by x.at, x.event_id
 		limit 1
 	) change on true
 	order by g.agreed_at desc, g.answer_event_id desc`
+}

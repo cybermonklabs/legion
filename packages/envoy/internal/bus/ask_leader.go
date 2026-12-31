@@ -87,12 +87,6 @@ func AskLeader[T any](ctx context.Context, ask func(ctx context.Context) (T, err
 	return askLeader(ctx, nil, leadersAnswer[T], ask)
 }
 
-// AnsweredByLeader is the check of who answered a question about a stream: cluster and copies, the number of
-// the stream's copies, are the answer's own. The error wraps ErrNotFromLeader.
-func AnsweredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
-	return answeredByLeader(cluster, copies)
-}
-
 func notTheLeaders(err error) bool {
 	code, _, answered := apiErrorCode(err)
 	return answered && code == int(clusterNotAvailable) || errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrNoLeaderAnswer) || BucketMissing(err)

@@ -438,9 +438,8 @@ readonly defs='
 me="$(jq -cn --arg s "$session" '[{kind: "session", id: $s}]')"
 
 parent_of() {
-  jq -cn --arg kind "$1" --arg id "$2" --arg ref "$3" --arg document "${4-}" \
-    '{kind: $kind, id: $id, ref: $ref,
-      question_document: (if $document == "" then null else $document end)}'
+  jq -cn --arg kind "$1" --arg id "$2" --arg ref "${3-}" \
+    '{kind: $kind, id: $id} + (if $ref == "" then {} else {ref: $ref} end)'
 }
 
 wanted() {
@@ -541,21 +540,21 @@ node_facts "the picture" "$image_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the ask" "$ask_ref" "$(wanted "$me" "$me" "$of_child" null)"
 changed_later "the ask's last change, its rewording,"
 node_facts "the anchored comment" "$head_ref" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec" "$child_spec_id")" "$anchored_version")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec")" "$anchored_version")"
 node_facts "the reply" "$reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref" "$child_spec_id")" null)"
+  "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref")" null)"
 node_facts "the message" "$message_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the reply message" "$reply_message_ref" \
-  "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref" "$child_spec_id")" null)"
+  "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref")" null)"
 
 node_facts "paragraph P of changes.md" "$(block_ref "$changes" "$p")" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes" "$changes_id")" "$p_version")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$p_version")"
 node_facts "paragraph R of changes.md" "$(block_ref "$changes" "$r")" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes" "$changes_id")" "$first")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$first")"
 expect R12 "paragraph R, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "the removed pin $pin" "$pin" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec" "$spec_id")" "$((removed_in - 1))")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec")" "$((removed_in - 1))")"
 
 node_of R12 "$head_ref"
 get "/api/v1/references?from=$(q "$reply_ref")"
@@ -833,15 +832,15 @@ expect "A10 comment" "?to=<spec> lists block b2 of the comment, part of the comm
   '[.edges[] | select(.node.parent.id == $c) | [.kind, .node.kind, .node.id, .node.block_id]]'
 
 node_facts "block b2 of comment X" "$cx_b2" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref" "$spec_id")" 1)" A11
+  "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref")" 1)" A11
 expect A11 "block b2 of comment X, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "block b1 of message M" "$mx_ref#b-b1" \
-  "$(wanted "$me" "$me" "$(parent_of message "$mx" "$mx_ref" "$spec_id")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of message "$mx" "$mx_ref")" null)" A11
 node_facts "the reply naming b2 of X" "$block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2" "$spec_id")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2")" null)" A11
 node_facts "the message reply naming b2 of M" "$message_block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2" "$spec_id")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2")" null)" A11
 
 node_of A11 "$cx_b2"
 get "/api/v1/references?from=$(q "$block_reply_ref")&kind=replies_to"
@@ -1167,7 +1166,7 @@ grep -qxF "Question $question_part of ask $parts_ask (changed in revision 1):" "
   fail A6 "dispatch read --ref <question> names it as the ask's question" "$(<"$work/out")"
 pass A6 "dispatch read --ref <question> names it as the ask's question"
 
-of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref" "$child_spec_id")"
+of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref")"
 asked_facts="$(wanted "$me" "$me" "$of_parts_ask" 1)"
 node_facts "the first option" "$monday_ref" "$asked_facts" A11
 node_facts "the question" "$question_ref" "$asked_facts" A11
@@ -1247,7 +1246,7 @@ else
   node_facts "the answer part" "$(block_ref "$r7_ref" "$answer_part")" \
     "$(wanted "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
       "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
-      "$(parent_of ask "$r7_ask" "$r7_ref" "$child_spec_id")" "$parts_revision")" A11
+      "$(parent_of ask "$r7_ask" "$r7_ref")" "$parts_revision")" A11
   get "/api/v1/references?from=$(q "$r7_ref")&kind=mentions"
   want_status 200 "R7 ask" "?from=<answered ask>&kind=mentions answers"
   expect "R7 ask" "the three links start at the question, the option and the answer" \
