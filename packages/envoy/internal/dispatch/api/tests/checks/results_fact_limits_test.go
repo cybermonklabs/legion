@@ -81,9 +81,13 @@ func (r *factLimitsRig) read(t *testing.T, route testserver.CiReadsRoute) (map[s
 }
 
 func comparesOf(requests []githubtest.Request) map[string]int {
+	return comparesIn(requests, factLimitsRepo)
+}
+
+func comparesIn(requests []githubtest.Request, repo string) map[string]int {
 	compares := map[string]int{}
 	for _, request := range requests {
-		if basehead, compared := strings.CutPrefix(request.Path, "/repos/"+factLimitsRepo+"/compare/"); compared {
+		if basehead, compared := strings.CutPrefix(request.Path, "/repos/"+repo+"/compare/"); compared {
 			_, head, _ := strings.Cut(basehead, "...")
 			compares[head]++
 		}
@@ -104,38 +108,83 @@ func (r *factLimitsRig) shareSends(t *testing.T, share string) int {
 
 func carried(string, string) (int, string) { return http.StatusOK, "behind" }
 
-// While the hour's facts share is spent, a results read of either route sends GitHub nothing and
-// answers d1's result unknown; once the share frees sends, the next read reads the fact, and every
-// request it made (the repository read, the compare and any token request) is one send of the
-// share.
+// spendFacts fills installation's facts share for the hour with sends a minute old.
+func (r *factLimitsRig) spendFacts(t *testing.T, installation int64) {
+	t.Helper()
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into github_send_allowances (name, sends)
+		select $1, array(select clock_timestamp() - interval '1 minute' from generate_series(1, $2::int))`,
+		delivery.ResultsAllowance(r.database.Pool, delivery.ResultsFactShare, installation).Name, delivery.ResultsFactSendsPerHour); err != nil {
+		t.Fatalf("spend installation %d's facts share: %v", installation, err)
+	}
+}
+
+// While the hour's facts share of acme/widgets' installation (77) is spent, a results read of
+// either route sends GitHub nothing and answers d1's result unknown; once the share frees sends,
+// the next read reads the fact, and every request it made (the repository read, the compare and
+// any token request) is one send of the share.
 func TestAResultsReadSendsNothingWhileTheFactsShareIsSpent(t *testing.T) {
 	t.Parallel()
 	commit := factLimitsCommit(1)
 	rig := newFactLimitsRig(t, "FLSPENT", carried, commit)
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		insert into github_send_allowances (name, sends)
-		select $1, array(select clock_timestamp() - interval '1 minute' from generate_series(1, $2::int))`,
-		delivery.ResultsFactShare, delivery.ResultsFactSendsPerHour); err != nil {
-		t.Fatalf("spend the facts share: %v", err)
-	}
+	share := delivery.ResultsAllowance(rig.database.Pool, delivery.ResultsFactShare, 77).Name
+	rig.spendFacts(t, 77)
 	for _, route := range testserver.CiReadsRoutes {
 		stands, requests := rig.read(t, route)
 		if len(requests) != 0 || stands[commit] != model.CommitUnknown {
 			t.Fatalf("%s with the share spent: d1 stands %q after the requests %+v, want unknown and no request", route.Name, stands[commit], requests)
 		}
 	}
-	if _, err := rig.database.Pool.Exec(context.Background(), `delete from github_send_allowances where name = $1`, delivery.ResultsFactShare); err != nil {
+	if _, err := rig.database.Pool.Exec(context.Background(), `delete from github_send_allowances where name = $1`, share); err != nil {
 		t.Fatal(err)
 	}
 	stands, requests := rig.read(t, testserver.CiReadsRoutes[0])
 	if stands[commit] != model.CommitAtBasis || comparesOf(requests)[commit] != 1 {
 		t.Fatalf("with the share free: d1 stands %q after the requests %+v, want at_basis after one compare", stands[commit], requests)
 	}
-	if sends := rig.shareSends(t, delivery.ResultsFactShare); sends != len(requests) {
-		t.Fatalf("the facts share holds %d sends, want the read's %d requests: %+v", sends, len(requests), requests)
+	if sends := rig.shareSends(t, share); sends != len(requests) {
+		t.Fatalf("the facts share %s holds %d sends, want the read's %d requests: %+v", share, sends, len(requests), requests)
 	}
 	if stands, requests := rig.read(t, testserver.CiReadsRoutes[1]); stands[commit] != model.CommitAtBasis || len(requests) != 0 {
 		t.Fatalf("v2 after the stored answer: d1 stands %q after the requests %+v, want at_basis and no request", stands[commit], requests)
+	}
+}
+
+// GitHub counts each installation's requests against that installation's own hour, and so do the
+// results shares: while installation 77's facts share is spent, a results read of an issue whose
+// repository is on installation 88 still reads its fact and answers, every request it made a send
+// of installation 88's share; a read of an issue in acme/widgets, on installation 77, sends nothing
+// and answers unknown.
+func TestOneInstallationsSpentShareKeepsNoOtherInstallationsReadFromGitHub(t *testing.T) {
+	t.Parallel()
+	const otherRepo = "acme/gadgets"
+	commit := factLimitsCommit(6)
+	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{factLimitsRepo: true, otherRepo: true}, nil, "main", carried,
+		apitest.GitHubRoute{Pattern: "GET /repos/" + otherRepo + "/installation", Handler: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"id":88,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+		}},
+		apitest.GitHubRoute{Pattern: "POST /app/installations/88/access_tokens", Handler: func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_fake_88","expires_at":%q}`, time.Now().Add(apitest.PastTheRun).Format(time.RFC3339))
+		}})
+	spent := startFactLimitsRig(t, options, github, "FLINSTA", commit)
+	other := &factLimitsRig{handler: spent.handler, database: spent.database, github: github,
+		issue: testserver.IssueInRepository(t, spent.handler, "FLINSTB", otherRepo, "Results on another installation").Key}
+	apitest.UploadDocument(t, other.handler, "/api/v1/issues/"+other.issue, "verification.md", apitest.ParityDefaultBranchCheck)
+	other.record(t, commit)
+	spent.spendFacts(t, 77)
+	stands, requests := other.read(t, testserver.CiReadsRoutes[0])
+	if stands[commit] != model.CommitAtBasis || comparesIn(requests, otherRepo)[commit] != 1 {
+		t.Fatalf("with installation 77's share spent, a read in %s on installation 88: d1 stands %q after the requests %+v, want at_basis after one compare",
+			otherRepo, stands[commit], requests)
+	}
+	share := delivery.ResultsAllowance(other.database.Pool, delivery.ResultsFactShare, 88).Name
+	if sends := other.shareSends(t, share); sends != len(requests) {
+		t.Fatalf("installation 88's facts share %s holds %d sends, want the read's %d requests: %+v", share, sends, len(requests), requests)
+	}
+	if stands, requests := spent.read(t, testserver.CiReadsRoutes[0]); len(requests) != 0 || stands[commit] != model.CommitUnknown {
+		t.Fatalf("a read in %s on installation 77, whose share is spent: d1 stands %q after the requests %+v, want unknown and no request",
+			factLimitsRepo, stands[commit], requests)
 	}
 }
 

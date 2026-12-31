@@ -61,33 +61,39 @@ func permitsAcrossPools(t *testing.T, ctx context.Context, pools []*store.Pool, 
 	return admitted
 }
 
-func TestTheFactAndComparisonSharesEachAdmitTheirOwnHourAcrossPools(t *testing.T) {
+// Each results share admits its own hour across two pools, and counts none of another's sends:
+// installation 7's fact share, then its comparison share, then the lookup share of the sends that
+// name no installation; and with installation 7's fact share spent, installation 8's still admits.
+func TestEachResultsShareAdmitsItsOwnHourAcrossPools(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	other := storetest.Reopened(t, database, func(*pgxpool.Config) {})
 	ctx := t.Context()
 	pools := []*store.Pool{database.Pool, other.Pool}
-	const past = 10
-
-	if admitted := permitsAcrossPools(t, ctx, pools, ResultsFactAllowance, ResultsFactSendsPerHour+past); admitted != ResultsFactSendsPerHour {
-		t.Fatalf("the two pools admitted %d of %d permits of the fact share, want %d: the %dth is admitted and the %dth refused",
-			admitted, ResultsFactSendsPerHour+past, ResultsFactSendsPerHour, ResultsFactSendsPerHour, ResultsFactSendsPerHour+1)
-	}
-	if admitted := permitsAcrossPools(t, ctx, pools, ResultsComparisonAllowance, ResultsComparisonSendsPerHour+past); admitted != ResultsComparisonSendsPerHour {
-		t.Fatalf("with the fact share spent, the two pools admitted %d of %d permits of the comparison share, want %d: the shares count none of each other's sends",
-			admitted, ResultsComparisonSendsPerHour+past, ResultsComparisonSendsPerHour)
-	}
-	for _, share := range []struct {
-		name    string
+	const past, installation = 10, 7
+	shares := []struct {
+		share   string
 		perHour int
-	}{{ResultsFactShare, ResultsFactSendsPerHour}, {ResultsComparisonShare, ResultsComparisonSendsPerHour}} {
-		if counted := len(hourSends(t, ctx, database.Pool, share.name)); counted != share.perHour {
-			t.Errorf("the hour of %s counts %d sends, want %d", share.name, counted, share.perHour)
+	}{{ResultsFactShare, ResultsFactSendsPerHour}, {ResultsComparisonShare, ResultsComparisonSendsPerHour}, {ResultsLookupShare, ResultsLookupSendsPerHour}}
+	for _, share := range shares {
+		allowance := func(pool *store.Pool) *SendAllowance { return ResultsAllowance(pool, share.share, installation) }
+		if admitted := permitsAcrossPools(t, ctx, pools, allowance, share.perHour+past); admitted != share.perHour {
+			t.Fatalf("with the shares before it spent, the two pools admitted %d of %d permits of %s, want %d: the shares count none of each other's sends",
+				admitted, share.perHour+past, allowance(database.Pool).Name, share.perHour)
+		}
+	}
+	for _, share := range shares {
+		name := ResultsAllowance(database.Pool, share.share, installation).Name
+		if counted := len(hourSends(t, ctx, database.Pool, name)); counted != share.perHour {
+			t.Errorf("the hour of %s counts %d sends, want %d", name, counted, share.perHour)
 		}
 	}
 	var spent *AllowanceSpentError
-	if err := ResultsFactAllowance(other.Pool).Permit(ctx); !errors.As(err, &spent) || spent.Name != ResultsFactShare {
-		t.Fatalf("a permit of the fact share after the comparison share filled = %v, want the fact share still spent", err)
+	if err := ResultsAllowance(other.Pool, ResultsFactShare, installation).Permit(ctx); !errors.As(err, &spent) || spent.Name != "results-facts:7" {
+		t.Fatalf("a permit of installation 7's fact share after the other shares filled = %v, want its share results-facts:7 still spent", err)
+	}
+	if err := ResultsAllowance(other.Pool, ResultsFactShare, installation+1).Permit(ctx); err != nil {
+		t.Fatalf("a permit of installation 8's fact share with installation 7's spent = %v, want it admitted", err)
 	}
 }
 

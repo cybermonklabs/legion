@@ -21,8 +21,7 @@ func (s *Server) withResultsFacts(ctx context.Context, issueKey string, readOnly
 	if client == nil {
 		return ctx, func() {}
 	}
-	pool := s.Deps.Store.Pool
-	permit, done := delivery.NewResultsPermit(delivery.ResultsComparisonAllowance(pool), delivery.ResultsFactAllowance(pool),
+	permit, done := delivery.NewResultsPermit(delivery.PoolResultsShares{Pool: s.Deps.Store.Pool},
 		client.InstallationRemaining, &s.ResultsFactSharing)
 	read := &delivery.ResultsRead{Issue: issueKey, ReadOnly: readOnly, Log: s.Log(), Meters: s.ResultsFactMeters}
 	if actor, resolved := resolvedActor(ctx); resolved {

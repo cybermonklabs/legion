@@ -88,7 +88,7 @@ func RegisterResultsFactMeters(registry *metrics.Registry) *ResultsFactMeters {
 	meters.Reads = registry.NewCounter(ResultsFactReadsMetric,
 		"Results reads' reads of a missing fact that sent at least one GitHub request or that a limit kept from GitHub, by fact kind, the asker's kind, read-only or not, how the last read of the same fact in this process ended (attempt: first, after_failure, after_limit) and outcome (read, read_failed, or the limit: send_limit, time_limit, installation_floor) (INFRA-3663, INFRA-8661).")
 	meters.Sends = registry.NewCounter(ResultsFactSendsMetric,
-		"GitHub requests results reads sent for missing facts, by share (results-comparisons or results-facts), fact kind and read-only or not: every REST attempt, retry, redirect and token request, and every GraphQL request (INFRA-3663).")
+		"GitHub requests results reads sent for missing facts, by share (an installation's results-comparisons or results-facts, or results-installation-lookups for a send that names no installation), fact kind and read-only or not: every REST attempt, retry, redirect and token request, and every GraphQL request (INFRA-3663).")
 	return meters
 }
 
@@ -278,11 +278,11 @@ func (r *ResultsRead) finish(fact *factRead, err error) {
 
 // ResultsPermit decides each send of a results read: none once Stop ended, none while the
 // installation the send's token belongs to has fewer than ResultsInstallationFloor requests
-// left, and otherwise one permit of the comparisons' share for a comparison's send and of the
-// facts' share for every other send.
+// left, and otherwise one permit of Shares: of that installation's comparisons share for a
+// comparison's send and of its facts share for every other send, or of the lookup share for a
+// send that names no installation (results_send_limits.go).
 type ResultsPermit struct {
-	Comparisons ResultsShare
-	Facts       ResultsShare
+	Shares ResultsShares
 	// Remaining is the installation's core requests left, as the process last saw them
 	// (githubapp.Client.InstallationRemaining); known false lets the send through the floor.
 	Remaining func(installation int64) (left int, known bool)
@@ -290,17 +290,11 @@ type ResultsPermit struct {
 	Sharing   *FactSharing
 }
 
-// ResultsShare is one of the hour's shares of results sends (SendAllowance): Permit takes one
-// send of it, or answers why not (ErrSendAllowanceSpent once the hour's are spent).
-type ResultsShare interface {
-	Permit(ctx context.Context) error
-}
-
 // NewResultsPermit is the permit of a results read that began now: its GitHub calls stop
 // ResultsFactStop later. The caller calls done once the read ends.
-func NewResultsPermit(comparisons, facts ResultsShare, remaining func(int64) (int, bool), sharing *FactSharing) (permit *ResultsPermit, done func()) {
+func NewResultsPermit(shares ResultsShares, remaining func(int64) (int, bool), sharing *FactSharing) (permit *ResultsPermit, done func()) {
 	stop, cancel := context.WithTimeoutCause(context.Background(), ResultsFactStop, ErrResultsTimeLimit)
-	return &ResultsPermit{Comparisons: comparisons, Facts: facts, Remaining: remaining, Stop: stop, Sharing: sharing}, cancel
+	return &ResultsPermit{Shares: shares, Remaining: remaining, Stop: stop, Sharing: sharing}, cancel
 }
 
 // Permit is the permit githubapp asks before each send (githubapp.WithRESTRequestPermit).
@@ -315,7 +309,8 @@ func (p *ResultsPermit) Permit(ctx context.Context) error {
 	if p.Stop != nil && p.Stop.Err() != nil {
 		return refuse(context.Cause(p.Stop))
 	}
-	if id, installation := githubapp.PermitInstallation(ctx); installation && p.Remaining != nil {
+	id, installation := githubapp.PermitInstallation(ctx)
+	if installation && p.Remaining != nil {
 		if left, known := p.Remaining(id); known && left < ResultsInstallationFloor {
 			return refuse(fmt.Errorf("installation %d has %d GitHub requests left: %w", id, left, ErrInstallationFloor))
 		}
@@ -324,12 +319,15 @@ func (p *ResultsPermit) Permit(ctx context.Context) error {
 	if fact != nil {
 		kind = fact.kind
 	}
-	share, name := p.Facts, ResultsFactShare
-	if kind == FactComparison {
-		share, name = p.Comparisons, ResultsComparisonShare
+	name := ResultsFactShare
+	switch {
+	case !installation:
+		name = ResultsLookupShare
+	case kind == FactComparison:
+		name = ResultsComparisonShare
 	}
-	if share != nil {
-		if err := share.Permit(ctx); err != nil {
+	if p.Shares != nil {
+		if err := p.Shares.Permit(ctx, name, id); err != nil {
 			if p.Stop != nil && p.Stop.Err() != nil {
 				// The stop ended the permit's own statement: the time limit kept the send.
 				err = context.Cause(p.Stop)

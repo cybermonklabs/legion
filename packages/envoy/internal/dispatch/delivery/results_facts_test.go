@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,15 +20,32 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// factShare is a share of results sends that admits every send until refusing is set.
+// factShare is the results shares of a test: it admits every send until refusing is set, and
+// keeps the share and installation of each permit it is asked for.
 type factShare struct {
 	refusing error
 	asked    atomic.Int64
+	mu       sync.Mutex
+	asks     []shareAsk
 }
 
-func (s *factShare) Permit(context.Context) error {
+type shareAsk struct {
+	share        string
+	installation int64
+}
+
+func (s *factShare) Permit(_ context.Context, share string, installation int64) error {
 	s.asked.Add(1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asks = append(s.asks, shareAsk{share: share, installation: installation})
 	return s.refusing
+}
+
+func (s *factShare) permits() []shareAsk {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asks)
 }
 
 // factGitHub is a GitHub that mints installation 7's token and answers each other request with
@@ -156,7 +174,7 @@ func TestEachLimitLeavesTheLineOfTheMissingFactItKeptFromGitHub(t *testing.T) {
 			var logged bytes.Buffer
 			read := &ResultsRead{Issue: "INFRA-1", AskerKind: "session", Asker: "s-1", Log: slog.New(slog.NewJSONHandler(&logged, nil)),
 				Meters: RegisterResultsFactMeters(metrics.New())}
-			permit := &ResultsPermit{Comparisons: s.share, Facts: s.share, Stop: stop,
+			permit := &ResultsPermit{Shares: s.share, Stop: stop,
 				Remaining: func(id int64) (int, bool) { return s.remaining, id == 7 }}
 			ctx := WithResultsRead(t.Context(), read, permit)
 			ask := row.ask
@@ -186,6 +204,11 @@ func TestEachLimitLeavesTheLineOfTheMissingFactItKeptFromGitHub(t *testing.T) {
 			}
 			if got := fake.sent.Load(); got != row.sent {
 				t.Fatalf("GitHub was sent %d requests besides the token, want %d", got, row.sent)
+			}
+			for _, ask := range s.share.permits() {
+				if ask != (shareAsk{share: ResultsFactShare, installation: 7}) {
+					t.Fatalf("the read asked a permit of %+v, want only installation 7's facts share, the installation of the send's token", ask)
+				}
 			}
 			counted := 0
 			for _, sample := range read.Meters.Reads.Samples() {
@@ -248,7 +271,7 @@ func TestADefaultBranchReadALimitKeptIsAskedAgainByTheNextReader(t *testing.T) {
 	stop, endStop := context.WithCancelCause(context.Background())
 	t.Cleanup(func() { endStop(nil) })
 	read := &ResultsRead{Issue: "INFRA-1", AskerKind: "session", Asker: "s-1", Log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
-	limited := WithResultsRead(t.Context(), read, &ResultsPermit{Comparisons: share, Facts: share, Stop: stop})
+	limited := WithResultsRead(t.Context(), read, &ResultsPermit{Shares: share, Stop: stop})
 	var branches Branches
 	now := time.Now()
 	if branch, got := branches.DefaultBranchOf(limited, client, nil, "acme/web", now); branch != "" || got != RepositoryReadFailed {
@@ -264,5 +287,53 @@ func TestADefaultBranchReadALimitKeptIsAskedAgainByTheNextReader(t *testing.T) {
 	if branch != "main" || got != RepositoryReadable || repositories.Load() != 1 {
 		t.Fatalf("the next reader read the default branch %q (%s) after %d reads of the repository, want main (%s) after one",
 			branch, got, repositories.Load(), RepositoryReadable)
+	}
+}
+
+// The App's lookup of a repository's installation, which its JWT signs and which names no
+// installation, takes a permit of the lookup share; the token mint that follows, which names the
+// installation the lookup answered, takes one of that installation's facts share.
+func TestTheAppsLookupOfARepositorysInstallationTakesTheLookupShare(t *testing.T) {
+	t.Parallel()
+	var lookups atomic.Int64
+	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/web/installation":
+			lookups.Add(1)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
+		case "/app/installations/7":
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
+		case "/app/installations/7/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_lookup_7","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+		}
+	}})
+	shares := &factShare{}
+	read := &ResultsRead{Issue: "INFRA-1", AskerKind: "session", Asker: "s-1", Log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	ctx := WithResultsRead(t.Context(), read, &ResultsPermit{Shares: shares})
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatalf("the results read's token of acme/web: %v", err)
+	}
+	if lookups.Load() != 1 {
+		t.Fatalf("the read looked up acme/web's installation %d times, want once", lookups.Load())
+	}
+	asks := shares.permits()
+	lookup, installation := 0, 0
+	for _, ask := range asks {
+		switch ask {
+		case shareAsk{share: ResultsLookupShare}:
+			lookup++
+		case shareAsk{share: ResultsFactShare, installation: 7}:
+			installation++
+		default:
+			t.Fatalf("the read asked a permit of %+v, want only the lookup share and installation 7's facts share; all: %+v", ask, asks)
+		}
+	}
+	if lookup != 1 || installation == 0 {
+		t.Fatalf("the read asked %d permits of the lookup share and %d of installation 7's facts share, want 1 and at least the mint's; all: %+v",
+			lookup, installation, asks)
 	}
 }

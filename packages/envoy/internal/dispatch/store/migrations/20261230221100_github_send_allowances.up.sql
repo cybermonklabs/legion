@@ -5,8 +5,9 @@
 --
 --   github_send_allowances
 --                        one row per share (name): the instants of the sends it admitted in the
---                        last hour (sends), on the database's clock. One upsert admits each send,
---                        so two processes never admit the same last send.
+--                        last hour (sends), on the database's clock. An installation's share
+--                        names the installation (results-facts:<installation>). One upsert admits
+--                        each send, so two processes never admit the same last send.
 --
 -- The table is new and starts empty, so the statement takes no lock on an existing relation. No
 -- earlier build reads or writes it: an image rollback leaves it in place, unread. The .down.sql
