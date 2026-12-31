@@ -42,6 +42,8 @@ type BrowserUpdate struct {
 
 	othersMeasured   int64
 	unmeasuredCredit *UpdateCredit
+	roomChanged      bool
+	waited           bool
 }
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
@@ -50,7 +52,7 @@ type parkedEntryKey struct{}
 
 func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
 	entry, _ := ctx.Value(parkedEntryKey{}).(parkedBytes)
-	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
+	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit, waited: true}
 }
 
 func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {

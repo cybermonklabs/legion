@@ -32,6 +32,9 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		derived        = "the plan's id and the labels of the list"
 		awaitedID      = "the id of the agent's heading"
 		retypedWithID  = "Second. and the plan's id"
+		commented      = "a comment's mark on First."
+		awaitedBold    = "bold on the agent's words"
+		awaitedRemoval = "the agent's words taken out"
 	)
 	for _, c := range []struct {
 		name          string
@@ -63,6 +66,9 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "the page sets a heading's id and list labels by itself", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the id that the page sets by itself waits for the agent's heading", order: behind, pageRetypes: awaitedID, changed: true},
 		{name: "the id that the page sets by itself waits for the agent's heading", order: measuredBefore, pageRetypes: awaitedID, changed: true},
+		{name: "a comment marks a text", order: behind, agentReplaces: "Second.", pageRetypes: commented, changed: true},
+		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
+		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
 		{name: "a text is typed again and the page sets a heading's id in one update", order: behind, agentReplaces: "Second.", pageRetypes: retypedWithID, changed: true, version: true, named: true},
 	} {
 		t.Run(c.name+", "+c.order, func(t *testing.T) {
@@ -91,7 +97,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.agentDeletes {
 				agentsText = ""
 			}
-			waits := c.pageRetypes == awaited || c.pageRetypes == awaitedID
+			waits := slices.Contains([]string{awaited, awaitedID, awaitedBold, awaitedRemoval}, c.pageRetypes)
 			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
 			if c.pageRetypes == awaitedID {
 				agentsEdit = model.EditOp{Op: "insert", After: "end", Markdown: "## Agent's plan"}
@@ -143,6 +149,12 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			switch c.pageRetypes {
 			case awaited:
 				_, update = peerEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
+			case awaitedBold:
+				_, update = peerEdit(t, agent.srv.GetDoc(document), boldBlock(t, agentsText))
+			case awaitedRemoval:
+				_, update = peerEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, "Second."))
+			case commented:
+				_, update = peerEdit(t, room, commentOn("First."))
 			case awaitedID:
 				_, update = peerEdit(t, agent.srv.GetDoc(document), setHeadingID("agents-plan"))
 			case derived:
@@ -257,22 +269,39 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 	}
 }
 
-func TestOnlyAnUpdateThatPutsInOrTakesOutTextOrABlockWritesText(t *testing.T) {
+func commentOn(text string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		for _, block := range tree.Children {
+			for _, run := range block.Children {
+				if run.Text == text {
+					run.Marks = append(run.Marks, pmdoc.Mark{Type: string(MarkComment), Attrs: testRecordMarkAttrs("c1", "user:bob")})
+				}
+			}
+		}
+		return tree
+	}
+}
+
+func TestAnUpdateWroteContentWhereAPersonMadeItAndNotThePage(t *testing.T) {
 	t.Parallel()
-	const markdown = "## Plan\n\nFirst.\n\n1. One\n2. Two\n"
 	for name, c := range map[string]struct {
-		edit func(*pmdoc.Node) *pmdoc.Node
-		want bool
+		edit             func(*pmdoc.Node) *pmdoc.Node
+		measured, waited bool
 	}{
-		"a word":                 {edit: replaceRun("First.", "First word."), want: true},
-		"a word taken out":       {edit: replaceRun("First.", "Fir"), want: true},
-		"a block without text":   {edit: appendBlocks(t, "---\n"), want: true},
+		"a word":                 {edit: replaceRun("First.", "First word."), measured: true, waited: true},
+		"a block without text":   {edit: appendBlocks(t, "---\n"), measured: true, waited: true},
+		"a word taken out":       {edit: replaceRun("First.", "Fir"), waited: true},
+		"a word made bold":       {edit: boldBlock(t, "First."), waited: true},
+		"a comment's mark":       {edit: commentOn("First."), waited: true},
 		"a heading's new id":     {edit: setHeadingID("plan")},
 		"the labels of the list": {edit: labelOrderedListItems},
 	} {
-		room, _ := peerEdit(t, documentOf(t, markdown), setHeadingID("old"))
-		if _, update := peerEdit(t, room, c.edit); writesText(update) != c.want {
-			t.Errorf("%s: writes text = %v, want %v", name, !c.want, c.want)
+		room, _ := peerEdit(t, documentOf(t, "## Plan\n\nFirst.\n\n1. One\n2. Two\n"), setHeadingID("old"))
+		_, edited := peerEdit(t, room, c.edit)
+		for waited, want := range map[bool]bool{false: c.measured, true: c.waited} {
+			if got := (&BrowserUpdate{Update: edited, waited: waited}).wroteContent(); got != want {
+				t.Errorf("%s, waiting for a missing edit = %v: wrote content = %v, want %v", name, waited, got, want)
+			}
 		}
 	}
 }

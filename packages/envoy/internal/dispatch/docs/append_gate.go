@@ -211,7 +211,7 @@ func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64)
 		update := &counted[index]
 		if !update.ContentChanged && (behind || cursor.tookOthersAfter(update.othersMeasured)) {
 			update.ContentChanged = true
-			if update.unmeasuredCredit != nil && writesText(update.Update) {
+			if update.unmeasuredCredit != nil && update.wroteContent() {
 				update.Credit = update.unmeasuredCredit
 			}
 		}
@@ -219,18 +219,20 @@ func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64)
 	return counted
 }
 
-func writesText(update []byte) bool {
-	ids, err := crdt.ContentIDsFromUpdateV1(update)
-	if err != nil {
-		return false
-	}
-	if unitsOf(ids.Deletes) > unitsOf(ids.Inserts) {
+func (update *BrowserUpdate) wroteContent() bool {
+	if update.roomChanged {
 		return true
 	}
-	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind {
-		return []crdt.ContentKind{crdt.ContentKindString, crdt.ContentKindType}
-	}))
-	return errors.Is(crdt.ApplyUpdateV1(probe, update, nil), crdt.ErrContentNotAllowed)
+	content := []crdt.ContentKind{crdt.ContentKindString, crdt.ContentKindType}
+	if update.waited {
+		ids, err := crdt.ContentIDsFromUpdateV1(update.Update)
+		if err == nil && unitsOf(ids.Deletes) > unitsOf(ids.Inserts) {
+			return true
+		}
+		content = append(content, crdt.ContentKindFormat)
+	}
+	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind { return content }))
+	return errors.Is(crdt.ApplyUpdateV1(probe, update.Update, nil), crdt.ErrContentNotAllowed)
 }
 
 func unitsOf(ids *crdt.IDSet) (units uint64) {

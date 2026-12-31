@@ -237,6 +237,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			instance:         class.instance,
 			othersMeasured:   stored[index].othersMeasured,
 			unmeasuredCredit: cmp.Or(class.credit, class.roomCredit),
+			roomChanged:      class.contentChanged,
 		}
 	}
 	return updates, taking
