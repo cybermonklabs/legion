@@ -15,7 +15,6 @@ import (
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -35,8 +34,7 @@ var ReplayedBrokerBodyForTest = replayedBrokerBody
 
 var RouteFactsOfForTest = routeFactsOf
 
-func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
-func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
+func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
 var ServerBrokerReplayForTest = (*server).brokerReplay
 
