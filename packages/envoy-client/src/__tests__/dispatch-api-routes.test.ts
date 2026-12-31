@@ -18,6 +18,15 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 
+const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
+  "POST /api/v1/issues/{key}/asks": "POST /api/v2/issues/{key}/asks",
+  "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
+  "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
+  "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
+  "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
+  "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+};
+
 const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
 
 // If this test fails because it is brittle, delete it.
@@ -65,11 +74,25 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
   }
   expect(rowless).toEqual([]);
-  expect([...reached].sort()).toEqual(
+  for (const [old, successor] of Object.entries(SUCCEEDED_ON_V2)) {
+    expect({ old, sent: reached.has(old), successorSent: reached.has(successor) }).toEqual({
+      old,
+      sent: false,
+      successorSent: true,
+    });
+  }
+  expect([...reached, ...Object.keys(SUCCEEDED_ON_V2)].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
       .sort()
   );
+});
+
+test("a change of an ask's state offers both commands that make one", () => {
+  expect(writeRoute("PUT", "/api/v2/asks/ask-1/state")?.commands).toEqual([
+    "answer",
+    "resolve-ask",
+  ]);
 });
 
 test("the shared conversation write route offers both authoring commands", () => {

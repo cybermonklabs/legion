@@ -66,7 +66,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
-    if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       const sent = body as { question: string };
       return Response.json(
         {

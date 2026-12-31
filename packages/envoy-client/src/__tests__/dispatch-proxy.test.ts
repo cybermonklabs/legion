@@ -2300,7 +2300,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[] | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2310,8 +2310,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
-  resolveAsk: "resolve-ask",
-  answerAsk: "answer",
+  resolveAsk: ["answer", "resolve-ask"],
+  answerAsk: ["answer", "resolve-ask"],
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2356,7 +2356,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
-  applyConversationNodes: "requirement",
+  applyConversationNodes: ["requirement", "check"],
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2406,12 +2406,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands:
-        call === "applyConversationNodes"
-          ? ["requirement", "check"]
-          : command === null
-            ? []
-            : [command ?? ""],
+      commands: command === null ? [] : [command ?? ""].flat(),
       methodNamed: true,
     });
   }

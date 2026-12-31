@@ -114,7 +114,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "ask",
-    route: "POST /api/v1/issues/{key}/asks",
+    route: "POST /api/v2/issues/{key}/asks",
     call: (client) => client.ask("ACME-1", { question: "Which?", actor }),
   },
   {
@@ -140,12 +140,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "resolveAsk",
-    route: "POST /api/v1/asks/{id}/resolve",
-    call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
+    route: "PUT /api/v2/asks/{id}/state",
+    call: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "done", actor }),
   },
   {
     method: "answerAsk",
-    route: "POST /api/v1/asks/{id}/answer",
+    route: "PUT /api/v2/asks/{id}/state",
     call: (client) =>
       client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   },
@@ -209,7 +209,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "editAsk",
-    route: "PATCH /api/v1/asks/{id}",
+    route: "PATCH /api/v2/asks/{id}",
     call: (client) => client.editAsk("ask-1", { question: "Which one?", actor }),
   },
   {
@@ -743,7 +743,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = instance(answer.schema, extent, 0, answer.held);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -768,7 +768,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = instance(first.schema, "least", 0, first.held);
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({

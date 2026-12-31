@@ -807,7 +807,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/asks", {
+        routeAnswer("POST /api/v2/issues/{key}/asks", {
           issue_key: "DSP-1",
           question: "Choose",
           urgency: "med",
@@ -876,7 +876,7 @@ describe("DispatchClient", () => {
       "/api/v1/issues",
       "/api/v1/issues/DSP-1?referenced_by_count=none",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
-      "/api/v1/issues/DSP-1/asks",
+      "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/messages",
@@ -1976,16 +1976,16 @@ test("maps an ask resolution to the authenticated API", async () => {
   if (typeof resolveAsk !== "function") throw new Error("DispatchClient.resolveAsk is missing");
   await resolveAsk.call(client, "ask-1", {
     actor,
-    kind: "retracted",
+    state: "retracted",
     reason: "A newer question supersedes this one.",
   });
 
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/resolve"],
+    ["PUT", "/api/v2/asks/ask-1/state"],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({
     actor,
-    kind: "retracted",
+    state: "retracted",
     reason: "A newer question supersedes this one.",
   });
 });
@@ -2439,7 +2439,9 @@ describe("DispatchClient waits out Retry-After", () => {
   ] as const)("a %s answered 429 %s is sent again after its Retry-After", async (method, code) => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, code, "2"),
-      new Response(null, { status: 204 }),
+      method === "PUT"
+        ? jsonResponse(routeAnswer("PUT /api/v2/asks/{id}/followers/{session_id}", {}))
+        : new Response(null, { status: 204 }),
     ]);
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
@@ -3747,12 +3749,31 @@ describe("write recipients negotiation", () => {
         bearerCredential("secret"),
         fetchImpl
       );
-      const answer = await client.followAsk("ask-1", "session-1", actor);
+      const answer = await client.unfollowAsk("ask-1", "session-1", actor);
       expect(answer).toEqual(negotiated ? payload : undefined);
       expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
         'return=representation; include="dispatch-recipients"'
       );
     }
+  });
+
+  test("a follow answers the follower with the write's recipients beside it", async () => {
+    const follower = {
+      session_id: "session-1",
+      since: "2026-12-01T00:00:00Z",
+      write_recipients: { known: true, items: [], event_ids: [] },
+    };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(follower)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    expect(await client.followAsk("ask-1", "session-1", actor)).toEqual(follower);
+    expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+      ["PUT", "/api/v2/asks/ask-1/followers/session-1"],
+    ]);
   });
 });
 
@@ -4277,7 +4298,7 @@ describe("a write that Dispatch made just before its kept connection broke", () 
   test.each([
     ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
     [
-      "PUT /api/v1/asks/ask-1/followers/session-1",
+      "PUT /api/v2/asks/ask-1/followers/session-1",
       (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
     ],
   ] as const)(

@@ -388,7 +388,7 @@ describe("executeDispatchTool", () => {
 
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/issues/resolve?ref=owner%2Frepo%2341", "/api/v1/issues/DSP-41/asks"]);
+    ).toEqual(["/api/v1/issues/resolve?ref=owner%2Frepo%2341", "/api/v2/issues/DSP-41/asks"]);
     expect(JSON.parse(requests[1]?.init.body as string)).toMatchObject({
       question: releaseQuestion,
       actor: {
@@ -416,7 +416,7 @@ describe("executeDispatchTool", () => {
     const requests: unknown[] = [];
     const ref = "dispatch://DSP-41/message/message-1";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      expect(new URL(String(url)).pathname).toBe("/api/v1/issues/DSP-41/asks");
+      expect(new URL(String(url)).pathname).toBe("/api/v2/issues/DSP-41/asks");
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response({
@@ -719,7 +719,7 @@ describe("executeDispatchTool", () => {
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response(
-        routeAnswer("POST /api/v1/issues/{key}/asks", {
+        routeAnswer("POST /api/v2/issues/{key}/asks", {
           id: "ask-1",
           issue_key: "DSP-41",
           question: body.question,
@@ -1083,7 +1083,7 @@ describe("executeDispatchTool", () => {
     const cases: Record<Field, ArgumentCase> = {
       issue: {
         args: { issue: "DSP-41", question: "Question" },
-        assert: ({ path }) => expect(path).toBe("/api/v1/issues/DSP-41/asks"),
+        assert: ({ path }) => expect(path).toBe("/api/v2/issues/DSP-41/asks"),
       },
       project: {
         args: { project: "CORE", artifact: "notes", question: "Question" },
@@ -1191,7 +1191,7 @@ describe("executeDispatchTool", () => {
                 { artifact_id: "artifact-1", issue_key: null },
               ] as const)
             : ([
-                "POST /api/v1/issues/{key}/asks",
+                "POST /api/v2/issues/{key}/asks",
                 { artifact_id: null, issue_key: "DSP-41" },
               ] as const);
           return response(
@@ -7593,7 +7593,7 @@ describe("executeDispatchTool", () => {
 
     expect(asked).toEqual([
       {
-        path: "/api/v1/issues/DSP-41/asks",
+        path: "/api/v2/issues/DSP-41/asks",
         question: `${changedReleaseQuestion}\n\nRef: ${otherComment}`,
       },
       {
@@ -7730,7 +7730,7 @@ describe("executeDispatchTool", () => {
   test("an ask cites a document ref without taking it as the document it asks about", async () => {
     const requests: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      expect(new URL(String(url)).pathname).toBe("/api/v1/issues/DSP-41/asks");
+      expect(new URL(String(url)).pathname).toBe("/api/v2/issues/DSP-41/asks");
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response({
@@ -18056,7 +18056,7 @@ describe("executeDispatchTool", () => {
       "PUT",
       [
         "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
-        "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
+        "/api/v2/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
       ],
     ],
     [
@@ -18064,7 +18064,7 @@ describe("executeDispatchTool", () => {
       "DELETE",
       [
         "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
-        "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
+        "/api/v2/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
       ],
     ],
   ] as const)(
@@ -18087,7 +18087,9 @@ describe("executeDispatchTool", () => {
             followers: [{ session_id: "session-1", since: "2026-09-14T00:00:00Z" }],
           });
         }
-        return new Response(null, { status: 204 });
+        return method === "PUT"
+          ? response({ session_id: "session-7", since: "2026-09-14T00:00:00Z" })
+          : new Response(null, { status: 204 });
       };
 
       const result = await executeDispatchTool({
@@ -22394,7 +22396,7 @@ test("resolves an ask as the calling session", async () => {
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push({ pathname, body: JSON.parse(String(init?.body)) });
-    if (pathname !== "/api/v1/asks/a5c42000-0000-4000-8000-000000000042/resolve") {
+    if (pathname !== "/api/v2/asks/a5c42000-0000-4000-8000-000000000042/state") {
       throw new Error(`unexpected request: ${pathname}`);
     }
     return response({
@@ -22432,14 +22434,14 @@ test("resolves an ask as the calling session", async () => {
   });
   expect(requests).toHaveLength(1);
   expect(requests[0]).toEqual({
-    pathname: "/api/v1/asks/a5c42000-0000-4000-8000-000000000042/resolve",
+    pathname: "/api/v2/asks/a5c42000-0000-4000-8000-000000000042/state",
     body: {
       actor: {
         kind: "session",
         id: "session-42",
         origin: expect.objectContaining({ host: "omp", cwd: "/workspace" }),
       },
-      kind: "retracted",
+      state: "retracted",
       reason: "A newer question supersedes this one.",
     },
   });
@@ -22450,7 +22452,7 @@ test("resolving a document ask reports the document it lives on", async () => {
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push(pathname);
-    if (pathname === "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0/resolve") {
+    if (pathname === "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0/state") {
       return response({
         id: "a5cd0c00-0000-4000-8000-0000000000d0",
         issue_key: null,
@@ -22501,7 +22503,7 @@ test("resolving a document ask reports the document it lives on", async () => {
     },
   });
   expect(requests).toEqual([
-    "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0/resolve",
+    "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0/state",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
 });
@@ -24137,7 +24139,7 @@ test("edits an open ask with the calling session identity", async () => {
       pathname,
       body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
     });
-    if (pathname !== "/api/v1/asks/a5c42000-0000-4000-8000-000000000042") {
+    if (!/^\/api\/v[12]\/asks\/a5c42000-0000-4000-8000-000000000042$/.test(pathname)) {
       throw new Error(`unexpected request: ${pathname}`);
     }
     const ask = {
@@ -24181,7 +24183,7 @@ test("edits an open ask with the calling session identity", async () => {
     },
     {
       method: "PATCH",
-      pathname: "/api/v1/asks/a5c42000-0000-4000-8000-000000000042",
+      pathname: "/api/v2/asks/a5c42000-0000-4000-8000-000000000042",
       body: {
         question: revisedPlanQuestion,
         options: [
@@ -24285,7 +24287,7 @@ test("editing a document ask reports the document it lives on without claiming a
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push(pathname);
-    if (pathname === "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0") {
+    if (/^\/api\/v[12]\/asks\/a5cd0c00-0000-4000-8000-0000000000d0$/.test(pathname)) {
       const ask = {
         id: "a5cd0c00-0000-4000-8000-0000000000d0",
         issue_key: null,
@@ -24332,7 +24334,7 @@ test("editing a document ask reports the document it lives on without claiming a
   });
   expect(requests).toEqual([
     "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
-    "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
+    "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
 });
@@ -24367,22 +24369,22 @@ const askWriteTools = [
   {
     tool: "dispatch_edit_ask",
     args: (ask: string) => ({ ask, question: revisedPlanQuestion }),
-    writes: [`GET /api/v1/asks/${askUUID}`, `PATCH /api/v1/asks/${askUUID}`],
+    writes: [`GET /api/v1/asks/${askUUID}`, `PATCH /api/v2/asks/${askUUID}`],
   },
   {
     tool: "dispatch_resolve_ask",
     args: (ask: string) => ({ ask, kind: "retracted", reason: "Superseded." }),
-    writes: [`POST /api/v1/asks/${askUUID}/resolve`],
+    writes: [`PUT /api/v2/asks/${askUUID}/state`],
   },
   {
     tool: "dispatch_follow",
     args: (ask: string) => ({ ask }),
-    writes: [`GET /api/v1/asks/${askUUID}`, `PUT /api/v1/asks/${askUUID}/followers/session-42`],
+    writes: [`GET /api/v1/asks/${askUUID}`, `PUT /api/v2/asks/${askUUID}/followers/session-42`],
   },
   {
     tool: "dispatch_unfollow",
     args: (ask: string) => ({ ask }),
-    writes: [`DELETE /api/v1/asks/${askUUID}/followers/session-42`],
+    writes: [`DELETE /api/v2/asks/${askUUID}/followers/session-42`],
   },
 ] as const;
 
@@ -24392,8 +24394,8 @@ function askWriteFetch(requests: string[], openAsks: () => Response): typeof fet
     const method = init?.method ?? "GET";
     requests.push(`${method} ${target.pathname}`);
     if (target.pathname === "/api/v1/asks/open") return openAsks();
-    if (target.pathname === `/api/v1/asks/${askUUID}/followers/session-42`) return response({});
-    if (target.pathname.startsWith(`/api/v1/asks/${askUUID}`)) {
+    if (target.pathname === `/api/v2/asks/${askUUID}/followers/session-42`) return response({});
+    if (new RegExp(`^/api/v[12]/asks/${askUUID}`).test(target.pathname)) {
       const ask = {
         id: askUUID,
         issue_key: "DSP-42",

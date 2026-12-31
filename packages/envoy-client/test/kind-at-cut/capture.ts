@@ -314,7 +314,7 @@ try {
     await write(
       `ask-${name}`,
       "POST",
-      `/api/v1/issues/${scenario.issue}/asks`,
+      `/api/v2/issues/${scenario.issue}/asks`,
       {
         question: `Read these pictures: ![${scenario.name}](dispatch://${scenario.issue}/artifact/${scenario.slug}@v1) ![data.txt](dispatch://${scenario.issue}/artifact/data-txt@v1)`,
         options: [{ label: "Yes" }, { label: "No" }],

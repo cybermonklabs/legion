@@ -21,7 +21,8 @@ approve_allow_list() {
     {"method": "POST", "pathPrefix": "/api/v1/machine-logins/"},
     {"method": "POST", "pathPrefix": "/api/v1/signins/"},
     {"method": "DELETE", "pathPrefix": "/api/v1/me/agent-tokens/"},
-    {"method": "POST", "pathPrefix": "/api/v1/asks/"}]'
+    {"method": "POST", "pathPrefix": "/api/v1/asks/"},
+    {"method": "PUT", "pathPrefix": "/api/v2/asks/"}]'
 }
 
 # shellcheck disable=SC2034 # both are the caller's: dev-stack.sh starts Dispatch with them

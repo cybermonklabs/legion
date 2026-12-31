@@ -387,21 +387,27 @@ function answerFor(
   }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadBody() : askBody());
-    if (rest === "resolve") {
-      return response({
-        ...askBody(),
-        state: "resolved",
-        resolution: { kind: "retracted", reason: "A newer question supersedes this one.", actor },
-      });
+    if (rest === "state") {
+      const { state } = JSON.parse(String(body)) as { state: string };
+      return response(
+        state === "answered"
+          ? {
+              ...askBody(),
+              state,
+              answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
+            }
+          : {
+              ...askBody(),
+              state: "resolved",
+              resolution: { kind: state, reason: "A newer question supersedes this one.", actor },
+            }
+      );
     }
-    if (rest === "answer") {
-      return response({
-        ...askBody(),
-        state: "answered",
-        answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
-      });
+    if (rest.startsWith("followers")) {
+      return method === "PUT"
+        ? response({ session_id: SESSION, since: AT })
+        : new Response(null, { status: 204 });
     }
-    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
     if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {

@@ -73,7 +73,7 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
   "POST /api/v1/artifacts/doc-spec/edits": true,
   "POST /api/v1/issues/DSP-42/artifacts": true,
-  [`PATCH /api/v1/asks/${BLOCK_ASK}`]: true,
+  [`PATCH /api/v2/asks/${BLOCK_ASK}`]: true,
 };
 
 interface Sent {
@@ -189,9 +189,9 @@ function dispatch(
       case `GET /api/v1/asks/${BLOCK_ASK}`:
       case `GET /api/v1/asks/${ROW_ASK}`:
         return json({ ask: ask(request.slice(-BLOCK_ASK.length)), replies: [], answers: [] });
-      case `PATCH /api/v1/asks/${BLOCK_ASK}`:
-      case `PATCH /api/v1/asks/${ROW_ASK}`:
-        return json(routeAnswer("PATCH /api/v1/asks/{id}", ask(request.slice(-BLOCK_ASK.length))));
+      case `PATCH /api/v2/asks/${BLOCK_ASK}`:
+      case `PATCH /api/v2/asks/${ROW_ASK}`:
+        return json(routeAnswer("PATCH /api/v2/asks/{id}", ask(request.slice(-BLOCK_ASK.length))));
     }
     return json({ code: "UNEXPECTED", error: `the stand-in serves no ${request}` }, 404);
   };
@@ -267,7 +267,7 @@ const WRITES: ContentWrite[] = [
     args: { ask: BLOCK_ASK, question: "Which window, now?" },
     before: [`GET /api/v1/asks/${BLOCK_ASK}`],
     read: "GET /api/v1/artifacts/doc-spec/text",
-    write: `PATCH /api/v1/asks/${BLOCK_ASK}`,
+    write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
   },
 ];
 
@@ -447,9 +447,9 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       `GET /api/v1/asks/${ROW_ASK}`,
-      `PATCH /api/v1/asks/${ROW_ASK}`,
+      `PATCH /api/v2/asks/${ROW_ASK}`,
     ]);
-    expect(bodyOf(sent, `PATCH /api/v1/asks/${ROW_ASK}`)).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, `PATCH /api/v2/asks/${ROW_ASK}`)).not.toHaveProperty("delete_count");
   });
 
   test("edit-ask of an ask a reference names reads the ask once", async () => {
@@ -464,9 +464,9 @@ describe("a command that writes a document's content names the count of deletes 
     expect(sent.map((one) => one.request)).toEqual([
       `GET /api/v1/asks/${BLOCK_ASK}`,
       "GET /api/v1/artifacts/doc-spec/text",
-      `PATCH /api/v1/asks/${BLOCK_ASK}`,
+      `PATCH /api/v2/asks/${BLOCK_ASK}`,
     ]);
-    expect(bodyOf(sent, `PATCH /api/v1/asks/${BLOCK_ASK}`).delete_count).toBe(3);
+    expect(bodyOf(sent, `PATCH /api/v2/asks/${BLOCK_ASK}`).delete_count).toBe(3);
   });
 });
 
@@ -558,7 +558,7 @@ describe("a command that names the count its content was made at", () => {
       tool: "dispatch_edit_ask",
       args: { ask: BLOCK_ASK, question: "Which window, now?" },
       reads: [],
-      write: `PATCH /api/v1/asks/${BLOCK_ASK}`,
+      write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
     },
   ])("$command with the earlier count sends it and reads nothing for it", async (row) => {
     const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });

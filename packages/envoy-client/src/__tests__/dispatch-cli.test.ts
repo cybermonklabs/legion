@@ -459,7 +459,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({
         id: "ask-a",
         issue_key: "DSP-1",

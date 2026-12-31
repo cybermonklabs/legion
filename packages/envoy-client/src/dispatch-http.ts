@@ -6,7 +6,6 @@ import type {
   ActorInput,
   Advised,
   Agent,
-  AnswerAskInput,
   ApprovalRequestResponse,
   ArchitectureSource,
   Artifact,
@@ -104,7 +103,6 @@ import type {
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
-  ResolveAskInput,
   RiskInput,
   RiskWritten,
   SearchResponse,
@@ -163,7 +161,11 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
+  type AnswerAskStateInput,
   type ArtifactV2,
+  type AskCreatedV2,
+  type AskFollower,
+  type AskWriteV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -171,6 +173,7 @@ import {
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfArtifactV2,
+  type ResolveAskStateInput,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -1973,10 +1976,10 @@ export class DispatchClient {
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
+  ): Promise<WithWriteRecipients<Advised<AskCreatedV2>>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "asks"],
       WRITE_ROWS.ask,
       input
     );
@@ -2134,12 +2137,13 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
   }
 
-  async resolveAsk(id: string, input: ResolveAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
-    return this.#write("POST", ["api", "v1", "asks", id, "resolve"], WRITE_ROWS.resolveAsk, input);
+  async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {
+    return this.#write("PUT", ["api", "v2", "asks", id, "state"], WRITE_ROWS.resolveAsk, input);
   }
 
-  async answerAsk(id: string, input: AnswerAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
-    return this.#write("POST", ["api", "v1", "asks", id, "answer"], WRITE_ROWS.answerAsk, input);
+  async answerAsk(id: string, input: Omit<AnswerAskStateInput, "state">): Promise<AskWriteV2> {
+    const state: AnswerAskStateInput = { state: "answered", ...input };
+    return this.#write("PUT", ["api", "v2", "asks", id, "state"], WRITE_ROWS.answerAsk, state);
   }
 
   async requestApproval(
@@ -2307,8 +2311,8 @@ export class DispatchClient {
     );
   }
 
-  async editAsk(id: string, input: EditAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
-    return this.#write("PATCH", ["api", "v1", "asks", id], WRITE_ROWS.editAsk, input);
+  async editAsk(id: string, input: EditAskInput): Promise<AskWriteV2> {
+    return this.#write("PATCH", ["api", "v2", "asks", id], WRITE_ROWS.editAsk, input);
   }
 
   async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
@@ -2794,21 +2798,8 @@ export class DispatchClient {
     return this.#read(["api", "v1", "asks", id], undefined, read);
   }
 
-  async followAsk(
-    id: string,
-    sessionId: string,
-    actor: Actor
-  ): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
-      "PUT",
-      ["api", "v1", "asks", id, "followers", sessionId],
-      { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
-    );
-    return answer === "" ? undefined : answer;
+  async followAsk(id: string, sessionId: string, actor: Actor): Promise<AskFollower> {
+    return this.#json("PUT", ["api", "v2", "asks", id, "followers", sessionId], { actor });
   }
 
   async unfollowAsk(
@@ -2818,7 +2809,7 @@ export class DispatchClient {
   ): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
-      ["api", "v1", "asks", id, "followers", sessionId],
+      ["api", "v2", "asks", id, "followers", sessionId],
       { actor },
       undefined,
       undefined,
