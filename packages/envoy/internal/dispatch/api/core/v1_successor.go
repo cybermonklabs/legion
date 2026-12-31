@@ -58,9 +58,14 @@ type SuccessorLink struct {
 	Resolves    string     `json:"-" dispatch:"private"`
 	Unfilled    string     `json:"-" dispatch:"private"`
 	None        string     `json:"-" dispatch:"private"`
+
+	Threads *SuccessorLink `json:"-" dispatch:"private"`
 }
 
 func (link *SuccessorLink) Values(r *http.Request, recorded map[string][]string, status int) []string {
+	if link.Threads != nil && r.URL.Query().Get("order") == "activity" {
+		return link.Threads.Values(r, recorded, status)
+	}
 	if link.Resolves == "" {
 		if filled, ok := link.fill(r, ""); ok {
 			return []string{filled}
