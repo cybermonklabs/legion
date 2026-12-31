@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,10 +25,11 @@ func calibrate(ctx context.Context, serverURL, file, commit, job, runner string,
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	record.Commit, record.Job, record.Runner, record.Race = commit, job, runner, raceDetector
+	record.Commit, record.Job, record.Runner, record.Processor, record.Race = commit, job, runner, processor(), raceDetector
 	for _, line := range []string{
 		fmt.Sprintf("the newest baseline of %s is %s", commit, record.Baseline),
 		fmt.Sprintf("the runner class is %s; the race detector is on: %t", record.Runner, record.Race),
+		fmt.Sprintf("the processor is %s, and the process can use %d of its CPUs", record.Processor, runtime.NumCPU()),
 		fmt.Sprintf("the set as built: %d migrations in %s s, %d blocks", record.Set.Files, seconds(record.Set.Time), record.Set.Blocks),
 		fmt.Sprintf("the whole set without its baselines: %d files in %s s, %d blocks", record.Replay.Files, seconds(record.Replay.Time), record.Replay.Blocks),
 		fmt.Sprintf("its newest %d files, %d to %d: %s s, %d blocks", record.Newest.Files, tail[0].Version, tail[len(tail)-1].Version, seconds(record.Newest.Time), record.Newest.Blocks),
@@ -109,6 +112,19 @@ func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) e
 	}
 	defer func() { err = errors.Join(err, scratch.Drop(ctx, serverURL)) }()
 	return use(scratch)
+}
+
+func processor() string {
+	text, err := os.ReadFile("/proc/cpuinfo")
+	if err != nil {
+		return "unknown"
+	}
+	for line := range strings.Lines(string(text)) {
+		if name, model, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(name) == "model name" {
+			return strings.TrimSpace(model)
+		}
+	}
+	return "unknown"
 }
 
 func seconds(d time.Duration) string {

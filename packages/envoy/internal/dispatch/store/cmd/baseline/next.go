@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -53,7 +54,7 @@ func (c *nextCut) run(args []string) int {
 		return nil
 	})
 	flags.BoolVar(&c.calibrate, "calibrate", false, "print how to calibrate the newest baseline again, with no new cut")
-	flags.Func("calibration", "the `<directory>` that holds the three records of a calibration of the checkout's newest baseline", c.directory(&c.calibration, needsRecords))
+	flags.Func("calibration", "the `<directory>` that holds the records of a calibration of the checkout's newest baseline", c.directory(&c.calibration, needsRecords))
 	flags.Func("repo", "the checkout to make the cut in, in place of the one that holds the working directory", c.directory(&c.repo, needsRepo))
 	if !parseFlags(flags, args, c.stderr) {
 		return exitNoAnswer
@@ -720,8 +721,11 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 		records = append(records, record)
 		jobs[record.Job] = true
 	}
-	if len(records) != 3 || len(jobs) != 3 {
-		return calibration.Record{}, fmt.Errorf("--calibration holds %d records of %d jobs, and a calibration is 3 records of 3 jobs: give the directory that `gh run download` filled", len(records), len(jobs))
+	if len(records) < 3 || len(jobs) != len(records) {
+		return calibration.Record{}, fmt.Errorf("--calibration holds %d records of %d jobs, and a calibration is 3 records or more, each of another job: give the directory that the last step below fills", len(records), len(jobs))
+	}
+	for _, record := range records {
+		c.printf("cut: the 20 s figure is %d blocks in %s on %s\n", record.Figure(20), record.Job, cmp.Or(record.Processor, "a processor that its record does not name"))
 	}
 	return slices.MinFunc(records, func(a, b calibration.Record) int { return int(a.Figure(20) - b.Figure(20)) }), nil
 }

@@ -31,7 +31,8 @@ const (
 	nextLate  = "20261130000000_late.up.sql"
 	nextName  = "20261210000000_baseline.up.sql"
 
-	nextRunner = "example-runner"
+	nextRunner    = "example-runner"
+	nextProcessor = "Example CPU @ 2.70GHz"
 )
 
 const nextStoreBuild = "go_test(\n    name = \"store_test\",\n    shards = 7,  # keep\n)\n"
@@ -146,14 +147,15 @@ func (c *cutCheckout) requireUnchanged() {
 
 func recordOf(baseline string, job int, setBlocks int64) calibration.Record {
 	return calibration.Record{
-		Baseline: baseline,
-		Commit:   strings.Repeat("c", 40),
-		Job:      fmt.Sprintf("https://example.com/job/%d", job),
-		Runner:   nextRunner,
-		Race:     true,
-		Set:      calibration.Migration{Files: 2, Time: 4 * time.Second, Blocks: setBlocks},
-		Replay:   calibration.Migration{Files: 9, Time: 12 * time.Second, Blocks: 900_000},
-		Newest:   calibration.Migration{Files: 3, Time: 6 * time.Second, Blocks: 300_000},
+		Baseline:  baseline,
+		Commit:    strings.Repeat("c", 40),
+		Job:       fmt.Sprintf("https://example.com/job/%d", job),
+		Runner:    nextRunner,
+		Processor: nextProcessor,
+		Race:      true,
+		Set:       calibration.Migration{Files: 2, Time: 4 * time.Second, Blocks: setBlocks},
+		Replay:    calibration.Migration{Files: 9, Time: 12 * time.Second, Blocks: 900_000},
+		Newest:    calibration.Migration{Files: 3, Time: 6 * time.Second, Blocks: 300_000},
 	}
 }
 
@@ -313,7 +315,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 		{"records of the older baseline", []calibration.Record{recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000)}, []string{nextOlder, nextName}},
 		{"two records", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000)}, []string{"2 records"}},
 		{"four records of three jobs", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000), recordOf(nextName, 3, 500_000)}, []string{"4 records of 3 jobs"}},
-		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"1 jobs"}},
+		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"3 records of 1 jobs"}},
 		{"a binary without the race detector", []calibration.Record{raceless, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"race detector"}},
 		{"records of two commits", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), otherCommit}, []string{"two commits", otherCommit.Commit}},
 		{"another runner class", []calibration.Record{faster, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"faster-runner", nextRunner}},
@@ -378,11 +380,13 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
-	lowest := recordOf(nextName, 2, 400_000)
-	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 450_000)))
+	lowest, unnamed := recordOf(nextName, 5, 400_000), recordOf(nextName, 6, 500_000)
+	lowest.Processor, unnamed.Processor = "Slower CPU", ""
+	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 450_000), recordOf(nextName, 3, 450_000), recordOf(nextName, 4, 450_000), lowest, unnamed))
 	if code != exitDone {
-		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
+		t.Errorf("the run with six records exited %d; want %d", code, exitDone)
 	}
+	requireWords(t, stdout, "job/1 on "+nextProcessor, "job/5 on Slower CPU", "job/6 on a processor that its record does not name")
 	recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path)))
 	if err != nil {
 		t.Fatal(err)

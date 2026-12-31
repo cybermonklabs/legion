@@ -10,14 +10,15 @@ import (
 
 func measured() Record {
 	return Record{
-		Baseline: "20261229092756_baseline.up.sql",
-		Commit:   strings.Repeat("a", 40),
-		Job:      "https://github.com/example/repository/actions/runs/1/job/2",
-		Runner:   "example-runner",
-		Race:     true,
-		Set:      Migration{Files: 74, Time: 2_826_302_242, Blocks: 760_299},
-		Replay:   Migration{Files: 955, Time: 14_811_826_300, Blocks: 917_643},
-		Newest:   Migration{Files: 300, Time: 5_937_797_400, Blocks: 363_259},
+		Baseline:  "20261229092756_baseline.up.sql",
+		Commit:    strings.Repeat("a", 40),
+		Job:       "https://github.com/example/repository/actions/runs/1/job/2",
+		Runner:    "example-runner",
+		Processor: "Example CPU @ 2.70GHz",
+		Race:      true,
+		Set:       Migration{Files: 74, Time: 2_826_302_242, Blocks: 760_299},
+		Replay:    Migration{Files: 955, Time: 14_811_826_300, Blocks: 917_643},
+		Newest:    Migration{Files: 300, Time: 5_937_797_400, Blocks: 363_259},
 	}
 }
 

@@ -19,7 +19,8 @@ const (
 	newBranch   = `git switch --create "next-baseline-$(date -u +%Y%m%d%H%M%S)"`
 	needsBranch = `The checkout is not on a branch for the pull request, and the steps use the name of that branch. If you made the branch before, go to it with git switch. If not, make it now:
      ` + newBranch
-	workflowPath   = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml"
+	measuredDir    = "packages/envoy/internal/dispatch/store/cmd/coldmigration"
+	workflowPath   = measuredDir + "/calibration.workflow.yaml"
 	storeBuildPath = "packages/envoy/internal/dispatch/store/BUILD.bazel"
 	entriesPath    = "packages/envoy/.changes/unreleased"
 	commandDir     = "packages/envoy/internal/dispatch/store/cmd/baseline"
@@ -52,13 +53,13 @@ Test your change with the same server:
      DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
 ` + runAgain
 	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
-	needsRecords         = "--calibration" + holdsLogin + ". Give the directory that holds the three records. With --calibrate in its place, this command says how to make them."
+	needsRecords         = "--calibration" + holdsLogin + ". Give the directory that holds the records. With --calibrate in its place, this command says how to make them."
 	goesOnWithoutTheRest = `
    If the checkout holds a cut that an earlier session started, do only this step. Then run this command again.
    The cut then goes on, and it does not need the rest of this list.`
 )
 
-var machinePaths = []string{workflowPath, "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh"}
+var machinePaths = []string{workflowPath, measuredDir + "/BUILD.bazel", measuredDir + "/calibrate_test.go", "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh"}
 
 func needsOrigin(byHand string) string {
 	return `origin did not answer the fetch of main, and each run starts from the tip of main. Run the fetch by hand, and correct what it reports:
@@ -371,7 +372,7 @@ const commitTheCut = `{{if .baselineCommitted}}Commit the pins of the baselines,
 {{- end}}`
 
 var calibrationText = steps(`
-The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
+The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. One test measures its time six times: in three CI jobs, and in three runs from a Legion pod. Of the six results, the lowest gives the new bound.
 {{- if .goesOn}}
 Until the checkout holds the calibration, coldmigration_test fails.
 {{end}}
@@ -409,20 +410,38 @@ After the commit of step 1, nothing uses the PostgreSQL server or the files of t
        git -C "$scratch" push --force origin HEAD:refs/heads/{{.scratch}} &&
        git worktree remove --force "$scratch"
 
-3. Read the state and the conclusion of the run:
+3. Run the same test three more times from a Legion pod. The machines of CI have two types of processor, and the three jobs can miss the slower one, an AMD EPYC 9B14. If you are not in a Legion pod, ask an agent in one to do this step and step 5. Each run takes about 5 minutes:
+     records="${TMPDIR:-/tmp}"/{{.scratch}}
+     commit=$(git ls-remote origin refs/heads/{{.scratch}} | cut -f1)
+     for run in 4 5 6; do
+       into="$records/cold-migration-calibration-$run"
+       [ ! -s "$into/calibration.json" ] || continue
+       mkdir -p "$into"
+       "$LEGION_REMOTE_TEST" --ref "$commit" --bazel //{{.measured}}:calibration_run_test --out "$into/run.log" \
+         --test-arg "-commit=$commit" --test-arg "-class={{.class}}" \
+         --test-arg "-job=legion-remote-test-$run-$(date -u +%Y%m%dT%H%M%SZ)"
+       gcloud storage cat "$(grep -o 'gs:[^ ,]*/artifacts.tar.gz' "$into/run.log" | tail -n 1)" |
+         tar -xzO ./ordinary/testlogs/{{.measured}}/calibration_run_test/test.outputs/calibration.json > "$into/calibration.json"
+     done
+     grep '"processor"' "$records"/*/calibration.json
+   The last line prints the processor of each run. If it prints fewer than three lines, run the lines of this step again. They repeat only a run that left no record.
+   If it names another processor, delete the directory of that run and run the lines again.
+
+4. Read the state and the conclusion of the run of CI:
      gh run list --branch {{.scratch}}
-   The three jobs take about 10 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
+   The three jobs take about 6 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
      {{.again}}
-   When the run is "completed" with the conclusion "success", go to step 4.
+   When the run is "completed" with the conclusion "success", go to step 5.
    When it is "completed" with another conclusion, a job made no record. Find the cause:
      gh run view --log-failed "$(gh run list --branch {{.scratch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
    If the cause is in the checkout and no commit corrects it yet, correct it and commit the correction. Then run the lines of step 2 that push the branch.
 
-4. Get the three records of the run and give them to this command. The last two lines delete the records and each scratch branch of this baseline:
+5. Get the three records of CI, put those of step 3 beside them, and give all six to this command. The last two lines delete the records and each scratch branch of this baseline:
      records=$(mktemp -d)
      gh run download --dir "$records" "$(gh run list --branch {{.scratch}} --limit 1 --json databaseId --jq '.[0].databaseId')" &&
+       cp -R "${TMPDIR:-/tmp}"/{{.scratch}}/. "$records" &&
        {{.command}} --calibration "$records" &&
-       rm -r "$records" &&
+       rm -r "$records" "${TMPDIR:-/tmp}"/{{.scratch}} &&
        git push origin --delete $(git ls-remote origin "refs/heads/{{.scratches}}" | cut -f2)
 {{- if .goesOn}}
 
@@ -440,12 +459,18 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) 
 	if c.calibrate || !done.goesOn {
 		again += " --calibrate"
 	}
+	class, err := runnerClass(c.path(workflowPath))
+	if err != nil {
+		class = "<the class that the workflow names>"
+	}
 	values := commitOf(baseline, done)
 	maps.Copy(values, map[string]any{
 		"goesOn":           done.goesOn,
 		"commandCommitted": done.command,
 		"onBranch":         done.branch,
 		"workflow":         workflowPath,
+		"measured":         measuredDir,
+		"class":            class,
 		"scratch":          `"` + scratchOf(baseline, "$(git rev-parse --short=12 HEAD)") + `"`,
 		"scratches":        scratchOf(baseline, "*"),
 		"command":          calibration.CutCommand,

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The calibration of Dispatch's cold migration runs where `ci` runs the store's tests, so its bound is of the machines that the bound protects. `calibration_run_test` takes it: three jobs of the workflow run that test on the build service, and three runs from a Legion pod take the same test at the same commit on the slower processor of that service. `baseline cut --calibration` takes three records or more, prints the processor of each and records the one with the lowest 20 s figure. It refuses a record of the old class `ubuntu-24.04`. `baseline cut` prints the steps for all six records.
+time: 2026-12-31T15:15:00Z
+custom:
+  Issue: INFRA-10147

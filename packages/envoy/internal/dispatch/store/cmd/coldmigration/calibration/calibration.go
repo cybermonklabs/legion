@@ -1,6 +1,6 @@
 // Package calibration is the recorded calibration of a cold migration of Dispatch's migration set:
-// what coldmigration measured once on a CI runner, and the counts of shared-buffer blocks that a
-// cold migration may take for a time. calibration.json holds the calibration in force, which names
+// what coldmigration measured where CI runs the store's tests, and the counts of shared-buffer
+// blocks that a cold migration may take for a time. calibration.json holds the calibration in force, which names
 // the newest baseline of the set that it measured. coldmigration writes a record (--calibrate),
 // baseline cut puts it in place, and coldmigration_test takes its bound from it.
 package calibration
@@ -42,17 +42,19 @@ type Migration struct {
 // Record is one calibration. Set is the migration of the set as built, from its newest baseline.
 // Replay is the migration of every file of the set but the baselines, and Newest the part of Replay
 // that the newest files took, whose blocks can cost more time than those of the whole. Runner is the
-// class of the CI runner, and Race whether the measured binary was built with the race detector:
-// a faster machine or build would raise the bound.
+// class of the machines that ran the measurement, and Race whether the measured binary was built
+// with the race detector: a faster machine or build would raise the bound. Machines of one class can
+// have different processors. Processor tells a reader which one it was, and no program compares it.
 type Record struct {
-	Baseline string    `json:"baseline"`
-	Commit   string    `json:"commit"`
-	Job      string    `json:"job"`
-	Runner   string    `json:"runner"`
-	Race     bool      `json:"race"`
-	Set      Migration `json:"set"`
-	Replay   Migration `json:"replay"`
-	Newest   Migration `json:"newest"`
+	Baseline  string    `json:"baseline"`
+	Commit    string    `json:"commit"`
+	Job       string    `json:"job"`
+	Runner    string    `json:"runner"`
+	Processor string    `json:"processor,omitempty"`
+	Race      bool      `json:"race"`
+	Set       Migration `json:"set"`
+	Replay    Migration `json:"replay"`
+	Newest    Migration `json:"newest"`
 }
 
 // Cost is the seconds that a block added to the set takes: the dearer of the two replays' averages.

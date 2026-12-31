@@ -25,11 +25,11 @@
 //
 // With --calibrate it takes a calibration and writes its record to the file the flag names: the
 // time and the blocks of a cold migration of the set as built, and of a replay of the whole set
-// without its baselines, on two empty databases. The workflow calibration.workflow.yaml beside this
-// file runs it on CI runners, race-built as the store's tests are, and gives the commit, the job and
-// the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
-// calibration prints a time: coldmigration_test's result is reused from a cache, and a time in a
-// reused log describes no run.
+// without its baselines, on two empty databases. The test calibration_run_test runs it, race-built
+// as the store's tests are and on the machines that run them, and gives the commit, the job and the
+// class of the machines that the record names. baseline cut prints how to start that test. It exits
+// 0 measured and 2 unmeasured. Only a calibration prints a time: coldmigration_test's result is
+// reused from a cache, and a time in a reused log describes no run.
 package main
 
 import (
@@ -65,8 +65,8 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	serverURL := flags.String("database-url", "", "the URL of the Postgres server to make the empty database on (required)")
 	record := flags.String("calibrate", "", "the file to write a calibration's record to: measure the figures a bound is set from, on two empty databases, in place of a migration against the bound in force")
 	commit := flags.String("commit", "", "the commit that this binary was built from, which the record names (required with --calibrate)")
-	job := flags.String("job", "", "the URL of the CI job that runs the calibration, which the record names (required with --calibrate)")
-	runner := flags.String("runner", "", "the class of the CI runner that the job runs on, which the record names (required with --calibrate)")
+	job := flags.String("job", "", "the job or run that takes the calibration, which the record names (required with --calibrate)")
+	runner := flags.String("runner", "", "the class of the machines that the calibration runs on, which the record names (required with --calibrate)")
 	if err := flags.Parse(args); err != nil {
 		return exitUnmeasured
 	}
