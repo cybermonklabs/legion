@@ -33,6 +33,42 @@ def _copy_tree(src, dst):
         ignore=shutil.ignore_patterns(".git", "node_modules"))
 
 
+def _install_dependencies(target_dir):
+    """Install workspace dependencies into *target_dir* from the declared archive.
+
+    When the Bazel ``bun_checkout_lazy`` tool provides a hermetic install
+    archive through ``LEGION_LAZY_BUN_CHECKOUT_INSTALL``, the archive is
+    published into *target_dir* without network access.  Otherwise falls back
+    to ``bun install --frozen-lockfile --ignore-scripts``.
+
+    Raises ``RuntimeError`` on failure, with the operation name and return code
+    but no raw subprocess output.
+    """
+    install = os.environ.get("LEGION_LAZY_BUN_CHECKOUT_INSTALL")
+    tool = os.environ.get("LEGION_LAZY_BUN_CHECKOUT_TOOL")
+    if install or tool:
+        if not install or not tool:
+            have = "LEGION_LAZY_BUN_CHECKOUT_INSTALL" if install else "LEGION_LAZY_BUN_CHECKOUT_TOOL"
+            miss = "LEGION_LAZY_BUN_CHECKOUT_TOOL" if install else "LEGION_LAZY_BUN_CHECKOUT_INSTALL"
+            raise RuntimeError(
+                f"bun_checkout_lazy: {have} is set but {miss} is not")
+        result = subprocess.run(
+            ["bash", tool, "publish", install, str(target_dir)],
+            capture_output=True, cwd=str(target_dir), timeout=180)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"bun-checkout.sh publish failed in {target_dir} "
+                f"(exit {result.returncode})")
+    else:
+        result = subprocess.run(
+            ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
+            capture_output=True, cwd=str(target_dir), timeout=180)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"bun install --frozen-lockfile failed in {target_dir} "
+                f"(exit {result.returncode})")
+
+
 # (family, package_dir relative to repo root, npm name, pre_build script or None)
 FAMILIES = [
     ("pi_envoy", "packages/pi-envoy", "@sjawhar/pi-envoy",
@@ -331,10 +367,10 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     """Pack a package using the same steps as release-pack-decision.sh.
 
     Creates an isolated copy of the staged tree (matching the decision
-    script's tar pipe), runs ``bun install --frozen-lockfile`` inside
-    it so workspace symlinks resolve within the copy, stamps version
-    and repository.url, runs the production prebuild, and packs with
-    bun pm pack.  The staged work tree is not modified.
+    script's tar pipe), installs workspace dependencies from the declared
+    archive (or ``bun install`` outside the harness), stamps version and
+    repository.url, runs the production prebuild, and packs with bun pm
+    pack.  The staged work tree is not modified.
     """
     version = "0.0.1"
     rel_pkg = str(pkg_dir.relative_to(work))
@@ -347,11 +383,10 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
 
     _copy_tree(work, isolated)
 
-    # Install from the lockfile so workspace symlinks point inside the
-    # isolated tree (release-pack-decision.sh:127-131).
-    subprocess.run(
-        ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
-        check=True, capture_output=True, cwd=str(isolated), timeout=180)
+    # Install workspace dependencies so symlinks resolve within the isolated
+    # tree.  Uses the declared bun_checkout archive when available (hermetic,
+    # no network), falling back to bun install for local development.
+    _install_dependencies(isolated)
 
     iso_pkg = isolated / rel_pkg
     manifest = iso_pkg / "package.json"
@@ -956,10 +991,7 @@ class PackContentControlTest(unittest.TestCase):
             shutil.rmtree(cls._installed)
         cls._installed.mkdir()
         _copy_tree(work, cls._installed)
-        subprocess.run(
-            ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
-            check=True, capture_output=True,
-            cwd=str(cls._installed), timeout=180)
+        _install_dependencies(cls._installed)
 
     def test_control_a_path_triggers_would_release_test_file(self):
         """Control (a): with path triggers (the old approach), the test-file

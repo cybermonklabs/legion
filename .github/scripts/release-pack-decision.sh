@@ -137,7 +137,13 @@ import shutil, sys
 shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, dirs_exist_ok=True,
                 ignore=shutil.ignore_patterns(".git", "node_modules"))
 ' "$source_root" "$isolated"
-  (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
+  if [ -n "${LEGION_LAZY_BUN_CHECKOUT_INSTALL:-}" ] || [ -n "${LEGION_LAZY_BUN_CHECKOUT_TOOL:-}" ]; then
+    : "${LEGION_LAZY_BUN_CHECKOUT_INSTALL:?bun_checkout_lazy: LEGION_LAZY_BUN_CHECKOUT_INSTALL is not set}"
+    : "${LEGION_LAZY_BUN_CHECKOUT_TOOL:?bun_checkout_lazy: LEGION_LAZY_BUN_CHECKOUT_TOOL is not set}"
+    bash "$LEGION_LAZY_BUN_CHECKOUT_TOOL" publish "$LEGION_LAZY_BUN_CHECKOUT_INSTALL" "$isolated" >&2
+  else
+    (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
+  fi
   iso_pkg="$isolated/$package_dir"
 fi
 
