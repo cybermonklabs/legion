@@ -434,7 +434,7 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
 		if pass == maxRecheckPasses {
-			return time.Time{}, fmt.Errorf("projectaccess: the answers for %s aged past %s while %d projects were checked", person, CacheTTL, len(projects))
+			return time.Time{}, fmt.Errorf("projectaccess: the answers aged past %s while %d projects were checked", CacheTTL, len(projects))
 		}
 		for _, project := range pending {
 			answer, err := a.Access(ctx, project, person)
