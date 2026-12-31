@@ -49,7 +49,7 @@ import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/wo
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
-import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";

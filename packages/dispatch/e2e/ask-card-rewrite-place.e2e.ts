@@ -1,7 +1,7 @@
 /** @stack real */
 
 import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
-import { createIssue, getArtifactText, resolveAsk } from "./api";
+import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
   askNow,
   asTester,
@@ -27,7 +27,7 @@ import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, type Response, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const PARAGRAPHS = [
@@ -2162,9 +2162,18 @@ function mountedRewriteFrames(page: Page): Promise<MountedRewriteFrame[]> {
   return page.evaluate(() => window.__mountedRewrite?.frames ?? []);
 }
 
-async function attachMountedRewrite(page: Page, name: string, marker: string): Promise<void> {
+async function attachMountedRewrite(
+  page: Page,
+  name: string,
+  marker: string,
+  frames?: MountedRewriteFrame[]
+): Promise<void> {
   await test.info().attach(name, {
-    body: JSON.stringify({ address: page.url(), marker, frames: await mountedRewriteFrames(page) }),
+    body: JSON.stringify({
+      address: page.url(),
+      marker,
+      frames: frames ?? (await mountedRewriteFrames(page)),
+    }),
     contentType: "application/json",
   });
 }
@@ -2247,8 +2256,31 @@ for (const { action, place, fits } of [
     await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     const page = await alice.newPage();
+    let beforeReload: MountedRewriteFrame[] | undefined;
     try {
-      const opened = await openPlace(page, place, seeded, paneItem);
+      const readPath = `/api/v1/me/documents/${seeded.artifactId}/read`;
+      const readNotice = page
+        .getByRole("status")
+        .filter({ hasText: /^Changed since you last read/ });
+      const openingVersion =
+        place === "document page" ? await latestVersion(seeded.artifactId) : undefined;
+      const openingRead =
+        openingVersion === undefined
+          ? undefined
+          : page.waitForResponse(
+              (response) =>
+                response.request().method() === "PUT" &&
+                new URL(response.url()).pathname === readPath &&
+                response.request().postDataJSON().version === openingVersion
+            );
+      const [opened, markedOpening] = await Promise.all([
+        openPlace(page, place, seeded, paneItem),
+        openingRead,
+      ]);
+      if (markedOpening) {
+        expect(markedOpening.ok(), "the opening read mark completed").toBe(true);
+        expect(await markedOpening.json()).toMatchObject({ version: openingVersion });
+      }
       await page.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
       const frame = page.locator(mountedBlock(place));
       const content = frame.locator(":scope > [data-proof-block-content]");
@@ -2295,19 +2327,8 @@ for (const { action, place, fits } of [
         .toBeLessThanOrEqual(STILL_PX);
       await markMountedRewrite(page, "scroll through the held draft");
       await wheelMountedDecision(page, place, 10_000);
-      const remainingDraft = fits ? 57 : 0;
-      if (fits) {
-        await expect
-          .poll(() =>
-            page
-              .locator(PANE_SCROLLER)
-              .evaluate((pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop)
-          )
-          .toBeLessThanOrEqual(STILL_PX);
-        await wheelMountedDecision(page, place, -remainingDraft);
-      }
       await page.waitForFunction(
-        ({ range, height, growth, still, remainingDraft }) => {
+        ({ range, height, growth, still }) => {
           const frames = window.__mountedRewrite?.frames.slice(-3) ?? [];
           return (
             frames.length === 3 &&
@@ -2320,8 +2341,7 @@ for (const { action, place, fits } of [
                 frame.paintedWords &&
                 (frame.questionHeight ?? 0) > height + growth &&
                 (frame.scrollTop ?? 0) > range + growth &&
-                Math.abs((frame.scrollMax ?? Infinity) - (frame.scrollTop ?? 0) - remainingDraft) <=
-                  still
+                Math.abs((frame.scrollMax ?? Infinity) - (frame.scrollTop ?? 0)) <= still
             )
           );
         },
@@ -2330,7 +2350,6 @@ for (const { action, place, fits } of [
           height: original.questionHeight,
           growth: STEP_PX,
           still: STILL_PX,
-          remainingDraft,
         }
       );
       if (action === "Answer") await expect(submit).toBeInViewport({ ratio: 1 });
@@ -2363,8 +2382,8 @@ for (const { action, place, fits } of [
         start
       );
       const before = frames[start - 1];
-      if (before?.scrollTop == null) {
-        throw new Error("The sampler missed the pre-interruption offset.");
+      if (before?.scrollTop == null || before.scrollMax == null) {
+        throw new Error("The sampler missed the pre-interruption scroll offset or range.");
       }
       expect(before).toMatchObject({
         busy: true,
@@ -2372,6 +2391,10 @@ for (const { action, place, fits } of [
         paintedWords: true,
         source: "portal",
       });
+      expect(
+        Math.abs(before.scrollMax - before.scrollTop),
+        "the draft is still at the scrollport's end when the interruption starts"
+      ).toBeLessThanOrEqual(STILL_PX);
       const transition = frames.slice(start - 1, handBack + 3);
       expect(transition.length).toBeGreaterThanOrEqual(handBack - start + 4);
       expect(
@@ -2382,6 +2405,10 @@ for (const { action, place, fits } of [
         portalAttached: false,
         source: "editor",
       });
+      expectMeasured(transition, transition.length - 1);
+      for (const frame of transition.slice(1)) {
+        expectMountedPlacement(before, frame, ["anchorTop", "questionTop", "scrollTop"], action);
+      }
       await expect(portal).toHaveCount(0);
       await expect(content).toHaveCount(1);
       await expect(content).toBeVisible();
@@ -2417,6 +2444,10 @@ for (const { action, place, fits } of [
         .poll(() => page.evaluate(() => window.__mountedRewrite?.frames.at(-1)?.scrollTop))
         .toBe(0);
       await expect(spacer, `${action} releases the temporary scroll range`).toHaveCount(0);
+      const record = frame.locator(`[data-ask-record="${seeded.askId}"]`);
+      const recordText = action === "Answer" ? words : "Decided elsewhere.";
+      await expect(record).toBeVisible();
+      await expect(record).toContainText(recordText);
       const natural = await settledValue(`${place} range after teardown`, async () => {
         const current = await page.evaluate(() => window.__mountedRewrite?.frames.at(-1));
         if (current?.mounted !== true || current.scrollMax === null) {
@@ -2428,44 +2459,94 @@ for (const { action, place, fits } of [
         before.scrollTop - natural,
         "the held offset exceeds the post-teardown range"
       ).toBeGreaterThan(STEP_PX);
-      const rangeOf = (reader: Page) =>
-        reader.evaluate(
-          (paneSelector) => {
+      const rangeOfPage = () =>
+        frame.evaluate(
+          (block, paneSelector) => {
             const port = paneSelector
-              ? document.querySelector(paneSelector)
-              : document.scrollingElement;
+              ? block.closest(paneSelector)
+              : block.ownerDocument.scrollingElement;
             if (port === null) throw new Error("The settled document has no scrollport.");
             return port.scrollHeight - port.clientHeight;
           },
           place === "reading pane" ? PANE_SCROLLER : null
         );
-      if (fits) {
-        const settledReader = await alice.newPage();
-        try {
-          await openSurface(settledReader, "reading pane", paneItem);
-          await settledReader.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_800 });
-          const settledBlock = settledReader.locator(mountedBlock(place));
-          const settledQuestion = settledBlock.locator(":scope > [data-proof-block-content]");
-          await expect(settledQuestion).toBeVisible();
-          await expect(settledBlock.locator(BLOCK_QUESTION)).toHaveCount(0);
-          for (const text of PARAGRAPHS) await expect(settledQuestion).toContainText(text);
-          const settledRange = await settledValue("range in a fresh reader after Close", () =>
-            rangeOf(settledReader)
+      expect(await rangeOfPage(), "the original scroller keeps the settled range").toBe(natural);
+      beforeReload = await mountedRewriteFrames(page);
+      if (place === "document page") {
+        await expect(readNotice).toHaveCount(0);
+        const version = await latestVersion(seeded.artifactId);
+        const waitOnReload = (matches: (response: Response) => boolean) => {
+          const newRequests = new WeakSet<Request>();
+          const remember = (request: Request) => newRequests.add(request);
+          const begin = (frame: ReturnType<Page["mainFrame"]>) => {
+            if (frame !== page.mainFrame()) return;
+            page.off("framenavigated", begin);
+            page.on("request", remember);
+          };
+          page.on("framenavigated", begin);
+          return page
+            .waitForResponse((response) => newRequests.has(response.request()) && matches(response))
+            .finally(() => {
+              page.off("framenavigated", begin);
+              page.off("request", remember);
+            });
+        };
+        // Let the page itself mark the settled version before measuring a reload.
+        const [marked] = await Promise.all([
+          waitOnReload(
+            (response) =>
+              response.request().method() === "PUT" &&
+              new URL(response.url()).pathname === readPath &&
+              response.request().postDataJSON().version === version
+          ),
+          page.reload(),
+        ]);
+        expect(marked.ok(), "the settled version was marked as read").toBe(true);
+        expect(await marked.json()).toMatchObject({ version });
+        const afterReload = (matches: (url: URL) => boolean) =>
+          waitOnReload(
+            (response) => response.request().method() === "GET" && matches(new URL(response.url()))
           );
-          expect(settledRange, "the settled fixture fits the reading pane").toBe(0);
-          expect(Math.abs(natural - settledRange)).toBeLessThanOrEqual(STILL_PX);
-        } finally {
-          await settledReader.close();
-        }
+        const [read, blocks, parts] = await Promise.all([
+          afterReload((url) => url.pathname === readPath),
+          afterReload((url) => url.pathname === `/api/v1/artifacts/${seeded.artifactId}/blocks`),
+          afterReload(
+            (url) =>
+              url.pathname === "/api/v1/references" &&
+              url.searchParams.get("kind") === "part_of" &&
+              url.searchParams.get("to") === `dispatch://${seeded.issueKey}/spec`
+          ),
+          page.reload(),
+        ]);
+        expect(read.ok() && blocks.ok() && parts.ok()).toBe(true);
+        expect(await read.json()).toMatchObject({ version });
+        await Promise.all([blocks.body(), parts.body()]);
+      } else {
+        await page.reload();
       }
-      expect(await rangeOf(page), "the original scroller keeps the settled range").toBe(natural);
-      expectMeasured(transition, transition.length - 1);
-      for (const frame of transition.slice(1)) {
-        expectMountedPlacement(before, frame, ["anchorTop", "questionTop", "scrollTop"], action);
-      }
+      await expect(content).toBeVisible();
+      await expect(portal).toHaveCount(0);
+      for (const text of PARAGRAPHS) await expect(content).toContainText(text);
+      await expect(record).toBeVisible();
+      await expect(record).toContainText(recordText);
+      const settledRange = await settledValue(`${place} range after reload`, async () => {
+        if (place === "document page") await expect(readNotice).toHaveCount(0);
+        return rangeOfPage();
+      });
+      await test.info().attach(`${action} ${place} settled ranges`, {
+        body: JSON.stringify({ beforeReload: natural, afterReload: settledRange }),
+        contentType: "application/json",
+      });
+      if (fits) expect(settledRange, "the settled fixture fits the reading pane").toBe(0);
+      expect(natural, "the settled range matches the same page after reload").toBe(settledRange);
     } finally {
       try {
-        await attachMountedRewrite(page, `${action} ${place} interruption frames`, HELD_DRAFT_END);
+        await attachMountedRewrite(
+          page,
+          `${action} ${place} interruption frames`,
+          HELD_DRAFT_END,
+          beforeReload
+        );
       } finally {
         await resetFakeModel();
         await alice.close();
