@@ -60,9 +60,12 @@ afterEach(() => {
 });
 
 function fixture({
-  issues = [initialIssue, firstStoppedIssue, finalStoppedIssue],
+  issues = [initialIssue, firstStoppedIssue, finalStoppedIssue, finalStoppedIssue],
   hasPull = true,
+  hasBranch = true,
   refuseSequence = 0,
+  reopenDuringRefRead = false,
+  hookReply = null as { sequence: number; issue: typeof initialIssue } | null,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "staging-run-recovery-"));
   directories.push(dir);
@@ -114,10 +117,12 @@ if (action === "issue-update") {
   process.exit(0);
 }
 if (action === "api" && path === issuePath) {
-  const position = readFileSync(log, "utf8")
-    .split("\\n")
-    .filter((line) => line.startsWith('{"name":"dispatch:issue"')).length;
-  const issue = ${JSON.stringify(issues)}[position];
+  const calls = readFileSync(log, "utf8").split("\\n");
+  const position = calls.filter((line) => line.startsWith('{"name":"dispatch:issue"')).length;
+  const reopened = calls.some((line) => line.startsWith('{"name":"fixture:reopened"'));
+  const issue = reopened
+    ? {...${JSON.stringify(finalStoppedIssue)}, status: "todo", last_seq: 13}
+    : ${JSON.stringify(issues)}[position];
   if (!issue) throw new Error("unexpected extra issue read");
   record("dispatch:issue");
   json(issue);
@@ -139,7 +144,7 @@ const method = option("--method");
 if (action !== "api" || option("--hostname") !== "github.com") throw new Error("unexpected GitHub command");
 if (method === "GET" && path === repo + "/git/matching-refs/" + suffix) {
   record("github:list-refs");
-  json([{ref: "refs/heads/" + branch}]);
+  json(${hasBranch ? '[{ref: "refs/heads/" + branch}]' : "[]"});
 } else if (method === "GET" && path.startsWith(repo + "/pulls?")) {
   record("github:list-pulls");
   json(${hasPull ? "[pull]" : "[]"});
@@ -152,6 +157,8 @@ if (method === "GET" && path === repo + "/git/matching-refs/" + suffix) {
   json({...pull, state: body.state});
 } else if (method === "GET" && path === repo) {
   record("github:repository");
+  if (${reopenDuringRefRead} && readFileSync(log, "utf8").includes('"github:close-pull"'))
+    record("fixture:reopened");
   json({default_branch: "main"});
 } else if (method === "GET" && path === repo + "/git/ref/" + suffix) {
   record("github:read-ref");
@@ -178,6 +185,10 @@ if (action === "before-refs" && payload.issue.last_seq === ${refuseSequence}) {
   console.log("raw hook stdout", JSON.stringify(payload));
   console.error("HTTP 403 raw hook stderr", JSON.stringify(payload));
   process.exit(19);
+}
+if (action === "before-refs") {
+  const reply = ${JSON.stringify(hookReply)};
+  json(reply?.sequence === payload.issue.last_seq ? reply.issue : payload.issue);
 }
 `
   );
@@ -247,17 +258,24 @@ const authorizeTriage = [
   "before-refs",
   "dispatch:issue",
   ...discoverOpenPull,
+  "dispatch:issue",
   "before-refs",
 ];
 
-function expectReceipt(path: string, status: string, pulls: number[], lastSeq?: number) {
+function expectReceipt(
+  path: string,
+  status: string,
+  pulls: number[],
+  lastSeq?: number,
+  branches = [branch]
+) {
   const { at, ...receipt } = JSON.parse(readFileSync(path, "utf8"));
   expect(typeof at).toBe("string");
   expect(receipt).toEqual({
     issue: initialIssue.key,
     status,
     pulls,
-    branches: [branch],
+    branches,
     ...(lastSeq === undefined ? {} : { last_seq: lastSeq }),
   });
 }
@@ -309,12 +327,31 @@ test("a final hook refusal blocks GitHub writes and the receipt and hides hook o
   expect(existsSync(rig.receipt)).toBe(false);
 });
 
-test("triage cleanup checks the stop and both stopped reads before changing refs", () => {
-  const rig = fixture();
+test("triage cleanup checks the intermediate stop and authorizes each GitHub mutation", () => {
+  const branchObservation = { ...finalStoppedIssue, last_seq: 13 };
+  const verifiedByHook = { ...branchObservation, status: "done", last_seq: 14 };
+  const rig = fixture({
+    issues: [
+      initialIssue,
+      firstStoppedIssue,
+      finalStoppedIssue,
+      finalStoppedIssue,
+      branchObservation,
+    ],
+    hookReply: { sequence: branchObservation.last_seq, issue: verifiedByHook },
+  });
   const result = rig.cleanup("--recovery-hook", rig.hook);
   expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
   const calls = rig.calls();
-  expect(calls.map(({ name }) => name)).toEqual([...authorizeTriage, ...removeOpenPullAndBranch]);
+  expect(calls.map(({ name }) => name)).toEqual([
+    ...authorizeTriage,
+    "github:close-pull",
+    "github:repository",
+    "github:read-ref",
+    "dispatch:issue",
+    "before-refs",
+    "github:delete-ref",
+  ]);
   expect(calls[1]).toEqual({
     name: "before-stop",
     payload: { issue: initialIssue, kind: "triage" },
@@ -329,15 +366,16 @@ test("triage cleanup checks the stop and both stopped reads before changing refs
   expect(calls.filter(({ name }) => name === "before-refs")).toEqual([
     { name: "before-refs", payload: { issue: firstStoppedIssue }, scratchToken: null },
     { name: "before-refs", payload: { issue: finalStoppedIssue }, scratchToken: null },
+    { name: "before-refs", payload: { issue: branchObservation }, scratchToken: null },
   ]);
   expect(calls.find(({ name }) => name === "github:close-pull")?.body).toEqual({ state: "closed" });
-  expectReceipt(rig.receipt, "backlog", [7], 12);
+  expectReceipt(rig.receipt, "done", [7], 14);
 });
 
 test("admitted cleanup with only a branch authorizes after the last GitHub read", () => {
   const admitted = { ...initialIssue, status: "in_progress" };
   const stopped = { ...finalStoppedIssue, status: "done" };
-  const rig = fixture({ issues: [admitted, stopped], hasPull: false });
+  const rig = fixture({ issues: [admitted, stopped, stopped], hasPull: false });
   const result = rig.cleanup("--recovery-hook", rig.hook);
   expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
   const calls = rig.calls();
@@ -351,6 +389,7 @@ test("admitted cleanup with only a branch authorizes after the last GitHub read"
     "github:list-pulls",
     "github:repository",
     "github:read-ref",
+    "dispatch:issue",
     "before-refs",
     "github:delete-ref",
   ]);
@@ -362,7 +401,7 @@ test("admitted cleanup with only a branch authorizes after the last GitHub read"
 
 test("an already stopped issue still needs authorization immediately before branch deletion", () => {
   const rig = fixture({
-    issues: [finalStoppedIssue],
+    issues: [finalStoppedIssue, finalStoppedIssue],
     hasPull: false,
     refuseSequence: finalStoppedIssue.last_seq,
   });
@@ -376,6 +415,7 @@ test("an already stopped issue still needs authorization immediately before bran
     "github:list-pulls",
     "github:repository",
     "github:read-ref",
+    "dispatch:issue",
     "before-refs",
   ]);
   expect(calls.at(-1)?.payload).toEqual({ issue: finalStoppedIssue });
@@ -411,4 +451,34 @@ test("cleanup without a hook keeps the original stop, read, and write sequence",
     ...removeOpenPullAndBranch,
   ]);
   expectReceipt(rig.receipt, "backlog", [7]);
+});
+
+test("a reopen after closing the pull request prevents branch deletion and a receipt", () => {
+  const rig = fixture({ reopenDuringRefRead: true });
+  const result = rig.cleanup("--recovery-hook", rig.hook);
+  const calls = rig.calls().map(({ name }) => name);
+  expect(calls.filter((name) => name === "github:close-pull")).toHaveLength(1);
+  expect(calls.slice(calls.indexOf("github:close-pull"))).toEqual([
+    "github:close-pull",
+    "github:repository",
+    "fixture:reopened",
+    "github:read-ref",
+    "dispatch:issue",
+  ]);
+  expect(existsSync(rig.receipt)).toBe(false);
+  expect(result.code).toBe(2);
+});
+
+test("cleanup of an already stopped issue with no refs still authorizes the receipt", () => {
+  const rig = fixture({ issues: [firstStoppedIssue, finalStoppedIssue], hasBranch: false });
+  const result = rig.cleanup("--recovery-hook", rig.hook);
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(rig.calls().map(({ name }) => name)).toEqual([
+    "dispatch:issue",
+    "dispatch:steps",
+    "github:list-refs",
+    "dispatch:issue",
+    "before-refs",
+  ]);
+  expectReceipt(rig.receipt, "backlog", [], 12, []);
 });

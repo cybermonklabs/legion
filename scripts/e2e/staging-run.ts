@@ -179,7 +179,7 @@ async function runRecoveryHook<Phase extends keyof RecoveryHookRequests>(
   request: RecoveryHookRequests[Phase]
 ) {
   try {
-    await command(
+    return await command(
       [hook, phase],
       toolEnv,
       JSON.stringify(request),
@@ -930,6 +930,27 @@ async function main() {
           );
           if (recoveryHook) validateIssue(target, candidate, run);
         };
+        const checkRefAuthorization = async (hook: string, observed: Wire): Promise<Wire> => {
+          requireStopped(observed);
+          const output = await runRecoveryHook(hook, "before-refs", { issue: observed });
+          let verified: Wire;
+          try {
+            verified = parsed<Wire>(output);
+          } catch {
+            throw new InputError("recovery hook did not return a valid stopped issue");
+          }
+          requireInput(
+            verified && typeof verified === "object",
+            "recovery hook did not return a valid stopped issue"
+          );
+          requireStopped(verified);
+          requireInput(
+            verified.last_seq > observed.last_seq ||
+              (verified.last_seq === observed.last_seq && verified.status === observed.status),
+            "recovery hook returned a stale or conflicting stopped issue"
+          );
+          return verified;
+        };
         let stopped = issue;
         if (!stoppedStatuses.includes(issue.status)) {
           if (localDispatch(target.mode)) {
@@ -947,10 +968,7 @@ async function main() {
             if (recoveryHook)
               await runRecoveryHook(recoveryHook, "before-stop", { issue, kind: "triage" });
             const updated = await setStatus("backlog");
-            if (recoveryHook) {
-              requireStopped(updated);
-              await runRecoveryHook(recoveryHook, "before-refs", { issue: updated });
-            }
+            if (recoveryHook) await checkRefAuthorization(recoveryHook, updated);
           } else {
             const stop = env.STAGING_RUN_STOP_COMMAND ?? "";
             requireInput(
@@ -972,10 +990,11 @@ async function main() {
         }
         await discover(target, dir, run);
         await save(dir, "manifest.json", run);
-        let authorizeRefs: (() => Promise<void>) | undefined = recoveryHook
+        let checkedRefs = false;
+        const authorizeRefs = recoveryHook
           ? async () => {
-              await runRecoveryHook(recoveryHook, "before-refs", { issue: stopped });
-              authorizeRefs = undefined;
+              stopped = await checkRefAuthorization(recoveryHook, await api(path));
+              checkedRefs = true;
             }
           : undefined;
         for (const number of run.pulls) {
@@ -1018,7 +1037,7 @@ async function main() {
             await github(target, `${repo}/git/refs/${suffix}`, "DELETE");
           }
         }
-        if (authorizeRefs) await authorizeRefs();
+        if (!checkedRefs && authorizeRefs) await authorizeRefs();
         result = {
           issue: run.issue,
           status: stopped.status === "done" ? "done" : "backlog",

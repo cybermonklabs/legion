@@ -55,9 +55,11 @@ The runner passes one phase argument and one JavaScript Object Notation (JSON) o
 It continues only if the executable exits zero and keeps the hook's output out of the runner's result.
 `before-create` receives `label`, `title`, `target` and `session` before issue creation and requires `DISPATCH_SESSION_ID` to be set.
 `before-stop` receives the owned `issue` and stop `kind` before a status write.
-`before-refs` receives the stopped `issue` before ref changes or before a receipt if cleanup has no refs to change.
+The runner reads the owned stopped `issue` anew and passes it to `before-refs` immediately before each pull request close or branch deletion.
+If no refs need a change, the runner performs the same check before it writes the cleanup receipt.
 Triage cleanup also passes the stopped read from its status write to `before-refs`.
-With the hook enabled, `cleanup.json` includes `last_seq` from the authorized issue.
+`before-refs` returns the latest verified stopped issue as JSON on standard output.
+With the hook enabled, `cleanup.json` records the `status` and `last_seq` from the last authorization.
 
 The capture index lists saved files and errors by name.
 The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.

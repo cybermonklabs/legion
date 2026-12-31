@@ -1030,18 +1030,22 @@ def authorize_cleanup(request, phase, payload):
         fence = read_json(journal)["sequence"] if journal.is_file() else request["fence"]
         latest = check_cleanup_stop_history(read, work, identity, fence, observed, f"{turn}-stock", deadline,
                                             checked_stop)
-        if checked_stop is not None and observed["last_seq"] == checked_stop["last_seq"]:
-            key = identity["key"]
+        key = identity["key"]
+        while True:
             current = read_cleanup_observation(read, f"/api/v1/issues/{key}",
                                                f"cleanup could not recheck the stopped issue for {key}", deadline)
             verify_cleanup_issue(current, identity, latest["last_seq"], latest)
             if current["status"] not in STOPPED:
                 raise CleanupReopened(f"owned issue {key} reopened after its confirmed stop")
-            check_cleanup_stop_history(read, work, identity, fence, current, f"{turn}-stock", deadline, latest)
-        if not authorized.is_file() or observed["last_seq"] != checked_stop["last_seq"]:
+            if current["last_seq"] == latest["last_seq"]:
+                break
+            latest = check_cleanup_stop_history(read, work, identity, fence, current, f"{turn}-stock", deadline,
+                                                latest)
+        if not authorized.is_file() or current["last_seq"] != checked_stop["last_seq"]:
             pending = authorized.with_suffix(".next")
-            durable_json(pending, observed)
+            durable_json(pending, current)
             os.replace(pending, authorized)
+        return current
     except Unknown as error:
         (work / f"cleanup-ref-authorization-{turn}.log").write_text(str(error), encoding="utf-8")
         if isinstance(error, (CleanupReopened, CleanupContradiction)):
@@ -1060,7 +1064,9 @@ def handle_runner_hook(phase):
     if phase == "before-create" and request["operation"] == "create":
         journal_create(request, payload)
     elif phase in ("before-stop", "before-refs") and request["operation"] == "cleanup":
-        authorize_cleanup(request, phase, payload)
+        verified = authorize_cleanup(request, phase, payload)
+        if phase == "before-refs":
+            print(json.dumps(verified))
     else:
         raise Unknown("unexpected staging runner hook phase")
 
@@ -1575,8 +1581,11 @@ run_dir = Path(option("--run-dir"))
 
 
 def invoke_hook(phase, payload):
-    subprocess.run([option("--recovery-hook"), phase], input=json.dumps(payload).encode(), check=True,
-                   env={name: value for name, value in os.environ.items() if name != "STAGING_RUN_SCRATCH_TOKEN"})
+    response = subprocess.run([option("--recovery-hook"), phase], input=json.dumps(payload).encode(), check=True,
+                              stdout=subprocess.PIPE,
+                              env={name: value for name, value in os.environ.items() if name != "STAGING_RUN_SCRATCH_TOKEN"})
+    if phase == "before-refs":
+        return json.loads(response.stdout)
 
 
 if command != "create":
@@ -1640,14 +1649,14 @@ elif command == "cleanup":
     if kind == "triage":
         invoke_hook("before-refs", dict(issue=stopped))
     if fault != "receipt-without-authorization":
-        invoke_hook("before-refs", dict(issue=stopped))
+        stopped = invoke_hook("before-refs", dict(issue=stopped))
     if fault == "stop-during-cleanup":
         driver = os.getppid()
         assert os.fsencode(str(run_dir.parents[1])) in (Path(f"/proc/{driver}/cmdline").read_bytes().split(b"\0"))
         os.kill(driver, signal.SIGTERM)
     state["state"] = "cleaned"
     state["census"] = clean
-    result = dict(issue=state["issue"], status="backlog", last_seq=stopped["last_seq"], branches=[], pulls=[])
+    result = dict(issue=state["issue"], status=stopped["status"], last_seq=stopped["last_seq"], branches=[], pulls=[])
     save(run_dir / "cleanup.json", result)
     output(result)
 elif command == "capture" and option("--label") == "stopped":
