@@ -24,6 +24,7 @@ type message struct {
 	going   bool
 	steered bool
 	unsure  bool
+	waiting bool
 }
 
 func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.SteeringResult, refusal *acp.RequestError) {
@@ -174,7 +175,10 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 			}
 			a.mu.Unlock()
 			return true, nil
-		case held != nil && !held.going && (held.turn.runs() || !saved.Dropped):
+		case held != nil && !held.going && (held.turn.runs() || !saved.Dropped || held.steered && a.program.Keeps()):
+			if held.waiting {
+				a.hub.MessageState(m.ID, legionacp.MessageWaiting)
+			}
 			a.mu.Unlock()
 			return true, nil
 		case held == nil && saved.State == journal.MessageUnknown:
@@ -213,14 +217,14 @@ func (r *runner) watchFor(t *turn, id string) {
 				return
 			}
 		}
-		if late < missedLooks {
-			if backoff.Sleep(r.life, wait) != nil {
+		if late < missedLooks || r.comes(id) {
+			if backoff.Sleep(r.life, min(wait, slowestLook)) != nil {
 				return
 			}
 			continue
 		}
 		most = slowestLate
-		if r.untilTurnEnds(end, wait); r.life.Err() != nil {
+		if r.untilTurnEnds(id, end, wait); r.life.Err() != nil {
 			return
 		}
 	}
@@ -246,14 +250,22 @@ func (r *runner) newestEnd() string {
 	return end.Turn
 }
 
-func (r *runner) untilTurnEnds(newest string, within time.Duration) {
+// comes says whether the message waits for a turn and one runs, which can show it at any time.
+func (r *runner) comes(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.messages[id]
+	return m != nil && m.waiting && r.turn != nil
+}
+
+func (r *runner) untilTurnEnds(id, newest string, within time.Duration) {
 	ctx, done := context.WithTimeout(r.life, within)
 	defer done()
 	for {
 		r.mu.Lock()
 		changed := r.changed
 		r.mu.Unlock()
-		if r.newestEnd() != newest || await(ctx, changed) != nil {
+		if r.newestEnd() != newest || r.comes(id) || await(ctx, changed) != nil {
 			return
 		}
 	}
@@ -275,6 +287,12 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	case m.turn != t:
 		return true
 	case looks < missedLooks:
+		return false
+	case m.steered && r.program.Keeps():
+		if read && !m.waiting {
+			m.waiting = true
+			r.hub.MessageState(id, legionacp.MessageWaiting)
+		}
 		return false
 	case r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)

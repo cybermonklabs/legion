@@ -495,6 +495,114 @@ func TestAStopSaysNothingOfAMessageWhenTheConversationCannotBeRead(t *testing.T)
 	})
 }
 
+type keeps struct{ agentrun.Program }
+
+func (keeps) Keeps() bool { return true }
+
+const longWork = 5 * time.Minute
+
+// kept is a run of a program that keeps an unread message and gives it to the model late in the turn with the text
+// "Go on.". While broken is true, the conversation cannot be read.
+func kept(t *testing.T, end func(*agentruntest.Turn) agentruntest.Outcome) (r *rig, broken *atomic.Bool) {
+	t.Helper()
+	r, broken = newRig(t), new(atomic.Bool)
+	r.agent.Steering, r.agent.Unshown = true, true
+	r.settings.NewTries = 0
+	r.wrap = func(program agentrun.Program) agentrun.Program { return keeps{unreadable{program, broken}} }
+	r.launch()
+	unread := make(chan string, 1)
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		if turn.Text() == "Go on." {
+			time.Sleep(longWork)
+			turn.ShowSteered(<-unread)
+			return turn.Hold()
+		}
+		select {
+		case text := <-turn.Steers():
+			unread <- text
+			return end(turn)
+		case <-turn.Done():
+			return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+		}
+	}
+	return r, broken
+}
+
+func TestAMessageThatTheProgramKeepsWaitsForTheTurnOfAnother(t *testing.T) {
+	for name, end := range map[string]func(*agentruntest.Turn) agentruntest.Outcome{
+		"after a stop":                (*agentruntest.Turn).Hold,
+		"after a failure":             func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() },
+		"after a turn that ends well": func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := kept(t, end)
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(10 * time.Minute)
+				seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana, "m-81 is waiting"}
+				v.saw(seen...)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.prompt("m-81", "Use main.")
+				pass(10 * time.Minute)
+				seen = append(seen, "m-81 is waiting", "m-81 is waiting")
+				v.saw(seen...)
+				wantPrompts(t, r, "Do it.")
+
+				r.turn("m-2", "Go on.").next()
+				pass(longWork + 3*time.Second)
+				seen = append(seen, "m-2: Go on., by ", "m-2 is saved", "m-81 is saved")
+				v.saw(seen...)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.saw(append(seen, "m-81 is saved")...)
+				wantPrompts(t, r, "Do it.", "Go on.")
+			})
+		})
+	}
+}
+
+func TestAMessageThatWaitedIsDroppedWhenTheProgramIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := kept(t, (*agentruntest.Turn).Hold)
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.stop(turn)
+		pass(10 * time.Second)
+		r.dies()
+		v = r.viewAs(ana, "write")
+		v.steer("m-81", "Use main.", held)
+		v.saw("m-81 is dropped")
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestNothingIsSaidOfAKeptMessageWhileTheConversationCannotBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, broken := kept(t, (*agentruntest.Turn).Hold)
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		broken.Store(true)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.stop(turn)
+		pass(time.Minute)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
+		v.saw(seen...)
+		broken.Store(false)
+		pass(time.Minute)
+		v.saw(append(seen, "m-81 is waiting")...)
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
 func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 	overflow := agentruntest.Overloaded()
 	overflow.Status, overflow.Terminal = 400, "prompt_too_long"
