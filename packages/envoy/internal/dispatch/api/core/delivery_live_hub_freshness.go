@@ -77,7 +77,7 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 func (h *DeliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
 	g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = row.LastEventAt, row.LastReconcileAt, row.LastError
 	g.heard++
-	h.judgeLocked(g, now, false)
+	h.judgeLocked(g, now)
 	Signal(g.wakeWork)
 }
 
@@ -89,73 +89,28 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
 }
 
-// judge tells the freshness that changed. Where it has the words of an error, each subscriber's sight is
-// asked again first; one whose sight is still not the present one is told only that there is an error,
-// and the words with its next answer.
-func (h *DeliveryHub) judge(g *hubGeneration) {
-	for try := 0; ; try++ {
-		h.mu.Lock()
-		withheld := h.judgeLocked(g, h.Clock.Now(), try == subViewerReads)
-		h.mu.Unlock()
-		if !withheld {
-			return
-		}
-		h.recheckViews()
-	}
-}
-
-func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked bool) (withheld bool) {
+func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 	if !g.known {
-		return false
+		return
 	}
 	verdict := g.verdictLocked(now)
 	if verdict.unfetchable == g.sent.unfetchable && slices.Equal(verdict.stale, g.sent.stale) &&
 		EqualStringPointers(verdict.lastError, g.sent.lastError) {
-		return false
-	}
-	checked := checkedSubs{epoch: h.Server.SocketAccess.Epoch()}
-	owed := map[*deliverySub]bool{}
-	for _, subs := range g.conns {
-		for _, sub := range subs {
-			if verdict.lastError != nil && sub.checksSight() && sub.epoch != checked.epoch {
-				owed[sub] = true
-			}
-		}
-	}
-	if len(owed) > 0 && !unchecked {
-		return true
+		return
 	}
 	g.sent = verdict
-	for conn, subs := range g.conns {
-		misses := g.missesLocked(conn)
-		for _, sub := range subs {
-			if owed[sub] {
-				misses, sub.needsVerdict = true, true
-				h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
-			}
-		}
-		conn.Send(g.freshnessFrameLocked(verdict, misses))
+	frame := g.freshnessFrameLocked(verdict)
+	for conn := range g.conns {
+		conn.Send(frame)
 	}
-	return false
 }
 
-// missesLocked reports whether the reader behind conn misses a project. The answer of one view of the
-// deliveries is exact, and the rest only say that some project is private.
-func (g *hubGeneration) missesLocked(conn deliveryLiveConn) bool {
-	for _, sub := range g.conns[conn] {
-		if !sub.view.missesProject {
-			return false
-		}
-	}
-	return true
-}
-
-func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict, missesProject bool) DeliveryLiveFreshness {
+func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict) DeliveryLiveFreshness {
 	return DeliveryLiveFreshness{
 		Type: "freshness",
 		Freshness: delivery.DeliveryFreshnessView{
 			LastEventAt: g.fresh.lastEventAt, LastReconcileAt: g.fresh.lastReconcileAt,
-			LastError: SeenDeliveryError(missesProject, verdict.lastError), UnfetchableCount: verdict.unfetchable,
+			LastError: verdict.lastError, UnfetchableCount: verdict.unfetchable,
 		},
 		Stale: verdict.stale,
 	}

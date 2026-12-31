@@ -12,32 +12,31 @@ func (h *DeliveryHub) followAccess(ctx context.Context) {
 			return
 		case <-h.Server.AccessWake:
 			h.note(deliveryHubNote{what: "access check begin"})
-			h.recheckViews()
+			h.recheckLegionViews()
 			h.note(deliveryHubNote{what: "access checked"})
 		}
 	}
 }
 
-func (h *DeliveryHub) recheckViews() {
+func (h *DeliveryHub) recheckLegionViews() {
 	h.mu.Lock()
 	g := h.generation
 	var views []*deliveryView
 	if g != nil {
 		for _, view := range g.views {
-			views = append(views, view)
+			if LegionLiveView(view.spec.kind) {
+				views = append(views, view)
+			}
 		}
 	}
 	h.mu.Unlock()
 	if len(views) == 0 {
 		return
 	}
-	if err := h.holdSubs(g, views...); err != nil {
+	if err := h.holdLegionSubs(g, views...); err != nil {
 		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not check the live views' subscribers; each view checks its own at its next read", "error", err)
+			slog.Warn("dispatch: delivery live hub could not check the Legion views' subscribers; each view checks its own at its next read", "error", err)
 		}
-		now := h.Clock.Now()
-		h.mu.Lock()
-		h.dirtyAllLocked(g, now, deliveryMarkConnected)
-		h.mu.Unlock()
+		h.dirtyLegionViews(g)
 	}
 }
