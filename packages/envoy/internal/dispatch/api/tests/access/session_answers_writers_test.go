@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -448,7 +449,7 @@ func (rig *writersRig) nothingInFlight(t *testing.T) bool {
 // horizon (ListAsOf), from full's since: I3, the same items, each rendered the same.
 func (rig *writersRig) requireListAgrees(t *testing.T, step string, reader answersReader, full answersRead) {
 	t.Helper()
-	query := url.Values{"max_chars": {fmt.Sprint(api.SessionAnswersMaxCharsForTest)}, "since": {full.since.Format(time.RFC3339Nano)}}
+	query := url.Values{"max_chars": {fmt.Sprint(conversations.SessionAnswersMaxCharsForTest)}, "since": {full.since.Format(time.RFC3339Nano)}}
 	if reader.commandOutcomes {
 		query.Set("command_outcomes", "true")
 	}
@@ -513,7 +514,7 @@ func (rig *writersRig) heldAt(t *testing.T, reader answersReader, cursor string)
 		t.Fatalf("resolve alice's viewer: %v", err)
 	}
 	_, items, err := sessionanswers.ListAsOf(t.Context(), rig.Database.Pool, viewer, reader.session, position.ID, time.Time{},
-		rig.clock.Now().Add(-api.SessionAnswersOldestForTest), reader.commandOutcomes)
+		rig.clock.Now().Add(-conversations.SessionAnswersOldestForTest), reader.commandOutcomes)
 	if err != nil {
 		t.Fatalf("list %s as of %+v from no start: %v", reader, position, err)
 	}
@@ -1162,7 +1163,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.Check(t, "the Retry while the post's own attempt is pending")
 		rig.runOutbox(t, "the relay to settle both attempts", rig.settled(t, post.id))
 		rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+map[string]string{
-			model.SessionAnswerKindComment: api.UntriedSupersededTextForTest, model.SessionAnswerKindMessage: sessionanswers.MessageReplacedUntried,
+			model.SessionAnswerKindComment: conversations.UntriedSupersededTextForTest, model.SessionAnswerKindMessage: sessionanswers.MessageReplacedUntried,
 		}[kind], model.DeliveryStateSent)
 		rig.checkListing(t, "the relay's refusal of the superseded attempt and its sent settlement of the Retry's", post, true)
 	})...)
@@ -1426,7 +1427,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.Check(t, "the session's acceptance")
 			stream.SetInterrupt(session, agentstream.Frame(`{"v":1,"outcome":"stopped","withdrawn":["`+command.id+`"]}`))
 			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+session+"/interrupts",
-				api.AgentInterruptInputForTest{TurnID: "turn"}, "alice"); response.Code != http.StatusOK {
+				conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("stop %s: status=%d body=%s", session, response.Code, response.Body.String())
 			}
 			if withdrawn := rig.Count(t, `select count(*) from message_deliveries where message_id = $1 and withdrawn_at is not null`, command.id); withdrawn != 1 {
@@ -1685,13 +1686,13 @@ func otherWriterRows() []answersWriterRow {
 		}},
 		{name: "a sent message edited as it crosses the oldest start a read takes", run: func(t *testing.T) {
 			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-			oldest := answersReader{session: apitest.AnswersSession, sinceAgo: api.SessionAnswersOldestForTest - time.Minute}
+			oldest := answersReader{session: apitest.AnswersSession, sinceAgo: conversations.SessionAnswersOldestForTest - time.Minute}
 			rig := newWritersRig(t, writersRigOptions{clock: fake, readers: []answersReader{oldest}})
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
 			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update messages set created_at = $2 where id = $1`,
-				message.id, fake.Now().Add(-api.SessionAnswersOldestForTest+time.Hour))
+				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)
 			fake.Advance(2 * time.Hour)
@@ -1771,13 +1772,13 @@ func otherWriterRows() []answersWriterRow {
 		}},
 		{name: "a sent message that ages past the 7 days with no event while the client holds it, then edited", run: func(t *testing.T) {
 			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-			oldest := answersReader{session: apitest.AnswersSession, sinceAgo: api.SessionAnswersOldestForTest - time.Minute}
+			oldest := answersReader{session: apitest.AnswersSession, sinceAgo: conversations.SessionAnswersOldestForTest - time.Minute}
 			rig := newWritersRig(t, writersRigOptions{clock: fake, readers: []answersReader{oldest}})
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
 			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update messages set created_at = $2 where id = $1`,
-				message.id, fake.Now().Add(-api.SessionAnswersOldestForTest+time.Hour))
+				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)
 			fake.Advance(2 * time.Hour)
@@ -1959,7 +1960,7 @@ func otherWriterRows() []answersWriterRow {
 			if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+api.PossiblySentSupersededTextForTest, model.DeliveryStateSent)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+conversations.PossiblySentSupersededTextForTest, model.DeliveryStateSent)
 			rig.checkListing(t, "the sweep's settlement of the superseded attempt", post, true)
 		}},
 		{name: "the delivery sweep's settlement of an undeliverable mention", run: func(t *testing.T) {
@@ -1973,7 +1974,7 @@ func otherWriterRows() []answersWriterRow {
 			if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+api.UndeliverableMentionGoneForTest)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+conversations.UndeliverableMentionGoneForTest)
 			rig.Check(t, "the sweep's settlement of the undeliverable attempt")
 		}},
 		{name: "a comment whose event commits with an older created_at than a later message's intent", run: func(t *testing.T) {
