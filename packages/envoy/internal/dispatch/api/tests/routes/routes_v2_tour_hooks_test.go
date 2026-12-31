@@ -52,7 +52,7 @@ func reportTourFingerprintCost(t *testing.T) func(*testing.T, *store.Store) map[
 	return func(t *testing.T, database *store.Store) map[string]string {
 		t.Helper()
 		started := time.Now()
-		fingerprint := apitest.DatabaseFingerprint(t, database)
+		fingerprint := apitest.DatabaseBinaryFingerprint(t, database)
 		spent += time.Since(started)
 		if scans == 0 || len(fingerprint) < fewestTables {
 			fewestTables = len(fingerprint)

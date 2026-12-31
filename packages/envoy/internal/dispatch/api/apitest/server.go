@@ -354,6 +354,16 @@ func MultipartRequest(t testing.TB, handler http.Handler, target string, fields 
 
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
+	return databaseFingerprint(t, database, "hashtextextended(t::text, 0)")
+}
+
+func DatabaseBinaryFingerprint(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	return databaseFingerprint(t, database, "hashbyteaextended(record_send(t), 0)")
+}
+
+func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string) map[string]string {
+	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
@@ -384,7 +394,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
 				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
 		}
-		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(%s), 0) from %s)`, rowDigest, rows)
 	}
 	var values []string
 	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
