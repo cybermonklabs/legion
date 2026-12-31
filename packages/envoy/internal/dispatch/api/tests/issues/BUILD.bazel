@@ -294,10 +294,13 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/priority-list-main-ef59383e.sql",
     ],
-    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    env = {
+        "DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },  # keep
     glob_test_srcs = True,
     race = "on",  # keep
-    services = ["postgres_dispatch"],  # keep
+    services = ["postgres_pg_stat"],  # keep
     shards = 7,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
