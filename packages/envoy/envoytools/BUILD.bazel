@@ -36,6 +36,7 @@ go_test(
         "fixtures_test.go",
         "listener_test.go",
         "literals_test.go",
+        "runner_test.go",
         "shared_test.go",
         "slack_test.go",
         "socket_test.go",

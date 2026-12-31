@@ -267,12 +267,16 @@ func TestTheSocketWaitDialsWithoutAWriteAndEndsAfterTenSeconds(t *testing.T) {
 }
 
 func TestARefusedRoleClaimGivesTheErrorTextOfP6aInBothOutcomesOfP4(t *testing.T) {
-	for _, refusal := range agentsockettest.SessionRefusals() {
+	refusals := agentsockettest.RoleRefusals()
+	if !slices.ContainsFunc(refusals, func(r agentsockettest.SessionRefusal) bool { return r.Code == "role_fixed" }) {
+		t.Fatal("agentsockettest.RoleRefusals has no role_fixed answer, so role_fixed is not checked: UNKNOWN")
+	}
+	for _, refusal := range refusals {
 		for _, declined := range [][]string{nil, {"P4"}, {"P6a"}, {"P4", "P6a"}} {
 			t.Run(refusal.Name+" "+outcomeName(declined), func(t *testing.T) {
 				r := envoyopstest.New(t).WithSocket(t, "", agentsockettest.Session(sessionA, ""))
 				r.Socket.Script(http.MethodPost, "/role", refusal.Answer)
-				text := fail(t, openWithChoices(t, r, declined), "envoy_role_set", map[string]any{"role": "example-lead"})
+				text := fail(t, openWithChoices(t, r, declined), "envoy_role_set", map[string]any{"role": agentsockettest.RefusedRole})
 				refusedAs(t, text, declined, refusal.Code, refusal.Detail)
 				if p := problemOf(text); !slices.Contains(declined, "P6a") && p.facts["Applied"] != "no" {
 					t.Errorf("%q; want the claim reported not applied", text)
@@ -361,6 +365,12 @@ func TestAGrantKeyedWriteKeepsTheGrantsKeyAcrossARetryAndStoresOneMessage(t *tes
 					fail(t, session, c.tool, map[string]any{"session_id": g.Destination, "message": "hi", "idempotency_key": "0123456789abcdef0123456789abcdef"})
 					if n := len(r.Requests(path)); n != len(requests) {
 						t.Errorf("a caller key that differs from the grant's sent %d more requests; want it refused before any send", n-len(requests))
+					}
+					r.Listener.Script(http.MethodPost, path, receipt)
+					succeed(t, session, c.tool, map[string]any{"session_id": g.Destination, "message": "hi", "idempotency_key": g.Key})
+					resent := r.Requests(path)
+					if len(resent) != len(requests)+1 || decoded(t, resent[len(resent)-1].Body)["idempotency_key"] != g.Key {
+						t.Errorf("a resend under the grant's own key: %d more requests; want one, under %s, with no UUID refusal", len(resent)-len(requests), g.Key)
 					}
 				}
 			})

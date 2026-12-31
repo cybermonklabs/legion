@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -181,5 +182,93 @@ func TestMCPServeDoesNotStartForAGoHarnessWithoutASocket(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(stderr.String(), "GO_HARNESS_WITHOUT_SOCKET: ") || stdout.Len() != 0 {
 		t.Errorf("exit %v, stdout %q, stderr %q; want exit 1 with GO_HARNESS_WITHOUT_SOCKET and nothing on stdout", err, stdout.String(), stderr.String())
+	}
+}
+
+func TestMCPServeAnswersEveryRequestItReadBeforeItsInputEnded(t *testing.T) {
+	recorder := clitest.NewRecorder(t)
+	cmd := mcpServe(t, "ENVOY_URL="+recorder.URL())
+	initialize, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
+		"protocolVersion": mcp.SupportedProtocolVersions()[0], "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "envoy-test", "version": "1"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdin = strings.NewReader(string(initialize) + "\n" +
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("envoy mcp serve with piped input: %v; stderr %s", err, stderr.String())
+	}
+	answers := map[float64]map[string]json.RawMessage{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &answer); err != nil {
+			t.Fatalf("stdout line %q is not JSON: %v", line, err)
+		}
+		var id float64
+		if err := json.Unmarshal(answer["id"], &id); err == nil {
+			answers[id] = answer
+		}
+	}
+	for _, id := range []float64{1, 2} {
+		answer, ok := answers[id]
+		if !ok {
+			t.Errorf("no answer to request %v of the piped input; stdout %q, stderr %q", id, out, stderr.String())
+			continue
+		}
+		if _, ok := answer["result"]; !ok {
+			t.Errorf("request %v got %s; want a result", id, answer["error"])
+		}
+	}
+	var listed struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if raw, ok := answers[2]["result"]; ok {
+		if err := json.Unmarshal(raw, &listed); err != nil || len(listed.Tools) == 0 {
+			t.Errorf("tools/list result %s: %v; want the tools", raw, err)
+		}
+	}
+}
+
+func TestVersionJSONNamesTheMCPSDKAndItsProtocolVersions(t *testing.T) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		t.Fatal("this test binary has no build information, so the SDK version is not checked: UNKNOWN")
+	}
+	sdk := ""
+	for _, dep := range info.Deps {
+		if dep.Path == "github.com/modelcontextprotocol/go-sdk" {
+			sdk = dep.Version
+		}
+	}
+	cmd := exec.Command(cmdtest.Build(t, "envoy"), "--version", "--json")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("envoy --version --json: %v", err)
+	}
+	var got struct {
+		Name    string          `json:"name"`
+		Version string          `json:"version"`
+		Build   json.RawMessage `json:"build"`
+		MCP     struct {
+			SDK              string   `json:"go_sdk"`
+			ProtocolVersions []string `json:"protocol_versions"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("envoy --version --json printed %q: %v", out, err)
+	}
+	if got.Name != "envoy" || got.Version == "" || len(got.Build) == 0 {
+		t.Errorf("%s; want the name envoy, its version and its build", out)
+	}
+	if got.MCP.SDK != sdk || !slices.Equal(got.MCP.ProtocolVersions, mcp.SupportedProtocolVersions()) {
+		t.Errorf("%s; want go_sdk %q (debug.ReadBuildInfo) and protocol_versions %v (mcp.SupportedProtocolVersions)", out, sdk, mcp.SupportedProtocolVersions())
 	}
 }

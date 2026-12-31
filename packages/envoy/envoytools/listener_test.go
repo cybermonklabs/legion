@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -370,11 +371,11 @@ var todaysSessionMembers = []string{"session_id", "machine_id", "host", "machine
 func TestRoleGetGivesTodaysMembers(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	r.Listener.Script(http.MethodGet, "/v1/roles/reviewer", listenerclienttest.Answer{Body: `{"role":"reviewer","holder":"` + sessionB + `","host":"h","last_seen":1762000000000,` +
-		`"state":"unresponsive","capabilities":[],"claim_revision":3,"dir":"/work","machine_id":"m","title":"t"}`})
+		`"holder_state":"unresponsive","capabilities":[],"claim_revision":3,"dir":"/work","machine_id":"m","title":"t"}`})
 	r.Listener.Script(http.MethodGet, "/v1/roles/missing", listenerclienttest.Answer{Status: http.StatusNotFound, Body: `{"code":"role_not_held","error":"no session holds missing"}`})
 	session := open(t, r)
 	sameJSON(t, "envoy_role_get", succeed(t, session, "envoy_role_get", map[string]any{"role": "reviewer"}),
-		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"unresponsive","holder_state":"unresponsive"}`)
+		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"live","holder_state":"unresponsive"}`)
 	if text := fail(t, session, "envoy_role_get", map[string]any{"role": "missing"}); !strings.Contains(text, "missing") {
 		t.Errorf("a role nobody holds: %q", text)
 	}
@@ -392,13 +393,12 @@ func TestRoleGetGivesTodaysStateForTheListenersAnswer(t *testing.T) {
 	}
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	r.Listener.Script(http.MethodGet, "/v1/roles/reviewer", listenerclienttest.Answer{Body: string(answer)})
-	r.Listener.Script(http.MethodGet, "/v1/roles/odd", listenerclienttest.Answer{Body: `{"role":"odd","holder":"` + sessionB + `","holder_state":"live","last_seen":1,"state":5}`})
+	r.Listener.Script(http.MethodGet, "/v1/roles/odd", listenerclienttest.Answer{Body: strings.TrimSuffix(string(answer), "}") + `,"state":5}`})
 	session := open(t, r)
 	sameJSON(t, "envoy_role_get", succeed(t, session, "envoy_role_get", map[string]any{"role": "reviewer"}),
 		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"live","holder_state":"unresponsive"}`)
-	if text := fail(t, session, "envoy_role_get", map[string]any{"role": "odd"}); !strings.HasPrefix(text, "INVALID_ANSWER: ") {
-		t.Errorf("a role answer whose state is a number: %q, want INVALID_ANSWER", text)
-	}
+	sameJSON(t, "a role answer with a member that listenerwire.RoleHolder does not have", succeed(t, session, "envoy_role_get", map[string]any{"role": "odd"}),
+		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"live","holder_state":"unresponsive"}`)
 }
 
 func TestSessionGetReadsOneSession(t *testing.T) {
@@ -646,6 +646,11 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 						t.Errorf("%s answered %d %s, today's form: %q; want one line", tc.tool, status, body, text)
 					case !choices.DeclineP6a && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text+"\n", "\nApplied: answer_lost\n")):
 						t.Errorf("%s answered %d %s: %q; want INVALID_ANSWER with its answer lost", tc.tool, status, body, text)
+					case !choices.DeclineP6a:
+						key, _ := decoded(t, r.Requests(tc.path)[0].Body)["idempotency_key"].(string)
+						if key == "" || problemOf(text).facts["Idempotency key"] != key {
+							t.Errorf("%s answered %d %s: %q; want the request's key %q in the problem", tc.tool, status, body, text, key)
+						}
 					}
 				}
 			}
@@ -658,20 +663,57 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 	}
 }
 
-func TestAnIncompleteBroadcastNamesItsInvocationIDForTheResend(t *testing.T) {
-	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
-	for _, choices := range []envoytools.Choices{{}} {
-		r := envoyopstest.New(t).UnderOhMyPi(sessionC)
-		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
-		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`},
-			listenerclienttest.Answer{Drop: true})
-		text, failed := call(t, openWith(t, r, choices), "envoy_broadcast", map[string]any{"message": "rebase on main", "invocation_id": invocation})
-		if len(r.Requests("/v1/messages/send")) == 0 {
-			t.Errorf("%+v: no send reached the listener (%q): UNKNOWN", choices, text)
-			continue
-		}
-		if !failed || !strings.Contains(text, invocation) || !strings.Contains(text, "invocation_id") || strings.Contains(text, "envoy session send") {
-			t.Errorf("%+v, a broadcast with a lost answer: %q (error %t); want the resend named by invocation_id %s", choices, text, failed, invocation)
+var uuidText = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+func TestAnIncompleteBroadcastShowsItsMintedIDAndEachUnsureStepsKeyInBothOutcomesOfP6a(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		unsure  listenerclienttest.Answer
+		applied string
+	}{
+		{"a dropped answer", listenerclienttest.Answer{Drop: true}, "unknown"},
+		{"a 2xx answer with no event_id", listenerclienttest.Answer{Body: `{}`}, "answer_lost"},
+	} {
+		for _, declined := range errorTextRuns {
+			t.Run(tc.name+" "+outcomeName(declined), func(t *testing.T) {
+				r := envoyopstest.New(t).UnderOhMyPi(sessionC)
+				r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
+				r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`}, tc.unsure, tc.unsure)
+				session := openWithChoices(t, r, declined)
+				text := fail(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main"})
+				first := r.Requests("/v1/messages/send")
+				keys := sentKeys(t, first)
+				if len(keys[sessionA]) != 1 || len(keys[sessionB]) != 1 {
+					t.Fatalf("the broadcast sent keys %v (%q); want one key for each recipient", keys, text)
+				}
+				if !strings.Contains(text, keys[sessionB][0]) {
+					t.Errorf("%q; want the key %s of the step whose answer is %s", text, keys[sessionB][0], tc.applied)
+				}
+				if len(declined) == 0 {
+					for _, line := range strings.Split(text, "\n") {
+						if strings.Contains(line, sessionB) && strings.Contains(line, keys[sessionB][0]) && slices.Contains(strings.Fields(line), "yes") {
+							t.Errorf("step line %q reports the %s step as applied", line, tc.applied)
+						}
+					}
+				}
+				var minted []string
+				for _, id := range uuidText.FindAllString(text, -1) {
+					if id != keys[sessionA][0] && id != keys[sessionB][0] && !slices.Contains(minted, id) && !strings.Contains(sessionA+sessionB+sessionC, id) {
+						minted = append(minted, id)
+					}
+				}
+				if len(minted) != 1 {
+					t.Fatalf("%q names %v beside the step keys; want the minted invocation ID alone", text, minted)
+				}
+				r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","state":"connected"}`}, listenerclienttest.Answer{Body: `{"event_id":"e-3","state":"connected"}`})
+				succeed(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main", "invocation_id": minted[0]})
+				again := sentKeys(t, r.Requests("/v1/messages/send")[len(first):])
+				for recipient, key := range keys {
+					if !slices.Equal(again[recipient], key) {
+						t.Errorf("%s got key %v on the call with invocation_id %s; want the first call's %v", recipient, again[recipient], minted[0], key)
+					}
+				}
+			})
 		}
 	}
 }

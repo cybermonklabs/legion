@@ -1,0 +1,239 @@
+package envoytools_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/envoyops/envoyopstest"
+	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
+)
+
+var runnerFixtures = []string{"catalogue.json", "inbox.json", "unknown-tools.json", "unsubscribe.json", "zod.json"}
+
+func routeOf(t *testing.T, route string) (string, string) {
+	t.Helper()
+	method, path, ok := strings.Cut(route, " ")
+	if !ok || method == "" || !strings.HasPrefix(path, "/") {
+		t.Fatalf("route %q; want METHOD /path", route)
+	}
+	return method, path
+}
+
+func socketAnswers(list []scriptAnswer) []agentsockettest.Answer {
+	out := make([]agentsockettest.Answer, 0, len(list))
+	for _, a := range list {
+		out = append(out, agentsockettest.Answer{Status: a.Status, Body: string(a.Body), Drop: a.Drop})
+	}
+	return out
+}
+
+func rigOf(t *testing.T, c fixtureCase) *envoyopstest.Rig {
+	t.Helper()
+	r := envoyopstest.New(t)
+	if c.Under == "omp" {
+		r.UnderOhMyPi(sessionA)
+	} else if c.Under != "" {
+		t.Fatalf("case %q: under %q; want omp or nothing", c.Name, c.Under)
+	}
+	if c.Socket != nil {
+		r.WithSocket(t, c.Socket.Kind, socketAnswers(c.Socket.Routes["GET /session"])...)
+		for route, answers := range c.Socket.Routes {
+			if route == "GET /session" {
+				continue
+			}
+			method, path := routeOf(t, route)
+			r.Socket.Script(method, path, socketAnswers(answers)...)
+		}
+	}
+	for route, answers := range c.Listener {
+		method, path := routeOf(t, route)
+		for _, a := range answers {
+			r.Listener.Script(method, path, listenerclienttest.Answer{Status: a.Status, Body: string(a.Body), Drop: a.Drop})
+		}
+	}
+	for name, value := range c.Env {
+		if value == nil {
+			delete(r.Env, name)
+		} else {
+			r.Env[name] = *value
+		}
+	}
+	return r
+}
+
+func requestCount(t *testing.T, r *envoyopstest.Rig, key string) (int, string) {
+	t.Helper()
+	switch {
+	case key == "listener":
+		return len(r.Listener.Requests()), ""
+	case key == "socket":
+		if r.Socket == nil {
+			return 0, ""
+		}
+		return len(r.Socket.Requests()), ""
+	case strings.HasPrefix(key, "socket "):
+		if r.Socket == nil {
+			return 0, ""
+		}
+		method, path := routeOf(t, strings.TrimPrefix(key, "socket "))
+		count, target := 0, ""
+		for _, request := range r.Socket.Requests() {
+			if request.Method == method && request.Path == path {
+				count++
+				if target == "" {
+					target = request.Target
+				}
+			}
+		}
+		return count, target
+	}
+	t.Fatalf("request key %q; want listener, socket or socket METHOD /path", key)
+	return 0, ""
+}
+
+func checkError(t *testing.T, tool, text string, want errorProperties) {
+	t.Helper()
+	p := problemOf(text)
+	if want.Code != "" && p.code != want.Code {
+		t.Errorf("%q: code %q, want %s", text, p.code, want.Code)
+	}
+	if want.NoCode && p.code != "" {
+		t.Errorf("%q: code %q, want no code line", text, p.code)
+	}
+	if want.Applied != "" && p.facts["Applied"] != want.Applied {
+		t.Errorf("%q: applied %q, want %s", text, p.facts["Applied"], want.Applied)
+	}
+	for _, part := range want.Contains {
+		if !strings.Contains(text, part) {
+			t.Errorf("%q; want it to hold %q", text, part)
+		}
+	}
+	for _, part := range want.Lacks {
+		if strings.Contains(text, part) {
+			t.Errorf("%q; want it without %q", text, part)
+		}
+	}
+	if want.Text != "" && text != want.Text {
+		t.Errorf("error text\n%s\nwant exactly\n%s", text, want.Text)
+	}
+	if want.Problems != nil {
+		lines := strings.Split(text, "\n")
+		plural := "s"
+		if len(want.Problems) == 1 {
+			plural = ""
+		}
+		if header := fmt.Sprintf("%s was not called: %d problem%s", tool, len(want.Problems), plural); lines[0] != header {
+			t.Errorf("first line %q, want %q", lines[0], header)
+		}
+		if len(lines)-1 != len(want.Problems) {
+			t.Errorf("%q: %d problem lines, want %d", text, len(lines)-1, len(want.Problems))
+			return
+		}
+		for i, path := range want.Problems {
+			if !strings.HasPrefix(lines[i+1], "- "+path+" ") {
+				t.Errorf("problem line %q, want one about %s", lines[i+1], path)
+			}
+		}
+	}
+}
+
+func absentMembers(t *testing.T, text string, absent []string) {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatalf("%q is not JSON: %v", text, err)
+	}
+	items := []any{value}
+	if list, ok := value.([]any); ok {
+		items = list
+	}
+	for _, item := range items {
+		object, _ := item.(map[string]any)
+		for _, member := range absent {
+			if _, ok := object[member]; ok {
+				t.Errorf("%q has %s; want it absent", text, member)
+			}
+		}
+	}
+}
+
+func runOutcome(t *testing.T, c fixtureCase, o fixtureOutcome) {
+	r := rigOf(t, c)
+	session := openWithChoices(t, r, o.Declined)
+	if c.List {
+		listed, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("tools/list: %v", err)
+		}
+		var names []string
+		for _, tool := range listed.Tools {
+			names = append(names, tool.Name)
+		}
+		if !slices.Equal(names, o.Tools) {
+			t.Errorf("tools/list\n%v\nwant\n%v", names, o.Tools)
+		}
+	} else {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: c.Tool, Arguments: c.Arguments})
+		var wire *jsonrpc.Error
+		switch {
+		case o.RPCError != nil:
+			if !errors.As(err, &wire) || wire.Code != o.RPCError.Code || wire.Message != o.RPCError.Message {
+				t.Errorf("%s: %v (result %v); want the JSON-RPC error %d %q", c.Tool, err, result, o.RPCError.Code, o.RPCError.Message)
+			}
+		case err != nil:
+			t.Fatalf("%s: protocol error %v; want a tool result", c.Tool, err)
+		case len(result.Content) != 1:
+			t.Fatalf("%s: %d content items, want one", c.Tool, len(result.Content))
+		default:
+			item, ok := result.Content[0].(*mcp.TextContent)
+			if !ok {
+				t.Fatalf("%s: content %T, want text", c.Tool, result.Content[0])
+			}
+			switch {
+			case o.Result != nil:
+				if result.IsError {
+					t.Fatalf("%s failed: %s", c.Tool, item.Text)
+				}
+				sameJSON(t, c.Tool, item.Text, string(o.Result))
+				absentMembers(t, item.Text, o.Absent)
+			case o.Error != nil:
+				if !result.IsError {
+					t.Fatalf("%s succeeded with %s; want an error result", c.Tool, item.Text)
+				}
+				checkError(t, c.Tool, item.Text, *o.Error)
+			}
+		}
+	}
+	for key, want := range o.Requests {
+		if got, _ := requestCount(t, r, key); got != want {
+			t.Errorf("%d requests to %s, want %d", got, key, want)
+		}
+	}
+	for key, want := range o.Targets {
+		if _, got := requestCount(t, r, key); got != want {
+			t.Errorf("target %q for %s, want %q", got, key, want)
+		}
+	}
+}
+
+func TestEachFixtureCaseGivesTheResultOfEachOutcome(t *testing.T) {
+	for _, name := range runnerFixtures {
+		var file fixtureFile
+		readFixture(t, name, &file)
+		if len(file.Cases) == 0 {
+			t.Fatalf("%s holds no case, so nothing ran: UNKNOWN", name)
+		}
+		for _, c := range file.Cases {
+			for _, o := range c.Outcomes {
+				t.Run(name+"/"+c.Name+"/"+outcomeName(o.Declined), func(t *testing.T) { runOutcome(t, c, o) })
+			}
+		}
+	}
+}
