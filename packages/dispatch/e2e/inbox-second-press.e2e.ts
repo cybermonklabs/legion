@@ -288,6 +288,97 @@ test("a click at the spot that approved the next request never approves the one 
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+async function askBackByTap(page: Page, askId: string): Promise<Spot> {
+  const foot = inboxPane(page).locator("[data-held-foot]");
+  await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
+  const reply = await boxOf(foot.getByRole("button", { exact: true, name: "Reply" }));
+  const replied = { x: reply.x + reply.width - 4, y: reply.y + reply.height / 2 };
+  await POINTERS.tap(page, replied);
+  await expect(paneApprove(page, askId)).toHaveAttribute("aria-disabled", "true");
+  return replied;
+}
+
+async function approveFreeBeside(page: Page, askId: string, replied: Spot): Promise<Spot> {
+  const free = await page.waitForFunction(
+    (id) => {
+      const control = [...document.querySelectorAll(`[data-ask-card="${id}"] button`)].find(
+        (button) => button.textContent?.trim() === "Approve"
+      );
+      if (control === undefined || control.getAttribute("aria-disabled") === "true") return null;
+      const { height, x, y } = control.getBoundingClientRect();
+      const spot = { x: x + 4, y: y + height / 2 };
+      return control.contains(document.elementFromPoint(spot.x, spot.y)) ? spot : null;
+    },
+    askId,
+    { polling: "raf" }
+  );
+  const spot = (await free.jsonValue()) as Spot;
+  expect(Math.hypot(spot.x - replied.x, spot.y - replied.y)).toBeLessThan(100);
+  return spot;
+}
+
+// SLOW(>=2s): seeds a document, holds its read for 3 s, asks back on it, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("a tap on Approve like the tap on Reply that asked back never approves the request as its document lands", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await approval("Ledger");
+  await page.route("**/api/v1/artifacts/**", async (route) => {
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    setTimeout(release, DOCUMENT_HELD_MS);
+    await held;
+    await route.continue();
+  });
+  await page.goto(`/?item=${asked}`);
+  const landed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/issues\/[^/]+\/comments(\?|$)/.test(response.url())
+  );
+  const replied = await askBackByTap(page, asked);
+  await landed;
+  await expect(paneApprove(page, asked)).toHaveAttribute("aria-disabled", "true");
+
+  const spot = await approveFreeBeside(page, asked, replied);
+  await POINTERS.tap(page, spot);
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await stateOf(asked)).toBe("open");
+
+  await POINTERS.tap(page, spot);
+  await expect.poll(() => stateOf(asked)).toBe("answered");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+// SLOW(>=2s): seeds a document, holds a question back on it, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("a tap on Approve like the tap on Reply that asked back never approves the request as the question back lands", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await approval("Ledger");
+  await page.goto(`/?item=${asked}`);
+  await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route("**/api/v1/issues/*/comments", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  const replied = await askBackByTap(page, asked);
+  release();
+
+  const spot = await approveFreeBeside(page, asked, replied);
+  await POINTERS.tap(page, spot);
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await stateOf(asked)).toBe("open");
+
+  await POINTERS.tap(page, spot);
+  await expect.poll(() => stateOf(asked)).toBe("answered");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 // SLOW(>=2s): seeds a question and an answered one, answers the first, and waits out the hold.
 // If this test fails because it is brittle, delete it.
 test("the second click on Answer never posts the reply typed on the next item", async ({

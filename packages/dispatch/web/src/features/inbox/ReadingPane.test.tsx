@@ -61,6 +61,7 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
+import { setAnswerDraft } from "./answer-drafts";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import {
@@ -2309,6 +2310,187 @@ for (const [shape, ask, reads] of [
     }
   });
 }
+
+const QUESTION_BACK = "Which section changed?";
+const REPLY_REFUSED = "Dispatch refused this reply.";
+
+const footButton = (name: string) => within(heldFoot()).getByRole("button", { name });
+
+function refusalRetry(): HTMLElement {
+  const said = within(screen.getByTestId("inbox-pane")).getByText(REPLY_REFUSED);
+  const alert = said.closest<HTMLElement>('[role="alert"]');
+  if (alert === null) throw new Error("the refusal is not an alert");
+  return within(alert).getByRole("button", { name: "Retry" });
+}
+
+async function pressAt(
+  target: Element,
+  clientX: number,
+  keys: "[MouseLeft]" | "[TouchA]" = "[MouseLeft]"
+): Promise<void> {
+  await userOnFakeClock().pointer([{ coords: { clientX, clientY: 200 }, keys, target }]);
+  await tick(FRAME_WAIT_MS);
+}
+
+async function approvalFootOnTheClock({
+  opened = false,
+  read,
+}: {
+  opened?: boolean;
+  read: "held" | "seeded";
+}) {
+  await warmMarkdownRenderer();
+  jest.useFakeTimers();
+  const landing = Promise.withResolvers<Artifact>();
+  if (read === "held") getArtifact.mockImplementation(() => landing.promise);
+  defaultGetArtifactVersion.mockImplementation(async (_artifactId: string, number: number) =>
+    versionText(number, "# Spec\n")
+  );
+  const ask = approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS);
+  const away = issueAsk({ id: "ask-z" });
+  const getAsk = mockAskReads([ask, away]);
+  setAnswerDraft(ask.id, QUESTION_BACK);
+  const pane = renderPane({
+    ask: opened ? away : ask,
+    seed: read === "seeded" ? (client) => seedPhoneSpec(client, "awaiting") : undefined,
+  });
+  if (opened) {
+    await tick(FRAME_WAIT_MS);
+    await pressAt(globalThis.document.body, 20);
+    pane.rerender(ask);
+  }
+  await tick(DOCUMENT_SETTLE_MS);
+  return {
+    ...pane,
+    close: () => {
+      pane.view.unmount();
+      getAsk.mockRestore();
+      realClock();
+    },
+    leavesAndComesBack: async () => {
+      pane.rerender(away);
+      await tick(FRAME_WAIT_MS);
+      pane.rerender(ask);
+      await tick(FRAME_WAIT_MS);
+    },
+    lands: async () => {
+      await act(async () => landing.resolve(phoneSpec("awaiting")));
+      await tick(FRAME_WAIT_MS);
+    },
+  };
+}
+
+test("a click on Approve like the click on Reply that asked back does not approve the request as its document lands within the second", async () => {
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  const { close, lands } = await approvalFootOnTheClock({ read: "held" });
+  try {
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await pressAt(footButton("Reply"), 300);
+    expect(posted).toHaveBeenCalledTimes(1);
+    await lands();
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+    await pressAt(footButton("Approve"), 312);
+    expect(answerAsk).not.toHaveBeenCalled();
+
+    await tick(1_000);
+    await pressAt(footButton("Approve"), 312);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+    posted.mockRestore();
+  }
+});
+
+test.each([
+  ["click", "[MouseLeft]", 312],
+  ["tap", "[TouchA]", 380],
+] as const)(
+  "a %s on Approve like the one on Reply that asked back does not approve the request as the question back lands",
+  async (_, keys, approveAt) => {
+    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    const questionBack = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockReturnValue(questionBack.promise);
+    const { close } = await approvalFootOnTheClock({ read: "seeded" });
+    try {
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      await pressAt(footButton("Reply"), 300, keys);
+      expect(posted).toHaveBeenCalledTimes(1);
+      expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+      await tick(300);
+      await act(async () => questionBack.resolve({} as Comment));
+      await tick(FRAME_WAIT_MS);
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      await pressAt(footButton("Approve"), approveAt, keys);
+      expect(answerAsk).not.toHaveBeenCalled();
+
+      await tick(1_000);
+      await pressAt(footButton("Approve"), approveAt, keys);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
+      answerAsk.mockRestore();
+      posted.mockRestore();
+    }
+  }
+);
+
+test("the Retry of a question back that Dispatch refused works at once at the spot of Reply, and so does Reply after the request left and came back", async () => {
+  const posted = answerIssueComments().mockRejectedValue(
+    new ApiError(409, { error: REPLY_REFUSED })
+  );
+  const { close, leavesAndComesBack } = await approvalFootOnTheClock({ read: "seeded" });
+  try {
+    await pressAt(footButton("Reply"), 300);
+    await pressAt(refusalRetry(), 300);
+    expect(posted).toHaveBeenCalledTimes(2);
+
+    await leavesAndComesBack();
+    await pressAt(footButton("Reply"), 300);
+    expect(posted).toHaveBeenCalledTimes(3);
+  } finally {
+    close();
+    posted.mockRestore();
+  }
+});
+
+test("Approve pressed again at once after Dispatch refused it sends again, also after the request left and came back", async () => {
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." })
+  );
+  const { close, leavesAndComesBack } = await approvalFootOnTheClock({ read: "seeded" });
+  try {
+    await pressAt(footButton("Approve"), 300);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+
+    await leavesAndComesBack();
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
+
+test("the Retry of a question back that Dispatch refused while the document was read works at once as the document lands", async () => {
+  const posted = answerIssueComments().mockRejectedValue(
+    new ApiError(409, { error: REPLY_REFUSED })
+  );
+  const { close, lands } = await approvalFootOnTheClock({ opened: true, read: "held" });
+  try {
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await pressAt(footButton("Reply"), 300);
+    expect(posted).toHaveBeenCalledTimes(1);
+    await lands();
+    await pressAt(refusalRetry(), 300);
+    expect(posted).toHaveBeenCalledTimes(2);
+  } finally {
+    close();
+    posted.mockRestore();
+  }
+});
 
 test("Approve sends the note typed in the card's foot", async () => {
   await warmMarkdownRenderer();
