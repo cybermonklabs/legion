@@ -5423,9 +5423,7 @@ test.each([
       expect(reasonOf(cornerRetry())).toBe(reason);
     };
     try {
-      await expectHeld(
-        "The documents of this request have not loaded here yet. Open the request in your Inbox, and you can retry once they load."
-      );
+      expect(cornerRetry()).not.toHaveAttribute("aria-disabled");
       await loadRequest(client);
       await breaks(client);
       await expectHeld(why);
@@ -5533,6 +5531,50 @@ test.each([
     }
   }
 );
+
+test("an Inbox Approve kept through a reload is held in Pending changes while its open pane could not load the text, and is sent once the pane has closed", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await approveKeptAtReload(user, answers);
+  const { client, writes } = reloadWith(key, kept);
+  const corner = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  expect(cornerRetry()).not.toHaveAttribute("aria-disabled");
+  defaultGetArtifactVersion.mockRejectedValue(noAnswer());
+  const { view } = renderPane({
+    ask: twoDocumentApproval(),
+    client,
+    seed: (seeded) => {
+      seedAwaitingPair(seeded);
+      seeded.removeQueries({ queryKey: ["artifact", "artifact-1", "version", 4] });
+    },
+  });
+  try {
+    await waitFor(() =>
+      expect(reasonOf(cornerRetry())).toBe(
+        "The text of this request could not be loaded. You can approve it once it is shown here."
+      )
+    );
+    await user.click(cornerRetry());
+    expect(answers.mock.calls.length).toBe(1);
+
+    view.unmount();
+    await waitFor(() => expect(cornerRetry()).not.toHaveAttribute("aria-disabled"));
+    await user.click(cornerRetry());
+    await waitFor(() => expect(answers.mock.calls.length).toBe(2));
+    expect(answers.mock.calls[1]?.[2].key).toBe(key);
+  } finally {
+    act(() => writes.clear());
+    view.unmount();
+    corner.unmount();
+    client.clear();
+    answers.mockRestore();
+  }
+});
 
 test.each([
   { does: "is sent again by itself", named: 4 },

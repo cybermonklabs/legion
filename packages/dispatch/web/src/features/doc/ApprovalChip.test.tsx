@@ -2952,9 +2952,6 @@ function inCorner(name: "Discard" | "Retry"): HTMLElement {
   return within(screen.getByTestId("pending-writes")).getByRole("button", { name });
 }
 
-const REVIEW_NOT_LOADED =
-  "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.";
-
 async function expectCornerHeld(
   user: UserEvent,
   sends: { readonly mock: { readonly calls: readonly unknown[] } },
@@ -2971,44 +2968,6 @@ async function expectCornerHeld(
   expect(reason?.textContent).toBe(why);
   expect(reason?.closest(".sr-only") === null).toBe(true);
 }
-
-test("Pending changes updates its held reason when only the document's chip unmounts", async () => {
-  const user = userEvent.setup();
-  const target = artifact({ latest_version: 3, state: "awaiting" });
-  const client = signedInClient();
-  const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
-  const indicator = render(
-    <QueryClientProvider client={client}>
-      <PendingWritesIndicator />
-    </QueryClientProvider>
-  );
-  const chip = render(
-    <QueryClientProvider client={client}>
-      <ApprovalChip artifact={target} read={["artifact", target.id]} variant="header" />
-    </QueryClientProvider>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"), {
-      onTimeout: (error) => error,
-    });
-    const retry = inCorner("Retry");
-    expect(retry.getAttribute("aria-disabled")).toBeNull();
-    chip.unmount();
-    await afterFrameAndTasks();
-    expect(retry.getAttribute("aria-disabled")).toBe("true");
-    const reason = document.getElementById(retry.getAttribute("aria-describedby") ?? "");
-    expect(reason?.textContent).toBe(REVIEW_NOT_LOADED);
-    expect(reason?.closest(".sr-only") === null).toBe(true);
-    expect(review.mock.calls.length).toBe(1);
-  } finally {
-    act(() => writesOf(client).clear());
-    chip.unmount();
-    indicator.unmount();
-    client.clear();
-    review.mockRestore();
-  }
-});
 
 test.each(
   UNREAD_DOCUMENTS.flatMap(([state, error, why]) =>
@@ -3073,7 +3032,7 @@ test.each(
       </QueryClientProvider>
     );
     try {
-      await expectCornerHeld(user, review, REVIEW_NOT_LOADED);
+      expect(inCorner("Retry")).not.toHaveAttribute("aria-disabled");
       await readAs(reloaded, queryKey, () => Promise.reject(error()));
       await expectCornerHeld(user, review, why);
 
@@ -3114,6 +3073,64 @@ const answerOlderReviews = () =>
     "/api/v1/artifacts/*/reviews"
   ).mockImplementation(() => new Promise<never>(() => {}));
 
+test.each([
+  { input: { state: "approved" }, name: "an Approve that names its version", version: 3 },
+  {
+    input: { reason: OLDER_REASON, state: "changes_requested" },
+    name: "a request for changes that names its version",
+    version: 3,
+  },
+  {
+    input: { reason: OLDER_REASON, state: "changes_requested" },
+    name: "a request for changes that names no version",
+    version: undefined,
+  },
+] as const)(
+  "after a reload, Retry in Pending changes sends $name before anything it covers has loaded, under its key",
+  async ({ input, version }) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 3, state: "awaiting" });
+    const review = (
+      version === undefined ? answerOlderReviews() : answerArtifactReviews()
+    ).mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Review on Design notes",
+      request:
+        version === undefined
+          ? olderReview(target.id, input)
+          : createArtifactReviewRequest(target.id, { ...input, version }),
+      subject: `review:${target.id}`,
+    });
+    const read = ["artifact", target.id];
+    const named = {
+      detail: "reason" in input ? { reason: input.reason } : {},
+      kind: "review",
+      reviewScope: { others: [[...read, "version", version]], read, requested: null },
+    };
+    const { client, writes } = reloadWith(
+      key,
+      version === undefined ? kept : { ...kept, ...named }
+    );
+    const view = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      expect(writes.rows()[0]?.kind).toBe("review");
+      await user.click(inCorner("Retry"));
+      await waitFor(() => expect(review.mock.calls.length).toBe(2));
+      expect(review.mock.calls[1]?.[1]).toEqual(input);
+      expect(review.mock.calls[1]?.[2].key).toBe(key);
+    } finally {
+      act(() => writes.clear());
+      view.unmount();
+      client.clear();
+      review.mockRestore();
+    }
+  }
+);
+
 test.each(
   UNREAD_DOCUMENTS.flatMap(([state, error, why]) =>
     (["as a plain write", "with its reason and no reads"] as const).map((form) => ({
@@ -3151,7 +3168,7 @@ test.each(
       </QueryClientProvider>
     );
     try {
-      await expectCornerHeld(user, review, REVIEW_NOT_LOADED);
+      expect(inCorner("Retry")).not.toHaveAttribute("aria-disabled");
       await readAs(client, queryKey, () => Promise.reject(error()));
       await expectCornerHeld(user, review, why);
       expect(storedForm(keptWriteOf(key))).toEqual({

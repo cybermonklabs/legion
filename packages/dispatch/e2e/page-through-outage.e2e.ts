@@ -10,9 +10,9 @@ import {
   createNamedVersion,
   createProject,
   createProjectDocument,
-  editArtifact,
   getArtifact,
   latestVersion,
+  renameArtifact,
   requestApproval,
   userHeaders,
 } from "./api";
@@ -292,11 +292,7 @@ test("while a version is compared with the current text and that text's later re
   await compare.click();
   await expect(page.getByTestId("change-view")).toContainText("The runbook of the lanterns.");
   reads.begin();
-  await editArtifact(
-    artifact.id,
-    { ops: [{ after: "end", markdown: "Hang them by the gate.", op: "insert" }] },
-    session
-  );
+  await renameArtifact(artifact.id, { name: "lamps.md" }, session);
 
   const line = lineOf(page, "this comparison");
   await expect(line).toBeVisible();
