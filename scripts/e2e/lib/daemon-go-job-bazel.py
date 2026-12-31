@@ -172,7 +172,15 @@ def report_list_failure(result, module):
     sys.exit(f"go test -list exited {result.returncode} in {module} without naming a failed package")
 
 
-def test_census(root, module, packages, race, cache):
+def stamp_flags(root):
+    """The flags of the checkout's nats-server stamp; an older checkout holds no helper and takes none."""
+    helper = root / "packages/envoy/scripts/nats-server-stamp.sh"
+    if not helper.is_file():
+        return []
+    return subprocess.run([str(helper)], text=True, stdout=subprocess.PIPE, check=False).stdout.splitlines()
+
+
+def test_census(root, module, packages, build_flags, cache):
     """List the real test binaries once per package and read Go's package-tagged output."""
     uncached = {}
     for pkg in packages.values():
@@ -180,10 +188,8 @@ def test_census(root, module, packages, race, cache):
             uncached.setdefault(tuple(pkg["go_tags"]), {})[pkg["import_path"]] = pkg["path"]
     for tags, paths in uncached.items():
         flags = [f"-tags={','.join(tags)}"] if tags else []
-        if race:
-            flags.append("-race")
         result = subprocess.run(
-            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$", *paths.values()],
+            ["go", "-C", str(module), "test", "-json", *build_flags, *flags, "-list", "^Test[A-Za-z0-9_]*$", *paths.values()],
             env=go_environment(root, module), text=True, stdout=subprocess.PIPE, check=False,
         )
         if result.returncode:
@@ -302,6 +308,7 @@ def route(root, steps, rules, command, race):
     combined = dict(setting.split("=", 1) for setting in ordinary + overrides)
     routed = []
     cache = {}
+    build_flags = (["-race"] if race else []) + stamp_flags(root)
     for step in steps:
         if "script" in step:
             routed.append(step)
@@ -326,7 +333,7 @@ def route(root, steps, rules, command, race):
             continue
         # One package needs no census: the Go Job already detects missing names there. For
         # several packages a test absent from one is not missing if another owns it.
-        ownership = (test_census(root, root / step["dir"], packages, race, cache)
+        ownership = (test_census(root, root / step["dir"], packages, build_flags, cache)
                      if len(packages) > 1 else {next(iter(packages)): set(step["tests"])})
         if missing := set(step["tests"]) - set().union(*ownership.values()):
             sys.exit(f"tests missing from all requested Go packages in {step['dir']}: {', '.join(sorted(missing))}")

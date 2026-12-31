@@ -323,6 +323,10 @@ func sharedPath(c Command, overlay string) (string, error) {
 }
 
 func runBuild(c Command, overlay string, niced bool) (string, string) {
+	var err error
+	if c.Flags, err = stampedFlags(c.Flags); err != nil {
+		return "", err.Error()
+	}
 	if path, err := sharedPath(c, overlay); err != nil {
 		return "", err.Error()
 	} else if path != "" {
@@ -336,7 +340,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
+	args := []string{"build", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
@@ -364,7 +368,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	_, err := testgo.Output(cmd)
+	_, err = testgo.Output(cmd)
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
@@ -375,6 +379,44 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
+}
+
+const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
+
+func stampedFlags(flags []string) ([]string, error) {
+	var linker, rest []string
+	for i := 0; i < len(flags); i++ {
+		if value, joined := strings.CutPrefix(flags[i], "-ldflags="); joined {
+			linker = append(linker, value)
+		} else if flags[i] == "-ldflags" && i+1 < len(flags) {
+			i++
+			linker = append(linker, flags[i])
+		} else {
+			rest = append(rest, flags[i])
+		}
+	}
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	helper := ""
+	for at := dir; helper == ""; {
+		if _, err := os.Stat(filepath.Join(at, stampHelper)); err == nil {
+			helper = filepath.Join(at, stampHelper)
+		} else if parent := filepath.Dir(at); parent != at {
+			at = parent
+		} else {
+			return nil, fmt.Errorf("no %s above %s, so the build cannot take the stamp rule's flags", stampHelper, dir)
+		}
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("bash", append([]string{helper}, linker...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", stampHelper, err, strings.TrimSpace(stderr.String()))
+	}
+	return append(strings.Split(strings.TrimSpace(string(out)), "\n"), rest...), nil
 }
 
 type Process struct {
