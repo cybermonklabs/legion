@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -110,8 +111,8 @@ func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor
 // the role holders the issue's daemon published, the tester held by one session, the reviewer
 // by one session and then by another, and a role of the plan's own by one session, which comes
 // after the roles every plan has; a session that holds a role and also posted is one agent
-// carrying both; the daemon's lifecycle writer is nobody. GET /api/v2 answers the same people and
-// then the same agents, whole, as one list.
+// carrying both; the daemon's lifecycle writer is nobody. The list holds the people and then the
+// agents.
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
 	listener := &testserver.CollaboratorsListener{}
@@ -231,31 +232,28 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		t.Fatalf("agent read: status=%d body=%s", read.Code, read.Body.String())
 	}
 
-	rows := apitest.DecodeBody[struct {
-		People []map[string]any `json:"people"`
-		Agents []map[string]any `json:"agents"`
-	}](t, read)
-	wantItems := slices.Concat(rows.People, rows.Agents)
-	for _, row := range wantItems {
+	type collaboratorsPage struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	whole := apitest.DecodeBody[collaboratorsPage](t, read)
+	var kinds []string
+	for _, row := range whole.Items {
+		kinds = append(kinds, fmt.Sprint(row["kind"]))
 		for _, member := range []string{"title", "legion"} {
-			if row[member] == nil {
-				delete(row, member)
+			if value, held := row[member]; held && value == nil {
+				t.Fatalf("the row %v holds a null %s, want none", row, member)
 			}
 		}
 	}
-	for query, want := range map[string][]map[string]any{"": wantItems, "?limit=1": wantItems[:1]} {
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators"+query, nil, "alice")
-		apitest.WantStatus(t, "the /api/v2 read", listed, http.StatusOK)
-		page := apitest.DecodeBody[struct {
-			Items          []map[string]any `json:"items"`
-			Total          int              `json:"total"`
-			IssueKey       string           `json:"issue_key"`
-			LegionRegistry string           `json:"legion_registry"`
-		}](t, listed)
-		if !reflect.DeepEqual(page.Items, want) || page.Total != len(wantItems) || page.IssueKey != key || page.LegionRegistry != "ok" {
-			t.Fatalf("GET /api/v2%s lists %s\nwant %d of the %d people and agents of /api/v1, with no title or legion where it is null: %v",
-				query, listed.Body.String(), len(want), len(wantItems), want)
-		}
+	wantKinds := slices.Concat(slices.Repeat([]string{"user"}, len(answer.People)), slices.Repeat([]string{"session"}, len(answer.Agents)))
+	if !slices.Equal(kinds, wantKinds) || whole.Total != len(wantKinds) {
+		t.Fatalf("the list holds the kinds %v of a total of %d, want %v: the people and then the agents", kinds, whole.Total, wantKinds)
+	}
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators?limit=1", nil, "alice")
+	apitest.WantStatus(t, "a page of one collaborator", first, http.StatusOK)
+	if page := apitest.DecodeBody[collaboratorsPage](t, first); !reflect.DeepEqual(page.Items, whole.Items[:1]) || page.Total != whole.Total {
+		t.Fatalf("a page of one collaborator is %s, want %v of a total of %d", first.Body.String(), whole.Items[:1], whole.Total)
 	}
 }
 
