@@ -178,6 +178,28 @@ func TestTheInstalledCommandDistinguishesConfigurationAndTransportFailure(t *tes
 	}
 }
 
+//nolint:paralleltest // the broker rig uses the shared HTTP client transport.
+func TestSessionRequestReportsARevokedDeviceLoginAsARefusal(t *testing.T) {
+	binary := buildSessionRequest(t)
+	rig := ciphertest.NewRig(t)
+	login := newDeviceLogin(t, rig)
+	o := newOrigin(t)
+	status, _ := rig.UI(t, http.MethodPost, "/v1/launcher-credentials/"+login.credentialID+"/revoke-by-approver", map[string]any{"approver": rig.Operator})
+	if status != http.StatusOK {
+		t.Fatalf("revoking the fixture login returned HTTP %d, want 200", status)
+	}
+	env := environment{
+		"AGENT_SECRETS_URL": rig.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+		"AGENT_SECRETS_DEVICE_LOGIN_FILE": login.path, "HOME": t.TempDir(),
+	}
+	run := runCommand(t, binary, env, o.server.URL+originPath)
+	seen := o.taken()
+	if len(seen) != 0 || run.code != 5 || run.stdout != "" || run.stderr == "" {
+		t.Errorf("command exited %d and made %d origin requests, want exit 5, a diagnostic on stderr alone and no request", run.code, len(seen))
+	}
+	run.checkSecrets(t, map[string]string{"access token": login.accessToken, "refresh token": login.refreshToken}, seen)
+}
+
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
 func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testing.T) {
 	binary := buildSessionRequest(t)

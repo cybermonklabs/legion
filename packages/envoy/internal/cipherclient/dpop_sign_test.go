@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,7 +24,8 @@ func TestADPoPTransportSaysItSignedNoProof(t *testing.T) {
 		sent++
 		return nil, errors.New("the base transport was called")
 	}))
-	request, err := http.NewRequest(http.MethodGet, "https://origin.example/resource", nil)
+	body := &proofFailureBody{Reader: strings.NewReader("fixture request")}
+	request, err := http.NewRequest(http.MethodPost, "https://origin.example/resource", body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,4 +33,17 @@ func TestADPoPTransportSaysItSignedNoProof(t *testing.T) {
 	if err == nil || sent != 0 || strings.Contains(err.Error(), redact.ClassRequestFailed) {
 		t.Fatalf("a proof by a P-384 key: %v after %d sends, want a signing error and no send", err, sent)
 	}
+	if body.closes != 1 {
+		t.Errorf("signing failure closed the request body %d times, want one", body.closes)
+	}
+}
+
+type proofFailureBody struct {
+	io.Reader
+	closes int
+}
+
+func (b *proofFailureBody) Close() error {
+	b.closes++
+	return nil
 }

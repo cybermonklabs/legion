@@ -316,6 +316,52 @@ func TestSessionClientRunsTheTradeInsideSpend(t *testing.T) {
 	}
 }
 
+func TestSpenderMustProduceAToken(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		exchange bool
+	}{
+		{name: "skipped the exchange"},
+		{name: "discarded the refusal", exchange: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+				return http.StatusBadRequest, map[string]any{"error": "invalid_request"}
+			})
+			source := &incompleteSpender{exchange: row.exchange}
+			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: source, HTTP: ownHTTPClient(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if token, err := client.Token(testwait.Context(t)); err == nil || token != nil {
+				t.Errorf("incomplete Spend returned a token (%t) and an error (%t), want only an error", token != nil, err != nil)
+			}
+			if got := len(broker.Requests()); (got == 1) != row.exchange || got > 1 {
+				t.Errorf("broker got %d exchanges with the callback enabled: %t", got, row.exchange)
+			}
+			var refused *RefusedError
+			if row.exchange && !errors.As(source.callbackErr, &refused) {
+				t.Error("the callback did not receive the broker refusal")
+			}
+		})
+	}
+}
+
+type incompleteSpender struct {
+	sessionTestSpender
+	exchange    bool
+	callbackErr error
+}
+
+func (s *incompleteSpender) Spend(_ context.Context, _ time.Duration, trade func(string, string) error) error {
+	if s.exchange {
+		s.callbackErr = trade("fixture.subject", oauthwire.SubjectTokenTypeAccessToken)
+	}
+	return nil
+}
+
 type sessionTestSpender struct {
 	leastLife time.Duration
 	refusal   string

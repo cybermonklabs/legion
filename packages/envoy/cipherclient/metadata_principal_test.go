@@ -62,7 +62,9 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 				t.Run(scenario, func(t *testing.T) {
 					var answer atomic.Pointer[metadataAccount]
 					answer.Store(&a)
-					identityReads := serveChangingMetadata(t, &answer, audience)
+					host, identityReads := serveChangingMetadata(t, &answer, audience)
+					t.Setenv("GCE_METADATA_HOST", host)
+					env := env.with("GCE_METADATA_HOST", host)
 					broker, trades := serveMetadataBroker(t, person, a, b)
 					o := newOrigin(t)
 					env := env.with("AGENT_SECRETS_URL", broker).with("XDG_RUNTIME_DIR", cacheRigRuntimeDir(t))
@@ -125,7 +127,46 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 	}
 }
 
-func serveChangingMetadata(t *testing.T, answer *atomic.Pointer[metadataAccount], audience string) *atomic.Int64 {
+// Not parallel: the fallback control sets the process metadata host.
+func TestMetadataCredentialUsesTheConfiguredHost(t *testing.T) {
+	const audience = "https://broker.example/metadata"
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "metadata-key")
+	account := func(email string) metadataAccount {
+		return metadataAccount{email: email, assertion: issuer.Mint(t, key, map[string]any{
+			"iss": issuer.URL(), "sub": email, "email": email, "email_verified": true, "aud": audience,
+			"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(),
+		})}
+	}
+	a := account("machine-a@example.iam.gserviceaccount.com")
+	b := account("machine-b@example.iam.gserviceaccount.com")
+	var process, configured atomic.Pointer[metadataAccount]
+	process.Store(&a)
+	configured.Store(&b)
+	processHost, processReads := serveChangingMetadata(t, &process, audience)
+	configuredHost, configuredReads := serveChangingMetadata(t, &configured, audience)
+	t.Setenv("GCE_METADATA_HOST", processHost)
+	broker, trades := serveMetadataBroker(t, "", a, b)
+	o := newOrigin(t)
+	env := environment{
+		"AGENT_SECRETS_URL": broker, "AGENT_SECRETS_MACHINE_IDENTITY": "metadata",
+		"AGENT_SECRETS_MACHINE_AUDIENCE": audience, "GCE_METADATA_HOST": configuredHost,
+		"HOME": t.TempDir(), "AGENT_SECRETS_SIGNIN_DIR": t.TempDir(),
+	}
+	if err := o.get(t, env, "fixture-metadata-session"); err != nil {
+		t.Fatal("public metadata credential could not reach the origin")
+	}
+	got, seen := trades(), o.taken()
+	if len(got) != 1 || len(seen) != 1 || got[0].account != b.email || seen[0].authorization != "DPoP "+got[0].token {
+		t.Error("the origin did not receive the token issued for the configured metadata account")
+	}
+	if processReads.Load() != 0 || configuredReads.Load() != 1 {
+		t.Errorf("process and configured metadata hosts got %d and %d assertion reads, want zero and one",
+			processReads.Load(), configuredReads.Load())
+	}
+}
+
+func serveChangingMetadata(t *testing.T, answer *atomic.Pointer[metadataAccount], audience string) (string, *atomic.Int64) {
 	t.Helper()
 	var identityReads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -154,8 +195,7 @@ func serveChangingMetadata(t *testing.T, answer *atomic.Pointer[metadataAccount]
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
-	return &identityReads
+	return strings.TrimPrefix(server.URL, "http://"), &identityReads
 }
 
 func serveMetadataBroker(t *testing.T, person string, accounts ...metadataAccount) (string, func() []metadataTrade) {

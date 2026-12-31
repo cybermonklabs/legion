@@ -31,6 +31,7 @@ go_test(
         "session_cache_rig_test.go",
         "session_command_test.go",
         "session_rig_test.go",
+        "workflow_token_path_test.go",
     ],
     data = [":cipherclient_test_sessionrequest"],  # keep
     env = {"ENVOY_TEST_BINARIES": json.encode({

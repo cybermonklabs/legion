@@ -36,6 +36,7 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 		{name: "uppercase field shadows issuer mismatch"},
 		{name: "uppercase token endpoint field"},
 		{name: "uppercase field shadows token endpoint", wantRefresh: 1, wantIdentity: true},
+		{name: "valid exact fields with unrelated uppercase fields", wantRefresh: 1, wantIdentity: true},
 		{name: "matching HTTPS issuer and endpoint", wantRefresh: 1, wantIdentity: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,6 +97,10 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 					case "uppercase field shadows token endpoint":
 						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"jwks_uri":%q,"TOKEN_ENDPOINT":%q}`,
 							origin, origin+"/token", origin+"/keys", away.URL+"/token")
+						return
+					case "valid exact fields with unrelated uppercase fields":
+						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"ISSUER":%q,"TOKEN_ENDPOINT":{}}`,
+							origin, origin+"/token", away.URL)
 						return
 					}
 					_ = json.NewEncoder(w).Encode(metadata)
@@ -177,6 +182,7 @@ func TestDeviceSignInIssuerDiscoveryEndpoints(t *testing.T) {
 		{name: "lowercase HTTPS discovery"},
 		{name: "uppercase token endpoint after lowercase"},
 		{name: "uppercase device endpoint after lowercase"},
+		{name: "valid exact fields with unrelated uppercase fields"},
 		{name: "uppercase issuer shadows mismatch", refuse: true},
 		{name: "HTTP token endpoint", httpPeer: true, refuse: true},
 		{name: "HTTP device endpoint", httpPeer: true, refuse: true},
@@ -217,6 +223,8 @@ func TestDeviceSignInIssuerDiscoveryEndpoints(t *testing.T) {
 						extra = fmt.Sprintf(`,"TOKEN_ENDPOINT":%q`, away.URL+"/token")
 					case "uppercase device endpoint after lowercase":
 						extra = fmt.Sprintf(`,"DEVICE_AUTHORIZATION_ENDPOINT":%q`, away.URL+"/device")
+					case "valid exact fields with unrelated uppercase fields":
+						extra = fmt.Sprintf(`,"ISSUER":%q,"TOKEN_ENDPOINT":{},"DEVICE_AUTHORIZATION_ENDPOINT":[]`, away.URL)
 					case "uppercase issuer shadows mismatch":
 						namedIssuer, tokenURL = away.URL, away.URL+"/token"
 						extra = fmt.Sprintf(`,"ISSUER":%q`, origin)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -127,5 +128,58 @@ func TestLiveRevocationRejectsAnUnrelatedFinalRefusal(t *testing.T) {
 	}
 	if got := len(o.taken()); got != 0 {
 		t.Errorf("the origin received %d requests after the broker refused, want none", got)
+	}
+}
+
+//nolint:paralleltest // the broker rig uses the shared HTTP client transport.
+func TestLiveSendReportsTheEventIDAndTheBrokerRefusal(t *testing.T) {
+	rig := ciphertest.NewRig(t)
+	pane := registerPane(t, rig)
+	eventID := uuid.NewString()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages/send" || r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(listenerwire.SendResponse{Envelope: listenerwire.Envelope{EventID: eventID}})
+	}))
+	t.Cleanup(origin.Close)
+	env := pane.environment(t, rig).
+		with("CIPHERCLIENT_LIVE_TARGET", "fixture-target").
+		with("CIPHERCLIENT_LIVE_IDENTITY", "pane").
+		with("ENVOY_URL", origin.URL)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal("could not locate the live test executable")
+	}
+	run := func(env environment) ([]byte, error) {
+		cmd := exec.CommandContext(testwait.Context(t), binary, "-test.run=^TestLiveSend$", "-test.v")
+		cmd.Env = env.list()
+		return cmd.CombinedOutput()
+	}
+	output, err := run(env.with("CIPHERCLIENT_LIVE_SESSION", pane.session))
+	if err != nil || !bytes.Contains(output, []byte(eventID)) {
+		t.Error("successful probe did not report the listener's event ID")
+	}
+	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{Getenv: env.getenv, Origin: origin.URL})
+	if err != nil {
+		t.Fatal("could not construct the unnamed control credential")
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, origin.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := credential.Transport(ownTransport(t)).RoundTrip(request)
+	if response != nil {
+		response.Body.Close()
+	}
+	var refused *cipherclient.RefusedError
+	if !errors.As(err, &refused) || refused.PrintableText() == "" {
+		t.Fatal("unnamed control did not receive a printable broker refusal")
+	}
+	output, err = run(env)
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) || exited.ExitCode() != 1 || !bytes.Contains(output, []byte(refused.PrintableText())) {
+		t.Error("failed probe did not report the same printable broker refusal")
 	}
 }
