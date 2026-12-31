@@ -103,7 +103,7 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, ended 
 	}
 	defer tx.Rollback(t.Context())
 	end := store.KeptDeliveryCopy{EnvelopeID: keptEnvelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, end, ended); err != nil {
+	if _, err := store.RecordKeptDeliveryExpiry(t.Context(), tx, end, ended); err != nil {
 		t.Errorf("record the end of the copy: %v", err)
 		return
 	}

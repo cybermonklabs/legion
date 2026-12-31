@@ -46,6 +46,8 @@ func TestAKeptDeliverysFailureNamesTheCopysKeepTime(t *testing.T) {
 		{"a keep time Dispatch does not know, its notice naming no cause", 0, false, "", unknown},
 		{"a keep time below zero", -time.Hour, false, "expired", unknown},
 		{"a keep time that is no whole number of minutes", 90 * time.Second, false, "expired", unknown},
+		{"a cause Dispatch does not know, kept for two hours", 2 * time.Hour, false, "unknown", keptFor("two hours")},
+		{"a cause Dispatch does not know, its keep time unknown", 0, false, "unknown", unknown},
 		{"a forward not confirmed, kept for the default hour", time.Hour, true, "expired", unconfirmed},
 		{"a forward not confirmed, kept for two hours", 2 * time.Hour, true, "expired", unconfirmed},
 		{"a forward not confirmed, its keep time unknown", 0, true, "", unconfirmed},

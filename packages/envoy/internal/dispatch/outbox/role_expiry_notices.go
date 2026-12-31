@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 var (
@@ -169,13 +171,14 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 
 // ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
 // notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
-// decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
-// which it reads through reader, in that order. It answers the reason the outbox passes the notice
-// over at one of those checks, or "" for a notice that passes them all. The transaction can still
-// pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
-// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
-// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
-// the outbox records nothing and reads the notice again on its next pass.
+// decode and its kind, its role and the subject it was stored on, the text of its envelope id and
+// its dedupe key, and the kept-lane copy it names, which it reads through reader, in that order. It
+// answers the reason the outbox passes the notice over at one of those checks, or "" for a notice
+// that passes them all. The transaction can still pass over a notice this answers "" for: a
+// delivery's notice when the store holds no delivery of its post to the notice's role
+// (settleKeptDelivery), and an outbox copy's notice when its event was never routed to that role
+// (routedEventToRole). An error is a failed read of the kept lane, on which the outbox records
+// nothing and reads the notice again on its next pass.
 func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
 	read, err := readExpiryNotice(ctx, reader, stored)
 	if err != nil || read.refusal == nil {
@@ -211,6 +214,11 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
+	case !text.Storable(notice.EventID) || !text.Storable(notice.DedupeKey):
+		// PostgreSQL refuses such text (SQLSTATE 22021), so no copy Dispatch recorded has it, and
+		// a write of it would stop the cursor at this notice.
+		read.refusal = fmt.Errorf("its envelope id %q or its dedupe key %q holds text PostgreSQL does not store, which no copy Dispatch answers for has",
+			notice.EventID, notice.DedupeKey)
 	default:
 		reason, err := noticedCopy(ctx, reader, stored, notice.NoticedCopy)
 		if err != nil {
@@ -462,34 +470,36 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	}
 	end := keptDeliveryEndOf(notice)
 	if attempts.laterRelease {
-		if err := recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
+		if end, err = recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 			return holderWrite{}, false, err
 		}
 		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; the later release wrote the post, so its end is recorded and its attempts are left to that release",
 			"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-			"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed)
+			"copy_sequence", notice.Sequence, "forward_unconfirmed", end.ForwardUnconfirmed)
 		return holderWrite{}, true, nil
 	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return holderWrite{}, false, err
 	}
-	if err := recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
+	// The settle is worded by the end the row holds after the record, not by the notice: a repeated
+	// notice of the copy changes no cause, mode or keep time the row holds, and the API's settle of
+	// an attempt whose send reports later words it by that row too (keptDeliveryEnded in
+	// internal/dispatch/api), so both errors match.
+	if end, err = recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 		return holderWrite{}, false, err
 	}
-	mode := notice.Mode
-	if notice.Cause == listenerwire.KeptExpiryCauseDeliveryMode && mode == "" {
+	mode := end.Mode
+	if end.Cause == listenerwire.KeptExpiryCauseDeliveryMode && mode == "" {
 		if mode, err = attempts.queuedMode(ctx, tx, notice.EventID); err != nil {
 			return holderWrite{}, false, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", post.Kind, post.ID, notice.Role, err)
 		}
 	}
-	// The keep time is the one recorded with the end, which the API's settle of an attempt whose
-	// send reports later reads (keptDeliveryEnded in internal/dispatch/api), so both errors match.
 	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
-	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryFailure(notice.Role, keptFor, notice.ForwardUnconfirmed, notice.Cause, mode))
+	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryFailure(notice.Role, keptFor, end.ForwardUnconfirmed, end.Cause, mode))
 	if err != nil {
 		return holderWrite{}, false, err
 	}
-	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellKeptEnd(notice.ForwardUnconfirmed, notice.Cause), Post: post}
+	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellKeptEnd(end.ForwardUnconfirmed, end.Cause), Post: post}
 	for _, one := range settled {
 		appended, err := deps.Broker.Append(ctx, tx, one.receipt)
 		if err != nil {
@@ -505,25 +515,52 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(settled))
+		"copy_sequence", notice.Sequence, "forward_unconfirmed", end.ForwardUnconfirmed, "settled", len(settled))
 	return written, true, nil
 }
 
-// keptDeliveryEndOf is the end of a copy that notice says: its cause, and the keep time it names,
-// or the listener's default window for a notice that names none (store.KeptDeliveryKeepFor).
+// keptDeliveryEndOf is the end of a copy that notice says, in the one form a kept_delivery_expiries
+// row holds (store.KeptDeliveryEnd). Each value is text PostgreSQL stores, so no notice stops the
+// expiry cursor at its record, and two notices that Dispatch reads alike are recorded alike:
+//
+//   - The keep time is the duration the notice names, as time.Duration.String gives it; 1h0m0s,
+//     the listener's default window (roleholder.KeptRoleWindow), where it names none; and
+//     store.KeptDeliveryUnknown where bus.ParseKeepFor does not read it.
+//   - The cause is the one the notice names where it is one the listener sends (listenerwire's
+//     KeptExpiryCause values); "" where it names none; and store.KeptDeliveryUnknown otherwise,
+//     which model.KeptDeliveryFailure and rolesend.TellKeptEnd word as the end of the copy's keep
+//     time, as they word any cause they do not know.
+//   - The mode is the one the notice names where PostgreSQL stores it, and "" otherwise. The error
+//     of a delivery_mode cause then names the attempt's own delivery mode, as for a notice that
+//     names no mode.
 func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
-	return store.KeptDeliveryEnd{
-		ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode,
-		KeepFor: store.KeptDeliveryKeepFor(notice.KeepFor),
+	end := store.KeptDeliveryEnd{ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode, KeepFor: store.KeptDeliveryUnknown}
+	if keptFor, read := bus.ParseKeepFor(notice.KeepFor); read {
+		end.KeepFor = keptFor.String()
+	} else if notice.KeepFor == "" {
+		end.KeepFor = roleholder.KeptRoleWindow.String()
 	}
+	switch notice.Cause {
+	case "", listenerwire.KeptExpiryCauseExpired, listenerwire.KeptExpiryCauseDeliveryMode,
+		listenerwire.KeptExpiryCauseKeyConflict, listenerwire.KeptExpiryCauseTooLarge:
+	default:
+		end.Cause = store.KeptDeliveryUnknown
+	}
+	if !text.Storable(notice.Mode) {
+		end.Mode = ""
+	}
+	return end
 }
 
-func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry, end store.KeptDeliveryEnd) error {
+// recordKeptDeliveryEnd records end as the end of the copy notice names, and answers the end the
+// row holds after the write (store.RecordKeptDeliveryExpiry).
+func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry, end store.KeptDeliveryEnd) (store.KeptDeliveryEnd, error) {
 	copied := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(ctx, tx, copied, end); err != nil {
-		return fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+	stored, err := store.RecordKeptDeliveryExpiry(ctx, tx, copied, end)
+	if err != nil {
+		return store.KeptDeliveryEnd{}, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
-	return nil
+	return stored, nil
 }
 
 func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, named bus.NoticedCopy) (string, error) {

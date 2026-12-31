@@ -5,12 +5,10 @@ package rest_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -45,14 +43,16 @@ func keptReceipts(kind, state, failure string) string {
 // with the error that says why the copy ended, its envelope cleared and its receipt saying the
 // same, so the attempt ends settled in either order, for a comment and for a message alike. The
 // error of a copy no session took names the keep time recorded with its end, as the outbox's own
-// settle does: one hour for a notice that named none, which the record holds as the listener's
-// hour, and no keep time for a record from before Dispatch recorded keep times, or one whose keep
-// time no read takes. The error of each other cause names none, whatever the record holds. A
-// confirmed forward of that copy read by the outbox later settles it sent to the confirming
-// session. A notice that names another role's copy, or another copy, is no record of this
-// attempt's, and the attempt is queued as ever. With the check taken away, every row ends queued,
-// and every row that expects the attempt failed fails; with the keep time taken away, every error
-// of a copy no session took names one hour, and the rows of the other keep times fail.
+// settle does: one hour for a notice that named none, which the outbox records as the listener's
+// hour, 1h0m0s, and no keep time for a record from before Dispatch recorded keep times, or one whose
+// keep time no read takes, which the outbox records as unknown (store.KeptDeliveryUnknown). A cause
+// the outbox records as unknown reads as the end of the copy's keep time. The error of each other
+// cause names none, whatever the record holds. A confirmed forward of that copy read by the outbox
+// later settles it sent to the confirming session. A notice that names another role's copy, or
+// another copy, is no record of this attempt's, and the attempt is queued as ever. With the check
+// taken away, every row ends queued, and every row that expects the attempt failed fails; with the
+// keep time taken away, every error of a copy no session took names one hour, and the rows of the
+// other keep times fail.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -91,12 +91,10 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 			want            string
 		}{
 			{"the outbox has read no notice", "", "", store.KeptDeliveryEnd{}, false, ""},
-			{"the outbox read the notice that the copy's hour ended", role, envelope,
-				store.KeptDeliveryEnd{Cause: "expired"}, false, hourEnded},
-			{"the outbox read a notice of an earlier listener, with no cause", role, envelope,
-				store.KeptDeliveryEnd{}, false, hourEnded},
-			{"the outbox read the notice that the hour its copy was kept for ended", role, envelope,
+			{"the outbox read a notice that names no keep time, which it records as the listener's hour", role, envelope,
 				store.KeptDeliveryEnd{Cause: "expired", KeepFor: "1h0m0s"}, false, hourEnded},
+			{"the outbox read a notice of an earlier listener, with no cause", role, envelope,
+				store.KeptDeliveryEnd{KeepFor: "1h0m0s"}, false, hourEnded},
 			{"the outbox read the notice that the two hours its copy was kept for ended", role, envelope,
 				store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"}, false, keptFor("two hours")},
 			{"the outbox read the notice that the three hours its copy was kept for ended", role, envelope,
@@ -108,7 +106,9 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 			{"the outbox read the notice that the 90 minutes its copy was kept for ended", role, envelope,
 				store.KeptDeliveryEnd{Cause: "expired", KeepFor: "1h30m0s"}, false, keptFor("90 minutes")},
 			{"the outbox read a notice that names a keep time no read takes", role, envelope,
-				store.KeptDeliveryEnd{Cause: "expired", KeepFor: "a while"}, false, unknownKeep},
+				store.KeptDeliveryEnd{Cause: "expired", KeepFor: store.KeptDeliveryUnknown}, false, unknownKeep},
+			{"the outbox read a notice that names a cause this release does not know", role, envelope,
+				store.KeptDeliveryEnd{Cause: store.KeptDeliveryUnknown, KeepFor: "2h0m0s"}, false, keptFor("two hours")},
 			{"the outbox recorded the copy's end before Dispatch recorded keep times", role, envelope,
 				store.KeptDeliveryEnd{Cause: "expired"}, true, unknownKeep},
 			{"the outbox recorded the end of an earlier listener's copy, with no cause, before Dispatch recorded keep times", role, envelope,
@@ -152,7 +152,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					}
 					defer tx.Rollback(ctx)
 					end := store.KeptDeliveryCopy{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: kind, PostID: attempt.Post.ID}
-					if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.end); err != nil {
+					if _, err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.end); err != nil {
 						t.Fatalf("record the end of the copy: %v", err)
 					}
 					if tc.beforeKeepTimes {
@@ -289,10 +289,10 @@ func forwardExpiredKeptAttempt(t *testing.T, deps core.Deps, client *envoybustes
 
 // expireKeptAttemptThroughTheOutbox stores post's copy on role's kept lane under envelope and the
 // listener's notice that the copy ended, with the keep time and cause notice names, and runs the
-// outbox until it has recorded the copy's end. The outbox records the end in the transaction that
-// settles the attempts the copy carried, so an attempt queued before the notice is settled once the
-// record shows; an attempt still pending is left to the relay's settle. It answers the keep time
-// the outbox recorded with the end, "<null>" for none.
+// outbox until its expiry cursor has passed the notice. The outbox records the end in the
+// transaction that settles the attempts the copy carried and moves the cursor, so an attempt queued
+// before the notice is settled once the cursor shows; an attempt still pending is left to the
+// relay's settle. It answers the keep time the copy's end holds after the read, "<null>" for none.
 func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.ServerForTest, client *envoybustest.Client, database *store.Store,
 	post listenerwire.DispatchPost, role, envelope string, notice envoybustest.KeptCopyExpiry,
 ) string {
@@ -322,6 +322,10 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 	if err := client.PublishKeptCopyExpiry(t.Context(), notice); err != nil {
 		t.Fatalf("store the expiry notice: %v", err)
 	}
+	noticed, err := client.LastStoredMessage(t.Context(), envoybustest.KeptExpiredSubject(role))
+	if err != nil {
+		t.Fatalf("read the stored expiry notice: %v", err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {
@@ -338,22 +342,153 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 		cancel()
 		testwait.Receive(t, "the outbox that read the notice to stop", stopped)
 	}()
-	var recorded *string
-	var readErr error
-	testwait.Eventually(t, "the outbox to record the end of the copy", func() bool {
-		readErr = database.Pool.QueryRow(context.Background(), `
-			select keep_for from kept_delivery_expiries
-			where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
-		`, envelope, role, post.Kind, post.ID).Scan(&recorded)
-		return !errors.Is(readErr, pgx.ErrNoRows)
+	testwait.Eventually(t, "the outbox to read the expiry notice", func() bool {
+		var cursor int64
+		err := database.Pool.QueryRow(context.Background(), `select coalesce(max(sequence), 0) from outbox_kept_expiry_cursor`).Scan(&cursor)
+		return err == nil && cursor >= int64(noticed.Sequence)
 	})
-	if readErr != nil {
-		t.Fatalf("read the recorded end of the copy: %v", readErr)
+	var recorded *string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select keep_for from kept_delivery_expiries
+		where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
+	`, envelope, role, post.Kind, post.ID).Scan(&recorded); err != nil {
+		t.Fatalf("read the recorded end of the copy: %v", err)
 	}
 	if recorded == nil {
 		return "<null>"
 	}
 	return *recorded
+}
+
+// A copy's end is recorded once, and a repeated notice of the copy, which can name another keep
+// time, cause or mode than the first, changes none of them: the row keeps the first it recorded
+// (store.RecordKeptDeliveryExpiry). Only a forward that may have reached the holder is added, and a
+// row recorded before Dispatch recorded keep times takes the repeat's keep time. The attempt's
+// error is worded by the row, whichever comes first: the send's report, so the outbox settles the
+// queued attempt when it reads the repeat (settleKeptDelivery in internal/dispatch/outbox), or the
+// repeat, so the relay's settle reads the row (keptDeliveryEnded). The first end is recorded as
+// the outbox records it, before the repeat. With the outbox's settle worded by the repeat instead of
+// the row, every row of the send's report first whose repeat words its end otherwise fails, and
+// the rows of the repeat first pass.
+func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A delivery kept for a role whose end repeats", "before")
+	s := testserver.DirectServer(deps)
+	_, url := testnats.Start(t)
+	copies, err := envoybustest.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect the copies' stream: %v", err)
+	}
+	testcleanup.Add(t, copies.Close)
+	const role = "legion-kept-repeated"
+	keptFor := func(words string) string {
+		return "The listener deferred the message for " + words + ", and no live session was the holder of role:" + role + " in that time."
+	}
+	deliveryMode := func(mode string) string {
+		return "The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode " + mode + "."
+	}
+	keyConflict := "The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."
+	unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause
+	rows := []struct {
+		name  string
+		first store.KeptDeliveryEnd
+		// beforeKeepTimes clears the first end's keep time, as on a row recorded before Dispatch
+		// recorded keep times.
+		beforeKeepTimes bool
+		repeat          envoybustest.KeptCopyExpiry
+		recorded        string
+		want            string
+	}{
+		{"the hour, then two hours", store.KeptDeliveryEnd{Cause: "expired", KeepFor: "1h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s"}, "1h0m0s", keptFor("one hour")},
+		{"two hours, then a notice that names no keep time", store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "expired"}, "2h0m0s", keptFor("two hours")},
+		{"an end recorded before Dispatch recorded keep times, then two hours", store.KeptDeliveryEnd{Cause: "expired"}, true,
+			envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s"}, "2h0m0s", keptFor("two hours")},
+		{"a key conflict, then the end of two hours", store.KeptDeliveryEnd{Cause: "key_conflict", KeepFor: "1h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s"}, "1h0m0s", keyConflict},
+		{"the end of two hours, then a key conflict", store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "key_conflict", KeepFor: "1h0m0s"}, "2h0m0s", keptFor("two hours")},
+		{"the holder does not advertise aside, then steer", store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "aside", KeepFor: "1h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "delivery_mode", Mode: "steer"}, "1h0m0s", deliveryMode("aside")},
+		{"a forward not confirmed, then the end of two hours", store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "1h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s"}, "1h0m0s", unconfirmed},
+		{"the end of two hours, then a forward not confirmed", store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "2h0m0s"}, "2h0m0s", unconfirmed},
+	}
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, order := range []string{"the send reports first", "the repeat comes first"} {
+			for i, tc := range rows {
+				t.Run(kind+", "+order+", "+tc.name, func(t *testing.T) {
+					ctx := context.Background()
+					attempt := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+role)
+					envelope := fmt.Sprintf("kept-repeated-envelope-%s-%d-%d", kind, len(order), i)
+					reported := envelope
+					settle := func() string {
+						t.Helper()
+						settledAs, err := attempt.Settle(*api.NewSendOutcomeForTest(api.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+						if err != nil {
+							t.Fatalf("settle the attempt: %v", err)
+						}
+						return settledAs
+					}
+					recordFirst := func() {
+						t.Helper()
+						tx, err := database.Pool.Begin(ctx)
+						if err != nil {
+							t.Fatalf("begin the record of the first end: %v", err)
+						}
+						defer tx.Rollback(ctx)
+						ended := store.KeptDeliveryCopy{EnvelopeID: envelope, Role: role, PostKind: kind, PostID: attempt.Post.ID}
+						if _, err := store.RecordKeptDeliveryExpiry(ctx, tx, ended, tc.first); err != nil {
+							t.Fatalf("record the first end of the copy: %v", err)
+						}
+						if tc.beforeKeepTimes {
+							if _, err := tx.Exec(ctx, `
+								update kept_delivery_expiries set keep_for = null
+								where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
+							`, ended.EnvelopeID, ended.Role, ended.PostKind, ended.PostID); err != nil {
+								t.Fatalf("clear the keep time recorded with the first end of the copy: %v", err)
+							}
+						}
+						if err := tx.Commit(ctx); err != nil {
+							t.Fatalf("commit the record of the first end: %v", err)
+						}
+					}
+					repeat := func() {
+						t.Helper()
+						if recorded := expireKeptAttemptThroughTheOutbox(t, deps, s, copies, database, attempt.Post, role, envelope, tc.repeat); recorded != tc.recorded {
+							t.Fatalf("after the repeat the copy's end holds the keep time %q, want %q", recorded, tc.recorded)
+						}
+					}
+					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, tc.want)
+					if order == "the send reports first" {
+						if settledAs := settle(); settledAs != model.IntentQueued {
+							t.Fatalf("the send's report settled the attempt %q, want it queued before the notices", settledAs)
+						}
+						recordFirst()
+						repeat()
+						wantReceipts = keptReceipts(kind, model.DeliveryStateQueued, "") + " | " + wantReceipts
+					} else {
+						recordFirst()
+						repeat()
+						if settledAs := settle(); settledAs != model.IntentFailed {
+							t.Fatalf("the send's report settled the attempt %q, want it failed by the copy's recorded end", settledAs)
+						}
+					}
+					state, failure, kept, receipts := attempt.Read()
+					if state != model.DeliveryStateFailed || failure == nil || *failure != tc.want || kept != nil || receipts != wantReceipts {
+						t.Fatalf("the attempt is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and receipts %q",
+							state, failure, kept, receipts, tc.want, wantReceipts)
+					}
+					if expiry := keptAttemptExpiryEnvelope(t, database, attempt.Post); expiry == nil || *expiry != envelope {
+						t.Fatalf("the failed attempt's expired copy is %v, want %q", expiry, envelope)
+					}
+				})
+			}
+		}
+	}
 }
 
 // An attempt whose copy the listener kept for a role and no session took fails with an error that
@@ -362,10 +497,13 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 // internal/dispatch/outbox), or the notice, so the outbox records the copy's end with its keep time
 // and the relay's settle reads that record (keptDeliveryEnded). Both orders give the same
 // sentence, compared whole. A notice that names no keep time is the listener's hour, which the
-// outbox records; one whose keep time no read takes is recorded as it is named, and the error names
-// no keep time. The error of each other cause names none, whatever the keep time. With the keep
-// time taken away from the error, every row of a keep time other than the hour fails in both
-// orders.
+// outbox records; one whose keep time no read takes is recorded as unknown
+// (store.KeptDeliveryUnknown), also one that holds a NUL, which PostgreSQL does not store, and the
+// error names no keep time. A cause this release does not know, also one that holds a NUL, reads as
+// the end of the keep time, and a mode that holds a NUL as no mode, so the error names the
+// attempt's. The error of each other cause names none, whatever the keep time. With the keep time
+// taken away from the error, every row of a keep time other than the hour fails in both orders;
+// with the notice's text recorded as it is, every row of a NUL fails in both orders.
 func TestAKeptDeliverysErrorNamesTheNoticesKeepTimeInEitherOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -396,15 +534,21 @@ func TestAKeptDeliverysErrorNamesTheNoticesKeepTimeInEitherOrder(t *testing.T) {
 		{"the notice names one minute", envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "1m0s"}, "1m0s", keptFor("one minute")},
 		{"the notice names thirteen minutes", envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "13m0s"}, "13m0s", keptFor("thirteen minutes")},
 		{"the notice names 90 minutes", envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "1h30m0s"}, "1h30m0s", keptFor("90 minutes")},
-		{"the notice names a keep time no read takes", envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "4h0m0s"}, "4h0m0s", unknownKeep},
+		{"the notice names a keep time no read takes", envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "4h0m0s"}, store.KeptDeliveryUnknown, unknownKeep},
+		{"the notice names a keep time that holds a NUL", envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s\x00"}, store.KeptDeliveryUnknown, unknownKeep},
+		{"the notice names a cause this release does not know", envoybustest.KeptCopyExpiry{Cause: "lost_in_transit", KeepFor: "2h0m0s"}, "2h0m0s", keptFor("two hours")},
+		{"the notice names a cause that holds a NUL", envoybustest.KeptCopyExpiry{Cause: "expired\x00", KeepFor: "13m0s"}, "13m0s", keptFor("thirteen minutes")},
 		{"the notice says the forward of a copy kept for two hours may have reached the holder",
 			envoybustest.KeptCopyExpiry{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "2h0m0s"}, "2h0m0s",
 			"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause},
 		{"the notice says the holder does not advertise the mode of a copy kept for three hours",
 			envoybustest.KeptCopyExpiry{Cause: "delivery_mode", KeepFor: "3h0m0s"}, "3h0m0s",
 			"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode steer."},
+		{"the notice says the holder does not advertise a mode that holds a NUL",
+			envoybustest.KeptCopyExpiry{Cause: "delivery_mode", Mode: "aside\x00"}, "1h0m0s",
+			"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode steer."},
 		{"the notice says the hub holds another role's message under the id of a copy whose keep time no read takes",
-			envoybustest.KeptCopyExpiry{Cause: "key_conflict", KeepFor: "4h0m0s"}, "4h0m0s",
+			envoybustest.KeptCopyExpiry{Cause: "key_conflict", KeepFor: "4h0m0s"}, store.KeptDeliveryUnknown,
 			"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."},
 		{"the notice says a copy kept for 90 minutes is too large for the bus",
 			envoybustest.KeptCopyExpiry{Cause: "too_large", KeepFor: "1h30m0s"}, "1h30m0s",
@@ -509,7 +653,7 @@ func TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent(t *tes
 					t.Fatalf("record the forward of the copy: %v", err)
 				}
 				if tc.ended {
-					if err := store.RecordKeptDeliveryExpiry(ctx, tx, forwarded, store.KeptDeliveryEnd{ForwardUnconfirmed: true}); err != nil {
+					if _, err := store.RecordKeptDeliveryExpiry(ctx, tx, forwarded, store.KeptDeliveryEnd{ForwardUnconfirmed: true}); err != nil {
 						t.Fatalf("record the end of the copy: %v", err)
 					}
 				}

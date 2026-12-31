@@ -61,9 +61,10 @@ func copyExpiryCount(t *testing.T, database *store.Store) int {
 // names none. The outbox records that keep time with the copy's end, which the API reads when the
 // attempt's send reports after the notice (keptDeliveryEnded in internal/dispatch/api), so the
 // attempt's error is the same in either order. A notice whose keep time no read takes leaves the
-// keep time unknown, and the error names none; the outbox records the keep time as the notice
-// named it, which the API cannot read either. With the keep time taken away, every error names
-// one hour, and the rows of the other keep times fail.
+// keep time unknown, and the error names none; the outbox records it as unknown
+// (store.KeptDeliveryUnknown), which the API cannot read either, also a keep time that holds a NUL,
+// which PostgreSQL does not store. With the keep time taken away, every error names one hour, and
+// the rows of the other keep times fail.
 func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -84,7 +85,8 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 			{"one attempt kept for one minute", 1, time.Minute, "", "one minute", "1m0s"},
 			{"one attempt kept for thirteen minutes", 1, 13 * time.Minute, "", "thirteen minutes", "13m0s"},
 			{"one attempt kept for a time that is no whole number of hours", 1, 90 * time.Minute, "", "90 minutes", "1h30m0s"},
-			{"one attempt whose notice names a keep time no read takes", 1, 2 * time.Hour, "4h0m0s", "", "4h0m0s"},
+			{"one attempt whose notice names a keep time no read takes", 1, 2 * time.Hour, "4h0m0s", "", store.KeptDeliveryUnknown},
+			{"one attempt whose notice names a keep time that holds a NUL", 1, 2 * time.Hour, "2h0m0s\x00", "", store.KeptDeliveryUnknown},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)
@@ -449,7 +451,7 @@ func keptDeliveryKeepTimes(t *testing.T, database *store.Store) map[string]strin
 // session took names the copy's keep time; the error of a forward not confirmed, of a mode the
 // holder does not advertise, of a key another role's message holds and of a copy too large for the
 // bus names none, whatever the keep time, also one no read takes. The outbox records the keep time
-// with the copy's end in each case.
+// with the copy's end in each case, as unknown (store.KeptDeliveryUnknown) where no read takes it.
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-forward-" + kind.post
@@ -464,7 +466,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 		}{
 			{"", 0, "", "one hour", "1h0m0s"},
 			{", the copy kept for two hours", 2 * time.Hour, "", "two hours", "2h0m0s"},
-			{", its notice naming a keep time no read takes", 2 * time.Hour, "4h0m0s", "", "4h0m0s"},
+			{", its notice naming a keep time no read takes", 2 * time.Hour, "4h0m0s", "", store.KeptDeliveryUnknown},
 		} {
 			for _, tc := range []struct {
 				name        string
@@ -608,6 +610,168 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			ended.Role = "kept-delivery-another-role"
 			if end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || found {
 				t.Fatalf("the settle of another role's attempt reads the early copy's end as %+v, found %t, %v; want none", end, found, err)
+			}
+		})
+	}
+}
+
+// A notice whose keep time, cause or mode holds text PostgreSQL does not store, such as a NUL,
+// which a JSON notice carries as \u0000, is recorded in the one form a kept_delivery_expiries row
+// holds (keptDeliveryEndOf): the keep time and the cause as unknown (store.KeptDeliveryUnknown),
+// the mode as none. A cause this release does not know is recorded as unknown too. Its copy's
+// attempts are settled with the error that form gives: no keep time for an unknown one, the end of
+// the keep time for an unknown cause, and the attempt's own delivery mode for a mode not stored.
+// The notice holds no later notice back: the next copy's attempts are settled too, and the cursor
+// moves past both. With the notice's text recorded as it is, PostgreSQL refuses the record of each
+// row of a NUL (SQLSTATE 22021), the pass reports a failure, and the cursor stays below the notice.
+func TestAKeptDeliverysNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNoticeBack(t *testing.T) {
+	for _, kind := range keptDeliveryKinds {
+		role := "kept-delivery-unstorable-" + kind.post
+		deliveryMode := "The listener deferred the message, and the session that is now the holder of role:" + role +
+			" does not advertise the delivery mode aside."
+		for _, tc := range []struct {
+			name                 string
+			keepFor, cause, mode string
+			failure              string
+			// storedCause, storedMode and storedKeepFor are what the copy's kept_delivery_expiries
+			// row holds.
+			storedCause, storedMode, storedKeepFor string
+		}{
+			{"its keep time holds a NUL", "2h0m0s\x00", "expired", "",
+				unknownKeepEndedFailure(role), "expired", "", store.KeptDeliveryUnknown},
+			{"its cause holds a NUL", "2h0m0s", "expired\x00", "",
+				keptEndedFailure(role, "two hours"), store.KeptDeliveryUnknown, "", "2h0m0s"},
+			{"its cause is one this release does not know", "2h0m0s", "lost_in_transit", "",
+				keptEndedFailure(role, "two hours"), store.KeptDeliveryUnknown, "", "2h0m0s"},
+			{"its mode holds a NUL", "2h0m0s", "delivery_mode", "steer\x00",
+				deliveryMode, "delivery_mode", "", "2h0m0s"},
+		} {
+			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
+				rig := newRoleRig(t)
+				seedIssue(t, rig.database, "T-1", nil)
+				post := seedRolePost(t, rig.database, kind.post, role)
+				kept := keepDeliveryFor(t, rig, role, post, 2*time.Hour)
+				carried := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, post, role, carried)
+				next := seedRolePost(t, rig.database, kind.post, role)
+				nextCopy := keepDelivery(t, rig, role, next)
+				queued := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, nextCopy).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, next, role, queued)
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				notice := expiryNoticeOf(t, role, kept)
+				notice.KeepFor, notice.Cause, notice.Mode = tc.keepFor, tc.cause, tc.mode
+				if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+					t.Fatalf("store the expiry notice: %v", err)
+				}
+				expire(t, rig.client, role, nextCopy)
+				last := lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
+
+				passExpiries(t, outbox)
+
+				if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttemptWith(carried, tc.failure)}; !slices.Equal(got, want) {
+					t.Fatalf("the attempts of the copy whose notice holds the text are %+v, want %+v", got, want)
+				}
+				if got, want := roleAttempts(t, rig.database, next), []roleAttempt{expiredAttempt(queued, role)}; !slices.Equal(got, want) {
+					t.Fatalf("the attempts of the next copy are %+v, want %+v: the notice before it held it back", got, want)
+				}
+				if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
+					t.Fatalf("the expiry cursor is %d, want it at the next notice's sequence %d", cursor, last)
+				}
+				want := keptDeliveryExpiryRow{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, cause: tc.storedCause, mode: tc.storedMode}
+				if got := keptDeliveryEnds(t, rig.database)[carried.envelope]; got != want {
+					t.Fatalf("the recorded end of the copy is %+v, want %+v", got, want)
+				}
+				if got := keptDeliveryKeepTimes(t, rig.database)[carried.envelope]; got != tc.storedKeepFor {
+					t.Fatalf("the keep time recorded with the end of the copy is %q, want %q", got, tc.storedKeepFor)
+				}
+			})
+		}
+	}
+}
+
+// A forward notice whose session or envelope id holds a NUL names no session or copy Dispatch
+// recorded, as PostgreSQL stores neither, so the outbox passes it over and settles nothing from it.
+// The next forward notice is read, and the cursor moves past both. With the check taken away,
+// PostgreSQL refuses the settle (SQLSTATE 22021), the pass reports a failure, and the cursor stays
+// below the notice.
+func TestAKeptDeliverysForwardNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNoticeBack(t *testing.T) {
+	for _, kind := range keptDeliveryKinds {
+		t.Run(kind.post, func(t *testing.T) {
+			role := "kept-delivery-forward-unstorable-" + kind.post
+			const holder = "ses_kept_delivery_unstorable_holder"
+			rig := newRoleRig(t)
+			seedIssue(t, rig.database, "T-1", nil)
+			post := seedRolePost(t, rig.database, kind.post, role)
+			kept := keepDelivery(t, rig, role, post)
+			carried := roleAttempt{
+				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+			}
+			seedRoleAttempts(t, rig.database, post, role, carried)
+			next := seedRolePost(t, rig.database, kind.post, role)
+			nextCopy := keepDelivery(t, rig, role, next)
+			queued := roleAttempt{
+				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, nextCopy).EventID,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+			}
+			seedRoleAttempts(t, rig.database, next, role, queued)
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			forward(t, rig.client, role, "ses_\x00"+holder, kept)
+			forward(t, rig.client, role, holder, nextCopy)
+			last := lastNotice(t, rig, bus.KeptForwardedSubject(role))
+
+			passExpiries(t, outbox)
+
+			if got := roleAttempts(t, rig.database, post); !slices.Equal(got, []roleAttempt{carried}) {
+				t.Fatalf("the attempts of the copy whose notice holds the text are %+v, want them as they were, %+v", got, carried)
+			}
+			if got, want := roleAttempts(t, rig.database, next), []roleAttempt{deliveredAttempt(queued, holder)}; !slices.Equal(got, want) {
+				t.Fatalf("the attempts of the next copy are %+v, want %+v: the notice before it held it back", got, want)
+			}
+			if records := forwardRecords(t, rig.database); !maps.Equal(records, map[string]string{queued.envelope: holder}) {
+				t.Fatalf("the forward records are %v, want only the next copy %s reaching %s", records, queued.envelope, holder)
+			}
+			if cursor := forwardCursor(t, rig.database); cursor != int64(last) {
+				t.Fatalf("the forward notices' cursor is %d, want it at the next notice's sequence %d", cursor, last)
+			}
+		})
+	}
+}
+
+// An expiry notice whose envelope id or dedupe key holds a NUL is refused before the outbox's
+// transaction, as PostgreSQL stores no such text, so no copy Dispatch answers for has it. The check
+// of the lane's copy passes a notice whose copy has left the stream, and the outbox's write of such
+// a notice would stop the cursor. With the check taken away, the refusal is another, or none.
+func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefused(t *testing.T) {
+	rig := newRoleRig(t)
+	const role = "kept-delivery-unstorable-identity"
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+	kept := keepDelivery(t, rig, role, post)
+	for _, tc := range []struct {
+		name  string
+		forge func(notice *envoybustest.KeptCopyExpiry)
+	}{
+		{"its envelope id", func(notice *envoybustest.KeptCopyExpiry) { notice.EventID += "\x00" }},
+		{"its dedupe key", func(notice *envoybustest.KeptCopyExpiry) { notice.DedupeKey += "\x00" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notice := expiryNoticeOf(t, role, kept)
+			tc.forge(&notice)
+			data, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := bus.StoredMessage{Sequence: kept.Sequence + 1, Subject: bus.KeptExpiredSubject(role), Data: data}
+			reason, err := ExpiryNoticeRefusal(context.Background(), rig.client, stored)
+			if err != nil || !strings.Contains(reason, "holds text PostgreSQL does not store") {
+				t.Fatalf("the notice is refused with %q (%v), want a refusal of the text PostgreSQL does not store", reason, err)
 			}
 		})
 	}
