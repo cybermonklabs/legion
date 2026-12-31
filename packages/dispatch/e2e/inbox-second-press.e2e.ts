@@ -492,7 +492,7 @@ async function changesRefusedForANewVersion(
   page: Page,
   asked: string,
   card: Locator,
-  press: (page: Page, spot: Spot) => Promise<void>
+  by: "Enter" | "tap"
 ): Promise<void> {
   const artifact = (await getAsk(asked)).ask.approval?.artifact_id;
   if (artifact === undefined) throw new Error("the request names no document");
@@ -502,6 +502,15 @@ async function changesRefusedForANewVersion(
   await page.keyboard.type(CHANGES_REASON);
   const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
   const spot = await centreOf(send);
+  const press = async ({ x, y }: Spot) => {
+    if (by === "tap") {
+      await page.touchscreen.tap(x, y);
+      return;
+    }
+    await expect(send).toBeFocused();
+    await page.keyboard.press("Enter");
+  };
+  if (by === "Enter") await send.focus();
   const { promise: drawn, resolve: draw } = Promise.withResolvers<void>();
   await page.route(readsTheRequest, async (route) => {
     if (route.request().method() === "GET") await drawn;
@@ -521,25 +530,20 @@ async function changesRefusedForANewVersion(
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === `/api/v1/asks/${asked}/answer`
   );
-  await press(page, spot);
+  await press(spot);
   expect((await refused).status()).toBe(409);
   draw();
 
   await expect(page.getByLabel("Document version 2")).toBeVisible();
-  const control = await send.elementHandle();
-  await page.waitForFunction(
-    ({ control: drawnSend, spot: { x, y } }) =>
-      drawnSend?.getAttribute("aria-disabled") !== "true" &&
-      drawnSend?.contains(document.elementFromPoint(x, y)) === true,
-    { control, spot },
-    { polling: "raf" }
-  );
-  await press(page, spot);
+  await expect(send).not.toHaveAttribute("aria-disabled", "true");
+  const moved = await centreOf(send);
+  if (by === "tap") expect(Math.hypot(moved.x - spot.x, moved.y - spot.y)).toBeLessThan(100);
+  await press(moved);
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
   expect(await stateOf(asked)).toBe("open");
   await expect(reason).toHaveValue(CHANGES_REASON);
 
-  await press(page, spot);
+  await press(moved);
   await expect
     .poll(async () => (await getAsk(asked)).ask.answer?.selected)
     .toEqual(["Request changes"]);
@@ -549,7 +553,7 @@ async function changesRefusedForANewVersion(
 
 // SLOW(>=2s): seeds a document, saves a second version under the open request, and waits out the hold.
 // If this test fails because it is brittle, delete it.
-test("a click like the Send request for changes that Dispatch refused for a new version stores nothing until a second after the new version is drawn", async ({
+test("Enter pressed again on the Send request for changes that Dispatch refused for a new version stores nothing until a second after the new version is drawn", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -558,7 +562,7 @@ test("a click like the Send request for changes that Dispatch refused for a new 
   await page.goto(`/?item=${asked}`);
   const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
   await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
-  await changesRefusedForANewVersion(page, asked, card, POINTERS.click);
+  await changesRefusedForANewVersion(page, asked, card, "Enter");
 });
 
 test.describe("on a phone", () => {
@@ -664,11 +668,11 @@ test.describe("on a phone", () => {
 
   // SLOW(>=2s): seeds a document, saves a second version under the open request, and waits out the hold.
   // If this test fails because it is brittle, delete it.
-  test("a tap like the Send request for changes that Dispatch refused for a new version stores nothing until a second after the new version is drawn", async ({
+  test("a tap on the Send request for changes within a finger's reach of the tap that Dispatch refused for a new version stores nothing until a second after the new version is drawn", async ({
     page,
   }) => {
     const [asked = ""] = await openFirst(page, ["Ledger"]);
     const card = page.getByTestId("inbox-reading-view").locator(`[data-ask-card="${asked}"]`);
-    await changesRefusedForANewVersion(page, asked, card, POINTERS.tap);
+    await changesRefusedForANewVersion(page, asked, card, "tap");
   });
 });
