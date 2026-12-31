@@ -88,8 +88,8 @@ go_test(
     ],
     # The go_files are the sources that TestEverySettingIsInADigestOrSaysWhyNot reads the names of settings in.
     data = [
-        ":go_files",  # keep
         "config_test.go",  # keep
+        ":go_files",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipherd:go_files",  # keep
         "//packages/envoy/internal/cipher/identity/aws:go_files",  # keep
