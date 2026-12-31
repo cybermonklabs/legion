@@ -213,7 +213,6 @@
 ["TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema"]	300
 ["TestAnExclusiveFactWaitsForSharedFactsAndHoldsBackNewOnes"]	300
 ["TestAnExecModeWithoutParameterTypesIsRefusedAndCacheDescribeStoresANUL"]	300
-["TestAnImportOwesItsUnreceiptedContinuationsInTheOrderItCapturedThem"]	300
 ["TestAnInFlightOperationWaitsForEveryHolder"]	300
 ["TestAnIssuePredating20261112012123WasNeverCorrected"]	300
 ["TestAnIssueRecordsItsReleaseForAWaitWith20261111214351"]	300
@@ -313,7 +312,6 @@
 ["TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack"]	300
 ["TestMigrationPlanRolesRefusesABadRoleAndGoesWithItsVersion"]	300
 ["TestMigrationPlanStepTogether"]	300
-["TestMigrationProjectReleaseClusterReadsNoneForEachEarlierReleaseAndItsWayBackDropsTheColumn"]	300
 ["TestMigrationPullRequestsByTaskKeysEachRowByItsBranch"]	300
 ["TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch"]	300
 ["TestMigrationReleasedAgentMessages"]	300
