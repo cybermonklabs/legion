@@ -9,12 +9,10 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// ClockLimit is how far apart two clocks may be.
-const ClockLimit = 10 * time.Second
-
 const (
-	actLimit  = 30 * time.Second
-	groupsAge = 10 * time.Second
+	actLimit   = 30 * time.Second
+	groupsAge  = 10 * time.Second
+	clockLimit = 10 * time.Second
 )
 
 // ErrListenerServes says that a listener serves the role. The program passes a send and a read of the
@@ -57,7 +55,7 @@ func (g *groups) read(ctx context.Context) (answer Groups, asked time.Time, cloc
 	}
 	after := g.now()
 	g.last, g.readAt = answer, before
-	g.clockOK = !answer.StoreTime.Before(before.Add(-ClockLimit)) && !answer.StoreTime.After(after.Add(ClockLimit))
+	g.clockOK = !answer.StoreTime.Before(before.Add(-clockLimit)) && !answer.StoreTime.After(after.Add(clockLimit))
 	return g.last, g.readAt, g.clockOK, nil
 }
 
