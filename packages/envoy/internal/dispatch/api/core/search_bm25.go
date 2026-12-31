@@ -137,22 +137,29 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 
 func searchBM25DocumentNameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+2) }
 
-func searchBM25TitleName(p searchBM25Params, kind string) string {
-	if kind == "document" {
-		return searchBM25DocumentNameQuery(p)
-	}
-	return searchBM25NameQuery(p)
-}
-
 const searchBM25NameGap = `''' '':100'::tsvector`
 
 func searchBM25DocumentVector() string {
 	return `(select case when ` + searchNameFits("w.search", "n.name") + ` then n.name || w.search else w.search end
         from (select setweight(s.search, 'D', '{}'::text[]) as search offset 0) w,
              (select to_tsvector('english', a.name)
-                     || coalesce(` + searchBM25NameGap + ` || to_tsvector('english', nullif(regexp_replace(a.name, '\.(md|markdown)$', '', 'i'), a.name)), '')
+                     || coalesce(` + searchBM25NameGap + ` || to_tsvector('english', nullif(` + store.SearchDocumentNameStemSQL("a.name") + `, a.name)), '')
                      || ` + searchBM25NameGap + ` as name
                 from artifacts a where a.id = ` + store.CastableUUID("s.id") + `) n)`
+}
+
+func searchBM25TitleScans(kind, label string, projects searchProjectScope, kinds SearchKinds, p searchBM25Params) (name, ranked, few string) {
+	if kind != "document" {
+		name = searchBM25NameQuery(p)
+		fewTest, rankedTest := searchBM25TitleTests(name)
+		return name, searchBM25RankedTitleScan(kind, label, searchBM25Filters(projects, kinds, p), name, rankedTest),
+			searchBM25FewTitlesScan(kind, label, searchBM25Filters(projects, 0, p), name, fewTest)
+	}
+	name = searchBM25DocumentNameQuery(p)
+	fewTest, rankedTest := searchBM25TitleTests(name)
+	vector := searchBM25DocumentVector()
+	return name, searchBM25ConditionAfter(searchBM25RankedTitleScan(kind, label, searchBM25FiltersOn(projects, kinds, p, ""), name, rankedTest), searchBM25Condition(p, vector)),
+		searchBM25FewTitlesScan(kind, label, searchBM25FiltersOn(projects, 0, p, vector), name, fewTest)
 }
 
 func searchBM25ConditionAfter(scan, condition string) string {
@@ -170,10 +177,16 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
 	label := searchBM25Label(projects)
 	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
-	nameQuery := searchBM25NameQuery(p)
 	allKindMissing := missing.Has(searchBM25Index)
-	var scans, named, scored, conditions, ctes []string
+	var scans, titleScans, titleNames, scored, conditions, ctes []string
 	for index, kind := range SearchIndexedKinds {
+		if titles && searchBM25Named(kind) {
+			name, ranked, few := searchBM25TitleScans(kind, label, projects, kinds, p)
+			titleNames = append(titleNames, " when "+store.QuoteLiteral(kind)+" then "+name)
+			if kinds&(1<<index) == 0 {
+				titleScans = append(titleScans, ranked, few)
+			}
+		}
 		if kinds&(1<<index) != 0 {
 			continue
 		}
@@ -196,23 +209,8 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			}
 			scans = append(scans, body)
 		}
-		if titles && searchBM25Named(kind) {
-			named = append(named, kind)
-		}
 	}
-	for _, kind := range named {
-		name := searchBM25TitleName(p, kind)
-		few, ranked := searchBM25TitleTests(name)
-		if kind == "document" {
-			vector := searchBM25DocumentVector()
-			scans = append(scans,
-				searchBM25ConditionAfter(searchBM25RankedTitleScan(kind, label, searchBM25FiltersOn(projects, kinds, p, ""), name, ranked), searchBM25Condition(p, vector)),
-				searchBM25FewTitlesScan(kind, label, searchBM25FiltersOn(projects, 0, p, vector), name, few))
-			continue
-		}
-		scans = append(scans, searchBM25RankedTitleScan(kind, label, filters, name, ranked),
-			searchBM25FewTitlesScan(kind, label, unkinded, name, few))
-	}
+	scans = append(scans, titleScans...)
 	var lists []string
 	if len(scans) > 0 {
 		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
@@ -223,7 +221,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		}
 		title := ""
 		if titles {
-			titleName := "(case when c.kind = 'document' then " + searchBM25DocumentNameQuery(p) + " else " + nameQuery + " end)"
+			titleName := "(case c.kind" + strings.Join(titleNames, "") + " end)"
 			title = fmt.Sprintf(`
                              union all
                              select %[1]s, bm25_text_bm25query_score(c.name, to_bm25query(%[2]s, %[3]s)), cs.score

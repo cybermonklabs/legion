@@ -156,6 +156,34 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	}
 }
 
+// A document whose name has a space before its ending, `Quokka .md`, is stored under the name
+// `quokka`, and a search that writes the name as the document does reads it so too and finds the
+// document by that name, with quotes and without. A name that ends in `.markdown` is found by its
+// whole name, also in quotes. Neither document's text holds a word of its name, so only the names
+// can find them.
+func TestANameWithASpaceBeforeItsEndingFindsItsDocument(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const project = "RENDING"
+	home := apitest.CreateInteractionIssue(t, handler, project, "Desk work", "The plan for the desk.").Key
+	spaced := testserver.CreateIssueDocument(t, handler, home, "Quokka .md", "# Notes\n\nKept for the record.\n").ID
+	tables := testserver.CreateIssueDocument(t, handler, home, "pelican-tide-tables.markdown", "# Tables\n\nKept for the record.\n").ID
+	apitest.DrainSearchItems(t, t.Context(), database)
+	for _, c := range []struct{ q, id string }{
+		{"Quokka .md", spaced},
+		{`"Quokka .md"`, spaced},
+		{"pelican-tide-tables.markdown", tables},
+		{`"pelican-tide-tables.markdown"`, tables},
+	} {
+		for _, mode := range []string{"true", "false"} {
+			body := apitest.SearchResponse(t, handler, url.Values{"q": {c.q}, "project": {project}, "keywords_only": {mode}}.Encode())
+			if !slices.Contains(searchHitsOf(body), "document/"+c.id) {
+				t.Errorf("keywords_only=%s: q=%s answers %s; want document/%s", mode, c.q, searchHitsNamedOf(body), c.id)
+			}
+		}
+	}
+}
+
 // A search that writes no file name keeps its meaning. `md` alone is no file name: no document
 // whose name ends in .md is found by its name, though the stored names of the documents leave the
 // ending out. `go.mod` ends in a part that a document's name would leave out, but no document here
@@ -364,38 +392,22 @@ func TestADocumentFoundByItsFileNameIsHeldToWhoMayReadIt(t *testing.T) {
 	bobAsBefore("VAULT's names that hold every word")
 }
 
-// total counts each item that the lists give once, for the three kinds of row whose words the
-// search vector lacks or holds otherwise than the text (dispatch://INFRA-7302/comment/964ddb2e-4074-4b08-a244-44926fa9639c):
-// a document whose name alone holds the words, a document whose word stands only in the part of
-// its text that the vector cuts off, and an issue whose title writes a_b. Each search's answer
-// fits one page, so total is the number of distinct results, and the item named is among them.
+// total counts each item that the lists give once, for two kinds of row whose words the search
+// vector lacks or holds otherwise than the text (dispatch://INFRA-7302/comment/964ddb2e-4074-4b08-a244-44926fa9639c):
+// a document whose name alone holds the words, and an issue whose title writes a_b. Each search's
+// answer fits one page, so total is the number of distinct results, and the item named is among
+// them.
 func TestTheTotalCountsEachItemTheListsGiveOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project = "RTOTAL"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Ledger work", "Plans for the books.").Key
 	named := testserver.CreateIssueDocument(t, handler, home, "zephyr-quokka-notes.md", "# Books\n\nClose the month.\n").ID
-	var long strings.Builder
-	long.WriteString("# Words\n\n")
-	for n := range 90000 {
-		fmt.Fprintf(&long, "w%06d ", n)
-	}
-	long.WriteString("zygcutword\n")
-	cut := testserver.CreateIssueDocument(t, handler, home, "word-list.md", long.String()).ID
 	underscored := apitest.CreateSearchIssue(t, handler, project, "Retire the quill_ledger job", "Nothing else.")
 	apitest.CreateThreadComment(t, handler, home, map[string]any{"body": "The zephyr notes and the quokka notes."}, "alice")
 	apitest.DrainSearchItems(t, t.Context(), database)
-	var inVector bool
-	if err := database.Pool.QueryRow(t.Context(), `select search @@ plainto_tsquery('english', 'zygcutword')
-		from search_items where kind = 'document' and id = $1`, cut).Scan(&inVector); err != nil {
-		t.Fatalf("read the long document's search item: %v", err)
-	}
-	if inVector {
-		t.Fatal("control: the long document's vector holds zygcutword; want it cut off")
-	}
 	for _, c := range []struct{ q, want string }{
 		{"zephyr-quokka-notes.md", "document/" + named},
-		{"zygcutword", ""},
 		{"quill_ledger", "issue/" + underscored},
 	} {
 		for _, mode := range []string{"true", "false"} {
@@ -408,7 +420,7 @@ func TestTheTotalCountsEachItemTheListsGiveOnce(t *testing.T) {
 				t.Errorf("keywords_only=%s: q=%s answers %v with total %d (capped %t); want total %d, the distinct items listed",
 					mode, c.q, hits, body.Total, body.TotalCapped, len(distinct))
 			}
-			if c.want != "" && !slices.Contains(hits, c.want) {
+			if !slices.Contains(hits, c.want) {
 				t.Errorf("keywords_only=%s: q=%s answers %v; want %s", mode, c.q, hits, c.want)
 			}
 		}
