@@ -126,6 +126,63 @@ jobs:
             exit 1
           fi
 
+      # Trial only (do not merge): once a second, the runner's available memory and, for each Java
+      # process, its resident memory, its last -Xmx and its Bazel output base.
+      - name: 'Trial: sample memory each second'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/memory-sampler.py" <<'PY'
+          import os
+          import sys
+          import time
+
+          out = open(sys.argv[1], 'a', buffering=1)
+          while True:
+              now = time.time()
+              info = {}
+              with open('/proc/meminfo') as f:
+                  for line in f:
+                      key, rest = line.split(':', 1)
+                      info[key] = int(rest.split()[0])
+              others, top, java = 0, ('-', 0), []
+              for pid in os.listdir('/proc'):
+                  if not pid.isdigit():
+                      continue
+                  try:
+                      with open(f'/proc/{pid}/status') as f:
+                          status = f.read()
+                      name, rss = '', 0
+                      for line in status.splitlines():
+                          if line.startswith('Name:'):
+                              name = line[5:].strip()
+                          elif line.startswith('VmRSS:'):
+                              rss = int(line.split()[1])
+                      if name == 'java':
+                          with open(f'/proc/{pid}/cmdline', 'rb') as f:
+                              args = f.read().decode(errors='replace').split('\0')
+                          xmx = [a for a in args if a.startswith('-Xmx')]
+                          base = [a.split('=', 1)[1] for a in args if a.startswith('--output_base=')]
+                          java.append((pid, rss, xmx[-1] if xmx else 'none', base[0] if base else '-'))
+                      else:
+                          others += rss
+                          if rss > top[1]:
+                              top = (name, rss)
+                  except (OSError, ValueError, IndexError):
+                      continue
+              out.write('M\t%d\t%d\t%d\t%d\t%d\t%s\t%d\n' % (
+                  now, info['MemTotal'], info['MemAvailable'], info.get('SwapTotal', 0) - info.get('SwapFree', 0),
+                  others, top[0], top[1]))
+              for pid, rss, xmx, base in java:
+                  out.write('J\t%d\t%s\t%d\t%s\t%s\n' % (now, pid, rss, xmx, base))
+              time.sleep(max(0.0, 1.0 - (time.time() - now)))
+          PY
+          setsid nohup python3 -I "$RUNNER_TEMP/memory-sampler.py" "$RUNNER_TEMP/memory-samples.tsv" \
+            > "$RUNNER_TEMP/memory-sampler.log" 2>&1 < /dev/null &
+          sleep 3
+          test -s "$RUNNER_TEMP/memory-samples.tsv"
+          echo "Memory sampler started; first sample: $(head -n 1 "$RUNNER_TEMP/memory-samples.tsv")"
+
       - name: Free disk space
         id: free-disk
         background: true
@@ -1053,6 +1110,68 @@ jobs:
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
+
+      # Trial only (do not merge): the lowest available memory, and each Java process's peak.
+      - name: 'Trial: report memory samples'
+        if: always() && steps.package-check.outcome != 'failure'
+        working-directory: .
+        run: |
+          python3 -I - "$RUNNER_TEMP/memory-samples.tsv" <<'PY'
+          import collections
+          import datetime
+          import sys
+
+          def at(seconds):
+              return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime('%H:%M:%SZ')
+
+          def mib(kib):
+              return kib // 1024
+
+          samples, java = [], collections.defaultdict(list)
+          try:
+              lines = open(sys.argv[1]).read().splitlines()
+          except OSError as error:
+              sys.exit(f'Trial memory: UNKNOWN, no sample file ({error})')
+          for line in lines:
+              f = line.split('\t')
+              if f[0] == 'M' and len(f) == 8:
+                  samples.append((int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), f[6], int(f[7])))
+              elif f[0] == 'J' and len(f) == 6:
+                  java[int(f[1])].append((f[2], int(f[3]), f[4], f[5]))
+          if not samples:
+              sys.exit('Trial memory: UNKNOWN, the sampler wrote no sample')
+          total = samples[0][1]
+          print(f'Trial memory: {len(samples)} samples from {at(samples[0][0])} to {at(samples[-1][0])}; MemTotal {mib(total)} MiB')
+          low = min(samples, key=lambda s: s[2])
+          print(f'Trial memory: minimum MemAvailable {mib(low[2])} MiB at {at(low[0])}, so {mib(total - low[2])} MiB in use; '
+                f'swap used {mib(low[3])} MiB; other processes {mib(low[4])} MiB, the largest {low[5]} at {mib(low[6])} MiB')
+          for pid, rss, xmx, base in java.get(low[0], []):
+              print(f'  then: java {pid} {xmx} RSS {mib(rss)} MiB, output base {base}')
+          print(f'Trial memory: peak swap used {mib(max(s[3] for s in samples))} MiB')
+          if java:
+              sums = {when: sum(p[1] for p in procs) for when, procs in java.items()}
+              when = max(sums, key=sums.get)
+              avail = {s[0]: s[2] for s in samples}
+              print(f'Trial memory: peak summed Java RSS {mib(sums[when])} MiB at {at(when)}, MemAvailable then {mib(avail.get(when, 0))} MiB')
+              for pid, rss, xmx, base in java[when]:
+                  print(f'  then: java {pid} {xmx} RSS {mib(rss)} MiB, output base {base}')
+          else:
+              print('Trial memory: UNKNOWN, no Java process was seen')
+          servers = {}
+          for when, procs in java.items():
+              for pid, rss, xmx, base in procs:
+                  s = servers.setdefault((pid, xmx, base), [rss, when, when, when])
+                  if rss > s[0]:
+                      s[0], s[1] = rss, when
+                  s[2], s[3] = min(s[2], when), max(s[3], when)
+          print('Trial memory: each Java process, by first sample: pid, -Xmx, peak RSS, when, first and last sample, output base')
+          for (pid, xmx, base), (peak, when, first, last) in sorted(servers.items(), key=lambda kv: kv[1][2]):
+              print(f'  {pid} {xmx} {mib(peak)} MiB at {at(when)}, {at(first)} to {at(last)}, {base}')
+          print('Trial memory: every 30 s: time, MemAvailable MiB, then each Java process as -Xmx:RSS MiB')
+          for s in samples[::30]:
+              procs = ' '.join(f'{xmx}:{mib(rss)}' for _, rss, xmx, _ in java.get(s[0], []))
+              print(f'  {at(s[0])} {mib(s[2])} {procs}')
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.package-check.outcome != 'failure'
