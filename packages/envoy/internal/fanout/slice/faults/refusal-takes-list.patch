@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -161,7 +161,6 @@
+ func (s *session) takeRow(stored native.FanoutRow) {
+ 	own := s.row
+ 	s.row = cloneRow(stored)
+-	s.row.List, s.row.PreviousList = own.List, own.PreviousList
+ 	s.row.FromChange, s.row.SubagentBeforeList, s.row.ReadyOwed = own.FromChange, own.SubagentBeforeList, own.ReadyOwed
+ 	s.row.RemovalSeq = max(own.RemovalSeq, stored.RemovalSeq)
+ 	s.source, s.tell = "", true

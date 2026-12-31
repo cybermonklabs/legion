@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/owner/look.go b/packages/envoy/internal/fanout/owner/look.go
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -125,7 +125,7 @@
+ 		}
+ 	}
+ 	if !seen.yielding {
+-		for _, c := range p.yielding(min(over, 1)) {
++		for _, c := range p.yielding(over) {
+ 			p.running.Go(func() { p.yield(run, c) })
+ 		}
+ 	}

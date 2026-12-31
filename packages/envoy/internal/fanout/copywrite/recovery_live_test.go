@@ -4,16 +4,20 @@ package copywrite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -29,7 +33,7 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	}
 	w.Known("held", 2, time.Now().UnixNano())
 	c.MessageID, m.Seq = fmt.Sprintf("%064x", 2), 2
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer != (Answer{Outcome: Unknown, Seq: 1}) || got.Cause != LowerNumber || got.Err == nil {
 		t.Fatalf("lower number did not hold session: %+v", got)
 	}
 	waiting := make(chan Result, 1)
@@ -165,7 +169,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	done := make(chan Result, 5)
+	done := make(chan Result, 4)
 	enqueue := func(seq uint64) {
 		c, m := copyFor("session", contextID, seq)
 		w.Send(c, m, func(r Result) { done <- r })
@@ -176,7 +180,6 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first publish did not start")
 	}
-	enqueue(15)
 	gap, gapMessage := copyFor("session", contextID, 15)
 	gap.Kind = native.SessionLiveGap
 	var err error
@@ -188,15 +191,15 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	enqueue(20)
 	enqueue(30)
 	close(release)
-	for i := range 5 {
+	for i := range 4 {
 		got := result(t, done)
 		if got.Answer.Outcome != Stored || got.Err != nil {
 			t.Fatalf("covered queue result: %+v", got)
 		}
-		if want, covered := map[int]uint64{0: 10, 1: 20, 3: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
-			t.Fatalf("covered result does not name the nearest standing copy, that of %d: %+v", want, got)
+		if want, covered := map[int]uint64{0: 10, 2: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
+			t.Fatalf("covered result does not name its own standing copy, that of %d: %+v", want, got)
 		}
-		if i == 2 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
+		if i == 1 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
 			t.Fatalf("source watermark suppressed gap: %+v", got)
 		}
 	}
@@ -283,6 +286,64 @@ func TestRefusalFloorCoversCopiesQueuedLater(t *testing.T) {
 	}
 }
 
+func TestAWriteThatIsTriedAgainKeepsNoEntryTwice(t *testing.T) {
+	js, _ := clusterWriter(t)
+	mail := func(seq uint64) owed {
+		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
+	}
+	store(t, js, "session", mail(10))
+	var writes atomic.Int32
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		if writes.Add(1) <= 5 {
+			return nil, &jetstream.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}
+		}
+		return js.PublishMsg(ctx, msg, opts...)
+	}}, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.Known("session", 1, 1)
+	c, m := mail(11)()
+	got := send(t, w, c, m)
+	w.mu.Lock()
+	kept := len(w.sessions["session"].read)
+	w.mu.Unlock()
+	if got.Answer.Outcome != Stored || got.Answer.Seq != 2 || kept > 1 {
+		t.Fatalf("a copy stored at its sixth write: %+v; the writer keeps %d entries of a mailbox that held one", got, kept)
+	}
+}
+
+func TestARefusalAtZeroEndsTheCopyAndHoldsItsSession(t *testing.T) {
+	js, reads := clusterWriter(t)
+	var refused atomic.Int32
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		if strings.HasPrefix(msg.Subject, mailbox("session")) {
+			refused.Add(1)
+			return nil, &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 0"}
+		}
+		return js.PublishMsg(ctx, msg, opts...)
+	}}, Config{MailboxID: "mailbox", QuietOpen: 1})
+	t.Cleanup(w.cancel)
+	done := make(chan Result, 1)
+	c, m := copyFor("session", strings.Repeat("a", 64), 1)
+	w.Send(c, m, func(r Result) { done <- r })
+	select {
+	case got := <-done:
+		if got.Answer.Outcome != Unknown || !errors.Is(got.Err, bus.ErrUnreadableSubject) || refused.Load() != 1 {
+			t.Fatalf("the copy whose mailbox the server cannot read: %+v after %d writes, want no answer after one", got, refused.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the copy whose mailbox the server cannot read has no result after %d writes", refused.Load())
+	}
+	next, message := copyFor("session", strings.Repeat("a", 64), 2)
+	w.Send(next, message, func(Result) {})
+	other, message := copyFor("other", strings.Repeat("a", 64), 3)
+	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
+		t.Fatalf("another quiet session's copy: %+v", got)
+	}
+	if standing := held(t, reads, "session"); len(standing) != 0 || refused.Load() != 1 {
+		t.Fatalf("the mailbox holds %q after %d writes, want the held session's next copy to wait", kinds(standing), refused.Load())
+	}
+}
+
 func TestRefusalFloorDoesNotCoverAnEarlierStay(t *testing.T) {
 	js, reads := clusterWriter(t)
 	contextID := strings.Repeat("a", 64)
@@ -345,9 +406,9 @@ func TestStayChangeClearsTheRefusalFloor(t *testing.T) {
 	closeWriter(t, old)
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	c, m = copyFor("session", contextID, 60)
+	c, m = copyFor("session", contextID, 100)
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 1 {
-		t.Fatalf("present-stay refusal did not cover source 60: %+v", got)
+		t.Fatalf("present-stay refusal did not cover source 100: %+v", got)
 	}
 	c, m = copyFor("session", contextID, 51)
 	c.Change = 2
@@ -411,7 +472,7 @@ func TestInvalidHeaderDoesNotPublish(t *testing.T) {
 			case "mailbox-before":
 				w.Known(name, native.JSONSequenceMax+1, time.Now().UnixNano())
 			}
-			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 				t.Fatalf("invalid header accepted: %+v", got)
 			}
 		})
@@ -526,7 +587,7 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 			c, m := copyFor(name, contextID, 40)
 			got := send(t, w, c, m)
 			if name == "missing-change" || name == "bad-change" {
-				if got.Answer.Outcome != Unknown || got.Err == nil {
+				if got.Answer.Outcome != Unknown || got.Cause != RecoveryRequired || got.Err == nil {
 					t.Fatalf("bad gap header established a floor: %+v", got)
 				}
 				return

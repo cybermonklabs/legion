@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/route.go b/packages/envoy/internal/fanout/route/route.go
+--- a/packages/envoy/internal/fanout/route/route.go
++++ b/packages/envoy/internal/fanout/route/route.go
+@@ -359,7 +359,7 @@
+ 	s.setCurrent(listed, ss, &e)
+ 	var verdict Verdict
+ 	var reason string
+-	if prev != nil && prev.WriteID != e.WriteID && e.WriteBefore != prev.WriteID && !told {
++	if prev != nil && prev.WriteID != e.WriteID && e.WriteBefore != prev.WriteID && !told && s.border < 0 {
+ 		reason = native.FanoutGapListChainBroken
+ 	}
+ 	dropped := droppedProjects(prev, &e)

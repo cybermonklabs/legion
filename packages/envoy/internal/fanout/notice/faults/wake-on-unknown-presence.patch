@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/notice/notice.go b/packages/envoy/internal/fanout/notice/notice.go
+--- a/packages/envoy/internal/fanout/notice/notice.go
++++ b/packages/envoy/internal/fanout/notice/notice.go
+@@ -213,9 +213,6 @@
+ }
+ 
+ func (n *Notices) isAbsent(ctx context.Context, service func() ReadService, session string) bool {
+-	if !service().isContinuous(n.clock.Now()) {
+-		return false
+-	}
+ 	bounded, cancel := n.clock.WithTimeout(ctx, requestTimeout)
+ 	defer cancel()
+ 	newest, err := n.presences.Newest(bounded, session)

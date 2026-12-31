@@ -161,7 +161,7 @@ func ciEventsLimit() *ByteLimit {
 
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
-	return []Store{
+	return append([]Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
@@ -338,7 +338,7 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}
+	}, fanoutStores()...)
 }
 
 func presenceStream() *nats.StreamConfig {
