@@ -29,16 +29,18 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities and a project's documents.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities, a project's documents, the steps of an issue and the projects of the Settings pages.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
   A walk that fails a check starts again, and after three walks the read fails, since a partial list would look complete.
-  Those checks miss three combinations of changes within one walk.
+  Each caller says in `rowsMove` whether its rows can move, and if they can, what must be equal: named fields of the row that two pages share, or two whole walks.
+  With the key of the shared row alone, those checks miss three combinations of changes within one walk.
   When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
   When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
   When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
   A project's documents come oldest first, so none of them moves and a new one comes last.
+  The projects come by key, which never changes, so none of them moves.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
   When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
   All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
@@ -51,7 +53,7 @@ Each concern goes through one module (paths under `web/src/`):
   Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
-- A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
+- A priority's history: `wholeGrowingList` in `api/whole-list.ts` reads it oldest first, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
   An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
