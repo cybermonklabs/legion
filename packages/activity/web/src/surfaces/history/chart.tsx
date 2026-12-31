@@ -13,6 +13,8 @@ import {
   doneByWords,
   lengthWords,
   markWord,
+  presenceWords,
+  sessionShort,
   shortened,
   stateMeaning,
   stateWord,
@@ -20,12 +22,26 @@ import {
   visibleRows,
 } from "./present";
 
+type Presence = HistoryRow["presence"][number];
+
 /** What the reader clicked: a span of a row's lane, a mark, a period, or a milestone. */
 export type Picked =
   | { row: HistoryRow; span: HistorySpan }
   | { row: HistoryRow; mark: HistoryMark }
+  | { row: HistoryRow; presence: Presence }
   | { period: Period }
   | { milestone: Milestone | null; promises: PromisedDate[] };
+
+/** Whether any row has an agent session's writes or claims: else the page draws no lane for them. */
+const hasSessions = (history: History) =>
+  [history.all, ...history.rows].some((row) => row.presence.length > 0 || row.claims.length > 0);
+
+/** The words for a part of the agent sessions lane, with the sessions on it that claimed no issue. */
+function presenceLabel(row: HistoryRow, part: Presence, readAt: string): string {
+  const words = presenceWords(part.sessions.length, part.from, part.to, readAt);
+  const unattributed = part.sessions.filter((id) => row.unattributed.includes(id)).length;
+  return unattributed > 0 ? `${words}; ${unattributed} not attributed to an issue` : words;
+}
 
 const glyph: Record<HistoryMark["kind"], string> = {
   spec: "history-mark-version",
@@ -42,13 +58,36 @@ function Bar({
   row,
   start,
   length,
+  until,
+  readAt,
+  sessions,
   onPick,
 }: {
   row: HistoryRow;
   start: number;
   length: number;
+  /** Where the bars end: the issue's close, or now. */
+  until: number;
+  readAt: string;
+  /** Whether to draw the agent sessions lane. */
+  sessions: boolean;
   onPick: (picked: Picked) => void;
 }) {
+  // The agent sessions lane keeps to the axis like the other lanes: a part or a claim starts at
+  // the axis start at the earliest and ends at the issue's close or now at the latest.
+  const place = (fromIso: string, to: number) => {
+    const from = Math.max(Date.parse(fromIso), start);
+    const end = Math.min(to, until);
+    if (end <= from) return null;
+    return {
+      left: `${((from - start) / length) * 100}%`,
+      width: `${Math.max(0.15, ((end - from) / length) * 100)}%`,
+    };
+  };
+  // A claim not released runs to now, and one past the row's last close stops at that close.
+  const now = Date.parse(readAt);
+  const lastLife = row.lives.at(-1);
+  const rowEnd = lastLife?.to ? Date.parse(lastLife.to) : now;
   const left = (iso: string) => ((Date.parse(iso) - start) / length) * 100;
   const lane = (spans: HistorySpan[], which: "wait" | "work") =>
     spans.map((span) => {
@@ -67,9 +106,49 @@ function Bar({
       );
     });
   return (
-    <div className="history-track">
+    <div className={sessions ? "history-track history-track-sessions" : "history-track"}>
       {lane(row.spans, "wait")}
       {lane(row.work, "work")}
+      {sessions &&
+        row.claims.map((claim, index) => {
+          const style = place(
+            claim.from,
+            Math.min(claim.to === null ? now : Date.parse(claim.to), rowEnd)
+          );
+          if (!style) return null;
+          const words = `Claimed by agent session ${sessionShort(claim.session)}, ${timeLabel(claim.from)} to ${claim.to ? timeLabel(claim.to) : "now, not released"}`;
+          return (
+            <a
+              key={`claim-${claim.session}-${claim.from}-${index}`}
+              className="history-claim"
+              href={claim.ref.href}
+              target="_blank"
+              rel="noreferrer"
+              style={style}
+              title={`${words}: ${claim.ref.label}`}
+            >
+              <span className="sr-only">{`${row.key}: ${words}`}</span>
+            </a>
+          );
+        })}
+      {sessions &&
+        row.presence.map((part, index) => {
+          const style = place(part.from, Date.parse(part.to));
+          if (!style) return null;
+          const words = presenceLabel(row, part, readAt);
+          const unattributed = part.sessions.some((id) => row.unattributed.includes(id));
+          return (
+            <button
+              type="button"
+              key={`presence-${part.from}-${index}`}
+              className={`history-span history-span-presence history-presence${unattributed ? " history-presence-unattributed" : ""}`}
+              style={style}
+              title={words}
+              aria-label={`${row.key}: ${words}`}
+              onClick={() => onPick({ row, presence: part })}
+            />
+          );
+        })}
       {row.marks.map((mark, index) => (
         <button
           type="button"
@@ -266,6 +345,14 @@ export function HistoryChart({
   }, [history.rows]);
   const ticks = axisTicks(start, end, 10);
   const nowLeft = ((Date.parse(history.readAt) - start) / length) * 100;
+  const lanes = {
+    start,
+    length,
+    until,
+    readAt: history.readAt,
+    sessions: hasSessions(history),
+    onPick,
+  };
   const label = (row: HistoryRow, extra?: ReactNode) => (
     <div className="history-label" style={{ paddingLeft: `${row.depth * 14}px` }}>
       {extra}
@@ -305,7 +392,7 @@ export function HistoryChart({
           <div className="history-label">
             <strong>All of {history.issue.key}</strong>
           </div>
-          <Bar row={history.all} start={start} length={length} onPick={onPick} />
+          <Bar row={history.all} {...lanes} />
         </div>
         {rows.map((row) => (
           <div className="history-row" key={row.key}>
@@ -340,7 +427,7 @@ export function HistoryChart({
                 <span className="history-toggle-space" />
               )
             )}
-            <Bar row={row} start={start} length={length} onPick={onPick} />
+            <Bar row={row} {...lanes} />
           </div>
         ))}
         {history.issue.closedAt === null && (
@@ -396,6 +483,25 @@ export function Legend({ history }: { history: History }) {
             <span className="history-quiet">{lengthWords(totals.get(state) ?? 0)}</span>
           </li>
         ))}
+      {hasSessions(history) && (
+        <>
+          <li className="history-quiet">
+            Agent sessions lane: <span className="history-swatch history-presence" /> sessions wrote{" "}
+            {history.rows.some((row) => row.unattributed.length > 0) && (
+              <>
+                <span className="history-swatch history-presence history-presence-unattributed" />{" "}
+                with sessions not attributed to an issue{" "}
+              </>
+            )}
+            <span className="history-swatch history-claim-key" /> a session held the issue
+          </li>
+          <li className="history-quiet history-presence-rule">
+            An agent session shows on the row of the first issue it claimed, with all its writes;
+            sessions that claimed none of these issues show on {history.issue.key} as not
+            attributed.
+          </li>
+        </>
+      )}
       <li className="history-quiet">
         Marks: <span className="history-mark-key history-mark-version" /> spec or plan version{" "}
         <span className="history-mark-key history-mark-approved" /> approved{" "}
@@ -476,6 +582,7 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
       </div>
     );
   }
+  if ("presence" in picked) return <PresenceDetail {...picked} history={history} />;
   if ("mark" in picked) {
     const { mark, row } = picked;
     return (
@@ -562,6 +669,76 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
           ))}
           {span.causes.length > 20 && <li>and {span.causes.length - 20} more</li>}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A part of the agent sessions lane: the sessions that wrote in it, and the claims that held in
+ * its time, of this issue or by one of these sessions on any issue, with links.
+ */
+function PresenceDetail({
+  row,
+  presence,
+  history,
+}: {
+  row: HistoryRow;
+  presence: Presence;
+  history: History;
+}) {
+  const from = Date.parse(presence.from);
+  const to = Date.parse(presence.to);
+  const now = Date.parse(history.readAt);
+  const sessions = new Set(presence.sessions);
+  const claims = history.rows
+    .flatMap((item) =>
+      item.claims
+        .filter((claim) => item.key === row.key || sessions.has(claim.session))
+        .map((claim) => ({ ...claim, key: item.key }))
+    )
+    .filter(
+      (claim) =>
+        Date.parse(claim.from) < to && (claim.to === null ? now : Date.parse(claim.to)) > from
+    )
+    .sort((a, b) => Date.parse(a.from) - Date.parse(b.from));
+  return (
+    <div className="history-detail" aria-live="polite">
+      <p>
+        <span className="history-swatch history-presence" />{" "}
+        <strong>{row.key === history.all.key ? `All of ${history.issue.key}` : row.key}</strong>:{" "}
+        {presenceLabel(row, presence, history.readAt)} ({lengthWords(to - from)})
+      </p>
+      <p className="history-quiet">
+        Each event by a session counts for the {history.workHours} hours after it. An agent session
+        shows on the row of the first issue it claimed, with all its writes.
+      </p>
+      <p className="history-quiet">The sessions that wrote:</p>
+      <ul aria-label="Agent sessions in this time">
+        {presence.sessions.map((id) => (
+          <li key={id}>
+            <code title={id}>{sessionShort(id)}</code>
+            {row.unattributed.includes(id) ? ": not attributed to an issue" : ""}
+          </li>
+        ))}
+      </ul>
+      {claims.length === 0 ? (
+        <p className="history-quiet">No claim held in this time.</p>
+      ) : (
+        <>
+          <p className="history-quiet">The claims that held in this time:</p>
+          <ul aria-label="Claims that held in this time">
+            {claims.map((claim, index) => (
+              <li key={`${claim.key}-${claim.session}-${claim.from}-${index}`}>
+                <code title={claim.session}>{sessionShort(claim.session)}</code> held {claim.key},{" "}
+                {timeLabel(claim.from)} to {claim.to ? timeLabel(claim.to) : "now"}.{" "}
+                <a href={claim.ref.href} target="_blank" rel="noreferrer">
+                  {claim.ref.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );

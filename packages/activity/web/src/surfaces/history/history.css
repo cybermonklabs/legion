@@ -542,3 +542,40 @@
   outline-offset: 1px;
   z-index: 3;
 }
+/* The agent sessions lane: under the work lane. A part shows when the sessions shown on the row
+   wrote; an outline shows when a session held the issue, from its claim to its release or now. */
+.history-track-sessions {
+  height: 40px;
+}
+.history-presence {
+  background: var(--color-page-quiet);
+}
+.history-presence-unattributed {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--color-page-quiet) 0 3px,
+    var(--color-page-paper) 3px 5px
+  );
+}
+.history-span-presence {
+  top: 32px;
+  height: 5px;
+  z-index: 1;
+}
+.history-claim,
+.history-claim-key {
+  box-sizing: border-box;
+  border: 1px solid var(--color-page-ink);
+  border-radius: 2px;
+  background: transparent;
+}
+.history-claim {
+  position: absolute;
+  top: 30px;
+  height: 9px;
+}
+.history-claim:focus-visible {
+  outline: 2px solid var(--color-page-ink);
+  outline-offset: 1px;
+  z-index: 3;
+}

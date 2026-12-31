@@ -199,3 +199,17 @@ export function visibleRows(rows: readonly HistoryRow[], open: ReadonlySet<strin
   }
   return visible;
 }
+
+/**
+ * A session id short enough for a list: its start and its end. A session id is a UUIDv7, whose
+ * first characters are its start time, so two sessions started in the same minute share them.
+ */
+export function sessionShort(id: string): string {
+  return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+/** A part of the agent sessions lane in words: "2 agent sessions wrote, 5 Jan 10:00 UTC to now". */
+export function presenceWords(count: number, from: string, to: string, readAt: string): string {
+  const end = Date.parse(to) >= Date.parse(readAt) ? "now" : timeLabel(to);
+  return `${count} agent ${count === 1 ? "session" : "sessions"} wrote, ${timeLabel(from)} to ${end}`;
+}
