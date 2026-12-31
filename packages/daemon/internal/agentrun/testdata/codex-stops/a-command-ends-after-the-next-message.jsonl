@@ -18,6 +18,7 @@
 {"ms":4759.4,"row":{"at":4739.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p2","client_id":"p2","content":[{"type":"text","text":"p2"}]}}}}
 {"ms":4766.7,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
 {"ms":5743.5,"row":{"at":5740.0,"type":"token_usage_record","payload":{}}}
+{"ms":5756.2,"row":{"at":5753.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":5773.0,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":5773.9,"adapter":"answers","id":"p2","result":"end_turn"}
 {"ms":12100.1,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","_meta":{"terminal_output_delta":{"data":"WCB7402\n"}}}}

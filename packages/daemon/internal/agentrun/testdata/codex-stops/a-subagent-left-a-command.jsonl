@@ -25,6 +25,7 @@
 {"ms":3996.0,"row":{"at":3996.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-3","output":[{"type":"input_text","text":"Script completed\nWall time 1.2 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"7f4e6f\",\"wall_time_seconds\":1.001036638,\"session_id\":55368,\"original_token_count\":0,\"output\":\"\"}"}]}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":4021.9,"row":{"at":4021.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"55368":{"status":"Running"}}}}}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":4483.7,"row":{"at":4484.0,"type":"token_usage_record","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":4495.6,"row":{"at":4493.0,"type":"event_msg","payload":{"type":"task_complete"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":4500.4,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
 {"ms":4502.8,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-4","status":"failed","_meta":{"terminal_exit":{"exit_code":null,"signal":null}}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":4505.6,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","state":{"state":"idle","stopReason":"end_turn"}}}

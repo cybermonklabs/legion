@@ -22,5 +22,6 @@
 {"ms":14137.3,"row":{"at":14135.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"56129":{"status":"Exited"}}}}}}}
 {"ms":14147.9,"row":{"at":14146.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p2","client_id":"p2","content":[{"type":"text","text":"p2"}]}}}}
 {"ms":16628.6,"row":{"at":16626.0,"type":"token_usage_record","payload":{}}}
+{"ms":16646.3,"row":{"at":16636.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":16648.4,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":16648.5,"adapter":"answers","id":"p2","result":"end_turn"}

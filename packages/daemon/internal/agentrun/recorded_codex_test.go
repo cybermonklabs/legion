@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
@@ -60,6 +61,16 @@ func onCodex(t *testing.T) *rig {
 			t.Fatal(err)
 		}
 		return overCodex{program, reader}
+	}
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		answered := turn.Reply("OK")
+		for _, row := range []map[string]any{
+			{"at": 0, "type": "token_usage_record", "payload": map[string]any{}},
+			{"at": 0, "type": "event_msg", "payload": map[string]any{"type": "task_complete"}},
+		} {
+			r.codexWrites(recorded{Row: row}, time.Now(), nil)
+		}
+		return answered
 	}
 	return r
 }

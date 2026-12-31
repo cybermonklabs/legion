@@ -5,6 +5,7 @@
 {"ms":106.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
 {"ms":131.5,"row":{"at":123.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
 {"ms":906.4,"row":{"at":904.0,"type":"token_usage_record","payload":{}}}
+{"ms":918.3,"row":{"at":916.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":942.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":972.2,"adapter":"answers","id":"p1","result":"end_turn"}
 {"ms":972.7,"launcher":"prompt","id":"p2"}
@@ -17,6 +18,7 @@
 {"ms":3261.9,"row":{"at":3259.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":[{"type":"input_text","text":"Script completed\nWall time 1.2 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"5a4a12\",\"wall_time_seconds\":1.001349255,\"session_id\":40893,\"original_token_count\":0,\"output\":\"\"}"}]}}}
 {"ms":3282.6,"row":{"at":3280.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"40893":{"status":"Running"}}}}}}}
 {"ms":3831.3,"row":{"at":3815.0,"type":"token_usage_record","payload":{}}}
+{"ms":3876.5,"row":{"at":3852.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":3885.4,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":3886.0,"adapter":"answers","id":"p2","result":"end_turn"}
 {"ms":4891.5,"launcher":"prompt","id":"p3","text":"/compact"}
@@ -30,5 +32,6 @@
 {"ms":7555.1,"row":{"at":7552.0,"type":"compacted","payload":{}}}
 {"ms":7555.7,"row":{"at":7553.0,"type":"world_state","payload":{"full":true,"state":{"command_sessions":{"sessions":{"40893":{"status":"Running"}}}}}}}
 {"ms":7581.7,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}}
+{"ms":7588.5,"row":{"at":7587.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":7590.9,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":7592.1,"adapter":"answers","id":"p3","result":"end_turn"}

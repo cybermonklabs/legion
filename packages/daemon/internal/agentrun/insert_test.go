@@ -537,13 +537,14 @@ func TestAResultThatTheDiskRefusedIsSavedLater(t *testing.T) {
 
 func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ during, dies, command, cancel, client bool }{
+	for name, tc := range map[string]struct{ during, steered, dies, command, cancel, client bool }{
 		"after the stop":                                    {},
 		"after the stop of a client":                        {client: true},
 		"after the stop, and a command comes next":          {command: true},
 		"in the turn, before the stop":                      {during: true},
 		"after the stop, and the launcher dies":             {dies: true},
 		"in the turn, and the launcher dies after the stop": {during: true, dies: true},
+		"steered, and the launcher dies with the stop":      {during: true, steered: true, dies: true},
 		"after the cancel":                                  {cancel: true},
 		"in the turn, before the cancel":                    {during: true, cancel: true},
 	} {
@@ -551,6 +552,7 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := withJobs(t)
+				r.agent.Steering = tc.steered
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() == "Do it." {
@@ -562,6 +564,9 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
 				if tc.during {
 					r.jobEnds("job:call_1", result)
+				}
+				if tc.steered {
+					pass(10 * time.Minute)
 				}
 				switch {
 				case tc.cancel:
@@ -577,7 +582,9 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 				if !tc.during {
 					r.jobEnds("job:call_1", result)
 				}
-				pass(time.Hour)
+				if !tc.steered {
+					pass(time.Hour)
+				}
 				if tc.cancel {
 					wantPrompts(t, r, "Do it.", result)
 					return
@@ -598,6 +605,7 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 					t.Fatalf("the prompts are %q, want %q", got, want)
 				}
 				wantHeld(t, r)
+				wantMarks(t, r)
 			})
 		})
 	}

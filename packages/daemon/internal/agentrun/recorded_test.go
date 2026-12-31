@@ -154,6 +154,10 @@ type left struct {
 
 const writers = "writers.jsonl"
 
+func (r *rig) stays() map[string]string {
+	return map[string]string{"journal": r.settings.Journal, "config": r.agent.ConfigDir, "codex": filepath.Join(r.dir, "codex", "sessions")}
+}
+
 func copyFile(to, from string) error {
 	data, err := os.ReadFile(from)
 	return errors.Join(err, os.WriteFile(to, data, 0o600))
@@ -162,8 +166,10 @@ func copyFile(to, from string) error {
 func (r *rig) leaves(line int) left {
 	r.t.Helper()
 	now := left{line: line, dir: r.t.TempDir(), ends: r.daemon.ends()}
-	err := errors.Join(os.CopyFS(filepath.Join(now.dir, "journal"), os.DirFS(r.settings.Journal)), os.CopyFS(filepath.Join(now.dir, "config"), os.DirFS(r.agent.ConfigDir)),
-		copyFile(filepath.Join(now.dir, writers), filepath.Join(r.dir, writers)))
+	err := copyFile(filepath.Join(now.dir, writers), filepath.Join(r.dir, writers))
+	for name, dir := range r.stays() {
+		err = errors.Join(err, os.MkdirAll(dir, 0o700), os.CopyFS(filepath.Join(now.dir, name), os.DirFS(dir)))
+	}
 	files := os.DirFS(now.dir)
 	err = errors.Join(err, fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -182,9 +188,10 @@ func (r *rig) leaves(line int) left {
 
 func (r *rig) comesBack(from left) {
 	r.t.Helper()
-	err := errors.Join(r.end(), os.RemoveAll(r.settings.Journal), os.RemoveAll(r.agent.ConfigDir))
-	err = errors.Join(err, os.CopyFS(r.settings.Journal, os.DirFS(filepath.Join(from.dir, "journal"))), os.CopyFS(r.agent.ConfigDir, os.DirFS(filepath.Join(from.dir, "config"))),
-		copyFile(filepath.Join(r.dir, writers), filepath.Join(from.dir, writers)))
+	err := errors.Join(r.end(), copyFile(filepath.Join(r.dir, writers), filepath.Join(from.dir, writers)))
+	for name, dir := range r.stays() {
+		err = errors.Join(err, os.RemoveAll(dir), os.CopyFS(dir, os.DirFS(filepath.Join(from.dir, name))))
+	}
 	if err != nil {
 		r.t.Fatal(err)
 	}

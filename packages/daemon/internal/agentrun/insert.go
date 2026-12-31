@@ -184,11 +184,12 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	var items []*item
 	var lines []string
 	for _, it := range r.items {
+		message := r.journal.Message(it.id)
 		switch {
-		case it.sought, !it.quiet && r.journal.Message(it.id).State != journal.MessageUnknown:
+		case it.sought, !it.quiet && message.State != journal.MessageUnknown:
 		case it.quiet, it.lost:
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
-		case r.journal.AtRest() && it.result() != "":
+		case r.journal.AtRest() && it.result() != "" && len(message.Sent) == 0:
 			items, lines = append(items, it), append(lines, UnreadNote+it.result())
 		}
 	}
@@ -400,7 +401,7 @@ func (r *runner) settled(it *item) bool {
 		r.log.Error("the model answered the end of a job, and the conversation does not show it", "job", it.id, "turn", t.id)
 		r.told(it)
 	}
-	return true
+	return r.notIn(it)
 }
 
 func (r *runner) seek(it *item, look func() bool) {

@@ -20,6 +20,7 @@
 {"ms":1531.5,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
 {"ms":1535.1,"row":{"at":1532.0,"type":"response_item","payload":{"type":"agent_message","id":"call-2","author":"/root","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/sub\nSender: /root\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"(encrypted)"}]}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":2248.6,"row":{"at":2247.0,"type":"token_usage_record","payload":{}}}
+{"ms":2264.6,"row":{"at":2263.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":2277.1,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":2278.3,"adapter":"answers","id":"p1","result":"end_turn"}
 {"ms":2594.2,"row":{"at":2591.0,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-3","name":"exec","input":"const r = await tools.exec_command({cmd:\"touch on; until [ -s go ]; do sleep 0.1; done; cat go\",yield_time_ms:30000});\ntext(JSON.stringify(r));\n"}},"from":"00000000-0000-7000-8000-000000000001"}
@@ -30,6 +31,7 @@
 {"ms":4691.9,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
 {"ms":4715.3,"row":{"at":4713.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p2","client_id":"p2","content":[{"type":"text","text":"p2"}]}}}}
 {"ms":5802.7,"row":{"at":5798.0,"type":"token_usage_record","payload":{}}}
+{"ms":5815.1,"row":{"at":5814.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":5826.9,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":5829.8,"adapter":"answers","id":"p2","result":"end_turn"}
 {"ms":6845.8,"launcher":"prompt","id":"p3"}
@@ -41,6 +43,7 @@
 {"ms":7679.0,"row":{"at":7676.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-3","output":[{"type":"input_text","text":"Script completed\nWall time 5.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"083109\",\"wall_time_seconds\":4.8488647480000004,\"exit_code\":0,\"original_token_count\":2,\"output\":\"W053A31\\n\"}"}]}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":7691.9,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-4","status":"completed","_meta":{"terminal_exit":{"exit_code":0,"signal":null}}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":8719.9,"row":{"at":8717.0,"type":"token_usage_record","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":8732.9,"row":{"at":8727.0,"type":"event_msg","payload":{"type":"task_complete"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":8736.7,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
 {"ms":8738.0,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","state":{"state":"idle","stopReason":"end_turn"}}}
 {"ms":9269.5,"row":{"at":9267.0,"type":"token_usage_record","payload":{}}}
@@ -48,5 +51,6 @@
 {"ms":9296.7,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}}
 {"ms":9302.0,"row":{"at":9301.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p3","client_id":"p3","content":[{"type":"text","text":"p3"}]}}}}
 {"ms":9935.1,"row":{"at":9933.0,"type":"token_usage_record","payload":{}}}
+{"ms":9945.5,"row":{"at":9943.0,"type":"event_msg","payload":{"type":"task_complete"}}}
 {"ms":9971.7,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
 {"ms":9972.0,"adapter":"answers","id":"p3","result":"end_turn"}
