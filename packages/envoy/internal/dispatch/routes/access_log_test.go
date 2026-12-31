@@ -54,7 +54,7 @@ func carries(t *testing.T, line string, want ...string) {
 //nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
 func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 	for _, request := range []struct{ method, path, logged string }{
-		{http.MethodGet, "/api/v1/does-not-exist", "/api/v1/{name}"},
+		{http.MethodGet, "/api/v2/does-not-exist", "/api/v2/{name}"},
 		{http.MethodPost, "/auth/whoami", "/auth/whoami"},
 	} {
 		t.Run(request.method+" "+request.path, func(t *testing.T) {
