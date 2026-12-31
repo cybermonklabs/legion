@@ -6,7 +6,7 @@ import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath } from "../refs/routes";
-import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
+import { KEEPS_DETAILS_ATTRIBUTE } from "./details-links";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
 export const specArtifact: Artifact = {
