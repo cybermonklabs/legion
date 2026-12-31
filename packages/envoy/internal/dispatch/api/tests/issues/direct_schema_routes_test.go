@@ -83,7 +83,7 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			sending := tour.Request(t, route, request, "")
 			proof, carried := apitest.DpopProofOf(t, sending)
 			before := apitest.DatabaseFingerprint(t, tour.Database)
-			proofs, owners := apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+			proofs, owners, sessions := apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database), apitest.AgentSessionRows(t, tour.Database)
 			schema := pmdoc.ServedSchema()
 			checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 			response := tour.Serve(sending)
@@ -108,7 +108,9 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			}
 			testserver.AwaitBackgroundWrites(t, tour.Served)
 			testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-			for _, problem := range apitest.RefusedWriteProblems(before, apitest.DatabaseFingerprint(t, tour.Database), proofs, apitest.DpopProofRows(t, tour.Database),
+			after := apitest.DatabaseFingerprint(t, tour.Database)
+			apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessions, apitest.AgentSessionRows(t, tour.Database))
+			for _, problem := range apitest.RefusedWriteProblems(before, after, proofs, apitest.DpopProofRows(t, tour.Database),
 				owners, apitest.SessionOwnerRows(t, tour.Database), proof, carried, tour.ExpectedTie(request.As.Token)) {
 				t.Error(problem)
 			}
