@@ -157,7 +157,7 @@ func (b *copyBranchMap) image(m copyVersionMaps, branch string) (string, error) 
 		image = m.ids.text(image)
 	}
 	if source, held := b.sources[image]; held {
-		return "", fmt.Errorf("the branches %s and %s would both be copied as one name", rowTextHash(source), rowTextHash(branch))
+		return "", fmt.Errorf("the branches %s and %s would both be copied as one name", source, branch)
 	}
 	if copyBranchName(branch) && !copyBranchName(image) {
 		return "", fmt.Errorf("the branch %s would be copied as a name that is no branch's", rowTextHash(branch))
