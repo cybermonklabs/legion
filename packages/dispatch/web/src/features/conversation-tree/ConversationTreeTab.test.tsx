@@ -442,7 +442,7 @@ test("words typed into a row that is being edited are saved when the page is lef
   }
 });
 
-test("an edit refused as NODE_CHANGED keeps the field and its words open, with the note on the action line", async () => {
+test("an edit refused as NODE_CHANGED keeps the writer's words in the row, with the note on the action line, and Edit opens them again", async () => {
   const given = server();
   given.refuse = () =>
     new ApiError(409, {
@@ -456,10 +456,37 @@ test("an edit refused as NODE_CHANGED keeps the field and its words open, with t
     await user.type(field, " Mine.");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+    expect(row(R1).textContent, "the refused edit lost the writer's words").toContain(" Mine.");
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
     const kept = within(row(R1)).getByRole("textbox", {
       name: TREE_WORDS.editLabel,
     }) as HTMLTextAreaElement;
-    expect(kept.value.endsWith(" Mine."), "the refused edit lost the writer's words").toBe(true);
+    expect(kept.value.endsWith(" Mine."), "Edit did not open the kept words").toBe(true);
+  });
+});
+
+test("an edit of an accepted proposal goes out at its revision when the writer leaves the row, the row waits again in its place with the new words, and Ctrl+Z puts the old words back", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const before = drawnRows();
+    const words = samplePage().nodes.find((node) => node.id === IDS.r2)?.text ?? "";
+    expect(stateOf(row(R2))).toBe("settled");
+    act(() => row(R2).focus());
+    await waitFor(() => expect(row(R2).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    const field = within(row(R2)).getByRole("textbox", { name: TREE_WORDS.editLabel });
+    await user.type(field, " Again.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([
+      { node: R2_ADDRESS, op: "text", revision: "47", text: `${words} Again.` },
+    ]);
+    await waitFor(() => expect(stateOf(row(R2))).toBe("proposed"));
+    expect(row(R2).textContent).toContain(`${words} Again.`);
+    expect(drawnRows(), "no row moved").toEqual(before);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.[0]).toMatchObject({ node: R2_ADDRESS, op: "text", text: words });
   });
 });
 

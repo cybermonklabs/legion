@@ -498,7 +498,7 @@ test("the reader edits her own saved post in place, and her own open question, e
   });
 });
 
-test("a refused edit of the reader's own post, or one whose send failed, opens the editor again with the words they typed and says why", async () => {
+test("a refused edit of the reader's own post, or one whose send failed, keeps the words she typed in the row, says why, and opens them again for her", async () => {
   const store: Store = {
     held: undefined,
     nodes: nodesWithMyQuestion(),
@@ -518,15 +518,19 @@ test("a refused edit of the reader's own post, or one whose send failed, opens t
     );
     await user.type(field, " Keep it quiet.");
     await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(row(`comment/${IDS.post}`).querySelector("[data-tree-note]")?.textContent).toContain(
+        "the post is held by a review"
+      )
+    );
+    expect(row(`comment/${IDS.post}`).textContent).toContain("Keep it quiet.");
+    await user.keyboard("e");
     const again = await waitFor(() =>
       within(row(`comment/${IDS.post}`)).getByRole<HTMLTextAreaElement>("textbox", {
         name: TREE_WORDS.editLabel,
       })
     );
     expect(again.value).toContain("Keep it quiet.");
-    expect(row(`comment/${IDS.post}`).querySelector("[data-tree-note]")?.textContent).toContain(
-      "the post is held by a review"
-    );
     await user.keyboard("{Escape}");
 
     store.refuseReword = new SendStoppedError();
@@ -540,15 +544,19 @@ test("a refused edit of the reader's own post, or one whose send failed, opens t
     await user.clear(words);
     await user.type(words, "How wide is the map on a phone?");
     await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(row(`ask/${MY_QUESTION}`).querySelector("[data-tree-note]")?.textContent).toBe(
+        TREE_WORDS.notes.unsaved
+      )
+    );
+    expect(row(`ask/${MY_QUESTION}`).textContent).toContain("How wide is the map on a phone?");
+    await user.keyboard("e");
     const kept = await waitFor(() =>
       within(row(`ask/${MY_QUESTION}`)).getByRole<HTMLTextAreaElement>("textbox", {
         name: TREE_WORDS.editLabel,
       })
     );
     expect(kept.value).toBe("How wide is the map on a phone?");
-    expect(row(`ask/${MY_QUESTION}`).querySelector("[data-tree-note]")?.textContent).toBe(
-      TREE_WORDS.notes.unknown
-    );
   });
 });
 

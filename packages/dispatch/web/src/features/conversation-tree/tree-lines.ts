@@ -1,5 +1,5 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
-import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
 
@@ -56,8 +56,49 @@ export function newLineKey(): string {
   return `${LINE_PREFIX}${crypto.randomUUID()}`;
 }
 
+const ROW_LINE_PREFIX = `${LINE_PREFIX}row:`;
+
+export function rowLineKey(row: string): string {
+  return `${ROW_LINE_PREFIX}${row}`;
+}
+
+export function rowOfLineKey(key: string): string | undefined {
+  return key.startsWith(ROW_LINE_PREFIX) ? key.slice(ROW_LINE_PREFIX.length) : undefined;
+}
+
 export function storedRowId(stored: StoredNode): string {
   return rowIdOf(stored.kind, stored.id);
+}
+
+export function editedRow(line: Line): string | undefined {
+  if (line.stored === undefined) return undefined;
+  const row = storedRowId(line.stored);
+  return line.key === rowLineKey(row) ? row : undefined;
+}
+
+export function rowLine(row: TreeRow): Line | undefined {
+  const { kind, node } = row;
+  if (kind === "answer" || kind === "constraint") return undefined;
+  if (
+    node.kind !== "comment" &&
+    node.kind !== "ask" &&
+    node.kind !== "requirement" &&
+    node.kind !== "check"
+  ) {
+    return undefined;
+  }
+  const negative = node.kind === "check" ? node.attributes.negative_control : undefined;
+  const revision = isProposalKind(kind) ? node.revision : undefined;
+  return {
+    after: null,
+    key: rowLineKey(row.id),
+    kind,
+    parent: null,
+    savedText: row.text,
+    stored: { id: node.id, kind: node.kind, ...(revision === undefined ? {} : { revision }) },
+    text: row.text,
+    ...(negative === undefined ? {} : { negative, savedNegative: negative }),
+  };
 }
 
 export function nodeRowOf(id: string): string {
@@ -501,9 +542,10 @@ export function siblingPlaces(items: readonly DrawnItem[]): SiblingPlaces {
 
 export function drawnItems(
   tree: AssembledTree,
-  lines: readonly Line[],
+  kept: readonly Line[],
   folded: ReadonlySet<string>
 ): readonly DrawnItem[] {
+  const lines = kept.filter((line) => editedRow(line) === undefined);
   const drawn: DrawnItem[] = [];
   const first = new Map<string | null, Line[]>();
   const after = new Map<string, Line[]>();

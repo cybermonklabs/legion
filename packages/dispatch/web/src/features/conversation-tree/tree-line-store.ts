@@ -17,6 +17,7 @@ import { keptLinesEntry, onKeptLinesSignedOut } from "./kept-lines";
 import {
   afterAddress,
   createRequest,
+  editedRow,
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
@@ -70,6 +71,7 @@ export interface LinesPage {
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
+  readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
   readonly live: string | null;
 }
 
@@ -99,7 +101,9 @@ interface HeldStore extends TreeLineStore {
   readonly end: () => void;
 }
 
-type Answer = { readonly made: StoredNode | undefined } | { readonly error: unknown };
+type Answer =
+  | { readonly made: StoredNode | undefined; readonly body: unknown }
+  | { readonly error: unknown };
 
 interface ReadWait {
   readonly readAt: number;
@@ -147,6 +151,10 @@ function isPosted(stored: StoredNode): boolean {
 
 function needsRevision({ stored }: Line): boolean {
   return stored !== undefined && !isPosted(stored) && stored.revision === undefined;
+}
+
+function savesAtPause(line: Line): boolean {
+  return line.kind === "post" && editedRow(line) === undefined;
 }
 
 const NO_TREE = assembleTree([]);
@@ -412,6 +420,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     api.send(frozen.request, { key: frozen.key, login }).then(
       (answer) =>
         answered(key, frozen, creating, {
+          body: answer,
           made: storedFrom(line.kind, answer),
         }),
       (error: unknown) => answered(key, frozen, creating, { error })
@@ -442,7 +451,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (!isLive(key)) putBack(key);
     const held = lineOf(key);
     if (held?.stored === undefined) return;
-    const later = pages.size > 0 && unsaved(held) && (held.kind === "post" || !isLive(key));
+    const later = pages.size > 0 && unsaved(held) && (savesAtPause(held) || !isLive(key));
     if (askedAgain || later) save(key);
     const waiting = lines().filter(
       (each) =>
@@ -494,13 +503,19 @@ function createStore(login: string, issueKey: string): HeldStore {
     retries.set(key, { timer: window.setTimeout(() => save(key, true), wait), tries });
   };
 
+  const edited = (key: string, edit: FrozenEdit | undefined, answer?: unknown) => {
+    const line = lineOf(key);
+    if (edit !== undefined && line !== undefined) page()?.onEdited?.(line, edit, answer);
+  };
+
   const answered = (key: string, frozen: FrozenWrite, creating: boolean, answer: Answer) => {
     flight(key, false);
     if (ended) return;
     sync();
     const askedAgain = again.delete(key);
     const line = lineOf(key);
-    const held = creating ? (line?.stored === undefined ? line?.create : undefined) : line?.edit;
+    const edit = creating ? undefined : line?.edit;
+    const held = creating ? (line?.stored === undefined ? line?.create : undefined) : edit;
     if (held?.key !== frozen.key) return;
     if ("error" in answer) {
       if (isNotTheirSignIn(answer.error)) {
@@ -523,6 +538,7 @@ function createStore(login: string, issueKey: string): HeldStore {
                 stored: { id: now.stored.id, kind: now.stored.kind },
               }
         );
+        edited(key, edit);
         page()?.readAgain();
         return;
       }
@@ -537,6 +553,7 @@ function createStore(login: string, issueKey: string): HeldStore {
           ? {}
           : { stored: { ...now.stored, revision } }),
       }));
+      edited(key, edit, "body" in answer ? answer.body : undefined);
       page()?.readAgain();
     }
     goOn(key, askedAgain);
@@ -639,7 +656,10 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line === undefined || line.stored !== undefined || line.create !== undefined) return;
       patch(key, place);
     },
-    open: (line) => commit((before) => withOpened(before, line)),
+    open: (line) =>
+      commit((before) =>
+        before.some((each) => each.key === line.key) ? before : withOpened(before, line)
+      ),
     remove,
     setKind: (key, kind, text, place) => {
       const line = lineOf(key);
@@ -661,7 +681,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       window.clearTimeout(pauses.get(key));
       pauses.delete(key);
       const line = lineOf(key);
-      if (line?.kind !== "post" || pages.size === 0) return;
+      if (line === undefined || !savesAtPause(line) || pages.size === 0) return;
       pauses.set(
         key,
         window.setTimeout(

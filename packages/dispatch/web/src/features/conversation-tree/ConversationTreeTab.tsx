@@ -64,16 +64,22 @@ import {
 } from "./TreeRow";
 import {
   drawnItems,
+  editedRow,
+  type FrozenEdit,
   holdsNoWords,
   isLineKey,
   kindsReachable,
   kindsTyped,
   kindsUnder,
+  type Line,
   type LineKind,
   nodeRowOf,
   placeAmong,
   placeOfKind,
   readKindTag,
+  rowLine,
+  rowLineKey,
+  rowOfLineKey,
   type StoredNode,
   siblingPlaces,
   storedAddress,
@@ -87,18 +93,13 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
+import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
 const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 
 const TAP_TWICE = "(max-width: 79.99rem)";
-
-interface Editing {
-  readonly row: string;
-  readonly draft: string;
-}
 
 function placeOf(element: HTMLElement | null): number | undefined {
   return element === null ? undefined : element.getBoundingClientRect().top;
@@ -145,22 +146,27 @@ function ReadersTree({
     (key: string, stored: StoredNode) => created.current(key, stored),
     []
   );
+  const edited = useRef<(line: Line, edit: FrozenEdit, answer: unknown) => void>(() => undefined);
+  const onEdited = useCallback(
+    (line: Line, edit: FrozenEdit, answer: unknown) => edited.current(line, edit, answer),
+    []
+  );
   const lines = useTreeLines({
     issueKey,
     login: reader,
     onCreated,
+    onEdited,
     readAgain,
     readAt: read.readAt,
     treeNow,
   });
-  const { drop } = lines;
+  const { drop, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
   const acts = useNodeActs({
     forget,
     issueKey,
     login: reader,
-    onTextRefused: (session, text) => setEditing({ draft: text, row: session.row }),
     onUndone: setCameBack,
     treeNow,
   });
@@ -171,6 +177,14 @@ function ReadersTree({
       kind: "create",
       rows: [storedRowId(stored)],
     });
+  const stepped = useRef(new Set<string>());
+  edited.current = (line, edit, answer) => {
+    const { stored } = line;
+    if (stored === undefined || editedRow(line) === undefined) return;
+    const remember = !stepped.current.has(line.key);
+    stepped.current.add(line.key);
+    acts.edited(stored, edit, remember, answer);
+  };
   const standing = useRef<readonly ConversationNode[]>([]);
   const answered = useNodesWithSentAnswers(read.nodes, reader);
   const nodes = useMemo(() => {
@@ -188,13 +202,12 @@ function ReadersTree({
   treeNow.current = tree;
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
-  const [editing, setEditing] = useState<Editing | null>(null);
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
-  const sessions = useRef(new Map<string, EditSession>());
-  const editingNow = useRef(editing);
-  editingNow.current = editing;
+  const liveNow = useRef(lines.live);
+  liveNow.current = lines.live;
+  const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
   const [tab, setTab] = useState<HTMLDivElement | null>(null);
@@ -209,6 +222,16 @@ function ReadersTree({
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
   const lineOf = useMemo(() => new Map(lines.lines.map((line) => [line.key, line])), [lines.lines]);
+  const rowEdits = useMemo(
+    () =>
+      new Map(
+        lines.lines.flatMap((line) => {
+          const row = editedRow(line);
+          return row === undefined ? [] : [[row, line] as const];
+        })
+      ),
+    [lines.lines]
+  );
   const entries = useMemo(() => treeMap(tree, maySettle, reader), [maySettle, reader, tree]);
   const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
   const here =
@@ -539,19 +562,20 @@ function ReadersTree({
     };
   }, [list]);
 
-  const save = useCallback(
-    (row: string, draft: string) => {
-      const session = sessions.current.get(row);
-      if (session === undefined || draft === session.sent || draft === session.refused) return;
-      acts.save(session, draft);
+  const leaveRow = useCallback(
+    (id: string) => {
+      const key = rowLineKey(id);
+      if (liveNow.current !== key) return;
+      liveNow.current = null;
+      leaveLine(key);
     },
-    [acts]
+    [leaveLine]
   );
-  const saveOpen = useRef(() => {});
-  saveOpen.current = () => {
-    if (editing !== null) save(editing.row, editing.draft);
+  const leaveOpen = useRef(() => {});
+  leaveOpen.current = () => {
+    if (editingRow !== undefined) leaveRow(editingRow);
   };
-  useEffect(() => () => saveOpen.current(), []);
+  useEffect(() => () => leaveOpen.current(), []);
 
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
@@ -575,26 +599,16 @@ function ReadersTree({
         setAnswering(row.id);
         return;
       }
-      const own: StoredNode | undefined =
-        row.node.kind === "comment" || row.node.kind === "ask"
-          ? { id: row.node.id, kind: row.node.kind }
-          : undefined;
-      const address = own === undefined ? row.address : storedAddress(issueKey, own);
-      if (address === undefined) return;
-      sessions.current.set(row.id, {
-        address,
-        original: row.text,
-        refused: undefined,
-        revision: row.node.revision,
-        row: row.id,
-        saved: false,
-        sent: row.text,
-        ...(own === undefined ? {} : { stored: own }),
-      });
+      if (rowLine(row) === undefined) return;
+      const key = rowLineKey(row.id);
+      const open = rowOfLineKey(liveNow.current ?? "");
+      if (open !== undefined && open !== row.id) leaveRow(open);
+      stepped.current.delete(key);
+      liveNow.current = key;
       setSelected(row.id);
-      setEditing({ draft: row.text, row: row.id });
+      reopenLine(key);
     },
-    [issueKey, mayEdit]
+    [leaveRow, mayEdit, reopenLine]
   );
 
   const placeFor = useCallback(
@@ -884,14 +898,11 @@ function ReadersTree({
         else acts.reject(row);
       },
       draft: (id: string, text: string) => {
-        setEditing({ draft: text, row: id });
+        const row = treeNow.current.rows.get(id);
+        const line = row === undefined ? undefined : rowLine(row);
+        if (line !== undefined) writeLine(line, text);
       },
-      leave: (id: string) => {
-        const now = editingNow.current;
-        if (now?.row !== id) return;
-        save(id, now.draft);
-        setEditing(null);
-      },
+      leave: leaveRow,
       closeMenu: (id: string) => {
         setMenuRow((now) => (now === id ? null : now));
         focusRowSoon(id);
@@ -947,13 +958,14 @@ function ReadersTree({
       acts,
       deleteRow,
       focusRowSoon,
+      leaveRow,
       moveRow,
       openBeside,
       openUnder,
-      save,
       select,
       startEdit,
       toggleFold,
+      writeLine,
       zoomTo,
     ]
   );
@@ -1081,31 +1093,32 @@ function ReadersTree({
     zoom,
     zoomTo,
     editing:
-      editing === null
+      editingRow === undefined
         ? false
-        : isProposalKind(tree.rows.get(editing.row)?.kind ?? "post")
+        : isProposalKind(tree.rows.get(editingRow)?.kind ?? "post")
           ? "proposal"
           : "own",
     enter,
     folded,
     show: showRow,
     leave: () => {
-      if (editing === null) return;
-      hands.leave(editing.row);
-      focusRow(editing.row, false);
+      if (editingRow === undefined) return;
+      leaveRow(editingRow);
+      focusRow(editingRow, false);
     },
     next: () => {
-      const now = editingNow.current;
-      if (now === null || now.draft.trim() === "") return;
-      const item = itemOf.get(now.row);
-      hands.leave(now.row);
+      if (editingRow === undefined) return;
+      const draft = rowEdits.get(editingRow)?.text ?? tree.rows.get(editingRow)?.text ?? "";
+      if (draft.trim() === "") return;
+      const item = itemOf.get(editingRow);
+      leaveRow(editingRow);
       const allowed = item === undefined || !mayWrite ? [] : kindsAt(item.parent);
       if (item === undefined || allowed.length === 0) {
-        focusRow(now.row, false);
+        focusRow(editingRow, false);
         return;
       }
       const kind: LineKind = allowed.includes("post") ? "post" : (allowed[0] ?? "post");
-      setSelected(lines.open({ after: now.row, parent: item.parent }, kind));
+      setSelected(lines.open({ after: editingRow, parent: item.parent }, kind));
     },
     list,
     option: (key: string) => {
@@ -1345,6 +1358,11 @@ function ReadersTree({
                       }
                       const row = tree.rows.get(item.id);
                       if (row === undefined) return null;
+                      const edit = rowEdits.get(row.id);
+                      const editing = lines.live === rowLineKey(row.id);
+                      const kept =
+                        edit !== undefined &&
+                        (unsaved(edit) || edit.failed !== undefined || edit.edit !== undefined);
                       return (
                         <TreeRowItem
                           answering={answering === row.id}
@@ -1352,8 +1370,8 @@ function ReadersTree({
                           depth={item.depth}
                           menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
                           menuOpen={menuRow === item.id}
-                          draft={editing?.row === item.id ? editing.draft : ""}
-                          editing={editing?.row === item.id}
+                          draft={editing ? (edit?.text ?? row.text) : ""}
+                          editing={editing}
                           folded={folded.has(item.id)}
                           hands={hands}
                           here={here === item.id}
@@ -1362,11 +1380,16 @@ function ReadersTree({
                           maySettle={maySettle}
                           mayWrite={mayWrite}
                           near={near}
-                          note={acts.notes.get(item.id)}
+                          note={edit?.failed ?? acts.notes.get(item.id)}
                           parentNode={parentNode}
-                          pending={acts.pending.has(item.id)}
+                          pending={
+                            acts.pending.has(item.id) ||
+                            (edit !== undefined && lines.sending.has(edit.key))
+                          }
                           position={position}
-                          row={row}
+                          row={
+                            kept && !editing ? { ...row, text: edit.text, tree: undefined } : row
+                          }
                           selected={selected === item.id}
                           serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                           siblings={siblings.length}

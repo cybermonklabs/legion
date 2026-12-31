@@ -11,7 +11,14 @@ import {
 
 import type { AssembledTree } from "./assemble";
 import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
-import { type Line, type LineKind, newLineKey, type StoredNode, unsaved } from "./tree-lines";
+import {
+  type FrozenEdit,
+  type Line,
+  type LineKind,
+  newLineKey,
+  type StoredNode,
+  unsaved,
+} from "./tree-lines";
 
 export {
   type LiftPlace,
@@ -27,6 +34,7 @@ export interface TreeLines {
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
+  write(line: Line, text: string): void;
   setNegative(key: string, text: string): void;
   setKind(key: string, kind: LineKind, text: string, place?: LiftPlace): void;
   move(key: string, place: LinePlace): void;
@@ -42,6 +50,7 @@ export function useTreeLines({
   readAt,
   readAgain,
   onCreated,
+  onEdited,
 }: {
   readonly issueKey: string;
   readonly login: string;
@@ -49,6 +58,7 @@ export function useTreeLines({
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
+  readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
 }): TreeLines {
   const client = useQueryClient();
   const store = treeLineStore(login, issueKey);
@@ -66,7 +76,7 @@ export function useTreeLines({
     );
     return (neverSent.at(-1) ?? waiting.at(-1))?.key ?? null;
   });
-  const now: LinesPage = { client, live, onCreated, readAgain, readAt, treeNow };
+  const now: LinesPage = { client, live, onCreated, onEdited, readAgain, readAt, treeNow };
   const page = useRef(now);
   page.current = now;
 
@@ -115,6 +125,14 @@ export function useTreeLines({
     [showLive, store]
   );
 
+  const write = useCallback(
+    (line: Line, text: string) => {
+      store.open(line);
+      store.type(line.key, text);
+    },
+    [store]
+  );
+
   return useMemo(
     () => ({
       drop: store.drop,
@@ -129,7 +147,8 @@ export function useTreeLines({
       setKind: store.setKind,
       setNegative: store.setNegative,
       type: store.type,
+      write,
     }),
-    [leave, live, open, remove, reopen, shown, store]
+    [leave, live, open, remove, reopen, shown, store, write]
   );
 }

@@ -20,9 +20,11 @@ import {
 } from "./conversation-wire";
 import {
   editRequest,
+  type FrozenEdit,
   type LineKind,
   refusalWords,
   type StoredNode,
+  storedAddress,
   storedFrom,
   storedRowId,
 } from "./tree-lines";
@@ -35,7 +37,7 @@ const UNDO_OP: Partial<Record<UndoStep["kind"], StateOperation>> = {
   reopen: "settle",
 };
 
-export type ActKind = "accept" | "move" | "reject" | "reopen" | "text" | "undo";
+export type ActKind = "accept" | "move" | "reject" | "reopen" | "undo";
 
 export interface NodePlace {
   readonly under: string;
@@ -43,7 +45,7 @@ export interface NodePlace {
 }
 
 export interface UndoStep {
-  readonly kind: Exclude<ActKind, "undo"> | "create";
+  readonly kind: Exclude<ActKind, "undo"> | "create" | "text";
   readonly rows: readonly string[];
   readonly addresses: readonly string[];
   readonly text?: string;
@@ -53,17 +55,6 @@ export interface UndoStep {
   readonly remakes?: LineKind;
 }
 
-export interface EditSession {
-  readonly row: string;
-  readonly address: string;
-  readonly stored?: StoredNode;
-  readonly original: string;
-  revision: string | undefined;
-  saved: boolean;
-  sent: string;
-  refused: string | undefined;
-}
-
 interface Press {
   readonly act: ActKind;
   readonly ops: readonly NodeOperation[];
@@ -71,7 +62,6 @@ interface Press {
   readonly rows: readonly string[];
   readonly step?: UndoStep;
   readonly undone?: UndoStep;
-  readonly session?: EditSession;
   readonly landed?: string;
 }
 
@@ -83,11 +73,11 @@ export interface NodeActs {
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
+  edited(stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown): void;
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
   say(row: string, words: string | undefined): void;
-  save(session: EditSession, text: string): void;
   remember(step: UndoStep): void;
   undo(): void;
 }
@@ -146,6 +136,11 @@ function applyAnswer(
   );
 }
 
+function resultsOf(answer: unknown): readonly NodeOperationResult[] {
+  const nodes = typeof answer === "object" && answer !== null ? Reflect.get(answer, "nodes") : [];
+  return Array.isArray(nodes) ? (nodes as NodeOperationResult[]) : [];
+}
+
 function textsOf(ops: readonly NodeOperation[]): ReadonlyMap<string, string> {
   const texts = new Map<string, string>();
   for (const op of ops) if (op.op === "text") texts.set(op.node, op.text);
@@ -161,14 +156,12 @@ export function useNodeActs({
   login,
   treeNow,
   forget,
-  onTextRefused,
   onUndone,
 }: {
   readonly issueKey: string;
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
-  readonly onTextRefused?: (session: EditSession, text: string) => void;
   readonly onUndone?: (row: string) => void;
 }): NodeActs {
   const client = useQueryClient();
@@ -213,21 +206,11 @@ export function useNodeActs({
     onSuccess: (written: PressAnswer | null, press: Press) => {
       hold(press.rows, false);
       if (written !== null && "nodes" in written) {
-        const answer = written.nodes;
-        applyAnswer(client, issueKey, answer.nodes, textsOf(press.ops));
-        const byAddress = new Map(answer.nodes.map((result) => [result.address, result]));
-        if (press.session !== undefined) {
-          const result = byAddress.get(press.session.address);
-          if (result !== undefined) press.session.revision = result.revision;
-          press.session.refused = undefined;
-        }
+        applyAnswer(client, issueKey, written.nodes.nodes, textsOf(press.ops));
       }
       note(press.rows, press.landed);
       const step = press.step;
-      if (step !== undefined && press.session?.saved !== true) {
-        setUndoSteps((before) => [step, ...before]);
-      }
-      if (press.session !== undefined) press.session.saved = true;
+      if (step !== undefined) setUndoSteps((before) => [step, ...before]);
       const undone = press.undone;
       if (undone !== undefined) {
         const remade =
@@ -243,26 +226,8 @@ export function useNodeActs({
       hold(press.rows, false);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
-      const refusedText =
-        press.ops.find((op) => op.op === "text")?.text ??
-        (press.request === undefined ? undefined : press.session?.sent);
-      if (press.act === "text" && press.session !== undefined && refusedText !== undefined) {
-        onTextRefused?.(press.session, refusedText);
-      }
-      const changed = nodeChangedOf(error);
-      if (changed !== undefined) {
-        if (press.session !== undefined) {
-          press.session.revision = changed.current_revision;
-          press.session.refused = press.ops.find((op) => op.op === "text")?.text;
-        }
-        note(
-          acted,
-          press.act === "undo"
-            ? TREE_WORDS.notes.undoChanged
-            : press.act === "text"
-              ? TREE_WORDS.notes.textChanged
-              : TREE_WORDS.notes.changed
-        );
+      if (nodeChangedOf(error) !== undefined) {
+        note(acted, press.act === "undo" ? TREE_WORDS.notes.undoChanged : TREE_WORDS.notes.changed);
       } else if (hasChecksOf(error) !== undefined) {
         note(acted, TREE_WORDS.notes.hasChecks);
       } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
@@ -411,51 +376,33 @@ export function useNodeActs({
     [client, issueKey, send, treeNow, withRevision]
   );
 
-  const save = useCallback(
-    (session: EditSession, text: string) => {
-      const own = session.stored;
-      if (own !== undefined) {
-        const request = editRequest(own, text);
-        const back = editRequest(own, session.original);
-        if (request === undefined) return;
-        session.sent = text;
-        send({
-          act: "text",
-          ops: [],
-          request,
-          rows: [session.row],
-          session,
-          step: {
-            addresses: [session.address],
-            kind: "text",
-            ...(back === undefined ? {} : { request: back }),
-            rows: [session.row],
-            text: session.original,
-          },
-        });
-        return;
+  const edited = useCallback(
+    (stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown) => {
+      const rows = [storedRowId(stored)];
+      const address = nodeAddress(stored);
+      const text = edit.text.trim();
+      const results = resultsOf(answer);
+      if (results.length > 0) applyAnswer(client, issueKey, results, new Map([[address, text]]));
+      else {
+        const written: NodePatch = (node) => ({ ...node, text, text_tree: undefined });
+        patchRead(client, issueKey, new Map([[address, written]]));
       }
-      const op: NodeOperation = {
-        node: session.address,
-        op: "text",
-        text,
-        ...(session.revision === undefined ? {} : { revision: session.revision }),
-      };
-      session.sent = text;
-      send({
-        act: "text",
-        ops: [op],
-        rows: [session.row],
-        session,
-        step: {
-          addresses: [session.address],
+      note(rows, undefined);
+      if (!remember) return;
+      const was = edit.over[0]?.text ?? "";
+      const back = editRequest(stored, was);
+      setUndoSteps((before) => [
+        {
+          addresses: [storedAddress(issueKey, stored)],
           kind: "text",
-          rows: [session.row],
-          text: session.original,
+          rows,
+          text: was,
+          ...(back === undefined ? {} : { request: back }),
         },
-      });
+        ...before,
+      ]);
     },
-    [send]
+    [client, issueKey, note]
   );
 
   const remember = useCallback((step: UndoStep) => {
@@ -533,13 +480,13 @@ export function useNodeActs({
   return {
     accept,
     drop,
+    edited,
     move,
     notes,
     pending,
     reject,
     remember,
     reopen,
-    save,
     say,
     undo,
     undoSteps,
