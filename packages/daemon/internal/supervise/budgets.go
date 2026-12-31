@@ -419,7 +419,12 @@ type TaskRetry struct {
 	Generation uint64
 	StoppedRow int64
 	Stopped    bool
+	Fresh      bool
+	By         Asker
+	StartRow   func(ctx context.Context, token claim.Token, mark int64) (int64, error)
 }
+
+var ErrStopMoved = errors.New("a stop recorded after the retry read the claim's stop mark holds the claim")
 
 func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 	m.mu.Lock()
@@ -433,6 +438,29 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
 			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
+	why := ""
+	if r.Fresh {
+		if m.claim.Locator != nil {
+			return &RefusedError{State: m.claim.State, Request: "retry in a new session",
+				Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+		}
+		forgot, err := forgottenBy(r.By)
+		if err != nil {
+			return err
+		}
+		why = forgot
+	}
+	if r.Launch != nil {
+		m.log.Info("supervise: a retry a person or the controller asked starts a claim holding its task launch past the stop that ended it",
+			"launch", r.Launch.Launch, "attempt", r.Launch.Attempt, "task", r.Launch.Task, "issue", r.Launch.Issue,
+			"stoppedStartRow", m.claim.StoppedStartRow)
+	} else {
+		m.log.Info("supervise: a retry a person or the controller asked starts a worker whose task reconcile holds its next launch past the stop that ended it",
+			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
+	}
+	if err := m.startPastStop(ctx, r.StartRow); err != nil {
+		return err
+	}
 	if len(m.claim.LaunchFailureTimes) > 0 {
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
@@ -445,29 +473,33 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 		m.claim.LeakCheckCause = ""
 	}
-	if r.Launch != nil {
-		m.log.Info("supervise: a retry a person or the controller asked starts a claim holding its task launch past the stop that ended it",
-			"launch", r.Launch.Launch, "attempt", r.Launch.Attempt, "task", r.Launch.Task, "issue", r.Launch.Issue,
-			"stoppedStartRow", m.claim.StoppedStartRow)
-	} else {
-		m.log.Info("supervise: a retry a person or the controller asked starts a worker whose task reconcile holds its next launch past the stop that ended it",
-			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
-	}
-	if err := m.startPastStop(ctx); err != nil {
-		return err
+	if r.Fresh {
+		if m.claim.Session != "" {
+			m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before its task's next launch starts it",
+				"by", string(r.By), "session", m.claim.Session, "state", m.claim.State)
+			m.forgetSession(why)
+		}
+		m.claim.authorizeFreshCodexLaunch()
 	}
 	return m.persist(ctx)
 }
 
-func (m *Machine) startPastStop(ctx context.Context) error {
+func (m *Machine) startPastStop(ctx context.Context, startRow func(context.Context, claim.Token, int64) (int64, error)) error {
 	if !m.claim.StopHolds() {
 		return nil
 	}
 	mark := m.claim.StoppedStartRow
-	if mark < 0 || m.deps.StopRow == nil {
+	if startRow == nil && m.deps.StopRow != nil {
+		startRow = func(ctx context.Context, _ claim.Token, _ int64) (int64, error) { return m.deps.StopRow(ctx) }
+	}
+	if mark < 0 || startRow == nil {
 		return m.liftStop(ctx)
 	}
-	row, err := m.deps.StopRow(ctx)
+	row, err := startRow(ctx, m.claim.Token, mark)
+	if errors.Is(err, ErrStopMoved) {
+		return &RefusedError{State: m.claim.State, Request: "retry the task launch", Err: fmt.Errorf(
+			"%w; that later stop holds the claim: read the claim's state (`read_state`, or `legion claims list`), then send the retry again", err)}
+	}
 	if err != nil {
 		return fmt.Errorf("retry the task launch of %s: take the outbox row its start stands at past the stop mark %d: %w", m.claim.Token, mark, err)
 	}

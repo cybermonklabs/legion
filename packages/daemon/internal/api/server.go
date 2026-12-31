@@ -111,7 +111,7 @@ type Options struct {
 	GateRegistrationRead func(ctx context.Context, issue string)
 	WakeTaskIssue        func(ctx context.Context, issue string) error
 	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
-	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, generation uint64) error
+	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
@@ -202,7 +202,7 @@ type server struct {
 	gateRead                 func(ctx context.Context, issue string)
 	wakeTaskIssue            func(ctx context.Context, issue string) error
 	taskRetryIssues          func(ctx context.Context, token claim.Token) ([]string, error)
-	endStoppedTaskLaunch     func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, generation uint64) error
+	endStoppedTaskLaunch     func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
