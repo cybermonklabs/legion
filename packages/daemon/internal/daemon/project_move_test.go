@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -823,7 +824,11 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
-		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
+		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{
+			poll: movePoll,
+			// The operator stops the daemon the moment the release finishes, so it starts nothing here again.
+			atFinish: func(ctx context.Context) { <-ctx.Done() },
+		},
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
