@@ -1,6 +1,7 @@
 package duty_test
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/asks"
 	"context"
 	"log/slog"
 	"net"
