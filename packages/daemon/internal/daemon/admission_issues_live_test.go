@@ -92,7 +92,7 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		issue := runningRoot(key, phase.Admitted)
+		issue := runningRoot(key, phase.Testing)
 		issue.Title, issue.Rank, issue.LastDispatchSeq = row.Title, row.Rank, row.LastSeq
 		issue.Status, issue.DispatchStatus = row.Status, row.Status
 		previous.issues = append(previous.issues, issue)
