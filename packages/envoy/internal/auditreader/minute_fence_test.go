@@ -1566,6 +1566,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 	t.Parallel()
 	t.Run("cleanup Close has its own final drop read", retirementReadsDropsAfterItsCleanupClose)
 	t.Run("terminal diagnostics start within the promoted current interval", func(t *testing.T) {
+		t.Parallel()
 		for _, promoted := range []string{"58s", "61s"} {
 			t.Run(promoted, func(t *testing.T) {
 				t.Parallel()
@@ -1791,6 +1792,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		assert.NotContains(t, log.String(), `"minute_end"`)
 	})
 	t.Run("a promoted connection owes its proof from the retired one's last coverage", func(t *testing.T) {
+		t.Parallel()
 		for _, row := range []struct {
 			name, promoted string
 			answers, stops bool
@@ -1858,6 +1860,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		}
 	})
 	t.Run("a retired connection proves nothing by a PONG later than the bound from before its drain", func(t *testing.T) {
+		t.Parallel()
 		for _, row := range []struct {
 			stall   time.Duration
 			counted []string
@@ -2071,6 +2074,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		requireFenceDiagnostic(t, log, old, []time.Time{at("60s")}, "terminal", "timeout")
 	})
 	t.Run("failed retirement covers every minute the old connection remained current", func(t *testing.T) {
+		t.Parallel()
 		for _, row := range []struct {
 			name  string
 			start string
@@ -2208,6 +2212,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		requireFenceDiagnostic(t, log, old, []time.Time{at("60s"), at("120s")}, "terminal", "timeout")
 	})
 	t.Run("an unread current connection retains its terminal prefix", func(t *testing.T) {
+		t.Parallel()
 		for _, row := range []struct {
 			name    string
 			blocked bool
