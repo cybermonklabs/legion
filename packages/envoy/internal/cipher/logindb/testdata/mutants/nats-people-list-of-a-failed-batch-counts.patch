@@ -1,0 +1,13 @@
+# nats-people-list-of-a-failed-batch-counts: a sign-in whose batch failed is answered the id that the batch gave its list, though another list is held since.
+# package: ./internal/cipher/logindb/
+# must fail: TestAListOfABatchThatFailedCountsAsNone
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -127,7 +127,6 @@
+ 		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+ 		Args: []any{session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts + reserve},
+ 		Read: func(results pgx.BatchResults) error {
+-			id = ""
+ 			if err := results.QueryRow().Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
+ 				return err
+ 			}

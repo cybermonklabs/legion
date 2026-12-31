@@ -47,3 +47,11 @@ func TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether(t *testing.T) {
 		})
 	}
 }
+
+func TestThePathAndTheListOfASignInAreWrittenTogether(t *testing.T) {
+	t.Parallel()
+	paths := newSessionPaths(nil, "public", config.NATSSessionPaths{}, false, nil)
+	if paths.store.Writes == nil || paths.store.Writes != paths.lists.Writes {
+		t.Fatalf("the paths go out with the writes in %p and the lists with those in %p, want one place for both", paths.store.Writes, paths.lists.Writes)
+	}
+}
