@@ -193,6 +193,70 @@ test.each([
   }
 );
 
+function RevisitedActions({
+  turn,
+  visit,
+}: {
+  readonly turn: ThreadTurn;
+  readonly visit: number;
+}): ReactNode {
+  const actions = useThreadActions(ISSUE, THREAD);
+  return (
+    <section data-testid="inbox-pane-scroller" tabIndex={-1}>
+      <div key={visit}>{actions?.(turn)}</div>
+    </section>
+  );
+}
+
+async function discardAfterRevisit(
+  client: DispatchQueryClient,
+  root: Comment,
+  name: string,
+  settle?: Comment
+): Promise<void> {
+  const user = userEvent.setup();
+  const drawn = (visit: number) => (
+    <QueryClientProvider client={client}>
+      <RevisitedActions turn={turnOf(root)} visit={visit} />
+    </QueryClientProvider>
+  );
+  const view = render(drawn(0));
+  await user.click(screen.getByRole("button", { name }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+  if (settle !== undefined) {
+    act(() => {
+      client.setQueryData(commentQuery(root.id).queryKey, { ...READ, comment: settle });
+    });
+  }
+  view.rerender(drawn(1));
+  const discard = screen.getByRole("button", { name: "Discard" });
+  for (let tab = 0; tab < 5 && document.activeElement !== discard; tab += 1) await user.tab();
+  expect(discard).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("alert")).toBeNull();
+}
+
+test("Discard of a refused Resolve after the reader left the thread and came back focuses the thread's present Resolve", async () => {
+  spyOn(api, "resolveComment").mockRejectedValueOnce(
+    new ApiError(409, { error: "The comment changed." })
+  );
+  await discardAfterRevisit(seeded(ROOT), ROOT, "Resolve");
+  expect(screen.getByRole("button", { name: "Resolve" })).toHaveFocus();
+});
+
+test("Discard of a refused act whose thread offers no act any more focuses the pane's scroller", async () => {
+  spyOn(api, "acceptComment").mockRejectedValueOnce(
+    new ApiError(409, { error: "The comment changed." })
+  );
+  const settled = {
+    ...ANCHORED,
+    resolved: true,
+    suggestion: { accepted: true, replace_with: "Mirror 2" },
+  } as Comment;
+  await discardAfterRevisit(seeded(ANCHORED), ANCHORED, "Accept suggestion", settled);
+  expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+});
+
 test("a failed Resolve says why beside the button and Retry sends it again", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT);
