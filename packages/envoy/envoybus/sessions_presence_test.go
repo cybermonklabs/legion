@@ -168,8 +168,8 @@ func TestPresenceReadsEndWhileTheConnectionHangsInItsHandshake(t *testing.T) {
 			client := connectSessions(t, hold.URL(), "")
 			t.Cleanup(hold.Release)
 			require.NoError(t, client.AwaitReplies(testwait.Context(t)))
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
 			answered := make(chan error, 1)
 			go func() {
 				if operation == "Present" {
@@ -182,6 +182,7 @@ func TestPresenceReadsEndWhileTheConnectionHangsInItsHandshake(t *testing.T) {
 			}()
 			testwait.Receive(t, "the presence read to begin", heard)
 			testwait.Receive(t, "the reconnect to reach the held handshake", hold.Hold())
+			end()
 			guard := time.NewTimer(4 * time.Second)
 			defer guard.Stop()
 			select {
@@ -189,7 +190,7 @@ func TestPresenceReadsEndWhileTheConnectionHangsInItsHandshake(t *testing.T) {
 				var unavailable *envoybus.ErrUnavailable
 				require.ErrorAs(t, err, &unavailable)
 			case <-guard.C:
-				t.Fatal("the presence read waited for nats.go's held connection lock")
+				t.Fatal("the presence read outlasted its context: it waited for nats.go's held connection lock")
 			}
 		})
 	}

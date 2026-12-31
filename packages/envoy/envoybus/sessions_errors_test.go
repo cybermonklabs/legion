@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -87,6 +88,21 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				} else {
 					_, err = client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"})
 				}
+				if cause == "nobody listening" || cause == "refused replies" {
+					require.Empty(t, heard)
+				} else {
+					testwait.Receive(t, "the endpoint to hear the request", heard)
+				}
+				switch cause {
+				case "timeout":
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				case "lost connection":
+					require.ErrorIs(t, err, bus.ErrRequestLostWithConnection)
+				case "undecodable":
+					require.ErrorContains(t, err, "the body is not a JSON object")
+				case "another request_id":
+					require.ErrorContains(t, err, `answer request_id "another-request" differs from`)
+				}
 				var unavailable *envoybus.ErrUnavailable
 				var maybe *envoybus.ErrMayHaveActed
 				var bad *envoybus.ErrBadRequest
@@ -104,9 +120,6 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 					}
 				}
 				require.Equal(t, 1, boolInt(errors.As(err, &unavailable))+boolInt(errors.As(err, &maybe))+boolInt(errors.As(err, &bad)), "one error must have exactly one meaning: %v", err)
-				if cause == "refused replies" {
-					require.Empty(t, heard)
-				}
 			})
 		}
 	}

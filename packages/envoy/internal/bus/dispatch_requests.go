@@ -503,7 +503,8 @@ func (r *EndpointRequester) PresenceConnection(ctx context.Context) (EndpointCon
 }
 
 // Reopen opens the connection anew, since the server fixes a connection's rights at the sign-in. It
-// leaves a connection that has replaced c alone, whose rights nobody has tried.
+// leaves a connection that had replaced c when it looked alone, whose rights nobody has tried. One that
+// replaces c just after that is cut once more.
 func (c EndpointConnection) Reopen(ctx context.Context) error {
 	_, _, err := Bounded(ctx, nil, func() (struct{}, error) {
 		current := c.requester.readReplies().probed

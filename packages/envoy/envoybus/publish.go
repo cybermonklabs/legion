@@ -85,7 +85,10 @@ func (p *Publisher) awaitPayloadLimit(ctx context.Context) error {
 }
 
 // RecordDirectSendOrigin writes where the stream stored a direct Send, for the listener that proves its
-// first handling. A duplicate names a copy that an earlier attempt stored, so it writes nothing.
+// first handling. It is a step of its own after the publish, so a caller that stops between the two
+// leaves a stored Send without a record. It writes nothing for a duplicate, which names a copy that an
+// earlier attempt stored or, with Resent, the first try of this publish: the acknowledgement does not
+// say which.
 func (p *Publisher) RecordDirectSendOrigin(ctx context.Context, attempt DirectSendAttempt, publication DirectSendPublication, ack StoredAck) error {
 	if ack.Duplicate {
 		return nil
