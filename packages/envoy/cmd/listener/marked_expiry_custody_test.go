@@ -48,6 +48,9 @@ func parkedExpiryTestCopy(t *testing.T, rig *hourRig, role, event, holder string
 	key := "dispatch-" + event
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
 	item.EventID, item.SourceEventID, item.Source, item.DedupeKey = key, event, "dispatch", key
+	// The outbox classes the role copy of a notified message with no target as routine, and the drain parks a
+	// routine copy for a holder of a controller role.
+	item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	item.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"An update for the role"}}`
 	original := rig.keepAttempt(role, item, 3)
 	listener := rig.listeners[0]

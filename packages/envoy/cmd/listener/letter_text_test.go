@@ -200,7 +200,7 @@ func TestTheLetterOfACopyThatLostItsAddresseeNamesNoSession(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newSizedRig(t)
+			rig := newAdmittedSizedRig(t)
 			own, first := contracts.LegacyAgentSubject(addressed), contracts.LegacyAgentSubject(row.hops[0])
 			item := listenerTestEnvelope(own, "letter-lost-"+id.New())
 			item.SourceSession, item.EventID = sender, id.New()
