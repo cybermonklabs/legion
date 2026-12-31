@@ -129,6 +129,7 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	title := f.Lookup(`select title from issues where key = $1`, f.Hidden.Issue)
 	reads := []string{
 		"/api/v1/issues/" + f.Seen.Issue + "/references", "/api/v2/issues/" + f.Seen.Issue + "/references",
+		"/api/v2/issues/" + f.Seen.Issue + "/references?relation=links", "/api/v2/issues/" + f.Seen.Issue + "/references?relation=linked_from_only",
 		"/api/v1/artifacts/" + f.Seen.Document + "/references", "/api/v2/artifacts/" + f.Seen.Document + "/references?direction=out",
 	}
 	seenByControl := false

@@ -53,6 +53,10 @@ type referencesV2 struct {
 	core.Page[core.GraphEdgeRead] `dispatch:"private"`
 }
 
+type referenceNodeV2Query struct {
+	To string `query:"to" required:"true"`
+}
+
 type myThreadsV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Kind           []string `query:"kind,comma" enum:"reply,agent"`
@@ -258,6 +262,28 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sortReferenceEdges(edges, core.LogOrder(r, query.Sort, sourceSeqPosition.Field, positions))
 	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
+}
+
+func (s *server) getReferenceNodeV2(w http.ResponseWriter, r *http.Request) {
+	actor, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	to := core.V2Query[referenceNodeV2Query](r).To
+	if strings.TrimSpace(to) == "" {
+		core.WriteError(w, r, apicode.InvalidReference, "to is required")
+		return
+	}
+	query, ref, _, err := referencesQueryFor(to, "", "", s.Deps.Origins)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer, ok := s.readReferences(w, r, actor, query, ref, nil, human, true)
+	if !ok {
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, answer.Node)
 }
 
 func sortReferenceEdges(edges []core.GraphEdgeRead, sort core.QuerySort) {

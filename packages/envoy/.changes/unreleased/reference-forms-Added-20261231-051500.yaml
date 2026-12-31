@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `/api/v2` answers three facts of a node's references that only `/api/v1` answered.
+  `GET /api/v2/issues/{key}/references` takes `relation=linked_from_only`, the nodes that link to
+  the issue and that the issue's own content does not link to, and each row of every relation
+  carries `also_references`, true where the links go both ways.
+  `GET /api/v2/issues/{key}/reference-counts` answers `{links, linked_from_only}`, the totals of
+  those two relations, with no row. `GET /api/v2/reference-node?to=<dispatch ref>` answers one node
+  of the reference graph, the `node` of `GET /api/v2/references?to=`, with no edge read.
+time: 2026-12-31T05:15:00Z
+custom:
+  Issue: INFRA-10465

@@ -16,7 +16,7 @@ var (
 var (
 	// ReferenceQueryInvalid is a reference read that names no reference, names neither or both of
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
-	// /reference-targets and /block-links.
+	// /reference-node, /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
 	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
 	// /api/v2/reference-reads with no read.

@@ -439,8 +439,12 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/references": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/references?to=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v1/issues/{key}/references": sentAt(issueDocument, issueTarget("v1", "/references"), nil),
-	"GET /api/v2/issues/{key}/references": sentAt(issueDocument, issueTarget("v2", "/references"), nil),
+	"GET /api/v2/reference-node": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v2/reference-node?to=" + url.QueryEscape(s.ref)
+	}, nil),
+	"GET /api/v1/issues/{key}/references":       sentAt(issueDocument, issueTarget("v1", "/references"), nil),
+	"GET /api/v2/issues/{key}/references":       sentAt(issueDocument, issueTarget("v2", "/references"), nil),
+	"GET /api/v2/issues/{key}/reference-counts": sentAt(issueDocument, issueTarget("v2", "/reference-counts"), nil),
 	"GET /api/v1/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
 	}, nil),

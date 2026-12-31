@@ -26,6 +26,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 	}{
 		{"/api/v1/references", "view=node&to", "node.text_tree"},
 		{"/api/v2/references", "to", "node.text_tree"},
+		{"/api/v2/reference-node", "to", "text_tree"},
 		{"/api/v2/reference-targets", "ref", "items.0.text_tree"},
 	} {
 		t.Run(row.path, func(t *testing.T) {

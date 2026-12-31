@@ -223,6 +223,7 @@ func declaredLatestFootnotes(t *testing.T) {
 			reads := []drawnTree{
 				{"/api/v1/references?" + unpinned, "node.text_tree"},
 				{"/api/v2/references?" + unpinned, "node.text_tree"},
+				{"/api/v2/reference-node?" + unpinned, "text_tree"},
 				{"/api/v1/issues/" + issue.Key + "/proposed", "nodes.0.excerpt.text_tree"},
 			}
 			for _, route := range testserver.ReferenceTargetsRoutes {

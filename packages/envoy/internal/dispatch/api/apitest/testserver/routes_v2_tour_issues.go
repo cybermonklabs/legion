@@ -348,6 +348,13 @@ func issuesTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/reference-counts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Status: http.StatusOK,
 			Setup: withChecks(nil), Missing: issueMissing,
 		},

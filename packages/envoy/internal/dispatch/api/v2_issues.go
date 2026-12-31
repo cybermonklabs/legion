@@ -292,18 +292,25 @@ type keepDecisionStateInput struct {
 
 type issueReferencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Relation       string `query:"relation" enum:"members,links,linked_from" default:"members"`
+	Relation       string `query:"relation" enum:"members,links,linked_from,linked_from_only" default:"members"`
 }
 
 type referenceRowV2 struct {
 	model.ReferenceLink
-	Artifact *core.ArtifactV2         `json:"artifact"`
-	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	AlsoReferences bool                     `json:"also_references"`
+	Artifact       *core.ArtifactV2         `json:"artifact"`
+	NameTree       displaymodel.DisplayTree `json:"name_tree,omitempty"`
+}
+
+type issueReferenceCountsV2 struct {
+	Links          int `json:"links"`
+	LinkedFromOnly int `json:"linked_from_only"`
 }
 
 type listedReferenceV2 struct {
-	link     model.ReferenceLink
-	document string
+	link           model.ReferenceLink
+	document       string
+	alsoReferences bool
 }
 
 func referenceRowsV2Statement(named string) string {
@@ -354,6 +361,7 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 		return nil, err
 	}
 	var listed []listedReferenceV2
+	opposite := closure.LinkedFrom
 	switch relation {
 	case "links":
 		for _, link := range closure.Links {
@@ -363,8 +371,13 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 			}
 			listed = append(listed, row)
 		}
-	case "linked_from":
-		for _, link := range closure.LinkedFrom {
+	case "linked_from", "linked_from_only":
+		opposite = closure.Links
+		links := closure.LinkedFrom
+		if relation == "linked_from_only" {
+			links, _ = incomingReferenceDisclosure(closure, len(links), 0)
+		}
+		for _, link := range links {
 			listed = append(listed, listedReferenceV2{link: link})
 		}
 	default:
@@ -375,6 +388,13 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 			return cmp.Or(strings.Compare(left.link.Node.Kind, right.link.Node.Kind), strings.Compare(left.link.Node.ID, right.link.Node.ID))
 		})
 	}
+	linkedBack := make(map[string]bool, len(opposite))
+	for _, link := range opposite {
+		linkedBack[referenceDisclosureKey(link.Node)] = true
+	}
+	for index := range listed {
+		listed[index].alsoReferences = linkedBack[referenceDisclosureKey(listed[index].link.Node)]
+	}
 	return listed, nil
 }
 
@@ -382,7 +402,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, liste
 	rows := make([]referenceRowV2, len(listed))
 	var named []string
 	for index, reference := range listed {
-		rows[index].ReferenceLink = reference.link
+		rows[index].ReferenceLink, rows[index].AlsoReferences = reference.link, reference.alsoReferences
 		if reference.document != "" {
 			named = append(named, reference.document)
 		}
@@ -809,6 +829,20 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) getIssueReferenceCountsV2(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
+		return
+	}
+	closure, err := s.issueClosure(r.Context(), s.RequestReader(r), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	_, linkedFromOnly := incomingReferenceDisclosure(closure, 0, 0)
+	core.WriteJSON(w, http.StatusOK, issueReferenceCountsV2{Links: len(closure.Links), LinkedFromOnly: linkedFromOnly})
 }
 
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {

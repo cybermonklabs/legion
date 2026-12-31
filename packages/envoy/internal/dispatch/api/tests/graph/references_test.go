@@ -1010,6 +1010,107 @@ func TestReferenceNameReadKeepsTheNodeWithoutEdges(t *testing.T) {
 	t.Logf("reference response bytes: full=%d node-only=%d", fullBytes, size)
 }
 
+// TestReferenceNodeAnswersTheNodeOfTheNodeOnlyRead: GET /api/v2/reference-node?to= answers, for each
+// kind of reference, the bytes that GET /api/v1/references?to=&view=node answers as node, or its
+// refusal, to a reader of the private project PRIV and to one who may not read it, with and without
+// Dispatch-Trees: 1, and sends no read of the node's edges.
+func TestReferenceNodeAnswersTheNodeOfTheNodeOnlyRead(t *testing.T) {
+	t.Parallel()
+	counter := &testserver.RoundTrips{}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: counter})
+	apitest.CreateReferenceAPIProject(t, handler, "ACME")
+	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
+	issue, block := apitest.CreateShipItSpec(t, handler, "ACME")
+	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship **it** now."}})
+	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "It cites `the plan` of dispatch://"+issue.Key)
+	ask := apitest.CreateReferenceAPIAsk(t, handler, issue.Key, "Ship dispatch://"+issue.Key+" *today*?")
+	message := apitest.DecodeBody[model.Message](t, apitest.Created(t, "a message", apitest.SessionRequest(t, handler, http.MethodPost,
+		"/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "It is dispatch://" + issue.Key, "actor": apitest.SessionActor()})))
+	hidden := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private work", "parent": issue.Key}, "alice").Key
+	child := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work under private work", "parent": hidden}, "alice").Key
+	hiddenComment := apitest.CreateReferenceAPIComment(t, handler, hidden, "It cites dispatch://"+issue.Key)
+	const shared = "c7000003"
+	for nth := range 2 {
+		apitest.SeedExec(t, database, "a comment whose short id another carries",
+			`insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+			apitest.ChosenID(shared, nth+1), issue.Key, apitest.IdPrefixAuthor, "It shares its prefix.")
+	}
+	testserver.HideProject(t, database, deps, "PRIV")
+
+	at := "dispatch://" + issue.Key
+	const ok, refused, missing, ambiguous = http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict
+	for _, target := range []struct {
+		name, ref  string
+		alice, bob int
+	}{
+		{"an issue", at, ok, ok},
+		{"an issue, with space around it", " " + at + " ", ok, ok},
+		{"an issue under a private one", "dispatch://" + child, ok, ok},
+		{"a document", at + "/spec", ok, ok},
+		{"a block", block, ok, ok},
+		{"a block at version 1", block + "@v1", ok, ok},
+		{"a comment", at + "/comment/" + comment.ID, ok, ok},
+		{"a block of a comment", at + "/comment/" + comment.ID + "#b-b1", ok, ok},
+		{"a comment by its short id", at + "/comment/" + comment.ID[:8], ok, ok},
+		{"an ask", at + "/ask/" + ask.ID, ok, ok},
+		{"a message", at + "/message/" + message.ID, ok, ok},
+		{"a private issue", "dispatch://" + hidden, ok, missing},
+		{"a comment of a private issue", "dispatch://" + hidden + "/comment/" + hiddenComment.ID, ok, missing},
+		{"an issue nobody holds", "dispatch://ACME-404", missing, missing},
+		{"a block the document does not hold", at + "/spec#b-nope", missing, missing},
+		{"a short id two comments carry", at + "/comment/" + shared, ambiguous, ambiguous},
+		{"no reference", "not a ref", refused, refused},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			for login, status := range map[string]int{"alice": target.alice, "bob": target.bob} {
+				for _, trees := range []bool{false, true} {
+					options := apitest.ListReadOptions{Login: login, Trees: trees}
+					query := url.Values{"to": {target.ref}}.Encode()
+					old := testserver.ListRead(t, handler, "/api/v1/references?view=node&"+query, options)
+					got := testserver.ListRead(t, handler, "/api/v2/reference-node?"+query, options)
+					if old.Code != status || got.Code != status {
+						t.Fatalf("%s, trees %t: status=%d body=%s; the v1 node read %d %s; want %d", login, trees, got.Code, got.Body, old.Code, old.Body, status)
+					}
+					if status != http.StatusOK {
+						oldCode, oldText := testserver.RefusalOf(t, old)
+						if code, text := testserver.RefusalOf(t, got); code != oldCode || text != oldText {
+							t.Errorf("%s, trees %t: refused %s %q; the v1 node read %s %q", login, trees, code, text, oldCode, oldText)
+						}
+						continue
+					}
+					want := apitest.DecodeBody[struct {
+						Node json.RawMessage `json:"node"`
+					}](t, old).Node
+					if body := bytes.TrimSpace(got.Body.Bytes()); !bytes.Equal(body, want) {
+						t.Errorf("%s, trees %t: answers\n  %s\nthe v1 node read answers\n  %s", login, trees, body, want)
+					}
+				}
+			}
+		})
+	}
+
+	edgesRead := func(target string) bool {
+		counter.Take()
+		if response := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Counted: true}); response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body)
+		}
+		return slices.ContainsFunc(counter.Take(), func(statement string) bool { return strings.Contains(statement, refs.EdgesTag) })
+	}
+	query := url.Values{"to": {at}}.Encode()
+	if !edgesRead("/api/v2/references?" + query) {
+		t.Fatal("GET /api/v2/references sent no statement that carries refs.EdgesTag, so the node read below could not show one")
+	}
+	if edgesRead("/api/v2/reference-node?" + query) {
+		t.Error("GET /api/v2/reference-node read the node's edges")
+	}
+	for _, target := range []string{"/api/v2/reference-node", "/api/v2/reference-node?to=%20"} {
+		response := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_REFERENCE" {
+			t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_REFERENCE", target, response.Code, response.Body)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	t.Parallel()

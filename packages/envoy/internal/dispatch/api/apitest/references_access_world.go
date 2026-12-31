@@ -919,6 +919,16 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				}
 			}
 		}
+		for _, reader := range readers[1:] {
+			if reader == ReferencesAccessThirdReader && node.label != "X" && node.label != "P3" {
+				continue
+			}
+			reads = append(reads, ReferencesAccessRead{
+				Name: fmt.Sprintf("GET /api/v2/reference-node to=%s as %s%s", node.label, reader, w.pairName()),
+				Of:   "node " + node.label, Method: http.MethodGet, Path: "/api/v2/reference-node?to=" + url.QueryEscape(address),
+				Login: reader, Readable: node.readable,
+			})
+		}
 	}
 	if w.seed == referencesAccessSeed {
 		for offset := 0; offset <= w.full.windows; offset++ {
@@ -946,10 +956,11 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		routes := []route{{name: "GET /api/v1/issues/{key}/references", path: v1}}
 		if issue != "Y" {
 			routes = append(routes, route{name: "GET /api/v1/issues/{key}/references counts=only", path: v1 + "?counts=only"},
+				route{name: "GET /api/v2/issues/{key}/reference-counts", path: "/api/v2/issues/" + key + "/reference-counts"},
 				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
 				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
 		}
-		for _, relation := range []string{"links", "linked_from", "members"} {
+		for _, relation := range []string{"links", "linked_from", "linked_from_only", "members"} {
 			routes = append(routes, route{
 				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,
 			})

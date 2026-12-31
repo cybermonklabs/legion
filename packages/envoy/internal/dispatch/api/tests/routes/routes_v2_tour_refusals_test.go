@@ -80,6 +80,11 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/known-sessions": {
 		{Name: "an id that is no session id", Change: refusalQuery("id", "no session"), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/reference-node": {
+		{Name: "a to that is no reference", Change: refusalQueryReplaced("to", "not a ref"), Code: apicode.InvalidReference},
+		{Name: "no to", Change: refusalQueryReplaced("to", ""), Code: apicode.InvalidReference},
+		{Name: "a to that names no issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-404"), Code: apicode.NotFound},
+	},
 	"GET /api/v2/reference-rows": {
 		{Name: "a to that is no reference", Change: refusalQueryReplaced("to", "not a ref"), Code: apicode.InvalidReference},
 		{Name: "a to that names a document, not an issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-1/spec"), Code: apicode.InvalidReference},

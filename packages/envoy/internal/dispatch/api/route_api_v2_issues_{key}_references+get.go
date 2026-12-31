@@ -16,12 +16,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +
 			"the list: links, the nodes the issue's own content links to; linked_from, the nodes that link to the " +
-			"issue or to its own content; or members (the default), one row for each document that a link names. Where a " +
+			"issue or to its own content; linked_from_only, the rows of linked_from whose node is in no row of links; or " +
+			"members (the default), one row for each document that a link names. Where a " +
 			"pre-mortem's conversion moved that document's address to a lens, the row's node is the lens and its artifact " +
-			"is the retired document, whose versions stay readable. The other two lists have one row for each node, a " +
+			"is the retired document, whose versions stay readable. The other lists have one row for each node, a " +
 			"block or a part counted as " +
 			"its document or item; the issue and its own content are in no list, nor is a node that only a " +
 			"structural edge joins to the issue, such as its parent or a child. " +
+			"also_references on each row is true where the links go both ways: the issue's own content links to the node, " +
+			"and the node links to the issue or to its own content. It is false on every row of linked_from_only. " +
 			"A caller that sent Dispatch-Trees: 1 is also " +
 			"given name_tree on each row: its name as the tree a reader is shown. Each list is in the order of the node's " +
 			"kind, then its id. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}, total the " +

@@ -622,7 +622,8 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 		issueRefs, documentRefs := "/issues/"+thread.issue+"/references", "/artifacts/"+thread.documentID+"/references"
 		for path, cites := range map[string]bool{
 			"/api/v1" + issueRefs: true, "/api/v2" + issueRefs + "?relation=linked_from": true,
-			"/api/v2" + issueRefs + "?relation=links": false, "/api/v2" + issueRefs + "?relation=members": false,
+			"/api/v2" + issueRefs + "?relation=linked_from_only": true,
+			"/api/v2" + issueRefs + "?relation=links":            false, "/api/v2" + issueRefs + "?relation=members": false,
 			"/api/v1" + documentRefs: true, "/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
 		} {
 			references := readTreesAs(thread.handler, path, reader.request)
@@ -738,7 +739,8 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 	}
 
 	for _, reader := range ownerlessReaders {
-		for _, path := range []string{"/api/v1/comments/" + one, "/api/v2/comments/" + one, "/api/v1/references?" + reference(one), "/api/v2/references?" + reference(one)} {
+		for _, path := range []string{"/api/v1/comments/" + one, "/api/v2/comments/" + one, "/api/v1/references?" + reference(one), "/api/v2/references?" + reference(one),
+			"/api/v2/reference-node?" + reference(one)} {
 			answer := readTreesAs(handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var named string
@@ -756,7 +758,7 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 		}
 		for _, path := range []string{
 			"/api/v1/comments/" + every, "/api/v2/comments/" + every,
-			"/api/v1/references?" + reference(every), "/api/v2/references?" + reference(every),
+			"/api/v1/references?" + reference(every), "/api/v2/references?" + reference(every), "/api/v2/reference-node?" + reference(every),
 			"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {every}}.Encode(),
 			"/api/v2/asks?" + url.Values{"source": {"comment:" + every}}.Encode(),
 		} {

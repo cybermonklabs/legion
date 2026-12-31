@@ -25,9 +25,10 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	other := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	otherOwner := "/api/v1/issues/" + other.Key
 	want := map[string]map[[2]string]bool{
-		"members":     {},
-		"links":       {{"issue", other.Key}: false},
-		"linked_from": {},
+		"members":          {},
+		"links":            {{"issue", other.Key}: false},
+		"linked_from":      {},
+		"linked_from_only": {},
 	}
 	names := map[string]string{}
 	body := "It links dispatch://" + other.Key
@@ -45,6 +46,7 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	}
 	citing := apitest.UploadDocument(t, handler, otherOwner, "cites.md", "It cites dispatch://"+issue.Key+" here.\n").Artifact
 	want["linked_from"][[2]string{"artifact", citing.ID}] = false
+	want["linked_from_only"] = want["linked_from"]
 
 	target := "/api/v2/issues/" + issue.Key + "/references"
 	read := func(t *testing.T, query string) (core.PageForTest[api.ReferenceRowV2ForTest], string) {
@@ -56,7 +58,7 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 		return apitest.DecodeBody[core.PageForTest[api.ReferenceRowV2ForTest]](t, response), response.Header().Get("ETag")
 	}
 	etags := map[string]string{}
-	for _, relation := range []string{"members", "links", "linked_from"} {
+	for _, relation := range []string{"members", "links", "linked_from", "linked_from_only"} {
 		t.Run(relation, func(t *testing.T) {
 			nodes := want[relation]
 			first, firstTag := read(t, "?relation="+relation+"&limit=2")

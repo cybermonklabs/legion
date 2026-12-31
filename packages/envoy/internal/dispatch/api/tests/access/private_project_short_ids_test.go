@@ -27,6 +27,7 @@ var (
 	toReads = []shortIDRead{
 		{"GET /api/v1/references?to=", func(reference string) string { return "/api/v1/references?to=" + url.QueryEscape(reference) }},
 		{"GET /api/v2/references?to=", func(reference string) string { return "/api/v2/references?to=" + url.QueryEscape(reference) }},
+		{"GET /api/v2/reference-node?to=", func(reference string) string { return "/api/v2/reference-node?to=" + url.QueryEscape(reference) }},
 	}
 	targetReads = []shortIDRead{
 		{"GET /api/v1/reference-targets", func(reference string) string { return "/api/v1/reference-targets?ref=" + url.QueryEscape(reference) }},
@@ -119,8 +120,8 @@ func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 // TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem: a reference whose
 // short id two items of the private project carry in the owner the reference names - an ask, a
 // comment and a message of its issue, and an ask and a comment on its handbook - is answered by GET
-// /api/v1/references?to=, GET /api/v2/references?to= and both reference-targets reads, to the
-// unlisted person at a browser and by a personal token, exactly as a short id nothing carries
+// /api/v1/references?to=, GET /api/v2/references?to=, GET /api/v2/reference-node?to= and both
+// reference-targets reads, to the unlisted person at a browser and by a personal token, exactly as a short id nothing carries
 // (answerDifferences), so no answer lists either item or says the id is ambiguous. The owner is the
 // control: ?to= is 409 ID_AMBIGUOUS listing both items, and reference-targets answers the reference
 // ambiguous.
@@ -165,7 +166,7 @@ func TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem(
 
 // TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote: an id written short that names
 // nothing the caller reads is kept as written by every read that resolves one - GET
-// /api/v1/references?to= and GET /api/v2/references?to= (wholeReference), GET
+// /api/v1/references?to=, GET /api/v2/references?to= and GET /api/v2/reference-node?to= (wholeReference), GET
 // /api/v1/references/questions and the source filter of GET /api/v2/asks (questionSourceID),
 // and both reference-targets reads (wholeReferences) - and each answer names the id as written. For
 // an ask, a comment and a message of the private project's issue, and an ask and a comment on its

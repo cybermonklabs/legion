@@ -73,6 +73,12 @@ func logsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/reference-node", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"to": {"dispatch://" + tour.Issue(t).Key}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/threads", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"kind": {"reply,agent"}, "state": {"inbox"}}, As: alice}
