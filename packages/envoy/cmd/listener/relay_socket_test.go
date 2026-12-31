@@ -1440,8 +1440,10 @@ func TestTheRelaySocketPassesTheSessionsOwnFormsShownUnderItsAgentSubject(t *tes
 		data          []byte
 	}{
 		{"Dispatch's direct message on its Dispatch form of no project", "notifications.dispatch.agent._." + session, directTo(session)},
+		// A Dispatch copy on a session subject carries a class, and a copy stored by hand has no delivery
+		// epoch, so it is a deliberate one in the broker form; a classless one the relay keeps owed.
 		{"Dispatch's copy of PRIV's event on its Dispatch form of PRIV", "notifications.dispatch.agent." + relaySocketProject + "." + session,
-			routed(t, issueEvent(relaySocketProject, "comment.created", comment(relaySocketProject+"-1", "a comment")), contracts.AgentSubject(relaySocketProject, session), "")},
+			deliberateFrame(t, routed(t, issueEvent(relaySocketProject, "comment.created", comment(relaySocketProject+"-1", "a comment")), contracts.AgentSubject(relaySocketProject, session), ""))},
 		{"a merge-state copy", "notifications.github._._.merge_state." + session + ".acme.pub.1", marshalListenerEnvelope(t, mergeState)},
 	} {
 		ack, err := rig.owner.harness.client.JS().Publish(row.subject, row.data)
