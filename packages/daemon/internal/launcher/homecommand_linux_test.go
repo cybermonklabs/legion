@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -28,7 +29,41 @@ import (
 
 const roleShimEnv = "LEGION_LAUNCHER_TEST_ROLE_SHIM"
 
-func init() { mainHelpers[roleShimEnv] = roleShimWithoutMounts }
+const (
+	restEnv  = "LEGION_LAUNCHER_TEST_REST"
+	groupEnv = "LEGION_LAUNCHER_TEST_GROUP"
+)
+
+func init() {
+	mainHelpers[roleShimEnv] = roleShimWithoutMounts
+	mainHelpers[restEnv] = endsTheRestBesideTwoDeadChildren
+	mainHelpers[groupEnv] = endsItsChildWhenAsked
+}
+
+func endsItsChildWhenAsked() {
+	child := exec.Command("/bin/sleep", "600")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(child.Process.Pid)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	fmt.Println(killDescendants(os.Getpid()))
+}
+
+func endsTheRestBesideTwoDeadChildren() {
+	orphan, program := exec.Command("/bin/true"), exec.Command("/bin/true")
+	other, err := os.Open(os.DevNull)
+	err = errors.Join(err, orphan.Start(), program.Start())
+	for _, dead := range []*exec.Cmd{orphan, program} {
+		err = errors.Join(err, unix.Waitid(unix.P_PID, dead.Process.Pid, nil, unix.WEXITED|unix.WNOWAIT, nil))
+	}
+	err = errors.Join(err, (&homeParent{user: other, line: other}).endRest(program.Process.Pid))
+	_, taken := syscall.Wait4(orphan.Process.Pid, nil, syscall.WNOHANG, nil)
+	_, kept := syscall.Wait4(program.Process.Pid, nil, syscall.WNOHANG, nil)
+	fmt.Printf("%v; the orphan: %v; the program: %v", err, taken, kept)
+}
 
 func roleShimWithoutMounts() {
 	var cfg RoleInitConfig
@@ -239,6 +274,13 @@ type homeRun struct {
 	ended  chan error
 }
 
+type slowOutput struct{ heard *heardOutput }
+
+func (o slowOutput) Write(text []byte) (int, error) {
+	time.Sleep(50 * time.Millisecond)
+	return o.heard.Write(text)
+}
+
 func (r *homeRig) runs(line string) *homeRun {
 	return r.runsProgram(agentrun.Command{Argv: []string{"/bin/bash", "-c", line, r.id + "-command"}, Environment: r.environment(), Directory: "/"})
 }
@@ -248,7 +290,7 @@ func (r *homeRig) runsProgram(command agentrun.Command) *homeRun {
 	ctx, cancel := context.WithTimeout(r.Context(), waitBound(r.T))
 	run := &homeRun{cancel: cancel, heard: &heardOutput{}, ended: make(chan error, 1)}
 	r.Cleanup(cancel)
-	command.Output, command.InHome = run.heard, true
+	command.Output, command.InHome = slowOutput{run.heard}, true
 	host := &agentHost{m: r.m, generation: 5, active: r.m.child}
 	go func() { run.ended <- host.Run(ctx, command) }()
 	return run
@@ -312,7 +354,7 @@ func endedWith(err error) string {
 		return fmt.Sprint("exit ", exit.Code)
 	case errors.Is(err, context.Canceled):
 		return "closing"
-	case errors.Is(err, errCommandUnreported):
+	case errors.Is(err, agentrun.ErrEndUnknown):
 		return "unknown"
 	}
 	return err.Error()
@@ -468,6 +510,111 @@ func TestTheRestOfACommandThatLostItsParentEnds(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestACommandWhoseParentIsGoneAtItsLimitHasNoKnownEnd(t *testing.T) {
+	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		r := newHomeRig(t, form, homeAgent)
+		run := r.runs(homeTick + "\ntick runs")
+		r.grow("runs")
+		role := r.process.cmd.Process
+		err := role.Signal(syscall.SIGSTOP)
+		err = errors.Join(err, syscall.Kill(r.parentOfTheCommand(), syscall.SIGKILL))
+		run.cancel()
+		time.Sleep(100 * time.Millisecond)
+		if err := errors.Join(err, role.Signal(syscall.SIGCONT)); err != nil {
+			t.Fatal(err)
+		}
+		if got := endedWith(r.ends(run)); got != "unknown" {
+			t.Errorf("the command ended with %s, want unknown", got)
+		}
+		r.nothingLeft("runs")
+	})
+}
+
+func TestALookForTheRestTakesEachDeadChildButTheProgram(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self)
+	helper.Env = append(os.Environ(), restEnv+"=1")
+	said, err := helper.CombinedOutput()
+	if want := "<nil>; the orphan: no child processes; the program: <nil>"; err != nil || string(said) != want {
+		t.Errorf("the look for the rest said %q (%v), want %q", said, err, want)
+	}
+}
+
+func TestAProcessGroupOfACommandEndsInOneStep(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self)
+	helper.Env = append(os.Environ(), groupEnv+"=1")
+	asks, err := helper.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, err := helper.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var group int
+	if _, err := fmt.Fscan(said, &group); err != nil {
+		t.Fatal(err)
+	}
+	unlisted := exec.Command("/bin/sleep", "5")
+	unlisted.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	if err := errors.Join(unlisted.Start(), asks.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := unlisted.Wait(); err == nil || err.Error() != "signal: killed" {
+		t.Errorf("the process of the group that the look did not list ended with %v, want signal: killed", err)
+	}
+	if rest, err := io.ReadAll(said); err != nil || strings.TrimSpace(string(rest)) != "<nil>" {
+		t.Errorf("the look for the child said %q (%v), want <nil>", rest, err)
+	}
+	if err := helper.Wait(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNothingOfACommandStartsBehindTheEndOfTheRole(t *testing.T) {
+	t.Parallel()
+	for n := range 40 {
+		r := newHomeRig(t, processesForm, `while [ ! -e "$RIG/agent-ends" ]; do echo x >>"$RIG/agent"; sleep 0.01; done`)
+		r.grow("agent")
+		line, theirs, err := rolePair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(line).Encode(homeCommand{Argv: []string{"/bin/sleep", "600"}, Env: r.environment(), Directory: "/"}); err != nil {
+			t.Fatal(err)
+		}
+		r.touch("agent-ends")
+		time.Sleep(time.Duration(n) * 500 * time.Microsecond)
+		roleInitTakes(r.m.child.status, unix.UnixRights(int(theirs.Fd()), int(write.Fd()), int(write.Fd())))
+		_, _ = theirs.Close(), write.Close()
+		r.untilTheRoleEnded()
+		if err := read.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read.Read(make([]byte, 1)); err != io.EOF {
+			t.Errorf("the output of a command that was asked for %d half milliseconds after the end of the agent is still open after the end of role-init: %v", n, err)
+		}
+		_, _ = line.Close(), read.Close()
+	}
 }
 
 func namesNamespaceParents(t *testing.T) bool {

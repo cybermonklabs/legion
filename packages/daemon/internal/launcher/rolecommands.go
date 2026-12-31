@@ -34,7 +34,8 @@ const roleCommandDrain = 2 * time.Second
 var (
 	errNoRoleCommand     = errors.New("launcher: a command of the role is named by no argv")
 	errNoRoleProgram     = errors.New("launcher: no generation of the role runs, so nothing runs beside one")
-	errCommandLeft       = fmt.Errorf("launcher: %w", agentrun.ErrStillRuns)
+	errCommandLeft       = fmt.Errorf("launcher: the role's command still ran after the launcher ended it: %w", agentrun.ErrEndUnknown)
+	errCommandLost       = fmt.Errorf("launcher: the parent of a command ended without saying how the command itself ended: %w", agentrun.ErrEndUnknown)
 	errCommandUnreported = errors.New("launcher: the role-init of a command ended without saying how the command itself ended")
 	errCommandsEnded     = errors.New("launcher: the commands of this generation of the role have ended, so no command of it starts")
 )
@@ -290,7 +291,7 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 	go func() { done <- wait() }()
 	select {
 	case err := <-done:
-		if err != nil && ctx.Err() != nil {
+		if err != nil && ctx.Err() != nil && !errors.Is(err, agentrun.ErrEndUnknown) {
 			return ctx.Err()
 		}
 		return err
@@ -298,7 +299,10 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 	}
 	end()
 	select {
-	case <-done:
+	case err := <-done:
+		if errors.Is(err, agentrun.ErrEndUnknown) {
+			return err
+		}
 		return ctx.Err()
 	case <-time.After(roleCommandDrain + time.Second):
 		return fmt.Errorf("%w: %s", errCommandLeft, command.Argv[0])

@@ -144,6 +144,7 @@ func killDescendants(self int) error {
 			if !process.live {
 				continue
 			}
+			killGroup(process)
 			if err := signalDescendant(self, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
 				return err
 			}
@@ -183,6 +184,13 @@ func (g *pidGuard) below() ([]descendant, error) {
 
 // killListed kills the process that was listed, and no other one that has got its number since. One
 // that was listed by its place below this process has to be there still.
+func killGroup(process descendant) {
+	_, _, group, start, _, _ := readStat("/proc", process.pid)
+	if start == process.start && group > 1 && group != syscall.Getpgrp() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+	}
+}
+
 func killListed(process descendant) error {
 	return signalThroughPidfd(process.pid, syscall.SIGKILL, "signal", func() (bool, error) {
 		_, _, _, start, ok, err := readStat("/proc", process.pid)

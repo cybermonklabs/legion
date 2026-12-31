@@ -70,7 +70,7 @@ func untilEnded(output string) func(context.Context, string, io.Writer) error {
 
 func untilLeft(output string) func(context.Context, string, io.Writer) error {
 	return func(ctx context.Context, line string, to io.Writer) error {
-		return fmt.Errorf("%w after %w", agentrun.ErrStillRuns, untilEnded(output)(ctx, line, to))
+		return fmt.Errorf("%w after %w", agentrun.ErrEndUnknown, untilEnded(output)(ctx, line, to))
 	}
 }
 

@@ -81,14 +81,13 @@ func (m *manager) runInHome(ctx context.Context, command roleCommand, role *net.
 			_ = output.SetReadDeadline(time.Now().Add(roleCommandDrain))
 		}
 		copied.Wait()
-		status := parseStatus(raw)
-		switch {
-		case !roleInitTakes(role, nil):
-			return context.Canceled
-		case status == nil:
-			return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
+		if status := parseStatus(raw); status != nil {
+			return exitedRoleCommand(command, exitOfStatus(*status, command.Generation))
 		}
-		return exitedRoleCommand(command, exitOfStatus(*status, command.Generation))
+		if !roleInitTakes(role, nil) {
+			return context.Canceled
+		}
+		return fmt.Errorf("%w: %s for role %s", errCommandLost, command.Argv[0], m.role)
 	}, func() { _ = line.CloseWrite() })
 }
 
@@ -198,6 +197,7 @@ func (p *homeParent) endRest(program int) error {
 				continue
 			}
 			if process.live {
+				killGroup(process)
 				_ = killListed(process)
 			} else {
 				_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)

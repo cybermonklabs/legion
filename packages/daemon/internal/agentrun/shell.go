@@ -93,7 +93,7 @@ func (r *runner) runShell(run *shellRun) {
 	})
 	result := legionacp.ShellResult{Ended: legionacp.ShellExit}
 	exit, ended := &ExitError{}, ctx.Err()
-	if errors.Is(err, ErrStillRuns) {
+	if errors.Is(err, ErrEndUnknown) {
 		ended = nil
 	}
 	switch {
