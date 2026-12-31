@@ -380,7 +380,7 @@ func (call callerCall) provesProjectDaemon(project string) bool {
 
 func callerAdminRule(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
 	admin := !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person)
-	if mount.rule().Admins == core.AdminCodegraphOwner {
+	if mount.rule().Admins.Codegraph() {
 		owner := w.deps.CodegraphOwnerProject
 		return callerExpect(admin && owner != "" && (call.human || slices.Contains(call.Credential().Projects, owner)), true)
 	}

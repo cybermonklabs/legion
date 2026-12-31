@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -428,21 +431,18 @@ func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {
 	}
 }
 
-// TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject holds an unset
-// DISPATCH_CODEGRAPH_OWNER_PROJECT to the operator API off: an administrator signed in as
-// themselves is refused 403 ADMIN_REQUIRED on every CodeGraph operator route, where the same
-// request on a server that names an owner project passes the administrator check.
-func TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject(t *testing.T) {
-	t.Parallel()
+type codegraphOperatorCall struct {
+	method, path string
+	body         any
+}
+
+func codegraphOperatorCalls() []codegraphOperatorCall {
 	engine := codegraphTestEngine(true)
 	hold := map[string]any{"kind": "hold-replacement", "test": true, "repository_id": 711, "engine_hash": engine.Hash}
 	arm := maps.Clone(hold)
 	arm["seconds"] = 3600
 	repo := codegraphOperatorFixtureRepo
-	calls := []struct {
-		method, path string
-		body         any
-	}{
+	return []codegraphOperatorCall{
 		{http.MethodGet, "/api/v2/codegraph-sources", nil},
 		{http.MethodGet, "/api/v2/codegraph-engines", nil},
 		{http.MethodGet, "/api/v2/codegraph-fetch-probes/codegraph-probe-fixture", nil},
@@ -460,23 +460,81 @@ func TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject(t *testing.T
 		{http.MethodPost, "/api/v2/codegraph-test-holds", arm},
 		{http.MethodPost, "/api/v2/codegraph-test-hold-clears", hold},
 	}
+}
+
+func codegraphAdminRefused(t *testing.T, answer *httptest.ResponseRecorder) bool {
+	t.Helper()
+	return answer.Code == http.StatusForbidden && apitest.AnswersCode(apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code, apicode.AdminRequired)
+}
+
+// TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject holds an unset
+// DISPATCH_CODEGRAPH_OWNER_PROJECT to the operator API off: an administrator signed in as
+// themselves is refused 403 ADMIN_REQUIRED on every CodeGraph operator route, where the same
+// request on a server that names an owner project passes the administrator check.
+func TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject(t *testing.T) {
+	t.Parallel()
 	off, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Admins: []string{"alice"}, GithubTestOptions: codegraphFixtureGitHub(t)})
 	on, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
 	})
 	apitest.CreateTestProject(t, on, "CGB")
-	adminRefused := func(answer *httptest.ResponseRecorder) bool {
-		return answer.Code == http.StatusForbidden && apitest.AnswersCode(apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code, apicode.AdminRequired)
-	}
-	for _, call := range calls {
+	for _, call := range codegraphOperatorCalls() {
 		t.Run(call.method+" "+call.path, func(t *testing.T) {
-			if answer := apitest.DispatchRequest(t, on, call.method, call.path, call.body, "alice"); adminRefused(answer) {
+			if answer := apitest.DispatchRequest(t, on, call.method, call.path, call.body, "alice"); codegraphAdminRefused(t, answer) {
 				t.Fatalf("with an owner project, the administrator's own sign-in was refused: %d %s", answer.Code, answer.Body)
 			}
-			if answer := apitest.DispatchRequest(t, off, call.method, call.path, call.body, "alice"); !adminRefused(answer) {
+			if answer := apitest.DispatchRequest(t, off, call.method, call.path, call.body, "alice"); !codegraphAdminRefused(t, answer) {
 				t.Fatalf("with no owner project, the administrator's own sign-in answered %d %s, want 403 ADMIN_REQUIRED", answer.Code, answer.Body)
 			}
 		})
+	}
+}
+
+func TestCodegraphReleaseGateIdentityPassesOnlyTheRegistrationRule(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
+		CodegraphRegistration: registrationTestConfig(),
+	})
+	apitest.CreateTestProject(t, handler, "CGB")
+	mounted := http.NewServeMux()
+	unreached := map[string]bool{}
+	for _, route := range api.ServerRoutesForTest(served) {
+		if strings.Contains(route.Pattern, "codegraph") {
+			mounted.Handle(route.Method+" "+route.Pattern, http.NotFoundHandler())
+			unreached[route.Method+" "+route.Pattern] = true
+		}
+	}
+	if len(unreached) == 0 {
+		t.Fatal("the mounted route table supplied no CodeGraph route")
+	}
+	subject := registrationTestSubject
+	gate := core.ResolvedCaller{Actor: model.Actor{Service: &subject, Proven: true, Credential: core.CodegraphGateCredential}}
+	registration := 0
+	for _, call := range codegraphOperatorCalls() {
+		request := apitest.NewDispatchRequest(t, call.method, call.path, call.body, "")
+		_, pattern := mounted.Handler(request)
+		delete(unreached, pattern)
+		t.Run(call.method+" "+call.path, func(t *testing.T) {
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKey{}, gate)))
+			if strings.HasPrefix(call.path, codegraphRegistrationPath+"?") {
+				registration++
+				if answer.Code == http.StatusUnauthorized || answer.Code == http.StatusForbidden {
+					t.Fatalf("the registration read refused the release gate: %d %s", answer.Code, answer.Body)
+				}
+				return
+			}
+			if answer.Code != http.StatusForbidden {
+				t.Fatalf("the release gate's identity answered %d %s, want the caller rule's 403", answer.Code, answer.Body)
+			}
+			if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; !apitest.AnswersCode(code, apicode.AdminRequired) && !apitest.AnswersCode(code, apicode.OAuthScopeRequired) {
+				t.Fatalf("the release gate's identity was refused %s, want the caller rule's ADMIN_REQUIRED or OAUTH_SCOPE_REQUIRED", answer.Body)
+			}
+		})
+	}
+	if registration != 1 || len(unreached) != 0 {
+		t.Fatalf("the calls reached the registration read %d times and missed the mounted CodeGraph routes %v", registration, slices.Sorted(maps.Keys(unreached)))
 	}
 }
 

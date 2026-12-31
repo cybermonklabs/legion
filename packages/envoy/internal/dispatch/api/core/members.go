@@ -10,13 +10,13 @@ const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMI
 
 // refusesAllButAnAdmin is the late part of callerAdmin and callerAdminApprove: it admits an
 // administrator signed in as themselves, and what the route's rule admits beside them (AdminRule).
-// An AdminCodegraphOwner route admits nobody but the release gate where no owner project is set:
-// DISPATCH_CODEGRAPH_OWNER_PROJECT unset turns the operator API off. A route whose sight class
-// reads no viewer (sightDeployment) has it read here.
+// A CodeGraph rule admits nobody but the release gate on the registration read where no owner
+// project is set: DISPATCH_CODEGRAPH_OWNER_PROJECT unset turns the operator API off. A route whose
+// sight class reads no viewer (sightDeployment) has it read here.
 func refusesAllButAnAdmin(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
 	key := ""
-	if route, ok := MountedRoute(r.Context()); ok && route.Caller.Admins == AdminCodegraphOwner {
-		if actor.Credential == CodegraphGateCredential {
+	if route, ok := MountedRoute(r.Context()); ok && route.Caller.Admins.Codegraph() {
+		if route.Caller.Admins == AdminCodegraphRegistration && actor.Credential == CodegraphGateCredential {
 			return false
 		}
 		if key = s.Deps.CodegraphOwnerProject; key == "" {

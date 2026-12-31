@@ -364,17 +364,25 @@ const (
 	// AdminSignedIn admits nobody else: the members routes.
 	AdminSignedIn AdminRule = iota
 	// AdminCodegraphOwner also admits an administrator's agent credential whose project list names
-	// DISPATCH_CODEGRAPH_OWNER_PROJECT, and the CodeGraph release gate's verified Google identity
-	// (CodegraphGateCredential): the CodeGraph operator routes.
+	// DISPATCH_CODEGRAPH_OWNER_PROJECT: the CodeGraph operator routes.
 	AdminCodegraphOwner
+	// AdminCodegraphRegistration admits whom AdminCodegraphOwner admits and the CodeGraph release
+	// gate's verified Google identity (CodegraphGateCredential): the registration read alone.
+	AdminCodegraphRegistration
 )
+
+// Codegraph reports whether rule is a CodeGraph operator rule, which reads
+// DISPATCH_CODEGRAPH_OWNER_PROJECT.
+func (rule AdminRule) Codegraph() bool {
+	return rule == AdminCodegraphOwner || rule == AdminCodegraphRegistration
+}
 
 const codegraphAdminRequiredText = "this CodeGraph operation requires an administrator and a credential for its owner project or the administrator's own sign-in"
 
 // AdminScopesWaived reports whether rule admits caller before the scopes of its kind are read: the
-// release gate's identity holds no scope, and only a CodeGraph operator route admits it.
+// release gate's identity holds no scope, and only the registration read's rule admits it.
 func AdminScopesWaived(rule CallerRule, caller model.Actor) bool {
-	return rule.Admins == AdminCodegraphOwner && caller.Credential == CodegraphGateCredential
+	return rule.Admins == AdminCodegraphRegistration && caller.Credential == CodegraphGateCredential
 }
 
 func refusesAPerson(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool {
@@ -460,7 +468,7 @@ func (s *Server) AdmittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 }
 
 func (s *Server) RefuseCaller(w http.ResponseWriter, r *http.Request, rule CallerRule) {
-	if rule.Admins == AdminCodegraphOwner {
+	if rule.Admins.Codegraph() {
 		WriteError(w, r, apicode.AdminRequired, codegraphAdminRequiredText)
 		return
 	}
