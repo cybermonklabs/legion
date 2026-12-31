@@ -256,6 +256,29 @@ class Seen:
         self.opens: dict[str, bool] = {}  # as it found them first, for `may_write`
         self.sets: set[str] = set()  # those of which it set the rights itself
 
+    def as_of_now(self) -> Seen:
+        """A copy, for who goes through it. A thread that goes on can still be putting into this one
+        what it did last, and then nobody can go through its dictionaries and sets."""
+        copy = Seen()
+        for name, value in [*vars(self).items()]:
+            is_many = isinstance(value, dict | set | list)
+            setattr(copy, name, value.copy() if is_many else value)
+        return copy
+
+    def beyond(self, counts: dict[str, int]) -> Seen:
+        """What was put here after there were so many of each."""
+        late = Seen()
+        for what, count in counts.items():
+            mine = getattr(self, what)
+            if len(mine) > count:
+                getattr(late, what).update({key: mine[key] for key in [*mine][count:]})
+        late.hollow = self.hollow & late.reads.keys()
+        late.of_project, late.named_in = {*self.of_project}, {*self.named_in}
+        late.untold.update({path: self.untold[path] for path in late.lists})
+        for path in {**late.reads, **late.links, **late.lists}:
+            late.since[path] = self.since.get(path, self.began)
+        return late
+
     def size(self) -> int:
         return len(self.reads) + len(self.links) + len(self.lists)
 
@@ -1099,12 +1122,33 @@ def _taken_over(seen: Seen) -> Iterator[None]:
         _earlier = before
 
 
+# What each dictionary here gets goes to its end.
+_CAN_COME_LATE = (
+    *("reads", "links", "lists", "variables", "before_python", "missed", "unheard"),
+    *("modules", "got", "given"),
+)
+_ended: tuple[Seen, dict[str, int]] | None = None
+"""What heard the stage before, and how much of each it had as that stage ended."""
+
+
+def _hear_late() -> None:
+    """A thread that goes on can have begun to look in the stage before and put that down only now.
+    What it found then can be in the hands of any later stage."""
+    if _ended is not None:
+        late = _ended[0].beyond(_ended[1])
+        _find_modules(late)
+        _earlier.take_over(late)
+
+
 def _settle() -> Seen | None:
     """Ends what goes on, and gives what was heard, with the notes of the library."""
-    global _running, _notes
+    global _running, _notes, _ended
     pause()
     seen, _running = _running, None
     if seen is not None:
+        _hear_late()
+        live, seen = seen, seen.as_of_now()
+        _ended = live, {what: len(getattr(seen, what)) for what in _CAN_COME_LATE}
         seen.takes = [*_kept.left] if seen.has_forked else _kept.taken()
         seen.takes += seen.handed
         seen.find_seen_before()

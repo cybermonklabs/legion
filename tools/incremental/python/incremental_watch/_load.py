@@ -170,7 +170,9 @@ class _Load:
         for look, name in names_of_modules(self.modules):
             path = f"{look[0]}/{name}"
             self.note("link", path, is_python=False)
-            self.by_libraries.update(dict.fromkeys(("link", path, by) for by in self.modules[look]))
+            self.by_libraries.update(
+                dict.fromkeys(("link", path, by) for by in [*self.modules[look]])
+            )
         self.modules.clear()
 
     def is_from_here(self) -> None:
@@ -332,7 +334,7 @@ def questions() -> tuple[list[dict[str, str]], tuple[int, int]]:
         raise RuntimeError("no load has begun")
     asked = [
         {kind: path[len(_load.under) :] or "."}
-        for kind, paths in _load.uses.items()
+        for kind, paths in [*_load.uses.items()]
         for path in sorted(paths)
     ]
     then, at = _load.since

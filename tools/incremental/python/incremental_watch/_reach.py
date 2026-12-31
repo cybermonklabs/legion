@@ -289,7 +289,7 @@ class Reach:
             ]
             left = left or [
                 (one, read.is_all_of_one)
-                for where, one in self._in_things.items()
+                for where, one in [*self._in_things.items()]
                 if where not in done
             ]
 
@@ -310,7 +310,7 @@ class Reach:
             if (where := address(names_in(module))) in self._known:
                 self._in_things[where] = names_in(module)
         self._before.modules.clear()
-        given = asked.modules if names is None else asked.modules.keys() & names
+        given = [*asked.modules] if names is None else asked.modules.keys() & names
         return [asked.modules[name] for name in given]
 
     def _ask_in_copy(self, space: Space, names: Set[str] | None) -> list[Space]:
@@ -359,20 +359,20 @@ class Reach:
         self._find_modules()
         where = address(space)
         self._came.add(where)
-        for name in [name for name in self._before.names if name[0] == where]:
+        for name in [name for name in [*self._before.names] if name[0] == where]:
             del self._before.names[name]
-        self._assigned_names = {one for one in self._assigned_names if one[0] != where}
+        self._assigned_names = {one for one in [*self._assigned_names] if one[0] != where}
         asked = self._asked.setdefault(where, _Asked(space))
         if asked.names is not None:
-            asked.names.update(*(read.asked for _, read in self._ran.values()))
+            asked.names.update(*(read.asked for _, read in [*self._ran.values()]))
         now = self._things()
         try:
-            now.look_at(space, all_in(space) if asked.names is None else asked.names)
+            now.look_at(space, all_in(space) if asked.names is None else [*asked.names])
         except TooMuchError:
             self._is_too_much = True
         self._before.names.update(now.names)
         noted, known = self._before.holds, self._known_at_import.get(where, 0)
-        for at in [at for at in itertools.islice(noted, known, None) if at in now.holds]:
+        for at in [at for at in [*noted][known:] if at in now.holds]:
             del noted[at]
         for at in now.holds.keys() - noted.keys():
             noted[at] = now.holds[at]
@@ -391,8 +391,9 @@ class Reach:
             after = self._after = self._things()
             try:
                 after.follow(self._values)
-                for one in self._asked.values():
-                    after.look_at(one.space, all_in(one.space) if one.names is None else one.names)
+                for one in [*self._asked.values()]:
+                    names = all_in(one.space) if one.names is None else [*one.names]
+                    after.look_at(one.space, names)
             except Exception:  # TooMuchError, or a fault here: the stage is none the worse
                 self._is_too_much = True
             self._values.clear()
@@ -426,7 +427,7 @@ class Reach:
             return None
         names, things = self._after.changed_since(self._before)
         names = {one for one in names if not self._is_part(*one)}
-        assigned = {one for one in self._assigned_names if one[0] in self._asked}
+        assigned = {one for one in [*self._assigned_names] if one[0] in self._asked}
         whole = {at for at, name in assigned if name is None}
         names |= {one for one in self._before.names.keys() | self._after.names if one[0] in whole}
         names |= {(at, name) for at, name in assigned if name is not None}
