@@ -297,7 +297,7 @@ impl Names {
             if let Some((was, seen)) = self.seen.insert(dir.to_vec(), (now, self.now.0))
                 && now.was_away_since(&was)
                 && !self.stamped.contains(dir)
-                && !is_a_name(dir, &now)
+                && !is_in_between(dir, &now)
             {
                 self.swapped.push(Swapped { dir: dir.to_vec(), seen, how: How::Back });
             }
@@ -322,17 +322,21 @@ impl Names {
     }
 }
 
-/// Whether what this look found of a directory was the middle of a change, in which a name came there or went. The kernel sets the two
-/// times one after the other, and it gives them one after the other too. So the look can have the new time of the change and the old one of
-/// the write, as after a move, and the next one has both.
-fn is_a_name(dir: &[u8], found: &Directory) -> bool {
+/// Whether what this look found of a directory was the middle of a change that the next look tells from a stranger's move there and back.
+/// The kernel sets the two times one after the other where a name comes there or goes, and it gives them one after the other too. So the look
+/// can have the new time of the change and the old one of the write, as after a move, and the next one has both. And where it moves the
+/// directory itself, the time comes before the new name. So the next look finds it no more. If it is there again later, that move gave it
+/// another time once more, and the look after that says so.
+fn is_in_between(dir: &[u8], found: &Directory) -> bool {
     // Whoever is at it can lose the processor in between.
     let looks = (0..50).map(|turn| {
         std::thread::sleep(Duration::from_micros(if turn == 0 { 0 } else { 40 }));
         answer::directory(dir)
     });
     let mut others = looks.skip_while(|now| now.as_ref() == Some(found));
-    others.next().flatten().is_some_and(|now| found.is_in_the_middle_of(&now))
+    let is_its =
+        |now: Option<Directory>| now.is_none_or(|now| now.number != found.number || found.is_in_the_middle_of(&now));
+    others.next().is_some_and(is_its)
 }
 
 #[cfg(test)]
@@ -553,6 +557,30 @@ mod tests {
         names.look_again(bytes(&at));
         assert_eq!(NEXT_LOOK.take(), None, "the look found it");
         assert_eq!(names.swapped, []);
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// The kernel gives a directory that it moves the time of that before the new name. A look in between says nothing of a stranger, whoever
+    /// moves it. Where it comes back, the next look says that it was away.
+    #[test]
+    fn a_look_in_the_middle_of_a_move_does_not_say_that_it_is_back() {
+        let at = ready("moving");
+        let (sub, other) = (at.join("real/sub"), at.join("real/other"));
+        let mut names = Names::default();
+        names.dir(bytes(&sub));
+        let was = answer::directory(bytes(&sub)).expect("a directory");
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::rename(&sub, &other).expect("it moves");
+        let middle = answer::directory(bytes(&other)).expect("a directory");
+        assert!(middle.was_away_since(&was), "alone it looks like one that is back");
+        NEXT_LOOK.set(Some(middle));
+        names.look_again(bytes(&sub));
+        assert_eq!(NEXT_LOOK.take(), None, "the look found it");
+        assert_eq!(names.swapped, []);
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::rename(&other, &sub).expect("it comes back");
+        names.look_again(bytes(&sub));
+        assert_eq!(names.swapped.iter().map(|one| one.how).collect::<Vec<_>>(), [How::Back]);
         std::fs::remove_dir_all(at).expect("it goes");
     }
 
