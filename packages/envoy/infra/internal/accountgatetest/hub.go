@@ -49,6 +49,9 @@ const (
 	routePort          = "6222"
 )
 
+// JobPodLabels are the labels that the comparison's pod must have.
+var JobPodLabels = map[string]string{"example": "label"}
+
 // Members are the names of the hub's servers.
 var Members = []string{StatefulSet + "-0", StatefulSet + "-1", StatefulSet + "-2"}
 
@@ -104,6 +107,7 @@ func Start(t testing.TB) *Hub {
 			h.BeforeJob()
 		}
 		require.Equal(t, JobNamespace, job.Namespace)
+		require.Equal(t, JobPodLabels, job.Spec.Template.Labels)
 		pod := job.Spec.Template.Spec
 		require.Equal(t, JobAccount, pod.ServiceAccountName)
 		require.Equal(t, Image, pod.Containers[0].Image)

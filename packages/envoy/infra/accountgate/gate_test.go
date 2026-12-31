@@ -40,7 +40,7 @@ func (s *stack) request(text string, partition int) accountgate.Request {
 	return accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: accountgatetest.Namespace, StatefulSet: accountgatetest.StatefulSet, Service: accountgatetest.Service},
 		Accounts: accounts, FileConfigMap: s.FileConfigMap(text), RollPartition: partition, Stores: s.stores,
-		Job: accountgate.Job{Namespace: accountgatetest.JobNamespace, ServiceAccount: accountgatetest.JobAccount, Image: accountgatetest.Image, PodLabels: map[string]string{"example": "label"}},
+		Job: accountgate.Job{Namespace: accountgatetest.JobNamespace, ServiceAccount: accountgatetest.JobAccount, Image: accountgatetest.Image, PodLabels: accountgatetest.JobPodLabels},
 	}
 }
 

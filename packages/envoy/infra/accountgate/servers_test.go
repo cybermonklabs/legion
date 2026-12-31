@@ -35,7 +35,8 @@ func (s *stack) withdraw() {
 func TestAccountGateCompareRefusesAServerThatRunsOtherAccounts(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
-	text := s.File(accountgatetest.Accounts)
+	text := s.File(moreAccounts)
+	s.Roll(text, 0)
 	s.requireCompared(text)
 	named := func(from, to string) string {
 		require.Equal(t, 1, strings.Count(text, from), from)
@@ -51,8 +52,8 @@ func TestAccountGateCompareRefusesAServerThatRunsOtherAccounts(t *testing.T) {
 		name, runs string
 		words      []string
 	}{
-		{"an account too many", named("accounts {\n", "accounts {\n  EXAMPLE_NEW {}\n"), []string{"EXAMPLE_NEW"}},
-		{"an account too few", named("  EXAMPLE_B {\n", "  EXAMPLE_C {}\n  EXAMPLE_B {\n"), []string{"EXAMPLE_C"}},
+		{"an account too many", named("accounts {\n", "accounts {\n  EXAMPLE_C {}\n"), []string{`has the account "EXAMPLE_C"`}},
+		{"an account too few", named("  EXAMPLE_NEW {}\n", ""), []string{`lacks the account "EXAMPLE_NEW"`}},
 		{"an export too many", named(service, service+"      {\"accounts\": [\"EXAMPLE_B\"], \"service\": \"example.project-7.two\"}\n"), []string{"EXAMPLE_A", "export"}},
 		{"an import too few", named(stream, ""), []string{"EXAMPLE_B", "import"}},
 		{"a mapping too many", named(mapping, "    mappings: {\"example.project-7.old\": \"example.project-7.new\", \"example.project-7.older\": \"example.project-7.new\"}\n"), []string{"EXAMPLE_A", "mapping"}},
