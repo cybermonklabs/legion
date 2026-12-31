@@ -56,4 +56,5 @@ if ! tar -xzOf "${tgz[0]}" package/package.json | jq -e '.bin.dispatch == "bin/d
   echo "::error::the packed Codex tarball's package.json does not name bin/dispatch as its dispatch bin"
   exit 1
 fi
+legion-cli-release check-packed codex-envoy "${tgz[0]}"
 packages/claude-envoy/scripts/check-packed-skills.sh "${tgz[0]}"
