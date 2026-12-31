@@ -33,7 +33,8 @@ var (
 
 // reopenRig drives one issue through Dispatch's own routes: the daemon's plans, its workers' takes,
 // confirmations and reports, and the issue's close and reopen. Only GitHub's view of a pull request
-// is written into the store, as the other tests of protected delivery write it.
+// is written into the store, as the other tests of protected delivery write it. The Verification
+// lists a default_branch check, so each delivered merge has a production check to run.
 type reopenRig struct {
 	testserver.TaskSettlementFixture
 	close testserver.CloseRig
@@ -47,11 +48,19 @@ func newReopenRig(t *testing.T) reopenRig {
 	apitest.SeedExec(t, rig.Database, "the protected base of "+apitest.SettlementRepo, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
-	return reopenRig{
+	r := reopenRig{
 		TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()},
 		close: testserver.CloseRig{RouteTour: rig.RouteTour, Project: core.LegionProjectOfForTest(rig.Issue.Key),
 			Issue: rig.Issue.Key, Daemon: rig.Daemon},
 	}
+	listAfterMergeCheck(t, r.TaskSettlementFixture)
+	return r
+}
+
+// passCheck records the pass of the Verification's check at the merge m, which the close needs.
+func (r reopenRig) passCheck(t *testing.T, m reopenMerge) {
+	t.Helper()
+	passAfterMerge(t, r.TaskSettlementFixture, "d1", m.landed)
 }
 
 // selectPlan selects the daemon's plan of generation, in which each task merges separately and
@@ -209,6 +218,7 @@ func TestAReopenOffersNoSecondRetroOrProductionCheckForAMergeThatHasThem(t *test
 	if offered := r.offered(t, firstKey); len(offered) != 0 {
 		t.Fatalf("the finished retro and production check of first are still offered: %+v", offered)
 	}
+	r.passCheck(t, firstReopenMerge)
 	r.requireClosed(t)
 
 	r.reopen(t, 2, "first", "second")
@@ -240,6 +250,7 @@ func TestAReopenOffersNoSecondRetroOrProductionCheckForAMergeThatHasThem(t *test
 		t.Fatalf("the merge of second brought back the duties of first's merge: %+v", offered)
 	}
 	r.finishAll(t, duties, secondReopenMerge)
+	r.passCheck(t, secondReopenMerge)
 	r.requireClosed(t)
 }
 
@@ -265,6 +276,7 @@ func TestARunStartedBeforeAReopenStaysTheMergesOneRun(t *testing.T) {
 			retro = r.launch(t, run)
 		}
 	}
+	r.passCheck(t, firstReopenMerge)
 	r.close.PatchDone(t, r.Issue.Key)
 
 	r.reopen(t, 2, "first")

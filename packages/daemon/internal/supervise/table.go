@@ -510,6 +510,7 @@ const (
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
+	onNewTriesSpent   eventKind = "new_tries_spent"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -602,6 +603,8 @@ func kindOf(ev Event) eventKind {
 		return onPodSessionTaken
 	case SessionConflict:
 		return onSessionConflict
+	case NewTriesSpent:
+		return onNewTriesSpent
 	}
 	return ""
 }
@@ -886,6 +889,12 @@ func fillTable(t *builder) {
 	t.ignore(onSessionConflict, "no process runs, and each launch of the claim is refused under the name until its launch budget fails it",
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
+
+	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
+		newTriesSpent, []ClaimState{StateExhausted}, live...)
+	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
+		StateQueued)
+	t.ignore(onNewTriesSpent, failedClaim, gone...)
 
 	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
@@ -1901,6 +1910,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if err == nil {
 			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
 		}
+		if err == nil {
+			m.endCauseFailedStart(endNeverReady(never))
+		}
 		if err != nil {
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
@@ -1917,6 +1929,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		incarnation := m.claim.Locator.Incarnation
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.endCauseFailedStart(endNeverReady(never))
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
@@ -2230,6 +2243,7 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestStop).By
+	m.askEnd(askedEnd(ev))
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -2251,6 +2265,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2259,6 +2274,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2266,6 +2282,7 @@ func issueClose(m *Machine, ctx context.Context, event Event) error {
 	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
 		return ErrIssueCloseSuperseded
 	}
+	m.askEnd(askedEnd(event))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2289,10 +2306,11 @@ func askedBy(m *Machine, request string, by Asker) error {
 	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
-func operatorClose(m *Machine, ctx context.Context, _ Event) error {
+func operatorClose(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2348,6 +2366,7 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
+	m.askEnd(askedEnd(ev))
 	return m.ended(ctx, exitEnd, releaseAfter)
 }
 

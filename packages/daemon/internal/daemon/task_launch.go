@@ -124,7 +124,7 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 	if err != nil {
 		return taskWorkUnread, err
 	}
-	if found && release.EndedAt.IsZero() {
+	if found && release.Runs() {
 		return taskWorkReleased, nil
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
@@ -1570,13 +1570,18 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 				launch.BindingID != "" && previous.BindingID == launch.BindingID &&
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
-		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
-			strings.EqualFold(live.Repository, repository)
+		return live != nil && strings.EqualFold(live.Repository, repository) &&
+			(live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey ||
+				issueWorkspace(*live, snapshot.Issue, previous.Task) && issueWorkspace(want, snapshot.Issue, attempt.TaskKey))
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		want.Workspace == "issue" && (want.PlaceKey == snapshot.Issue || want.PlaceKey == claim.IssueBranch(snapshot.Issue) ||
-		attempt.TaskKey != "" && want.PlaceKey == attempt.TaskKey) &&
+		issueWorkspace(want, snapshot.Issue, attempt.TaskKey) &&
 		(c.WorkingRepository != nil || repository == "")
+}
+
+func issueWorkspace(place report.Placement, issue, task string) bool {
+	return place.Workspace == "issue" && place.PlaceKey != "" &&
+		(place.PlaceKey == issue || place.PlaceKey == claim.IssueBranch(issue) || place.PlaceKey == task)
 }
 
 // issueSessionNeverPlaced answers whether a live session that no task launch holds runs where its
@@ -1849,6 +1854,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
 	if slot.ClosedAt == nil {
+		if slot.Cancelled {
+			return nil
+		}
 		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: team, Attempt: slot.Attempt, ReleaseID: releaseID,
 		})

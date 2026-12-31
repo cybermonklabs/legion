@@ -38,7 +38,7 @@ type shortCardLeaseTrace struct {
 
 func (trace *shortCardLeaseTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	switch {
-	case strings.HasPrefix(data.SQL, "insert into duty_holds "):
+	case strings.Contains(data.SQL, "insert into duty_holds "):
 		if trace.beforeTake != nil {
 			trace.beforeTake(ctx, conn)
 		}

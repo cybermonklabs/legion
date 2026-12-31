@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -180,10 +179,14 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	if build, ok := requests["POST /api/v2/issues/{key}/parent-approvals"]; ok {
 		requests["POST /api/v2/issues/{key}/parent-approvals"] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
+			held := false
 			return func(t *testing.T) callerBuilt {
 				built := made(t)
-				child := m.pathValue(built.send.target, "{key}")
-				w.holdParentArchitect(t, child, w.session)
+				if !held {
+					child := m.pathValue(built.send.target, "{key}")
+					w.holdParentArchitect(t, child, w.session)
+					held = true
+				}
 				return built
 			}
 		}
@@ -206,9 +209,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
-				testcleanup.Add(t, func() {
-					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
-				})
 				return func(t *testing.T) callerBuilt {
 					w.tour.Project(t)
 					built := made(t)
@@ -451,7 +451,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 			send.header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		}
 		made := w.privatize(t)
-		project := callerPathProject(send.target)
+		project := cmp.Or(callerPathProject(send.target), send.project)
 		if project == "" && len(made) > 0 {
 			project = made[len(made)-1]
 		}
@@ -639,10 +639,11 @@ func callerTourWrites() map[string]testserver.TourStep {
 func callerTourWrite(step testserver.TourStep, mount string) callerRequest {
 	method, pattern, _ := strings.Cut(mount, " ")
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		var fixture testserver.TourFixture
 		return w.writesBuild(m, func(t *testing.T) callerSend {
 			t.Helper()
-			request := step.Setup(t, w.tour)
-			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone()}
+			request := w.tour.WithStepFixtures(&fixture, func() testserver.TourRequest { return step.Setup(t, w.tour) })
+			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone(), project: fixture.Project}
 			if request.Key != "" {
 				if send.header == nil {
 					send.header = http.Header{}

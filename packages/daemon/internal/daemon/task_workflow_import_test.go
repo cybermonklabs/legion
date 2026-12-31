@@ -169,10 +169,10 @@ func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, passedHead, earlierBlock string
-		retained                       bool
+		retained, selected             bool
 	}{
-		{name: "exact earlier report", passedHead: head, retained: true},
-		{name: "different recorded head", passedHead: "ea11ed0000000000000000000000000000000000"},
+		{name: "exact earlier report", passedHead: head, retained: true, selected: true},
+		{name: "different recorded head", passedHead: "ea11ed0000000000000000000000000000000000", retained: true},
 		{name: "a different block using the same name", passedHead: head, earlierBlock: "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +193,7 @@ func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			current := findImportAttempt(imported.Attempts, later)
-			if current == nil || !current.Current || current.Role != "planner" ||
+			if current == nil || !current.Current || current.Result || current.Role != "planner" ||
 				current.Previous != "" || current.Report != nil || len(current.Inputs) != 0 {
 				t.Fatalf("the later planner gained earlier work or lost its original attempt: %+v", current)
 			}
@@ -204,10 +204,12 @@ func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 				}
 				return
 			}
-			if history == nil || history.Current || history.Role != "implementer" || history.Report == nil ||
-				history.Report.Run != older || history.Report.HandoffID != report || history.Report.Commit != head ||
-				history.Report.PullRequest == nil || history.Report.PullRequest.Repository != "acme/widgets" ||
-				history.Report.PullRequest.Number != 42 || len(history.Launches) != 1 || !history.Launches[0].Retired {
+			if history == nil || history.Current || history.Result != tc.selected || history.Role != "implementer" || len(history.Inputs) != 0 ||
+				history.Report == nil || history.Report.Run != older || history.Report.HandoffID != report || history.Report.Commit != head ||
+				history.Report.Session != "old-worker" || history.Report.Launch != 1 || history.Report.PullRequest == nil ||
+				history.Report.PullRequest.Repository != "acme/widgets" || history.Report.PullRequest.Number != 42 ||
+				len(history.Launches) != 1 || !history.Launches[0].Retired ||
+				history.Launches[0].Number != 1 || history.Launches[0].Session != "old-worker" {
 				t.Fatalf("the original work did not survive as a retired report: %+v", history)
 			}
 		})
@@ -510,11 +512,11 @@ func TestTaskWorkflowImportDistinguishesServedAndQueuedEarlierRuns(t *testing.T)
 	}
 }
 
-// R20: one in-place upgrade preserves the wait deadlines of live sessions. The import of a wait that the serving
-// session declared and that has not ended keeps its deadline, its session and what it waits on under the run's
-// original attempt. R54: a wait that already ended cannot wake work, and R20 does not let migration readmit it, so the
-// import carries none. The fixture's wait has the fields that record.RunWait always writes, and an open wait has no
-// endedAt key.
+// INFRA-3570 R20: one in-place upgrade preserves the wait deadlines of live sessions. The import of a wait that the
+// serving session declared and that has not ended keeps its deadline, its session and what it waits on under the run's
+// original attempt. INFRA-3570 R54: a wait that already ended cannot wake work, and R20 does not let migration readmit
+// it, so the import carries none. A run whose start is only queued has no serving session, so the import does not
+// carry even its open wait.
 func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -563,6 +565,22 @@ func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T
 	}
 	if len(input.Waits) != 0 {
 		t.Fatalf("the import carried the waits %+v of a wait that ended at %s, want none", input.Waits, ended.Format(time.RFC3339))
+	}
+
+	source.Runs[0].Wait.EndedAt = nil
+	source.Claims[0].ServingGeneration, source.Claims[0].ServedEntry = 0, 0
+	queuedAt := time.Date(2026, time.December, 30, 10, 0, 0, 0, time.UTC)
+	source.Deliveries = []store.LegacyTaskDelivery{{Claim: worker, ID: "work-message", Generation: 1, Entry: 7, Role: "implementer",
+		PlanTask: "work", QueuedAt: &queuedAt}}
+	input, err = convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued := findImportAttempt(input.Attempts, live); queued == nil || !queued.Current || len(queued.Launches) != 0 {
+		t.Fatalf("the run whose start is only queued lost its original attempt or gained a launch: %+v", input.Attempts)
+	}
+	if len(input.Waits) != 0 {
+		t.Fatalf("the import carried the waits %+v of a run whose start is only queued, want none", input.Waits)
 	}
 }
 

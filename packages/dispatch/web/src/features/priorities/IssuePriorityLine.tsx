@@ -70,7 +70,7 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
-  const rows = useMemo(() => priorities.data?.priorities ?? [], [priorities.data]);
+  const rows = useMemo(() => priorities.data?.items ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   const labelOf = (id: string) => {
     const known = places.get(id);

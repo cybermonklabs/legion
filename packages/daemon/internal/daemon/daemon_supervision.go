@@ -182,7 +182,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
 			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
-			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
+			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
+			NegotiateModelTotalsOnConnect: true,
 		})
 	if err != nil {
 		cancel()
@@ -204,6 +205,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if agentRuns != nil {
 		if p.agentRuns != nil {
 			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
+			p.agentRuns.decidesClaims(sup.decideNow)
 		}
 	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
