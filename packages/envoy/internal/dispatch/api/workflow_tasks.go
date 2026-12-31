@@ -590,7 +590,7 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
 	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
 		latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
-		!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
+		!workflow.Open && !workflow.HeldRetro(attempt) && !workflow.HeldProductionCheck(attempt) && !retainedOutside {
 		return false, core.ErrReportStale
 	}
 	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
@@ -856,7 +856,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 }
 
 func requireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) error {
-	if !workflow.Open && workflow.HeldRetro(attempt) && attempt.TeamIssue == workflow.Issue {
+	if !workflow.Open && (workflow.HeldRetro(attempt) || workflow.HeldProductionCheck(attempt)) && attempt.TeamIssue == workflow.Issue {
 		held := workflow.Attempt(workflow.PlanCustody.Attempt)
 		if held == nil || !held.Current || held.ID != attempt.Authority.TeamPlanAttempt ||
 			held.TeamProject != attempt.TeamProject || held.TeamRun != attempt.TeamRun {

@@ -179,6 +179,32 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 	return !w.cancelledClose && attempt != nil && attempt.Current && !w.RevokedByFold(attempt) && IsGeneratedRetro(attempt)
 }
 
+// HeldProductionCheck allows a generated production check that is still open to launch after an
+// ordinary close that is not a fold. R13 (spec#b-w-retro-merge): "A configured production check runs
+// for each actual merge. It holds close." R22 (spec#b-w-done): "Cancellation and manual close create
+// neither delivery nor a pass." Only a verified close runs the close blockers, so an ordinary close
+// (a status write with no close request) can leave the configured check open, and the check is still
+// owed. The check is open while its attempt is current, not revoked by a fold, has no report, serves
+// a delivered source (ProductionSource), and its slot holds it unreleased; the daemon closes the slot
+// when the check closes.
+//
+// A verified close is excluded: closeProductionChecks (api/core/issue_close.go) holds a verified
+// close while the configured check has no standing pass (LEGION's v-done,
+// dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160), so a verified close with the check
+// still open came too early, and a relaunch must not hide it. A cancelled close, a fold among them,
+// is excluded as HeldRetro excludes it.
+func (w *TaskWorkflow) HeldProductionCheck(a *TaskAttempt) bool {
+	if w.Open || w.closeDisposition != model.IssueCloseOrdinary || w.closeFoldedInto != "" ||
+		a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil {
+		return false
+	}
+	if source, production := w.ProductionSource(a); !production || source == nil {
+		return false
+	}
+	slot := w.Slot(a.TaskKey)
+	return slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
+}
+
 // ProductionMerge gives the pull request a generated production attempt checks and the one merge it
 // checks: that pull request's verified protected delivery (TaskPull.DeliveryMerge), its own
 // protected merge or the merge of the pull request it merged through when that one delivers it.
