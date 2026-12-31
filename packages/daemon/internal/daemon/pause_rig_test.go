@@ -71,7 +71,7 @@ type tracedQuery struct {
 
 var (
 	traceKinds          = regexp.MustCompile(`kind = any\(\$(\d+)::text\[\]\)`)
-	tracePodPass        = tracedQuery{"where i.project = $1 and i.key <> i.tree", nil}
+	tracePodPass        = tracedQuery{"select i.key from issues i join issues root on root.key = i.tree", nil}
 	traceDueRowsOfIssue = tracedQuery{"(select * from outbox where issue = $", []*regexp.Regexp{regexp.MustCompile(`\(select \* from outbox where issue = \$(\d+)::text`), traceKinds}}
 	traceNextDue        = tracedQuery{"select min(next_at) from outbox", []*regexp.Regexp{regexp.MustCompile(`where issue = \$(\d+)`), traceKinds}}
 )
