@@ -531,7 +531,7 @@ func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.Req
 	return p.PublishAsync(contracts.Envelope{})
 }
 
-func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 

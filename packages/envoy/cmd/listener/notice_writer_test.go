@@ -33,7 +33,7 @@ func TestAListenersRenderedGrantStoresAndReadsItsNotice(t *testing.T) {
 	t.Cleanup(writer.Close)
 	rig := newHourRigOn(t, server.AdminURL)
 	cfg := rig.listeners[0].cfg
-	cfg.client, cfg.publishDeadLetter = writer, writer.PublishStoredAs
+	cfg.client, cfg.publishDeadLetter = writer, writer.PublishOwnNotice
 	item := listenerCopy("notice-grant", "ses_notice_grant", "the message")
 	ended := endedOriginCopy{path: originCopyLane, role: "notice-grant", origin: item.Topic, item: item, refusal: errors.New("too large")}
 	if err := ended.end(t.Context(), cfg); err != nil {

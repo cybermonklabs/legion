@@ -749,19 +749,16 @@ It names the role, the message's event id, its first line, why Envoy dropped it,
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
-receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and when what Envoy
-adds to send the message to that holder takes it past the server's payload limit. That addition includes
-the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message.
-`envoy_role_dead_letters_total` counts each of these. A message that is too large in the same way when a
-listener takes over or hands over its session's messages also sends one, as does one that a
-listener cannot keep, forward or relay with that header; each quotes nothing of the message;
-`envoy_origin_copies_too_large_total` counts those. A dead letter gives the id of no session but
-its reader and the session that a direct message was sent to. Where another session may have
-received the message, the letter says so, and asks you to say in a repeat that it may repeat an
-earlier one. For a role it points to `envoy_role_get`, which names only the session that holds the
-role now. A kept message is dropped one hour after it was first
-kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+receipt, is named by its event id alone.
+The listener also sends one when it drops a kept message inside its hour because the live holder does not take the message's delivery mode, or because what Envoy adds to send the message to that holder takes it past the server's payload limit or header-block limit.
+That addition includes the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message, and a keyed kept copy's identity, which distinguishes a message from its withdrawal mark.
+`envoy_role_dead_letters_total` counts each of these.
+A message that is too large in the same way when a listener takes over or hands over its session's messages also sends one, as does one that a listener cannot keep, forward or relay with either of those headers.
+Each quotes nothing of the message, and `envoy_origin_copies_too_large_total` counts those.
+A dead letter gives the id of no session but its reader and the session that a direct message was sent to.
+Where another session may have received the message, the letter says so, and asks you to say in a repeat that it may repeat an earlier one.
+For a role it points to `envoy_role_get`, which names only the session that holds the role now.
+A kept message is dropped one hour after it was first kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish on its own broker token, under its own session, unless it sends `keep: false`, also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, the listener tries to store an Envoy message on the daemon's report subject,
 `notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
@@ -919,9 +916,12 @@ that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish th
 Dispatch post or a copy kept for a time Dispatch asked (`keep_for` under source `dispatch`), can
 end with no session taking it: its hour or its keep time ends, or the role's live holder does not
 take its delivery mode. The listener then stores an expiry notice for
-Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
-notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
-listener hands nothing off: its grant
+Dispatch.
+When the listener had begun to forward the copy and never confirmed that forward, the notice says so (`forward_unconfirmed`), because the holder may already have the message.
+Dispatch keeps its existing expiry accounting: during mixed clear and keyed writes, each stored copy's expiry can use one of the three tries, including both forms of the same keep.
+An unclaimed role message can therefore end after two hours rather than three, with the existing sender notice when the tries are used up.
+A copy with no sender produces no sender notice.
+An edge listener hands nothing off: its grant
 (`natsgrant.Edge`) publishes the agent topics and its own projects' role topics
 (`notifications.agent.>`, `notifications.role.<project>.>`) but neither the hand-off subject
 `notifications.legion.<project>.agents.<session>` nor the kept lane `notifications.envoy.kept.>`, so
@@ -1435,8 +1435,9 @@ The listener stores each wake of a known project a second time, on that project'
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
 wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's stream message id is the report's key, and the project copy's is that key, a
-colon and the project's subject.
+The shared copy's logical publication id is the report's key, and the project copy's is that key, a
+colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+opaque storage id from its operation kind and logical id.
 A report counts as stored only when both copies are stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
@@ -1592,6 +1593,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_INSTANCE_ID` | Names this process among the listeners that run for one machine id. Every JSON line the listener writes carries it as `instance`, beside `machine_id`, and the listener's main NATS client is named `envoy-listener <instance>`. Unset or empty, the listener takes the host name, which in Kubernetes is the pod's name, and refuses to start when the host name is empty or cannot be read. |
 | `NATS_URLS` | Required. Comma-separated NATS addresses, such as `nats://<nats-host>:4222`. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. |
 | `NATS_NKEY_SEED_FILE` | The NATS user to connect as, as a file holding its seed. |
+| `ENVOY_MESSAGE_ID_KEY_FILE` | The path of a file with the deployment's shared message id key: exactly 64 lowercase hexadecimal characters (32 random bytes), with no whitespace or trailing newline. The listener and Dispatch use it for derived storage ids; protocol ids stay clear. Give the writers the same key, and give no key to sessions or programs that run beside them. An empty path or a malformed key ends the start before anything is sent, even when NATS is unavailable. While the file cannot be read, the listener does not connect to NATS and publishes nothing: it logs `NATS connect failed; retrying` with this setting's name every 2 s, and starts once it can read the file. Dispatch refuses to start in each of these cases. Each NATS client's startup line `envoy message ID key` reports availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the key or its path. Unset, derived storage ids keep their existing form. Before mounting it, upgrade every reader, including machine listeners until their logins end, to a release that reads both forms without a key. Keep that compatible release floor after removing the key. The deployment owns the file and its mount; see [Keyed message ids](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#keyed-message-ids). |
 | `ENVOY_ALLOW_REMOTE_NATS` | Set to `1` when NATS runs on another machine; otherwise the listener refuses it. |
 | `ENVOY_NATS_SOCKS5_PROXY` | A SOCKS5 proxy, as `host:port` (for example `127.0.0.1:1055`), that every NATS connection goes through, each server's host name handed to the proxy unresolved. Needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy decides which server a connection reaches. |
 | `ENVOY_LISTEN_HOST`, `PORT` | Where to listen. Defaults: `127.0.0.1` and `9020`. |

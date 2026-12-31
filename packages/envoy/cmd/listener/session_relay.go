@@ -2903,7 +2903,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" {
+	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; strings.HasPrefix(receipt.ID, receiptKeyPrefix) {
 		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
 			frame.item, frame.receipt = item, receipt
 		}

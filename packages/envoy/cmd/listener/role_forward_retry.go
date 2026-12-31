@@ -38,9 +38,13 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, stored) {
 		return false, nil
 	}
+	role := roleframe.RoleOf(frame)
+	if role == "" {
+		return false, nil
+	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), storedAt.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.Keep)
+	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, role, s.holder, frame, seq, stored.Keep)
 	switch {
 	case err != nil:
 		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, err))
@@ -142,13 +146,6 @@ func readStoredFrame(ctx context.Context, reader copyReader, hooks *takeoverFaul
 	return frame, stored, nil
 }
 
-func frameRole(frame contracts.Envelope, fallback string) string {
-	if role, ok := roleframe.RoleOfTopic(frame.Topic); ok {
-		return role
-	}
-	return fallback
-}
-
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
@@ -159,7 +156,9 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	seq := stored.Sequence
 	requestedRole := role
-	role = frameRole(frame, role)
+	if role = roleframe.RoleOf(frame); role == "" {
+		return false, nil
+	}
 	if cfg.edge != nil {
 		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
 			errLateFrameUnsettled, seq, role)
