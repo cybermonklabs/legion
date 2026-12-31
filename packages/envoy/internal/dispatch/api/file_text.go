@@ -27,7 +27,7 @@ const (
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
 // listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
-// EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
+// events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
 // Membership on processes.MembershipChannel.
 type FileTextWakes struct {
 	Fresh, Backlog <-chan struct{}
