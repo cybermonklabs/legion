@@ -678,3 +678,20 @@ func TestAStopNoticeToADoneIssueRaisesAHoldThatCommitsBeforeItDecides(t *testing
 		})
 	}
 }
+
+func TestProbeAnAdmissionPassAfterTheHoldOfAReadmittedChild(t *testing.T) {
+	t.Parallel()
+	done := listedProofDone()
+	r := newListedProofRig(t, listedProofMoveThenNotice(), done)
+	r.notice(6)
+	r.listing(5, false)
+	r.listing(7, false)
+	got := r.child()
+	if got.StoppedBy != listedProofSource || got.Generation != done.Generation+1 {
+		t.Fatalf("%s after the listings at 5 and 7 = stopped by %q, generation %d; want held by %s at generation %d",
+			writeChild, got.StoppedBy, got.Generation, listedProofSource, done.Generation+1)
+	}
+	if _, err := r.w.applyOwedAdmissionPass(t.Context(), "probe-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("an admission pass after %s is held in its readmitted run: %v", writeChild, err)
+	}
+}
