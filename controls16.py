@@ -1,8 +1,10 @@
-"""Each break of the head 804cff77 by name: exact replacements that must match as often as said, or the run stops."""
+"""Each break of the past-time search by name: exact replacements that must match as often as said, or the run stops."""
 import sys
 D='packages/envoy/internal/dispatch/'
 S,B,G=D+'api/core/search_as_of.go',D+'api/core/search_meaning_before_arms.go',D+'api/core/search.go'
 F=D+'store/migrations/20261229081258_search_texts_nearest.up.sql'
+A=D+'docs/copied_asks.go'
+ISS="ofItsOwner = ` and a.issue_key = $3`"; PRO="ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`"
 NEAR="            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `"
 C={
  'one-arm-by-index':[(B,NEAR,"            from ` + map[bool]string{true: `(select x.id, x.covers, x.embedding <=> $9::vector as distance from public.embeddings x where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + ` and (` + project + `::text is null or x.project_key = ` + project + `) order by x.embedding <=> $9::vector)`, false: `public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector)`}[kind == \"message_block\"] + ` e` + filter + `")],
@@ -18,6 +20,18 @@ C={
  'embedded-later-kept':[(F,"x.model = p_model and x.embedded_at <= p_by","x.model = p_model")],
  'post-status-of-today':[(S,'searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut))','searchStatusFilter("(select now_issue.status from public.issues now_issue where now_issue.key = "+post+".issue_key)")')],
  'issue-text-of-today':[(B," on v.body = i.present_title\n"," on true\n")],
+ 'hit-shows-its-issue-of-today':[(S,"""` + asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "updated_at") + `""",""" join public.issues i on i.key = present_issue.key""")],
+ 'hidden-project-searched':[(G,"if parameters.namesProjects() && len(parameters.readableProjects()) == 0 {","if parameters.namesProjects() && len(parameters.readableProjects()) == 0 && parameters.Text == \"\" {")],
+ 'texts-of-every-project-ranked':[(S,"		wanted += searchAsOfTextsOfProject\n","		wanted += \"\"\n")],
+ 'document-of-no-issue-by-its-project-now':[(S,"else v.issue_key is null or v.project_key = $2 end)","else v.project_key = $2 end)")],
+ 'texts-of-no-issue-dropped':[(S,"else v.issue_key is null or v.project_key = $2 end)","else v.issue_key is not null and v.project_key = $2 end)")],
+ 'every-kind-ranked':[(S,'wanted := " and " + kinds.versionsOn("v.kind")','wanted := " and (" + kinds.versionsOn("v.kind") + " or true)"')],
+ 'issue-in-the-project-of-its-text':[(S,"when v.kind = 'issue' then exists (select from public.issues named_issue where named_issue.key = v.id and named_issue.project_key = $2)","when false then true")],
+ 'memory-for-the-whole-statement':[(S,"	_, err := tx.Exec(ctx, searchWordsMemoryReset)\n	return words, err","	return words, nil")],
+ 'every-message-read':[(B,"                from public.messages m\n                join `+searchAsOfVersionThen(","                from (select * from public.messages offset 0) m\n                join `+searchAsOfVersionThen(")],
+ 'text-builds-every-ask':[(A,ISS,"ofItsOwner = ` and $2::uuid is not null and $3::text is not null`"),(A,PRO,"ofItsOwner = ` and $2::uuid is not null and $3::text is not null`")],
+ 'text-the-documents-own-asks-alone':[(A,ISS,"ofItsOwner = ` and a.block_artifact_id = $2 and $3::text is not null`"),(A,PRO,"ofItsOwner = ` and a.block_artifact_id = $2 and $3::text is not null`")],
+ 'text-the-issues-asks-alone':[(A,PRO,"ofItsOwner = ` and a.issue_key = $3`")],
 }
 def apply(name):
     for step in C[name]:
