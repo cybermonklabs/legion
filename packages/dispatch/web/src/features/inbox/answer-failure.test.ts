@@ -50,6 +50,13 @@ test.each([
   });
 });
 
+test("findings name Answer as the next step only while Request changes is chosen", () => {
+  const error = specFormRefusal();
+  expect(answerFailure({ asksChanges: false, error, method: undefined }).message).toBe(
+    error.refusal ?? ""
+  );
+});
+
 test("findings that main's build kept with their message alone are said by that message", () => {
   const { message } = specFormRefusal();
   const stored = refusalFrom(

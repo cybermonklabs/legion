@@ -225,7 +225,8 @@ test.each([...FINAL_REFUSALS])(
 );
 
 const listed = () => within(screen.getByTestId("pending-writes")).getByRole("listitem");
-const FINDINGS = `${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Answer.`;
+const NEXT_STEP = "To send these findings to the author, choose Answer.";
+const FINDINGS = `${specFormRefusalBody.refusal}\n${NEXT_STEP}`;
 
 function expectFindings(place: HTMLElement, unsure = false): void {
   expect(place.textContent).toContain(unsure ? `${UNSURE} ${FINDINGS}` : FINDINGS);
@@ -391,7 +392,8 @@ async function leaveOwnAnswer(note: string, pick: "Approve" | "Request changes")
 }
 
 async function expectOwnAnswer(note: string, pick: "Approve" | "Request changes"): Promise<void> {
-  await waitFor(() => expect(pane().textContent).toContain(FINDINGS));
+  await waitFor(() => expect(pane().textContent).toContain(specFormRefusalBody.refusal));
+  expect(pane().textContent?.includes(NEXT_STEP)).toBe(pick === "Request changes");
   expect(within(pane()).getByRole("radio", { name: pick })).toBeChecked();
   const label = pick === "Approve" ? "Note (optional)" : "Reason (required)";
   expect(within(pane()).getByLabelText(label)).toHaveValue(note);

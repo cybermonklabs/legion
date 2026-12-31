@@ -72,8 +72,10 @@ Each concern goes through one module (paths under `web/src/`):
   The box of Request changes on a document takes no mark: it has the findings as its first text at each opening.
   The row also keeps which versions of the documents its press was about (`about`), written when the person presses and not again at a Retry, since a Retry under the same key can get the answer about the old versions.
   A card and that box take the findings only where the page shows those versions; a place that shows others says nothing of them, unless the person pressed its Retry there (`keptOfVersions`), and Pending changes says them in either case.
+  The same holds for an Approve of the page itself whose document got a newer version while it was out: the place where the person pressed says the findings and fills nothing, and the row stays.
   A row without versions, which an older build kept, says its message and fills no box.
   Rows and drafts belong to one tab (`sessionStorage`), so two tabs that draw the same question have a row, a mark, a note and a choice each, and neither changes those of the other.
+
 - What a Retry of an old line may change when it is refused or stopped: that line, and what the page shows of the version that the line was sent for.
   A note, a choice, an open change of an answer, the findings of the version on the page and the words about a newer line stay as they are, whichever place made the Retry.
   So the findings of a line fill the note and the choice only while both stand as that line sent them (`standsAsSent`), and a line about a question that changed gives the notice of it only on a page that still shows the question as it was (`answersThisQuestion`).

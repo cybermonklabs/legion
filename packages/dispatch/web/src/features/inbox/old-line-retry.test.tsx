@@ -434,6 +434,33 @@ test.each([
   }
 );
 
+const approveNow: Line = {
+  ...approveBefore,
+  about: "artifact-1@4",
+  request: answerAskRequest("ask-a", answerAskInput(approval, ["Approve"], "")),
+};
+const NEXT_STEP = "To send these findings to the author, choose Answer.";
+
+test.each([
+  { end: "SPEC_FORM", label: "Reason (required)", pick: "Request changes" },
+  { end: "SPEC_FORM", label: "Note (optional)", pick: "Approve" },
+  { end: "ASK_EDITED", label: "Reason (required)", pick: "Request changes" },
+] as const)(
+  "a line about the version on the card, refused with $end, is said there and leaves the reader's note and $pick",
+  async ({ end, label, pick }) => {
+    await onPlace("the card of a question", [approveNow], async (sent, client) => {
+      await userEvent.setup().click(within(place()).getByRole("radio", { name: pick }));
+      await typeOver(label, OWN_WORDS);
+      await sendAgain(pending(), end, sent, client);
+      const said = place().textContent ?? "";
+      expect(said).toContain(end === "SPEC_FORM" ? OLDER_FINDINGS : "This question changed");
+      expect(said.includes(NEXT_STEP)).toBe(end === "SPEC_FORM" && pick === "Request changes");
+      expect(within(place()).getByRole("radio", { name: pick })).toBeChecked();
+      expect(within(place()).getByLabelText(label)).toHaveValue(OWN_WORDS);
+    });
+  }
+);
+
 const newVersion: InboxRow = {
   ...approval,
   approval: {
