@@ -3,22 +3,30 @@
 package issues_test
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func closeRigOnALiveDefaultBranchCheck(t *testing.T) testserver.CloseRig {
@@ -195,4 +203,119 @@ func TestAStatesReasonAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 			t.Fatalf("%d messages hold the reason, want 1", stored)
 		}
 	})
+}
+
+type overtakenClose struct {
+	Events, Owed []string
+	Settlements  map[string]int
+	States       map[string]string
+	Updates      map[string]int
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testing.T) {
+	for name, route := range map[string]closeRoute{"PATCH": patchRoute, "the state route": stateRoute} {
+		var want overtakenClose
+		t.Run(name+", no install", func(t *testing.T) {
+			want, _ = closeWithAnInstallAt(t, route, 0)
+			once := map[string]int{}
+			for _, document := range want.Owed {
+				once[document] = 1
+			}
+			if !slices.Contains(want.Owed, copyBlock) || slices.Contains(want.Owed, owesNothing) || !maps.Equal(want.Settlements, once) {
+				t.Errorf("the close marked %q, and the documents settled %v times; want %q marked, %q not, and one settlement of each marked document",
+					want.Owed, want.Settlements, copyBlock, owesNothing)
+			}
+			for document, state := range want.States {
+				if state != string(asks.StateResolved) {
+					t.Errorf("%s: the store shows %q after the settlements, want %s", document, state, asks.StateResolved)
+				}
+			}
+		})
+		overtaken := 0
+		for at := 1; !t.Failed(); at++ {
+			installed := false
+			t.Run(fmt.Sprintf("%s, an install at commit %d", name, at), func(t *testing.T) {
+				var got overtakenClose
+				if got, installed = closeWithAnInstallAt(t, route, at); !reflect.DeepEqual(got, want) {
+					t.Errorf("the close left\n  %+v\nwant what a close with no install leaves\n  %+v", got, want)
+				}
+			})
+			if !installed {
+				break
+			}
+			overtaken++
+		}
+		if overtaken == 0 {
+			t.Fatalf("%s: no install overtook the close", name)
+		}
+	}
+}
+
+func closeWithAnInstallAt(t *testing.T, route closeRoute, at int) (left overtakenClose, installed bool) {
+	t.Helper()
+	apitest.UseServedBlockSchema(t)
+	settles := clocktest.New(time.Now())
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, BrowserPeers: true, DocumentClock: settles})
+	documents := deps.Docs.(*docs.Service)
+	var mu sync.Mutex
+	settlements := map[string]int{}
+	documents.AfterSettleLockForTest(func(room string) {
+		mu.Lock()
+		defer mu.Unlock()
+		settlements[room]++
+	})
+	rig := &closeRig{database: database, other: handler, second: documents, closing: documents, cases: map[string]string{}}
+	rig.createDocuments(t, []string{questionBlock, copyBlock, copyOwed, newQuestionElsewhere, owesNothing})
+	rig.write(t, question(mainQuestion, "Ship it?"), questionBlock)
+	apitest.SettleIssue(t, documents, rig.issue)
+	rig.write(t, question(mainQuestion, "Ship it?"), copyBlock)
+	apitest.SettleIssue(t, documents, rig.issue)
+	rig.typed(t, copyOwed, question(mainQuestion, "Ship it?"))
+	rig.typed(t, newQuestionElsewhere, question(elsewhereQuestion, "Asked elsewhere?"))
+	before := rig.lastEvent(t)
+
+	tightened, commits := pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs), 0
+	docs.OnTransactionSchemaCheckForTest(func() {
+		if commits++; commits != at {
+			return
+		}
+		installed = true
+		if err := pmdoc.Install(tightened); err != nil {
+			t.Errorf("install the tightened schema at commit %d: %v", at, err)
+		}
+	})
+	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
+	apitest.RequireTaken(t, "close the issue", route.send(t, handler, rig.issue, "done"), http.StatusOK)
+	docs.OnTransactionSchemaCheckForTest(nil)
+	if installed && commits <= at {
+		t.Errorf("the close reached %d commits, want a repeat of the one that the install overtook", commits)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(rig.cases)) {
+		if apitest.DocumentOwesSettlement(t, database, rig.cases[name]) {
+			left.Owed = append(left.Owed, name)
+		}
+	}
+	mu.Lock()
+	clear(settlements)
+	mu.Unlock()
+	apitest.AwaitSettledOn(t, "no document of the closed issue to owe a settlement", func() (int, bool) {
+		owing := rig.count(t, `select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])`, rig.documents)
+		return owing, owing == 0
+	}, settles)
+	left.Events, left.Updates = rig.eventsAfter(t, before), rig.updates(t)
+	left.States = map[string]string{newQuestionElsewhere: rig.storedState(t, newQuestionElsewhere, elsewhereQuestion)}
+	for _, name := range []string{questionBlock, copyBlock, copyOwed} {
+		left.States[name] = rig.storedState(t, name, mainQuestion)
+	}
+	left.Settlements = map[string]int{}
+	mu.Lock()
+	defer mu.Unlock()
+	for name, document := range rig.cases {
+		if runs := settlements[document]; runs != 0 {
+			left.Settlements[name] = runs
+		}
+	}
+	return left, installed
 }
