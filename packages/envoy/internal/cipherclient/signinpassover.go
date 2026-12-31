@@ -19,6 +19,12 @@ import (
 const enrollmentSelfPath = "/v1/enrollments/self"
 const enrollmentCheckTimeout = 15 * time.Second
 
+type enrollmentIdentity struct {
+	broker     string
+	id         string
+	thumbprint string
+}
+
 var enrollmentSelfCodes = map[string]bool{
 	"PROOF_INVALID": true, "MEMBERSHIP_HELD": true, "INTERNAL": true,
 	"DATABASE_UNAVAILABLE": true, "HOLD_UNCHECKABLE": true, "ROSTER_UNAVAILABLE": true,
@@ -44,7 +50,7 @@ func unrenewable(record SignInRecord, flow *DeviceFlow) bool {
 	return flow == nil || record.ClientID != "" && record.ClientID != flow.ClientID
 }
 
-func sessionSignInFlow(ctx context.Context, getenv func(string) string, cfg Config, record SignInRecord) (*DeviceFlow, error) {
+func sessionSignInFlow(ctx context.Context, getenv func(string) string, cfg Config, record SignInRecord, endedEnrollments map[enrollmentIdentity]struct{}) (*DeviceFlow, error) {
 	flow, err := signInFlowFromSettings(getenv)
 	if err != nil {
 		return nil, err
@@ -57,7 +63,7 @@ func sessionSignInFlow(ctx context.Context, getenv func(string) string, cfg Conf
 		flow.Issuer = WithoutTrailingSlashes(flow.Issuer)
 		return flow, nil
 	}
-	ended, err := enrollmentEnded(ctx, cfg, record)
+	ended, err := enrollmentEnded(ctx, cfg, record, endedEnrollments)
 	if err != nil || ended {
 		return nil, err
 	}
@@ -67,13 +73,24 @@ func sessionSignInFlow(ctx context.Context, getenv func(string) string, cfg Conf
 	return nil, fmt.Errorf("%s signed in with another client than this machine now has, so their sign-in cannot be renewed; run: %s", signInPersonName(record.Person), SignInCommand)
 }
 
-func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool, error) {
+func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord, endedEnrollments map[enrollmentIdentity]struct{}) (bool, error) {
 	if record.EnrollmentID == "" {
 		return true, nil
 	}
 	key, err := signInTradeKey(record)
 	if err != nil {
 		return false, err
+	}
+	var identity enrollmentIdentity
+	if endedEnrollments != nil {
+		thumbprint, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			return false, err
+		}
+		identity = enrollmentIdentity{broker: sessionDigest(cfg.BrokerURL.Raw()), id: record.EnrollmentID, thumbprint: thumbprint}
+		if _, ended := endedEnrollments[identity]; ended {
+			return true, nil
+		}
 	}
 	check := fmt.Sprintf("ask the broker whether %s's sign-in holds a live enrollment, since this machine cannot renew it (GET %s)", signInPersonName(record.Person), enrollmentSelfPath)
 	ctx, cancel := context.WithTimeout(ctx, enrollmentCheckTimeout)
@@ -114,6 +131,9 @@ func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool
 	}
 	_ = json.Unmarshal(body, &reply)
 	if notLive(&SessionRefusal{Code: reply.Code, said: reply.Text}) {
+		if endedEnrollments != nil {
+			endedEnrollments[identity] = struct{}{}
+		}
 		return true, nil
 	}
 	if enrollmentSelfCodes[reply.Code] {

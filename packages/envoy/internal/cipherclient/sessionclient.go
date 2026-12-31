@@ -100,13 +100,18 @@ var sessionBrokerVariables = [...]string{
 	SignInClientSecretFileVar,
 }
 
+type sessionClientBuild struct {
+	forCache         bool
+	endedEnrollments map[enrollmentIdentity]struct{}
+}
+
 // NewSessionClient makes the client that trades for the session own ("" for the environment's
 // rules), narrowed to reading where read is not nil.
 func NewSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions) (*SessionClient, error) {
-	return newSessionClient(ctx, getenv, own, read, opts, false)
+	return newSessionClient(ctx, getenv, own, read, opts, sessionClientBuild{})
 }
 
-func newSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions, forCache bool) (*SessionClient, error) {
+func newSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions, build sessionClientBuild) (*SessionClient, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -137,7 +142,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 	}
 	if login, ok := machine.(*DeviceLoginIdentity); ok {
 		client, err := sessionDeviceClient(getenv, cfg, login)
-		if err != nil || !forCache {
+		if err != nil || !build.forCache {
 			return client, err
 		}
 		client.deviceKey, err = login.Thumbprint()
@@ -155,7 +160,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 		return nil, err
 	}
 	if record != nil {
-		flow, err := sessionSignInFlow(ctx, getenv, cfg, *record)
+		flow, err := sessionSignInFlow(ctx, getenv, cfg, *record, build.endedEnrollments)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +175,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 				cfg.Session = SessionFor(*record)
 			}
 			client, err := sessionExchange(getenv, cfg, true)
-			if err != nil || !forCache {
+			if err != nil || !build.forCache {
 				return client, err
 			}
 			thumbprint, err := proof.Thumbprint(&cfg.Key.PublicKey)
@@ -188,7 +193,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 		}
 	}
 	client, err := sessionExchange(getenv, cfg, false)
-	if err != nil || !forCache {
+	if err != nil || !build.forCache {
 		return client, err
 	}
 	var thumbprint string

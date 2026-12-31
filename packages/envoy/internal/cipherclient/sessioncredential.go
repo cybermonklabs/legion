@@ -39,12 +39,13 @@ type SessionCredential struct {
 	read      *ReadTrade
 	newClient func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error)
 
-	mu        ctxlock.Mutex
-	client    *SessionClient
-	clientKey sessionCacheKey
-	held      *sessionAccess
-	refused   string
-	deviceKey string
+	mu               ctxlock.Mutex
+	client           *SessionClient
+	clientKey        sessionCacheKey
+	held             *sessionAccess
+	refused          string
+	deviceKey        string
+	endedEnrollments map[enrollmentIdentity]struct{}
 }
 
 // NewSessionCredential checks the config and defers file reads and network calls to the first
@@ -65,7 +66,7 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 	}
 	cfg.Origin = origin
 	cfg.Session = strings.TrimSpace(cfg.Session)
-	c := &SessionCredential{cfg: cfg}
+	c := &SessionCredential{cfg: cfg, endedEnrollments: make(map[enrollmentIdentity]struct{})}
 	if cfg.Read {
 		c.read = &ReadTrade{AsOf: cfg.AsOf}
 	}
@@ -86,7 +87,8 @@ func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) 
 	if c.newClient != nil {
 		return c.newClient(ctx, getenv, c.cfg.Session, c.read, opts)
 	}
-	return newSessionClient(ctx, getenv, c.cfg.Session, c.read, opts, true)
+	build := sessionClientBuild{forCache: true, endedEnrollments: c.endedEnrollments}
+	return newSessionClient(ctx, getenv, c.cfg.Session, c.read, opts, build)
 }
 
 func sessionEnvironment(getenv func(string) string) func(string) string {
