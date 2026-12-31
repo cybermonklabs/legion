@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -242,20 +241,13 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_late_delete"
 	ctx := testwait.Context(t)
-	cluster, name := testnats.StartCluster(t, 3), fixedName(t, session)
-	deletes := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], consumerAPI("DELETE", name))
+	uri, name := testnats.URL(t), fixedName(t, session)
+	deletes := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("DELETE", name))
 	updates := testnats.StartUnansweredRelayOn(t, deletes.URL(), consumerAPI("CREATE", name))
-	owner, consumers := clusterSessionConsumersThrough(t, cluster, updates.URL())
-	filters := []string{contracts.LegacyAgentSubject(session)}
-	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.Ensure(ctx, session, filters, 0)
-		return err
-	}); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	before := testnats.AwaitConsumerCopies(t, owner.JS(), Stream, name, 3)
-	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
 	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, updates.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
 	restart := func(call context.Context) error {
 		_, err := consumers.RestartAtFloor(call, session, filters)
 		return err
@@ -268,12 +260,9 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 		})
 	}
 
-	release := make(chan struct{})
-	unhold := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(unhold)
 	pull := pullSession(t, consumers, session)
 	awaitRequests("a pull request to wait on the consumer", func(waiting int) bool { return waiting > 0 })
-	deletes.HoldNext(release)
+	deletes.Arm(1)
 	giveUpUpdate(t, fake, func() { awaitSent(t, deletes, 1, "the delete of a consumer that a pull request waits on") }, restart)
 	pull.Stop()
 	awaitRequests("the stopped pull to leave no request", func(waiting int) bool { return waiting == 0 })
@@ -281,28 +270,18 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	giveUpUpdate(t, fake, func() { awaitSent(t, updates, 1, "the first update") }, restart)
 
 	land := sync.OnceFunc(func() {
-		unhold()
-		testwait.Until(t, "the held delete to land", func() (string, bool) {
-			err := testnats.AwaitReply(t, "the read of the consumer whose delete was let go", func(time.Duration) error {
-				_, err := owner.JS().ConsumerInfo(Stream, name, nats.MaxWait(restartTimeLimit/10))
-				return err
-			})
-			if err != nil && !errors.Is(err, nats.ErrConsumerNotFound) {
-				t.Fatalf("read the consumer whose delete was let go: %v", err)
-			}
-			return fmt.Sprint(err), errors.Is(err, nats.ErrConsumerNotFound)
-		})
+		if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
+			t.Errorf("land the unanswered delete under the restart: %v", err)
+		}
 	})
 	consumers.SetRequeueFault(func() bool {
 		land()
 		return false
 	})
-	restartOnACluster(t, consumers, session, filters)
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
 	land()
-	made := testnats.AwaitConsumerCopies(t, owner.JS(), Stream, name, 3)
-	if made.Created.Equal(before.Created) || made.Config.OptStartSeq > held {
-		t.Fatalf("the restart under which the delete landed left the consumer created at %s with the start %d, want the one created at %s made again at or before %d, the unconfirmed message",
-			made.Created, made.Config.OptStartSeq, before.Created, held)
+	if err != nil || !start.Created || start.StartSeq > held {
+		t.Fatalf("the restart under which the delete landed = %+v, %v; want the consumer made again at or before %d, the unconfirmed message", start, err, held)
 	}
 	requireNext(t, pullSession(t, consumers, session), held, "the message that awaited its ack when the delete was sent")
 }

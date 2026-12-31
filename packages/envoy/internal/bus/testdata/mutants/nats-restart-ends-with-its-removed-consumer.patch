@@ -1,9 +1,9 @@
-# nats-restart-ends-with-its-removed-consumer: a restart whose consumer is removed under it ends with the server's refusal and makes no consumer, so the session gets nothing until it restarts again.
+# nats-restart-ends-with-its-removed-consumer: a restart whose consumer is removed under it ends with the server's refusal and makes no consumer.
 # package: ./internal/bus/
 # must fail: TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain
 --- a/packages/envoy/internal/bus/session_consumers.go
 +++ b/packages/envoy/internal/bus/session_consumers.go
-@@ -591,9 +591,6 @@
+@@ -646,9 +646,6 @@
  }
  
  func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
