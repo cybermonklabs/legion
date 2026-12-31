@@ -367,7 +367,7 @@ func TestPullFreeTesterCannotSettleOnAnUnattestedPrerequisite(t *testing.T) {
 	}
 }
 
-func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string, localPull bool) (testserver.TaskSettlementFixture, report.Receipt) {
+func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string, localPull bool, remoteHead string) (testserver.TaskSettlementFixture, report.Receipt) {
 	t.Helper()
 	const otherRepository = "acme/other"
 	f := testserver.NewTaskSettlementFixture(t)
@@ -378,7 +378,7 @@ func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string, loc
 		map[string]any{"id": "test", "role": "tester", "attests": attests})
 	for _, input := range []struct{ task, repository, head string }{
 		{"local", apitest.SettlementRepo, apitest.TaskWorkflowHead},
-		{"remote", otherRepository, apitest.LifecycleNextHead},
+		{"remote", otherRepository, remoteHead},
 	} {
 		attempt := f.Take(t, input.task, f.Team)
 		worker := f.Worker(t, "session-producer-"+input.task)
@@ -433,16 +433,24 @@ func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string, loc
 
 func TestPullFreeTesterSettlesWithinTheBoundRepository(t *testing.T) {
 	for _, tc := range []struct {
-		name                 string
-		localPull, priorPass bool
+		name                           string
+		localPull, priorPass, sameHead bool
 	}{
 		{name: "pull checks settle the pending receipt", localPull: true},
 		{name: "pull checks keep the previously saved pass", localPull: true, priorPass: true},
 		{name: "revision checks settle the pending receipt"},
 		{name: "revision checks keep the previously saved pass", priorPass: true},
+		{name: "pull checks settle the pending receipt when both repositories share a commit", localPull: true, sameHead: true},
+		{name: "pull checks keep the previously saved pass when both repositories share a commit", localPull: true, priorPass: true, sameHead: true},
+		{name: "revision checks settle the pending receipt when both repositories share a commit", sameHead: true},
+		{name: "revision checks keep the previously saved pass when both repositories share a commit", priorPass: true, sameHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"local", "remote"}, tc.localPull)
+			remoteHead := apitest.LifecycleNextHead
+			if tc.sameHead {
+				remoteHead = apitest.TaskWorkflowHead
+			}
+			f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"local", "remote"}, tc.localPull, remoteHead)
 			if tc.priorPass {
 				apitest.SeedExec(t, f.Database, "restore the original tester receipt already passed before deployment", `
 					update workflow_run_reports set task_decision = 'pass',
@@ -460,11 +468,15 @@ func TestPullFreeTesterSettlesWithinTheBoundRepository(t *testing.T) {
 }
 
 func TestPullFreeTesterNeedsAnAttestedProducerInTheBoundRepository(t *testing.T) {
-	f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"remote"}, false)
-	got := apitest.TaskAttemptIn(t, f.Workflow(t), receipt.Run)
-	if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskWaiting || got.PassStands {
-		t.Fatalf("receipt %s has decision %q and pass standing %t, want waiting for an attested producer here",
-			receipt.ID, got.Decision, got.PassStands)
+	for _, head := range []string{apitest.LifecycleNextHead, apitest.TaskWorkflowHead} {
+		t.Run(head, func(t *testing.T) {
+			f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"remote"}, false, head)
+			got := apitest.TaskAttemptIn(t, f.Workflow(t), receipt.Run)
+			if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskWaiting || got.PassStands {
+				t.Fatalf("receipt %s has decision %q and pass standing %t, want waiting for an attested producer here",
+					receipt.ID, got.Decision, got.PassStands)
+			}
+		})
 	}
 }
 

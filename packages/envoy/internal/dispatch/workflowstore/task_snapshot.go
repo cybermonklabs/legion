@@ -1227,23 +1227,31 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		if input.Report == nil {
 			return false
 		}
-		if input.Report.Commit != head {
-			if launch := launchOfReport(input); launch != nil && launch.Placement.Repository != "" &&
-				!strings.EqualFold(launch.Placement.Repository, repo) {
-				continue
+		named := ResultPullRequest(input)
+		var localPull *TaskPull
+		if named != nil {
+			pull := w.Pull(named.Repository, named.Number)
+			if pull != nil && (strings.EqualFold(repo, pull.Repository) || strings.EqualFold(repo, w.pullCheckRepository(pull))) {
+				localPull = pull
 			}
+		}
+		launch := launchOfReport(input)
+		if launch != nil && launch.Placement.Repository != "" && !strings.EqualFold(launch.Placement.Repository, repo) &&
+			localPull == nil && (named == nil || !strings.EqualFold(named.Repository, repo)) {
+			continue
+		}
+		if input.Report.Commit != head {
+			return false
+		}
+		if named != nil {
+			if localPull == nil {
+				return false
+			}
+			pulls = append(pulls, localPull)
+		} else if launch == nil || !strings.EqualFold(launch.Placement.Repository, repo) {
 			return false
 		}
 		matched = true
-		if named := ResultPullRequest(input); named != nil {
-			pull := w.Pull(named.Repository, named.Number)
-			if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
-				return false
-			}
-			pulls = append(pulls, pull)
-		} else if reportLaunch(input, repo) == nil {
-			return false
-		}
 	}
 	if produced && !matched {
 		return false
