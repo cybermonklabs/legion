@@ -519,6 +519,7 @@ func (b *retainedBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt st
 	if err != nil {
 		return confirmed, err
 	}
+	confirmed.ReportWriteRoute = report.DurableWriteRoute
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.confirmed++
@@ -529,7 +530,7 @@ func (b *retainedBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt st
 	if held < 0 {
 		placement := *confirmed.Placement
 		b.attempt.Launches = append(b.attempt.Launches, dispatch.WorkflowLaunch{Number: number, Session: binding.Session,
-			Agent: binding.AgentKey, BindingID: binding.BindingID, Placement: &placement})
+			Agent: binding.AgentKey, BindingID: binding.BindingID, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute})
 	} else if stored := &b.attempt.Launches[held]; stored.Session == "" && binding.Session != "" {
 		stored.Session, stored.Agent = binding.Session, binding.AgentKey
 	}
