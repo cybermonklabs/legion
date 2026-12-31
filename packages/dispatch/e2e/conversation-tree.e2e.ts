@@ -1075,3 +1075,167 @@ for (const width of [1440, 800] as const) {
     );
   });
 }
+
+async function loseRefusedWords(page: Page, seeded: Seeded, written: Written): Promise<void> {
+  const row = rowOf(page, written);
+  const editor = page.locator(`[data-tree-editor="${rowIdOf(written.address)}"]`);
+  await act(row, "Edit").click();
+  await expect(editor).toBeFocused();
+  const standing = (await readTree(seeded.key)).nodes.find(
+    (each) => `${each.kind}/${each.id}` === rowIdOf(written.address)
+  );
+  await nodeOperations(seeded.key, [
+    {
+      node: written.address,
+      op: "text",
+      revision: (standing as { readonly revision?: string } | undefined)?.revision,
+      text: "The session wrote this meanwhile.",
+    },
+  ]);
+  await editor.fill("Alice wrote this at the same time.");
+  await page.keyboard.press("Escape");
+  await expect(row).toContainText("Someone changed these words meanwhile");
+  await page.waitForTimeout(1_000);
+  if ((await editor.count()) > 0) {
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+  }
+  await page.waitForTimeout(500);
+}
+
+async function outcome(page: Page, seeded: Seeded, written: Written) {
+  const id = rowIdOf(written.address);
+  const node = (await readTree(seeded.key)).nodes.find((each) => `${each.kind}/${each.id}` === id);
+  const row = rowOf(page, written);
+  const isDrawn = (await row.count()) > 0;
+  return {
+    shown: isDrawn ? await row.locator("[data-tree-words]").first().innerText() : "no row",
+    note: (await row.getByText("Someone changed these words meanwhile").count()) > 0,
+    state: node?.state,
+    stored: node?.text,
+  };
+}
+
+test("outcome-undo: a row shows refused words and its person presses Ctrl+Z", async ({ page }) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+  const editor = page.locator(`[data-tree-editor="${rowIdOf(seeded.second.address)}"]`);
+  await act(rowOf(page, seeded.second), "Edit").click();
+  await editor.fill("Alice's earlier words.");
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await outcome(page, seeded, seeded.second)).stored)
+    .toBe("Alice's earlier words.");
+  await page.waitForTimeout(1_500);
+  await loseRefusedWords(page, seeded, seeded.second);
+  const before = await outcome(page, seeded, seeded.second);
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(3_000);
+  const after = await outcome(page, seeded, seeded.second);
+  expect({ after, before }).toEqual("OUTCOME-UNDO");
+});
+
+test("outcome-reject: a check holds refused words, its requirement is rejected and the rejection undone", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+  await loseRefusedWords(page, seeded, seeded.only);
+  const before = await outcome(page, seeded, seeded.only);
+  await act(rowOf(page, seeded.first), "Reject").click();
+  await page.waitForTimeout(2_000);
+  const rejected = await outcome(page, seeded, seeded.only);
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(3_000);
+  const after = await outcome(page, seeded, seeded.only);
+  expect({ after, before, rejected }).toEqual("OUTCOME-REJECT");
+});
+
+for (const hold of [300, 3_000]) {
+  test(`outcome-discard-${hold}: a post is changed twice before its first save is answered, and the tab ends without a question`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const sent: string[] = [];
+    await page.route("**/api/v1/comments/*", async (route) => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      sent.push(String(route.request().postDataJSON().body));
+      const answer = await route.fetch();
+      if (sent.length === 1) await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return route.fulfill({ response: answer }).catch(() => undefined);
+    });
+    await openTree(page, seeded);
+    const post = treeOf(page).locator('[data-tree-row][data-tree-kind="post"]').first();
+    const id = (await post.getAttribute("data-tree-row")) ?? "";
+    const editor = page.locator(`[data-tree-editor="${id}"]`);
+    const stored = async () =>
+      (await readTree(seeded.key)).nodes.find((each) => `${each.kind}/${each.id}` === id)?.text;
+    await post.locator("[data-tree-words]").click();
+    await page.keyboard.press("e");
+    await expect(editor).toBeFocused();
+    await editor.fill("B, the first change.");
+    await page.keyboard.press("Escape");
+    await expect.poll(stored).toBe("B, the first change.");
+    await page.keyboard.press("e");
+    await expect(editor).toBeFocused();
+    const opened = await editor.inputValue();
+    await editor.fill("C, the second change.");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(hold);
+    await page.close({ runBeforeUnload: false });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect({ opened, sent, stored: await stored() }).toEqual("OUTCOME-DISCARD");
+  });
+}
+
+for (const hold of [300]) {
+  test(`outcome-question-${hold}: an open question is changed twice before its first save is answered, and the tab ends without a question`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const asked = await fetch(new URL(`/api/v2/issues/${seeded.key}/asks`, baseUrl), {
+      body: JSON.stringify({
+        question: "A, the question as it was?",
+        under: `dispatch://${seeded.key}`,
+      }),
+      headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+      method: "POST",
+    });
+    expect(asked.ok, `the person's question: ${await asked.clone().text()}`).toBe(true);
+    const made: { readonly id: string } = await asked.json();
+    const sent: string[] = [];
+    await page.route(/\/api\/v[12]\/asks\/[^/]+$/u, async (route) => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      sent.push(String(route.request().postDataJSON().question));
+      const answer = await route.fetch();
+      if (sent.length === 1) await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return route.fulfill({ response: answer }).catch(() => undefined);
+    });
+    await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+    await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS + 1);
+    const id = `ask/${made.id}`;
+    const post = rowOf(page, id);
+    const editor = page.locator(`[data-tree-editor="${id}"]`);
+    const stored = async () =>
+      (await readTree(seeded.key)).nodes.find((each) => `${each.kind}/${each.id}` === id)?.text;
+    await post.locator("[data-tree-words]").click();
+    await page.keyboard.press("e");
+    await expect(editor).toBeFocused();
+    await editor.fill("B, the first change.");
+    await page.keyboard.press("Escape");
+    await expect.poll(stored).toBe("B, the first change.");
+    await page.keyboard.press("e");
+    await expect(editor).toBeFocused();
+    const opened = await editor.inputValue();
+    await editor.fill("C, the second change.");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(hold);
+    await page.close({ runBeforeUnload: false });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect({ opened, sent, stored: await stored() }).toEqual("OUTCOME-QUESTION");
+  });
+}
