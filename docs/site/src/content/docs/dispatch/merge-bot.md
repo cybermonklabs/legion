@@ -133,8 +133,10 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
-each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` covers
-affected builds and small tests at the pull-request head; it does not test the combined group.
+each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` tests the
+pull-request head merged into its base branch: the small tests that the comparison base's selector
+picks for the changed packages, and with the build service the docs site's typecheck and build.
+GitHub reports it on the head; it does not test the combined group.
 While stage, drain or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off
 mode leaves the window's policy unchanged. Both exclude the window's check, by either name,
@@ -961,8 +963,8 @@ The merge window journals each event that can change a pull request's verdict in
 serves (`merge_window_events`), at the event's own time. For a GitHub event that is GitHub's time:
 a pull request event's `updated_at`, a default-branch push's `pushed_at`, the `submitted_at` of an
 approval and of a review that asks for changes (kind `changes_requested`), a check run's
-`completed_at`, and a queue entry's or exit's time in the pull request's timeline (one whose time it cannot read gets no row). A dismissal, a
-default-branch push whose listener forwarded no `pushed_at`, and a check run for which the CI record gives no completion time take the time Dispatch recorded them. A change of rank, issue link, result,
+`completed_at`, and a queue entry's or exit's time in the pull request's timeline. A dismissal, a
+queue entry or exit whose time Dispatch could not read, a default-branch push whose listener forwarded no `pushed_at`, and a check run for which the CI record gives no completion time take the time Dispatch recorded them. A change of rank, issue link, result,
 design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
 recorded before its snapshot with its verdict (`held`, `free` or `unread`, or empty where it did not judge that head), the holders it names

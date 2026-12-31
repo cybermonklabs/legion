@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -48,6 +49,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
 		Scope:     core.ScopeNoWriteForAPI,
 		BodyLimit: core.MarkdownRoundTripBodyLimit,
-		Refusals:  core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal),
+		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
+			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
+		RefusalForm: core.RefusalProblem,
 	}
 })
