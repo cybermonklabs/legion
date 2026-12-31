@@ -332,6 +332,7 @@ import {
   untoldWithdrawals,
 } from "@legion/pi-shared/stop-told";
 import {
+  confirmSessionSave,
   hostAgentRoster,
   type LiveAgentSession,
   liveAgentSession,
@@ -354,6 +355,7 @@ import {
   SUBAGENT_LIFECYCLE,
   SUBAGENT_PROGRESS,
 } from "../src/agent-stream-work";
+import { type AskedRole, askedRole, ROLE_ASKED_ENTRY, type RoleAsked } from "../src/asked-role";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
@@ -420,6 +422,7 @@ import {
   type DialLimit,
   type RegistrationInput,
   type RegistrationState,
+  type RoleClaimOutcome,
   type TaskHandle,
 } from "../src/registration-state";
 import {
@@ -717,6 +720,7 @@ const ENVOY_ENTRY_KINDS = [
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
+  ROLE_ASKED_ENTRY,
   ROLE_CLAIM_ENTRY,
   RUNTIME_CONTEXT_ENTRY,
   STALE_ASKS_PROMPTED_ENTRY,
@@ -8823,14 +8827,119 @@ function installReconcile(
     }
   };
 
+  let restoredRole: string | undefined;
+
+  const appendAskedRole = (host: string, role: string | null): void => {
+    const asked: RoleAsked = {
+      role,
+      session_id: host,
+      client_instance_id: registrationState.clientInstanceID,
+    };
+    pi.appendEntry(ROLE_ASKED_ENTRY, asked);
+  };
+
+  const settleAskedRole = (host: string): void => {
+    restoredRole = undefined;
+    if (!vars.shuttingDown && later.sessionOpen(host)) appendAskedRole(host, null);
+  };
+
+  const claimNotedRole = async (
+    handle: TaskHandle,
+    host: string,
+    role: string
+  ): Promise<RoleClaimOutcome> => {
+    handle.check();
+    const manager = vars.activeSessionContext?.sessionManager;
+    appendAskedRole(host, role);
+    try {
+      if (manager !== undefined) {
+        await confirmSessionSave(manager).catch((error: unknown) => {
+          throw new Error(
+            `role ${role} was not asked for: the session file did not save the request first: ${messageFor(error)}`,
+            { cause: error }
+          );
+        });
+      }
+      return await handle.claimRole(role);
+    } finally {
+      settleAskedRole(host);
+    }
+  };
+
+  const claimAskedRole = async (
+    handle: TaskHandle,
+    host: string,
+    asked: AskedRole
+  ): Promise<boolean> => {
+    const { role } = asked;
+    const held = registrationState.heldRole();
+    if (held === undefined || listenerRoleKey(held) !== listenerRoleKey(role)) {
+      let claimed: RoleClaimOutcome;
+      try {
+        claimed = await handle.claimRole(role, {
+          soft: true,
+          keepsHeldRole: true,
+          previousSessionID: asked.sessionID,
+        });
+      } catch (error) {
+        handle.check();
+        logger.warn(
+          "envoy: the role this session asked for before a restart could not be claimed; the next pass asks again",
+          { role, sessionID: host, error: messageFor(error) }
+        );
+        return false;
+      }
+      if (!claimed.claimed) {
+        if (claimed.holder === host) return false;
+        sendNotice(
+          `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
+        );
+        settleAskedRole(host);
+        return false;
+      }
+    }
+    settleAskedRole(host);
+    await registerRoleTopics(handle, host);
+    return true;
+  };
+
+  interface SettledRole {
+    readonly decided: boolean;
+    readonly role: string | undefined;
+  }
+
   const settleRole = async (
     context: SessionContext,
     host: string,
     cause: PassCause,
     registered: boolean,
     handle: TaskHandle
-  ): Promise<{ readonly decided: boolean; readonly role: string | undefined }> => {
+  ): Promise<SettledRole> => {
     handle.actFor(host);
+    const held = registrationState.heldRole();
+    const asked = askedRole(context.sessionManager.getBranch?.() ?? [], {
+      lineage: continuedBy(host),
+      clientInstanceID: registrationState.clientInstanceID,
+      holdsRole: held !== undefined && held !== restoredRole,
+    });
+    let recorded: SettledRole;
+    try {
+      recorded = await settleRecordedRole(context, host, cause, registered, handle);
+    } finally {
+      restoredRole = asked === undefined ? undefined : registrationState.heldRole();
+    }
+    if (asked === undefined || !registered || !inbound || vars.shuttingDown) return recorded;
+    if (!(await claimAskedRole(handle, host, asked))) return recorded;
+    return { decided: true, role: registrationState.heldRole() };
+  };
+
+  const settleRecordedRole = async (
+    context: SessionContext,
+    host: string,
+    cause: PassCause,
+    registered: boolean,
+    handle: TaskHandle
+  ): Promise<SettledRole> => {
     const branch = context.sessionManager.getBranch?.() ?? [];
     const settled = registrationState.roleSettledSession();
     const readRows = settled !== host && (branch.length > 0 || settled !== "");
@@ -8931,7 +9040,7 @@ function installReconcile(
     return { decided: true, role: desired };
   };
 
-  return { recordedRole, noteMove, reconcile, reconcileNow, registerRoleTopics };
+  return { recordedRole, noteMove, reconcile, reconcileNow, registerRoleTopics, claimNotedRole };
 }
 
 type ReconcilePart = ReturnType<typeof installReconcile>;
@@ -10443,6 +10552,7 @@ function installEnvoyToolExecute(
     sendRegistration,
     registerSession,
     registerRoleTopics,
+    claimNotedRole,
     sharedInterestTurns,
     inTopicTurns,
     isSubagent,
@@ -10739,7 +10849,7 @@ function installEnvoyToolExecute(
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
               }
-              const claimed = await handle.claimRole(role);
+              const claimed = await claimNotedRole(handle, target, role);
               await registerRoleTopics(handle, target);
               return {
                 released: moving ? held : undefined,

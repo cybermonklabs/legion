@@ -47,6 +47,13 @@ claude-envoy is the same design for Claude Code.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
+- Before `envoy_role_set` asks the listener for a role, the plugin saves a note of it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
+  Any answer settles the note with an entry that names no role; a Stop does not, and neither does a move to another session, whose file is not the note's.
+  After a kill, the next process of the session first restores the role that the file records, then claims the noted role softly, with the note's session as the previous one.
+  It asks again at each pass until the listener answers, and tells the agent if another session holds the role.
+  A process that holds a role by any other way than that restore leaves a note it did not write alone, since the writer may still run.
+  The role of a Legion worker or controller gets no note, since the Legion plugin claims it only after it has registered with the daemon, and does both again after a restart.
+
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
   The parent session receives a message only through its own relay.
   Through the same relay a task subagent receives the topics that it follows and the messages to its private address, which go to the parent where the subagent cannot take them.

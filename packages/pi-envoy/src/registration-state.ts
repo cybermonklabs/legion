@@ -35,7 +35,7 @@ export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
 
 export type RoleClaimOutcome =
   | { readonly claimed: true; readonly warnings: readonly string[] }
-  | { readonly claimed: false };
+  | { readonly claimed: false; readonly holder: string };
 
 export interface RegistrationStateLog {
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
@@ -108,6 +108,7 @@ export interface TaskHandle {
     role: string,
     options?: {
       readonly soft?: boolean;
+      readonly keepsHeldRole?: boolean;
       readonly previousSessionID?: string;
       readonly retryUnansweredConditionally?: boolean;
       readonly retryState?: RoleClaimRetryState;
@@ -365,6 +366,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       role: string,
       options: {
         readonly soft?: boolean;
+        readonly keepsHeldRole?: boolean;
         readonly previousSessionID?: string;
         readonly retryUnansweredConditionally?: boolean;
         readonly retryState?: RoleClaimRetryState;
@@ -429,9 +431,10 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
       }
       if (!result.claimed) {
-        if (result.holder === id) return { claimed: false };
+        const { holder } = result;
+        if (holder === id || options.keepsHeldRole) return { claimed: false, holder };
         endRole();
-        const waitingOnReap = await holds.observeAbandonedHold(topic, role, result.holder, live);
+        const waitingOnReap = await holds.observeAbandonedHold(topic, role, holder, live);
         refuseOnceStopping(
           `the role move that claimed ${role} for session ${id} ended: the session's stop began before the refusal was recorded`
         );
@@ -447,9 +450,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
             : waitingOnReap
               ? "envoy: role still held by a session this process left; claiming again once the listener reaps it"
               : "envoy: role held by another live session; not reclaimed",
-          { role, sessionID: id, holder: result.holder }
+          { role, sessionID: id, holder }
         );
-        return { claimed: false };
+        return { claimed: false, holder };
       }
       await moveHold(topic, id, previousTopic, previousHoldID, () =>
         deps.appendRoleClaimEntry({
