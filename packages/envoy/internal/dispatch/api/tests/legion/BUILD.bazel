@@ -111,6 +111,7 @@ go_test(
         "workflow_task_confirmation_v34_test.go",
         "workflow_task_dependents_test.go",
         "workflow_task_forward_delivery_test.go",
+        "workflow_task_grouped_return_test.go",
         "workflow_task_lifecycle_test.go",
         "workflow_task_next_change_wait_test.go",
         "workflow_task_plan_own_wake_test.go",
