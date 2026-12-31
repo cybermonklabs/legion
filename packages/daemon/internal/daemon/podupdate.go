@@ -2083,9 +2083,6 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 	return reasons
 }
 
-// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
-// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
-// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
 	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || commitid.FormatName(c.ReviewLaunchHead) != commitid.SHA256 {
@@ -2289,11 +2286,6 @@ func groupPod(group []supervise.Claim) (string, bool) {
 	return pod, false
 }
 
-// forgetLeftPods clears, in this reading of an issue's claims, the process of each claim that runs
-// nothing in a pod that no other claim of the issue runs in or waits on. A claim keeps the place of
-// its last process, and a replacement starts no agent whose work ended in the new pod, so that place
-// would read as a second pod for as long as the issue lives, and no round would open again. A claim
-// that records the round over that pod keeps it: the replacement is in flight.
 func forgetLeftPods(group []supervise.Claim) {
 	used := map[string]bool{}
 	for _, c := range group {

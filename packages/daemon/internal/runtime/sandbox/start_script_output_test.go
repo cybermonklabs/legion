@@ -3,6 +3,8 @@ package sandbox
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 )
 
 func TestTheStartOfARunOfTheNewWayKeepsTheStartScript(t *testing.T) {
@@ -17,7 +19,7 @@ func TestTheStartOfARunOfTheNewWayKeepsTheStartScript(t *testing.T) {
 	if start.Argv[0] != "/bin/sh" || start.Argv[1] != "-c" || start.Argv[3] != wantStartName {
 		t.Fatalf("the argv of a run of the new way is %q, want the start script around the adapter", start.Argv)
 	}
-	if !strings.Contains(start.Argv[2], roleStateHome("implementer")+"/legion-claude-code") {
+	if !strings.Contains(start.Argv[2], rolestart.StateHome("implementer")+"/legion-claude-code") {
 		t.Errorf("the start script of a run of the new way installs no Claude Code:\n%s", start.Argv[2])
 	}
 	spec.Plugins = nil

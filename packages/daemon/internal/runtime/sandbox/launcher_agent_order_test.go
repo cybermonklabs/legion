@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -48,7 +49,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "role", got: order.Role, want: string(spec.Role)},
 		{name: "role type", got: order.RoleType, want: string(spec.Role)},
 		{name: "directory", got: order.Directory, want: l.workspace},
-		{name: "executable", got: order.Executable, want: claudeCodeBinary(roleStateHome(slot), spec.Generation)},
+		{name: "executable", got: order.Executable, want: rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), spec.Generation)},
 		{name: "model", got: order.Model, want: spec.Model},
 		{name: "role text file", got: order.RoleTextFile, want: systemPromptPath(spec.Generation)},
 		{name: "skill installer", got: order.SkillInstaller, want: skillInstaller},

@@ -579,14 +579,14 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" && spec.AgentProgram == "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
+		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
 		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
-			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, claudeConfigDir(slot))}
+			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
+			session, err := claudelaunch.ResumeSession(rolestart.ClaudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
@@ -674,7 +674,7 @@ func (l launch) agentArgv(agent []string) []string {
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
 		slot := l.slot()
-		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
+		envoy, legion = pluginRoots(rolestart.PluginGenDir(rolestart.StateHome(slot), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	resumed := true
@@ -699,7 +699,7 @@ func (l launch) agentArgv(agent []string) []string {
 
 func (l launch) claudeArgv() []string {
 	slot := l.slot()
-	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
+	claude := rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	args := claudelaunch.Args{
 		Role:       l.spec.Role,
@@ -1207,10 +1207,6 @@ func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 	return envVars(rolestart.RoleEnvironment(slot))
 }
 
-func roleStateHome(slot claim.Agent) string { return rolestart.StateHome(slot) }
-
-func claudeConfigDir(slot claim.Agent) string { return rolestart.ClaudeConfigDir(slot) }
-
 func envVars(pairs []string) []corev1.EnvVar {
 	env := make([]corev1.EnvVar, 0, len(pairs))
 	for _, pair := range pairs {
@@ -1310,7 +1306,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(launcher.TestPGVariable, testPGStartDSN)
 	}
 	if l.runsClaude() {
-		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {
+		for _, pair := range claudelaunch.Environment(rolestart.ClaudeConfigDir(slot)) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}

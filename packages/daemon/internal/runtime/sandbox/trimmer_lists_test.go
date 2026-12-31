@@ -257,7 +257,7 @@ func roleCacheHome(t *testing.T, role claim.Role) string {
 func renderedStartWrapper(t *testing.T, role claim.Role) string {
 	t.Helper()
 	r := sandboxRuntime(t, SandboxConfig{})
-	argv := rolestart.StartArgv(roleStateHome(claim.Agent(role)), 3, testPlugins(), claudeConfigDir(claim.Agent(role)),
+	argv := rolestart.StartArgv(rolestart.StateHome(claim.Agent(role)), 3, testPlugins(), rolestart.ClaudeConfigDir(claim.Agent(role)),
 		nil, []string{"agent"}, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
 	return argv[2]
 }

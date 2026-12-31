@@ -50,8 +50,8 @@ func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 		t.Fatalf("an installing launch's agent command is %q, want /bin/sh -c <script> %s 0 ...", agent, wantStartName)
 	}
 	script := agent[2]
-	stateHome := roleStateHome(claim.Agent(claim.RoleTester))
-	genDir := pluginGenDir(stateHome, spec.Generation)
+	stateHome := rolestart.StateHome(claim.Agent(claim.RoleTester))
+	genDir := rolestart.PluginGenDir(stateHome, spec.Generation)
 	for _, want := range []string{
 		spec.Plugins.PiLegion, spec.Plugins.PiEnvoy, genDir, "/g*",
 		"--backend=copyfile", "exec \"$@\"", ") 1>&2", "set -eu",
@@ -120,12 +120,12 @@ func TestAClaudeLaunchsStartScriptMakesItsConfigurationDirectory(t *testing.T) {
 		t.Errorf("the wrapped agent argv is %q, want the Claude command %q", got, want)
 	}
 	slot, _ := spec.Claim.Slot()
-	if binary := claudeCodeBinary(roleStateHome(slot), spec.Generation); !slices.Contains(agent[5:], binary) {
+	if binary := rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), spec.Generation); !slices.Contains(agent[5:], binary) {
 		t.Errorf("the wrapped agent argv %q does not name the generation's Claude Code %s", agent[5:], binary)
 	}
 	script := agent[2]
 	for _, want := range []string{
-		"mkdir -p -- " + shellprefix.Literal(claudeConfigDir(slot)),
+		"mkdir -p -- " + shellprefix.Literal(rolestart.ClaudeConfigDir(slot)),
 		fmt.Sprintf(`/usr/bin/flock -w %d -- "$cache" /usr/local/bin/npm ci`, rolestart.InstallLockWait(opts.BootTimeout, opts.RegistrationIntervals)),
 	} {
 		if !strings.Contains(script, want) {

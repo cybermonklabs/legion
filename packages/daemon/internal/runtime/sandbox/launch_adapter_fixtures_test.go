@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlaunch"
 )
@@ -119,7 +120,7 @@ func checkInstallingStart(t *testing.T, start shimwire.LauncherStart, legion, en
 			t.Errorf("the install script names no %s:\n%s", source, agent[2])
 		}
 	}
-	installedEnvoy, installedLegion := pluginRoots(pluginGenDir(roleStateHome(claim.Agent(claim.RoleTester)), start.Generation))
+	installedEnvoy, installedLegion := pluginRoots(rolestart.PluginGenDir(rolestart.StateHome(claim.Agent(claim.RoleTester)), start.Generation))
 	if !slices.Contains(agent[5:], installedEnvoy) || !slices.Contains(agent[5:], installedLegion) {
 		t.Errorf("the wrapped agent argv %q names no installed root (%s, %s)", agent[5:], installedEnvoy, installedLegion)
 	}

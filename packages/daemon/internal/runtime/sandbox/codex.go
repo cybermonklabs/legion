@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -43,7 +44,7 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if _, token := codexProjectionAt(r.pod.VolumeMounts, r.pod.Volumes, runtime.CodexPodTokenFile); token == nil {
 		return codexInputs{}, fmt.Errorf("Codex requires a projected model gateway token at %s", runtime.CodexPodTokenFile)
 	}
-	root := filepath.Join(roleStateHome(l.slot()), "codex", string(l.spec.Claim))
+	root := filepath.Join(rolestart.StateHome(l.slot()), "codex", string(l.spec.Claim))
 	home, err := runtime.CodexHome(root, l.spec)
 	if err != nil {
 		return codexInputs{}, err
