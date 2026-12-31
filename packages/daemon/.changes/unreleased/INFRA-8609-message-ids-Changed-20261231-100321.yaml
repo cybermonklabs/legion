@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The launcher finds a message in the agent's saved conversation by an ID of its own and no longer by its words.
+  So two people can send the same words, also with different pictures, and each message keeps its writer when the launcher starts again.
+  The worker image changes Claude Code's ACP adapter for this. An agent whose adapter does not keep the ID does not start, and the error says so.
+time: 2026-12-31T10:03:21Z
+custom:
+    Issue: INFRA-8609
