@@ -266,7 +266,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 		closesAsRoot := snapshot.Parent == nil
 		if !closesAsRoot && (hint.Kind == "result.retracted" || hint.Kind == "issue.closed" || hint.Kind == "result.recorded") {
-			if closesAsRoot, err = q.recordedTreeRoot(ctx, snapshot.Issue); err != nil {
+			if closesAsRoot, err = q.closesOnItsOwn(ctx, snapshot.Issue, snapshot.Parent.Issue, hint.Kind == "issue.closed"); err != nil {
 				return err
 			}
 		}
@@ -946,15 +946,21 @@ func (q *taskIssueQueue) applyTaskCloseObservation(ctx context.Context, hint int
 	return nil
 }
 
-func (q *taskIssueQueue) recordedTreeRoot(ctx context.Context, key string) (bool, error) {
+func (q *taskIssueQueue) closesOnItsOwn(ctx context.Context, key, parent string, closing bool) (bool, error) {
 	if q.work.records == nil {
 		return false, nil
 	}
-	recorded, err := q.work.recordOf(ctx, key)
-	if err != nil || recorded == nil {
-		return false, err
-	}
-	return claim.IsTreeRoot(recorded.Key, recorded.Tree), nil
+	return store.ReadOnly(ctx, q.work.pool, "read whether "+key+" closes as a tree root or outside the tree of its Dispatch parent task", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		recorded, err := q.work.records.Issue(ctx, tx, key)
+		if err != nil || recorded == nil {
+			return false, err
+		}
+		if root := claim.IsTreeRoot(recorded.Key, recorded.Tree); root || !closing {
+			return root, nil
+		}
+		bound, err := q.work.records.Issue(ctx, tx, parent)
+		return bound != nil && bound.Tree != recorded.Tree, err
+	})
 }
 
 func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispatch.WorkflowSnapshot, readEvent taskIssueEventRead) error {
