@@ -226,6 +226,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 			route.delete(t, id)
 			refusedAsDeleted(t, "a first answer", send(t, id, "", "body", "The second one.", session))
 			refusedAsDeleted(t, "a first error report", send(t, id, "", "error", "the host is gone", session))
+			refusedAsDeleted(t, "a first error report in the words of the delete", send(t, id, "", "error", endedByThePostsDelete, session))
 		})
 		if !route.messages {
 			continue

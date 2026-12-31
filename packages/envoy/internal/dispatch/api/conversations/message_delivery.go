@@ -982,17 +982,29 @@ func ReplyInputRefusal(input MessageReplyInput, body bool) error {
 	return nil
 }
 
+const (
+	commentAttempts = `(select comment_id as post, target, attempt, state, reply_id, error, error_author from comment_deliveries) attempts`
+	messageAttempts = `(select message_id as post, '' as target, attempt, state, reply_id, error, error_author from message_deliveries) attempts`
+)
+
+func answerStored(ctx context.Context, q core.Queryer, attempts, post string, target *string, attempt int, failure *string) (bool, error) {
+	var stored bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select from `+attempts+`
+			where post = $1 and target = coalesce($2, target) and attempt = $3::bigint
+			  and (reply_id is not null or state = 'failed' and error_author is not null and error = $4)
+		)
+	`, post, target, attempt, failure).Scan(&stored)
+	return stored, err
+}
+
 func DeletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message model.Message, input MessageReplyInput) error {
 	if message.DeletedAt == nil {
 		return nil
 	}
-	var stored bool
-	if err := q.QueryRow(ctx, `
-		select exists (
-			select from message_deliveries
-			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or state = 'failed' and error = $3)
-		)
-	`, message.ID, input.Attempt, input.Error).Scan(&stored); err != nil {
+	stored, err := answerStored(ctx, q, messageAttempts, message.ID, nil, input.Attempt, input.Error)
+	if err != nil {
 		return err
 	}
 	return core.WithdrawnMessageRefusal(!stored)

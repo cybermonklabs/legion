@@ -930,14 +930,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	if comment.DeletedAt != nil {
-		var stored bool
-		err := tx.QueryRow(r.Context(), `
-			select exists (
-				select from comment_deliveries
-				where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
-				  and (reply_id is not null or state = 'failed' and error = $4)
-			)
-		`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored)
+		stored, err := answerStored(r.Context(), tx, commentAttempts, comment.ID, input.Target, input.Attempt, input.Error)
 		if err == nil && !stored {
 			err = core.DeletedPostError(refs.ItemComment)
 		}
