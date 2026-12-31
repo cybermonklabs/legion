@@ -106,7 +106,7 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 func listingQueryAtCut(filters, projectFilter, order string, paged bool) string {
 	param := core.NextParameters(issueListFiltersParameters)
 	cut := param() + `::timestamptz`
-	rows := asof.IssueRowsAtCut(cut)
+	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
 	listed, pageTerms, inPage, total := "matched", "", "", ""
 	if paged {
 		listed, inPage = "listed", `, listed.in_page`
@@ -122,7 +122,7 @@ func listingQueryAtCut(filters, projectFilter, order string, paged bool) string 
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -227,6 +227,23 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
 
+const listingChangedAtCut = "changed_issues"
+
+func listingChangedTermAtCut(cut, projectFilter string) string {
+	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
+	return listingChangedAtCut + ` as materialized (
+		select i.key, i.project_key, i.status, i.rank, i.created_at,
+		       case when $5::text[] <> '{}' then i.labels else '{}' end as labels,
+		       case when ` + byPriority + ` then i.priority end as priority,
+		       case when ` + byPriority + ` or $3 <> '' then i.parent_key end as parent_key,
+		       case when $4::timestamptz is not null then i.updated_at end as updated_at,
+		       case when $6::boolean then i.closed_at is null end as open,
+		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
+		from issues i
+		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
+	)`
+}
+
 func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
 	return `priority_candidates as (
 		select i.key, i.parent_key, i.priority from ` + rows + ` i
@@ -240,11 +257,12 @@ func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
 	)`
 }
 
-const issueSummaryPrimaryArtifactJoin = `left join (
-		select a.issue_key, a.id::text as id
+const issueSummaryPrimaryArtifactJoin = `left join lateral (
+		select a.id::text as id
 		from artifacts a
-		where a.is_primary
-	) spec on spec.issue_key = i.key`
+		where a.issue_key = i.key and a.is_primary
+		limit 1
+	) spec on true`
 
 func issueSummaryJoins(values core.ListingValues, progress, moved string) string {
 	return issueSubjectsJoins + `
@@ -261,12 +279,11 @@ var issueSubjectsJoins = `left join (
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
 	` + issueSummaryPrimaryArtifactJoin + `
-	left join (
-		select a.issue_key, count(*) as total
+	left join lateral (
+		select count(*) as total
 		from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
-		where a.row_open and a.issue_key in (select key from subjects)
-		group by a.issue_key
-	) open_asks on open_asks.issue_key = i.key`
+		where a.issue_key = i.key and a.row_open
+	) open_asks on true`
 
 func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if refuseListingFilterAtCut(w, r) {

@@ -41,6 +41,7 @@ type SearchParameters struct {
 	Display        *SearchDisplayCapture `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
+	hiddenProject  bool
 	Reading        *searchReading      `json:"-" dispatch:"private"`
 	Engine         *searchEngine       `json:"-" dispatch:"private"`
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`

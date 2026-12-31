@@ -702,10 +702,7 @@ func (s *Server) PrepareIssueWrite(
 	}
 	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
 	authorityChain := checkStatusRights || provenSessions || fold != nil
-	// A write that holds a board rank key takes the owners of the projects whose order it publishes
-	// only by a try (tryRankOrders).
-	holdsRankKey := restoreRank || (input.Rank != nil && !rankPlan.Equal)
-	if holdsRankKey {
+	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 		if err := boardrank.Lock(ctx, tx, project); err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -812,7 +809,6 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return IssueWriteResult{}, err
 		}
-		holdsRankKey = true
 	}
 	if step != nil && step.Fence != nil {
 		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
@@ -1101,7 +1097,7 @@ func (s *Server) PrepareIssueWrite(
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor, holdsRankKey); err != nil {
+		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
