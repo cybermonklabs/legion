@@ -291,12 +291,15 @@ def affected_live_proofs(base, head, old_definitions, definitions, build_package
     affected = query_live_proofs(inputs, build_packages & definitions.keys())
     base_packages = build_packages & old_definitions.keys()
     if base_packages and affected != DAEMON_LIVE_PROOFS:
+        previous = set()
         if workspace := os.environ.get('GITHUB_WORKSPACE'):
             if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
                 sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-            affected |= query_live_proofs((), base_packages, cwd=workspace)
+            previous = query_live_proofs((), base_packages, cwd=workspace)
         elif ambiguous or base_packages - definitions.keys():
-            affected |= DAEMON_LIVE_PROOFS
+            previous = DAEMON_LIVE_PROOFS
+        if previous - affected:
+            affected |= previous & query_labels({'scripts'}, 'larger')
     return affected | fallback if ambiguous else affected
 
 

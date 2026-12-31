@@ -40,6 +40,14 @@ esac
 printf "%s\n" "$@" > "$output"
 case "$*" in
     *'attr(size,'*)
+        case "$*" in
+            *'set(//scripts:*)'*)
+                if [ -f .git/proof-targets ]; then
+                    cat .git/proof-targets
+                    exit "${STATUS:-0}"
+                fi
+                ;;
+        esac
         cat results
         case "$*" in
             *'//bazel/go:check_go_work_sum'*)
@@ -615,9 +623,17 @@ sh_test rule //scripts:stage1_skeleton_test
         self.write(macro, 'phase_data = []\n')
         self.git('commit', '-qam', 'remove the old proof input and its package')
         rows = 'source file //pkg:BUILD.bazel\nsource file //scripts/e2e/lib:BUILD.bazel\n'
+        proof_rows = f'source file //scripts:BUILD\nsh_test rule {proof}\n'
+        self.results(proof_rows, path='.git/proof-targets')
         result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
         self.assertEqual([proof], result.stdout.splitlines())
         self.assertIn('//pkg/nested:', (comparison / 'proof-query').read_text())
+
+        self.write(macro, 'phase_data = []\nphase_tags = ["manual"]\n')
+        self.git('commit', '-qam', 'mark the proof manual')
+        self.results(proof_rows, tags={proof: ['manual']}, path='.git/proof-targets')
+        result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
+        self.assertEqual([], result.stdout.splitlines())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
