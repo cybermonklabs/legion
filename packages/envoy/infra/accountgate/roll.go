@@ -122,7 +122,11 @@ func (l look) waits() bool {
 	if l.hub.Status.ObservedGeneration != l.hub.Generation {
 		return true
 	}
-	return len(l.free) > 0 && !slices.ContainsFunc(l.free, func(s server) bool { return !s.gets })
+	return len(l.free) > 0 && len(l.stuck()) == 0
+}
+
+func (l look) stuck() []server {
+	return slices.DeleteFunc(slices.Clone(l.free), func(s server) bool { return s.gets })
 }
 
 func (g gate) rolled(ctx context.Context) (*appsv1.StatefulSet, error) {
@@ -149,7 +153,7 @@ func (g gate) rolled(ctx context.Context) (*appsv1.StatefulSet, error) {
 		return nil, err
 	}
 	if len(last.free) > 0 {
-		return nil, fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.free), topology.LackingServers)
+		return nil, fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.stuck()), topology.LackingServers)
 	}
 	if len(last.lacking) == 0 {
 		return last.hub, nil

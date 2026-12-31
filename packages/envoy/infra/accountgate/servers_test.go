@@ -230,6 +230,10 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	s.requireCompared(first)
 	s.SetProof(natsproof.ApartKey, "example")
 	s.Write(second)
+	s.holdFrom(2)
+	err := s.gate(second, 0)
+	require.ErrorContains(t, err, ": "+zero+", "+one+" lack its pod template")
+	require.NotContains(t, err.Error(), two, "the StatefulSet gives this one its template")
 	s.holdFrom(1)
 
 	now, ended := s.requireWaiting(second, 1, one, two)
@@ -263,7 +267,7 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	now.Advance(9 * time.Minute)
 	s.requireStillWaiting(now, zero, one)
 	now.Advance(time.Minute)
-	err := <-ended
+	err = <-ended
 	require.ErrorContains(t, err, zero+", "+one)
 	require.ErrorContains(t, err, "ten minutes")
 	require.ErrorContains(t, err, "next deploy compares")
