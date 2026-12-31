@@ -1352,8 +1352,48 @@ test("API client reads the default assignee of every project, page by page", asy
   );
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=0"],
-    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=200"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=199"],
   ]);
+});
+
+test("a list that moves on every walk gives each project once, and refuses the comments", async () => {
+  const row = (name: string) => ({
+    default_assignee: `${name}@example.com`,
+    id: name,
+    key: name,
+  });
+  const movingList = () => {
+    const rows = Array.from({ length: 400 }, (_, index) => row(`P${index}`));
+    const stub = stubFetch(({ path }) => {
+      const query = new URL(path, "http://dispatch.test").searchParams;
+      const offset = Number(query.get("offset"));
+      const limit = Number(query.get("limit"));
+      if (offset === 199) rows.unshift(row(`NEW${rows.length}`));
+      return Response.json({
+        items: rows.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: rows.length,
+      });
+    });
+    return { api: createApiClient(stub.fetch), requests: stub.requests, rows };
+  };
+
+  const projects = movingList();
+  const assignees = await projects.api.listProjectDefaultAssignees();
+  expect(assignees).toEqual(
+    projects.rows.slice(1).map(({ default_assignee, key }) => ({
+      assignee: default_assignee,
+      project: key,
+    }))
+  );
+  expect(projects.requests).toHaveLength(9);
+
+  const comments = movingList();
+  await expect(comments.api.listComments("CORE-1")).rejects.toThrow(
+    "The comments kept changing while they were read. Try again."
+  );
+  expect(comments.requests).toHaveLength(9);
 });
 
 test("API client sends inline artifacts as JSON", async () => {

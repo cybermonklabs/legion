@@ -60,7 +60,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { everyComment } from "./comment-pages";
 import { noteDispatchTime } from "./dispatch-clock";
-import { everyRow } from "./every-row";
+import { everyRow, type PagedList, pageSlots } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -102,6 +102,7 @@ import type {
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
+  ProjectV2,
   ReferenceTargetsAnswer,
   StatusChangeEntry,
   TargetCandidate,
@@ -855,6 +856,11 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 const REFERENCE_READS_IN_FLIGHT = 6;
 const PROJECTS_PAGE = 200;
+const PROJECTS: PagedList<ProjectV2> = {
+  ifItKeepsMoving: "rows",
+  keyOf: ({ key }) => key,
+  slot: pageSlots(),
+};
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1454,12 +1460,14 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const projects = await everyRow((offset) =>
-      this.read(
-        "/api/v2/projects",
-        {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
-      )
+    const projects = await everyRow(
+      (offset) =>
+        this.read(
+          "/api/v2/projects",
+          {},
+          { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
+        ),
+      PROJECTS
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1804,13 +1812,13 @@ export class DispatchApiClient {
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
-  defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/definitions", {}, input, bounds);
+  defineWords(input: Body<"/api/v2/definitions", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/definitions", {}, input, bounds);
   }
 
   getDefinition(id: string, signal?: AbortSignal) {
     return this.read(
-      "/api/v1/definitions/{id}",
+      "/api/v2/definitions/{id}",
       { id },
       undefined,
       signal ? { signal } : undefined

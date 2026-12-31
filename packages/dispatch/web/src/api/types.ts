@@ -104,9 +104,6 @@ export type {
   DecisionKeep,
   DecisionLink,
   DecisionResponse,
-  DefineInput,
-  Definition,
-  DefinitionAgent,
   DeliveryCapability,
   DeliveryDailyPoint,
   DeliveryDeployFlagCounts,
@@ -335,3 +332,5 @@ export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
 export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
 }
+
+export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";

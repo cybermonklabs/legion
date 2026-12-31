@@ -1,14 +1,12 @@
-import { everyRow, type MovingList, pageSlots, type RowsPage } from "./every-row";
+import { everyRow, type PagedList, pageSlots, type RowsPage } from "./every-row";
 import type { CommentWithTrees } from "./types";
 
 const COMMENT_PAGE_ROWS = 200;
 
-const COMMENTS: MovingList<CommentWithTrees> = {
+const COMMENTS: PagedList<CommentWithTrees> = {
+  ifItKeepsMoving: { error: "The comments kept changing while they were read. Try again." },
   keyOf: ({ id }) => id,
-  meets: (last, first) => last.id === first.id,
-  noun: "comments",
   slot: pageSlots(),
-  totalsMustHold: false,
 };
 
 export function everyComment(

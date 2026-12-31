@@ -1,4 +1,5 @@
 const PAGES_IN_FLIGHT = 4;
+const ROWS_SHARED_WITH_PAGE_BEFORE = 1;
 
 export interface RowsPage<Row> {
   readonly items: readonly Row[] | null;
@@ -7,12 +8,12 @@ export interface RowsPage<Row> {
 
 type PageSlot = <Page>(read: () => Promise<Page>) => Promise<Page>;
 
-export interface MovingList<Row> {
+export interface PagedList<Row> {
+  readonly ifItKeepsMoving: "rows" | { readonly error: string };
   readonly keyOf: (row: Row) => string;
-  readonly meets: (last: Row, first: Row) => boolean;
-  readonly noun: string;
+  readonly meets?: (last: Row, first: Row) => boolean;
   readonly slot: PageSlot;
-  readonly totalsMustHold: boolean;
+  readonly totalsMustHold?: boolean;
 }
 
 export function pageSlots(): PageSlot {
@@ -38,10 +39,14 @@ export function pageSlots(): PageSlot {
 
 export async function everyRow<Row>(
   readPage: (offset: number) => Promise<RowsPage<Row>>,
-  moving?: MovingList<Row>
+  {
+    ifItKeepsMoving,
+    keyOf,
+    meets = (last, first) => keyOf(last) === keyOf(first),
+    slot,
+    totalsMustHold = false,
+  }: PagedList<Row>
 ): Promise<Row[]> {
-  const slot = moving?.slot ?? pageSlots();
-  const rowsShared = moving === undefined ? 0 : 1;
   let failure: { error: unknown } | undefined;
   const read = (offset: number) =>
     slot(async () => {
@@ -55,14 +60,22 @@ export async function everyRow<Row>(
     });
   for (let attempt = 1; ; attempt += 1) {
     const first = await read(0);
-    const step = (first.items?.length ?? 0) - rowsShared;
+    const step = (first.items?.length ?? 0) - ROWS_SHARED_WITH_PAGE_BEFORE;
     const offsets: number[] = [];
-    for (let offset = step; step > 0 && offset + rowsShared < first.total; offset += step) {
+    for (
+      let offset = step;
+      step > 0 && offset + ROWS_SHARED_WITH_PAGE_BEFORE < first.total;
+      offset += step
+    ) {
       offsets.push(offset);
     }
     const pages = [first, ...(await Promise.all(offsets.map(read)))];
-    if (moving === undefined) return pages.flatMap(({ items }) => items ?? []);
-    const { keyOf, meets, noun, totalsMustHold } = moving;
+    let { total } = pages.at(-1) ?? first;
+    while (step > 0 && step * pages.length + ROWS_SHARED_WITH_PAGE_BEFORE < total) {
+      const page = await read(step * pages.length);
+      pages.push(page);
+      total = page.total;
+    }
     const rows = new Map<string, Row>();
     for (const page of pages) {
       for (const row of page.items ?? []) rows.set(keyOf(row), row);
@@ -76,7 +89,8 @@ export async function everyRow<Row>(
     });
     if (consistent) return [...rows.values()];
     if (attempt === 3) {
-      throw new Error(`The ${noun} kept changing while they were read. Try again.`);
+      if (ifItKeepsMoving === "rows") return [...rows.values()];
+      throw new Error(ifItKeepsMoving.error);
     }
   }
 }

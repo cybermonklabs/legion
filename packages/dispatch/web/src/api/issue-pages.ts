@@ -1,15 +1,15 @@
 import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
-import { everyRow, type MovingList, pageSlots } from "./every-row";
+import { everyRow, type PagedList, pageSlots } from "./every-row";
 import type { IssueSummary, IssueSummaryPage } from "./types";
 
 export const ISSUE_PAGE_ROWS = 200;
 
-const ISSUES: MovingList<IssueSummary> = {
+const ISSUES: PagedList<IssueSummary> = {
+  ifItKeepsMoving: { error: "The issues kept changing while they were read. Try again." },
   keyOf: ({ key }) => key,
   meets: (last, first) =>
     last.key === first.key && last.status === first.status && last.rank === first.rank,
-  noun: "issues",
   slot: pageSlots(),
   totalsMustHold: true,
 };
