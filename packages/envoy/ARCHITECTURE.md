@@ -564,6 +564,7 @@ The three share one module, which pins their dependency versions, and one image;
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
+  The launch right after one that ended on a checkout mismatch, and a merger's launch right after an ended one when the merger has an assigned pull request, take a new place, and Dispatch checks it as it checks a first one.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
