@@ -309,6 +309,7 @@ func (r *runner) saveEnd(t *turn) error {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
+	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
@@ -328,6 +329,9 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
+	}
+	if owed && end.Reason == launcherwire.EndReasonCompleted {
+		r.hub.MessageState(t.message, legionacp.MessageSaved)
 	}
 	close(t.done)
 	if !t.sent {

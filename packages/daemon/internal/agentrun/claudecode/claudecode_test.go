@@ -477,7 +477,7 @@ func TestPlaceOfAMessage(t *testing.T) {
 		"a message that went into a turn": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 2}},
 		"the ID of a row":                 {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Message: "r1", Row: "r1", Later: 4}},
 		"a picture":                       {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
-		"another picture":                 {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}},
+		"a picture that it made smaller":  {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
 		"a file":                          {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Message: "r5", Row: "r5"}},
 		"a message in the millisecond of the limit": {
 			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(400 * time.Microsecond)},
