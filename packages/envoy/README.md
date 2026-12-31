@@ -4,6 +4,10 @@ The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, t
 The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
+A kept message at the size limit, or so near it that the longer id past another message under its key does not fit, can arrive twice if its sender sends it again.
+One exception: a message whose key has the form that the listener mints, whether its sender or Envoy chose the key, and which is so near the limit that only a form under its event id would fit, ends at once with a letter that says it was too large.
+A repeat under any other key also arrives again where somebody deleted the copy that the holder got from the stream.
+
 ## The programs that ship
 
 | Program | Built from | Shipped in |
@@ -11,7 +15,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
 | `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
-| `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md)) | the Envoy image |
+| `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md), [session move](deploy/session-move.md)) | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
