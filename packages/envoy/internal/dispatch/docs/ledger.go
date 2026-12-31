@@ -57,24 +57,24 @@ type Ledger struct {
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
-	stepRebuilt    []RebuiltDocument
-	artifacts      map[string]refs.DocumentAddress
-	issues         map[string]struct{}
-	rooms          map[string]*pendingRoom
-	lockedRooms    map[string]*appendGateRead
-	numbers        map[string]int
-	latest         map[string]latestVersionRow
-	anchors        map[string][]*PendingAnchor
-	reviews        map[string]model.ArtifactReview
-	referenced     map[refs.Target][]refs.Target
-	blockIndexes   map[string]refs.BlockIndex
-	owedAuthors    map[string]map[string]model.Actor
-	owedRows       map[string]queuedOwedRow
-	askAuthors     map[string]map[string]model.Actor
-	goneAskAuthors map[string]map[string]struct{}
-	closing        []preparedClose
-	owners         map[string]artifactOwner
-	lockedOwners   map[string]lockedOwner
+	stepRebuilt  []RebuiltDocument
+	artifacts    map[string]refs.DocumentAddress
+	issues       map[string]struct{}
+	rooms        map[string]*pendingRoom
+	lockedRooms  map[string]*appendGateRead
+	numbers      map[string]int
+	latest       map[string]latestVersionRow
+	anchors      map[string][]*PendingAnchor
+	reviews      map[string]model.ArtifactReview
+	referenced   map[refs.Target][]refs.Target
+	blockIndexes map[string]refs.BlockIndex
+	owedAuthors  map[string]map[string]model.Actor
+	owedRows     map[string]queuedOwedRow
+	askAuthors   map[string]map[string]model.Actor
+	goneAsks     map[string]map[string]struct{}
+	closing      []preparedClose
+	owners       map[string]artifactOwner
+	lockedOwners map[string]lockedOwner
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -264,15 +264,15 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 }
 
 func (l *Ledger) queuedGoneAskAuthors(artifactID string, gone []string) {
-	if l.goneAskAuthors == nil {
-		l.goneAskAuthors = make(map[string]map[string]struct{}, 1)
+	if l.goneAsks == nil {
+		l.goneAsks = make(map[string]map[string]struct{}, 1)
 	}
-	if l.goneAskAuthors[artifactID] == nil {
-		l.goneAskAuthors[artifactID] = make(map[string]struct{}, len(gone))
+	if l.goneAsks[artifactID] == nil {
+		l.goneAsks[artifactID] = make(map[string]struct{}, len(gone))
 	}
 	for _, block := range gone {
 		delete(l.askAuthors[artifactID], block)
-		l.goneAskAuthors[artifactID][block] = struct{}{}
+		l.goneAsks[artifactID][block] = struct{}{}
 	}
 }
 
@@ -859,7 +859,7 @@ func (l *Ledger) release() {
 	l.owedAuthors = nil
 	l.owedRows = nil
 	l.askAuthors = nil
-	l.goneAskAuthors = nil
+	l.goneAsks = nil
 	l.anchors = nil
 	l.reviews = nil
 	l.closing = nil

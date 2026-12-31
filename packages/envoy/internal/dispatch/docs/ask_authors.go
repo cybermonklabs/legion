@@ -349,7 +349,7 @@ func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) 
 		return nil, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		for block := range ledger.goneAskAuthors[room] {
+		for block := range ledger.goneAsks[room] {
 			delete(recorded, block)
 		}
 		for block, actor := range ledger.askAuthors[room] {

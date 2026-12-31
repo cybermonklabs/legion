@@ -456,6 +456,9 @@ The three share one module, which pins their dependency versions, and one image;
   Where the write does not fit, or an edit lands after each of a few counts, they write nothing: a settlement stays owed, and the backfill names the document and exits 1.
   A settlement whose repairs then do not fit, or that edits outrun in the same way, stores the block ids that it wrote into the room, because failing the room would close the document for everyone in it.
   It also stores the author it chose for each question it would have opened, with or without new ids and in place of another author stored before, because the next settlement would credit the question to whoever edited last, or to whoever typed an earlier question under the same id.
+
+- An edit that removes a question deletes the author stored for it, in the append of a browser's edit and in the transaction of an agent's, because an append never replaces a stored author and the next question under the same block id would be credited to the earlier one's.
+  A room keeps the authors of its own questions in memory, and forgets each one that is stored once another process's update reaches it, since that update can hold both the removal and the new question.
   The resumption of owed settlements leaves a document that had no room alone for ten minutes, because each try opens the document's room, and an edit that must rebuild the history is refused while a room is open.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
