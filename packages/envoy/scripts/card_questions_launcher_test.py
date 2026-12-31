@@ -16,6 +16,17 @@ RUNTIME_SWITCH = "DISPATCH_TEST_HOOKS"
 EMBEDDER_OFF = "DISPATCH_TEST_EMBEDDER_OFF"
 FROZEN_SEARCH = "DISPATCH_TEST_GOING_FROZEN_SEARCH"
 FROZEN_SEARCH_FILE = "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"
+FIXTURE_DATABASE = "postgres://127.0.0.1/card_questions_fixture"
+FACTS = "/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql"
+ACCESSOR_READ = (
+    "select (to_regprocedure('public.artifact_version_text(uuid, integer)') "
+    "is not null)::text"
+)
+ONE_SOURCE_TABLES = (
+    "refs_one_source_owed",
+    "refs_one_source_seed_owed",
+    "refs_one_source_seed_cursor",
+)
 UNKNOWN_SETTINGS = (
     'envoy-dispatch: unknown subcommand "settings"; the subcommands are census, migrate, '
     "and envoy-dispatch with no argument serves\n"
@@ -144,7 +155,7 @@ class SuppliedBinaryTest(unittest.TestCase):
                 "PATH": os.pathsep.join([str(scratch), os.environ["PATH"]]),
                 "HOME": str(scratch),
                 "TMPDIR": str(scratch),
-                "DATABASE_URL": "postgres://127.0.0.1/card_questions_fixture",
+                "DATABASE_URL": FIXTURE_DATABASE,
             },
             cwd=scratch,
             stdin=subprocess.DEVNULL,
@@ -170,7 +181,8 @@ class SuppliedBinaryTest(unittest.TestCase):
             statements=[
                 call.split("\x1f")[:-1]
                 for call in (scratch / "statements")
-                .read_text(encoding="utf-8")
+                .read_bytes()
+                .decode("utf-8")
                 .split("\x1e")[:-1]
             ]
             if accessor
@@ -262,9 +274,13 @@ class SuppliedBinaryTest(unittest.TestCase):
         self.assertEqual(launched.code, 2, launched.output)
         self.assertIn("the corpus could not be loaded", launched.stdout)
         one_source, accessor, prepared, removed = launched.statements
-        self.assertIn("refs_one_source_owed", one_source[-1])
-        self.assertIn("to_regprocedure", accessor[-1])
-        self.assertEqual(Path(prepared[-1]).name, "hand_written_rows.sql")
+        self.assertEqual({call[0] for call in launched.statements}, {FIXTURE_DATABASE})
+        self.assertEqual(one_source[-2], "-c")
+        for table in ONE_SOURCE_TABLES:
+            self.assertIn(f"'{table}'", one_source[-1])
+        self.assertEqual(accessor[-2:], ["-c", ACCESSOR_READ])
+        self.assertEqual(prepared[-2], "-f")
+        self.assertTrue(prepared[-1].endswith(FACTS), prepared)
         self.assertEqual(removed[-2:], ["-c", "drop schema by_hand cascade"])
 
     def test_a_running_server_is_asked_without_a_look_at_the_binary(self):
