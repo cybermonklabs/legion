@@ -384,9 +384,21 @@ for (const { height, line, touch, width } of FIELD_STATES) {
         await new Promise((resolve) => setTimeout(resolve, (asked * 104_729) % 260));
         await route.continue().catch(() => undefined);
       });
+      const TITLES = [
+        "Answers keep their line",
+        "Ledger mirror restarts",
+        "Checkpoint window size",
+        "Backfill of old carts",
+        "Who holds the pager",
+        "Colour of the banner",
+        "Lease renewal at night",
+        "Quota for free plans",
+        "Printer in the lobby",
+        "Search ranks by date",
+      ];
       let moved = 0;
-      for (let round = 0; round < 10; round += 1) {
-        const key = await newIssue(`An answer that stays put at ${width} px, ${round}`);
+      for (let round = 0; round < TITLES.length; round += 1) {
+        const key = await newIssue(TITLES[round] ?? `Row ${round}`);
         const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
         const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
         const later = await comment(key, `dispatch://${key}`, "A post after the question.");
@@ -402,12 +414,12 @@ for (const { height, line, touch, width } of FIELD_STATES) {
         await writeUntilTwoLines(field);
         await field.press("Control+Enter");
         await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
-        await page.waitForTimeout(1_500);
+        await page.waitForTimeout(1_000);
         const after = await topOf(rowOf(page, `comment/${post}`));
         if (after !== above) moved += 1;
         const lines = await page.evaluate(() => Reflect.get(window, "topLines") as string[]);
         console.log(`TOPLINE ROUND ${round}: above ${above} -> ${after}; ${lines.length} forms, ${mark} at the start`);
-        for (const each of lines.slice(Math.max(0, mark - 2))) console.log(`TOPLINE ${each}`);
+        for (const each of after === above ? [] : lines.slice(Math.max(0, mark - 2))) console.log(`TOPLINE ${each}`);
       }
       expect(moved).toBe(-1);
     });
