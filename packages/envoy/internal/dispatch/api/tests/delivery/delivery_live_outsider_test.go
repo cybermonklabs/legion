@@ -358,6 +358,8 @@ func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
 	t.Helper()
 	taken := outsiderFrame{sent: page.client.Take(t, what)}
 	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
+	case core.LiveHeartbeat:
+		return page.take(t, what)
 	case core.DeliveryLiveSnapshot:
 		page.bodies[frame.Sub], taken.view = frame.Body, frame.Sub
 	case core.DeliveryLiveDelta:
@@ -542,16 +544,24 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 }
 
 // TestAnErrorOfAProjectThatIsPrivateFromItsStartReachesNoOpenDeliveryPage: VAULT is private and all
-// three pages are open. NEST then comes as a private project of a third member, which changes no
-// project that a page's reader sees, and the last error names one of its issues. No frame of any page
-// has the words of that error, the page of the listed member included, which saw every project until
-// then, and each is sent that there is an error.
+// three pages are open; the listed member's page, which sees every project, has the words of the last
+// error. NEST then comes as a private project of a third member, which changes no project that a page's
+// reader sees, and the last error names one of its issues. No frame of any page has the words of that
+// error, and each page is sent that there is an error.
 func TestAnErrorOfAProjectThatIsPrivateFromItsStartReachesNoOpenDeliveryPage(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
 	world.makeVault(t, model.ProjectPrivate)
 	listed, outsiders := world.openAll(t)
-	listed.takeFirstVerdicts(t)
+	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": the ibis session ended")
+	listed.takeUntilError(t, "the ibis session ended")
+	for _, page := range outsiders {
+		page.takeUntil(t, "freshness with VAULT's error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
+	}
+	for _, page := range append(outsiders, listed) {
+		clear(page.frames)
+	}
+
 	world.checked(t, "NEST's start", func() { world.addPrivateNest(t) })
 	world.fail(t, "record issue.deployed for acme/widgets#9099 on NEST-1: the dugong session ended")
 	world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
