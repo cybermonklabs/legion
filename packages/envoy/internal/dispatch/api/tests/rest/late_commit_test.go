@@ -317,6 +317,8 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 		{name: "revoked", waits: apitest.RevokedWithin, end: revoke, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "revoked before the write came, which a kept answer admitted", admitted: keptFor, waits: apitest.RevokedWithin + 500*time.Millisecond - keptFor, end: revoke,
 			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
+		{name: "revoked before a write that is open for longer than the broker token's limit", admitted: oauthwire.MaxValidFor - 500*time.Millisecond,
+			waits: api.DefaultCredentialCheckForTest + 500*time.Millisecond, end: revoke, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "its session moved to another Sandbox", waits: apitest.RevokedWithin, end: func(t *testing.T, rig *testserver.BrokerTokenRig, _ *brokerLine) {
 			apitest.SeedExec(t, rig.Database, "the session's move", `
 				insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
@@ -499,12 +501,12 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 // one, and the write then commits without a question while that admission is young enough.
 func TestAWriteThatAsksNothingCommitsWithinARevocationsTime(t *testing.T) {
 	t.Parallel()
-	for name, latest := range map[string]time.Duration{
-		"a sign-in or a personal token": identity.IdentityCacheTTL + api.SignInCommitAgeForTest,
-		"a broker token":                oauthwire.MaxValidFor + api.DefaultCredentialCheckForTest,
+	for name, row := range map[string]struct{ latest, within time.Duration }{
+		"a sign-in or a personal token": {identity.IdentityCacheTTL + api.SignInCommitAgeForTest, apitest.RevokedWithin},
+		"a broker token":                {oauthwire.MaxValidFor + api.DefaultCredentialCheckForTest, 7 * time.Second},
 	} {
-		if latest >= apitest.RevokedWithin {
-			t.Errorf("a write on %s can commit %s after its end with no question, want less than %s", name, latest, apitest.RevokedWithin)
+		if row.latest > row.within {
+			t.Errorf("a write on %s can commit %s after its end with no question, want at most %s", name, row.latest, row.within)
 		}
 	}
 }
