@@ -1,6 +1,10 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { Duplex } from "node:stream";
+import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 
 type Wire = {
@@ -63,6 +67,7 @@ const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 const repoPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/;
 const titlePrefix = "[staging-run ";
+const stagingObservation = "--staging-observe-issue-update-v1";
 
 function requireInput(value: unknown, message: string): asserts value {
   if (!value) throw new InputError(message);
@@ -138,20 +143,12 @@ async function command(
   childEnv = toolEnv,
   input?: string,
   label = `${argv[0]} ${argv[1]}`,
-  timeout = 30_000
+  timeout = 30_000,
+  observe?: (issue: Wire | null) => Promise<void>
 ): Promise<string> {
-  const proc = Bun.spawn(argv, {
-    env: childEnv,
-    stdin: input === undefined ? "ignore" : Buffer.from(input),
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout,
-  });
-  const [status, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
+  const [status, stdout, stderr] = observe
+    ? await observedCommand(argv, childEnv, timeout, observe)
+    : await ordinaryCommand(argv, childEnv, input, timeout);
   if (status !== 0) {
     if (label.startsWith("dispatch artifact ")) {
       const spelling = /^- Dispatch stores this text under another spelling: ([^\r\n]*)/m;
@@ -174,6 +171,75 @@ async function command(
   return stdout;
 }
 
+async function ordinaryCommand(
+  argv: string[],
+  childEnv: NodeJS.ProcessEnv,
+  input: string | undefined,
+  timeout: number
+) {
+  const proc = Bun.spawn(argv, {
+    env: childEnv,
+    stdin: input === undefined ? "ignore" : Buffer.from(input),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout,
+  });
+  return Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+}
+
+async function observedCommand(
+  [program, ...args]: string[],
+  childEnv: NodeJS.ProcessEnv,
+  timeout: number,
+  observe: (issue: Wire | null) => Promise<void>
+) {
+  requireInput(program, "missing Dispatch executable");
+  const proc = spawn(program, args, {
+    env: childEnv,
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
+    timeout,
+    killSignal: "SIGKILL",
+  });
+  const exit = Promise.withResolvers<number | null>();
+  proc.once("close", exit.resolve);
+  proc.once("error", exit.reject);
+  const channel = proc.stdio[3];
+  async function receive() {
+    requireInput(channel instanceof Duplex, "Dispatch issue observation channel unavailable");
+    let snapshot: Wire | null | undefined;
+    for await (const line of createInterface({ input: channel })) {
+      requireInput(snapshot === undefined, "more than one Dispatch issue observation");
+      snapshot = JSON.parse(line);
+      requireInput(snapshot !== undefined, "invalid Dispatch issue observation");
+      await observe(snapshot);
+      channel.end("1");
+    }
+    return snapshot;
+  }
+  try {
+    requireInput(proc.stdout && proc.stderr, "Dispatch command output unavailable");
+    const [status, stdout, stderr, snapshot] = await Promise.all([
+      exit.promise,
+      text(proc.stdout),
+      text(proc.stderr),
+      receive(),
+    ]);
+    requireInput(
+      snapshot !== undefined && (snapshot !== null || status !== 0),
+      "Dispatch issue observation was not completed"
+    );
+    return [status, stdout, stderr] as const;
+  } catch (error) {
+    proc.kill("SIGKILL");
+    await exit.promise.catch(() => {});
+    throw error;
+  }
+}
+
 async function runRecoveryHook<Phase extends keyof RecoveryHookRequests>(
   hook: string,
   phase: Phase,
@@ -192,7 +258,13 @@ async function runRecoveryHook<Phase extends keyof RecoveryHookRequests>(
   }
 }
 
-function cli(target: Target, dir: string, args: string[], input?: string) {
+function cli(
+  target: Target,
+  dir: string,
+  args: string[],
+  input?: string,
+  observe?: (issue: Wire | null) => Promise<void>
+) {
   const childEnv: NodeJS.ProcessEnv = {
     ...toolEnv,
     DISPATCH_URL: target.dispatch,
@@ -232,7 +304,23 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
   const subcommand = args[0];
   const nameAt = args.indexOf("--name");
   const name = subcommand === "artifact" && nameAt >= 0 ? ` ${args[nameAt + 1]}` : "";
-  return command([...argv, ...args], childEnv, input, `dispatch ${subcommand}${name}`);
+  const prefix = observe ? [stagingObservation] : [];
+  return command(
+    [...argv, ...prefix, ...args],
+    childEnv,
+    input,
+    `dispatch ${subcommand}${name}`,
+    undefined,
+    observe
+  );
+}
+
+async function requireObservationClient(target: Target, dir: string) {
+  const capability = await cli(target, dir, [stagingObservation]).catch(() => "");
+  requireInput(
+    capability === `${stagingObservation}\n`,
+    "Codex recovery requires a Dispatch client from this checkout or a bundle with staging issue observation v1"
+  );
 }
 
 async function localRequest<T>(
@@ -290,13 +378,27 @@ async function save(dir: string, name: string, value: unknown) {
   await rename(temp, join(dir, name));
 }
 
+async function beginRecoveryObservation(dir: string) {
+  const pending = join(dir, "recovery-observation.pending");
+  await writeFile(pending, "", { mode: 0o600, flag: "wx", flush: true });
+  return pending;
+}
+
+async function finishRecoveryObservation(dir: string, pending: string, record: object) {
+  await writeFile(join(dir, "recovery-observations.jsonl"), `${JSON.stringify(record)}\n`, {
+    mode: 0o600,
+    flag: "a",
+    flush: true,
+  });
+  await unlink(pending);
+}
+
 async function recordRecoveryRead<T>(
   dir: string,
   read: () => Promise<T>,
   observation: (value: T) => object
 ) {
-  const pending = join(dir, "recovery-observation.pending");
-  await writeFile(pending, "", { mode: 0o600, flag: "wx", flush: true });
+  const pending = await beginRecoveryObservation(dir);
   let value: T;
   let record: object;
   try {
@@ -306,12 +408,7 @@ async function recordRecoveryRead<T>(
     await unlink(pending);
     throw error;
   }
-  await writeFile(join(dir, "recovery-observations.jsonl"), `${JSON.stringify(record)}\n`, {
-    mode: 0o600,
-    flag: "a",
-    flush: true,
-  });
-  await unlink(pending);
+  await finishRecoveryObservation(dir, pending, record);
   return value;
 }
 
@@ -560,20 +657,23 @@ async function capture(
     dispatch<Wire[]>(target, dir, `${path}/${routeNames.handoffs}`)
   );
   await get("results.json", () => api(`${path}/${routeNames.results}`));
-  await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
+  if (!observeNative)
+    await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
   await get("board.json", () => api(`/api/v1/projects/${target.project}/legion/board`));
   await get("daemon.json", () => api(`/api/v1/projects/${target.project}/legion/daemon`));
   const doc = steps?.tasks?.find((task) => task.document?.artifact_id)?.document;
   const draftArgs = ["doc-read", "--issue", run.issue, "--artifact", "plan-md"];
-  await get("plan.md", () =>
-    cli(target, dir, [...draftArgs, ...(doc ? ["--version", String(doc.version)] : [])])
-  );
+  if (!observeNative)
+    await get("plan.md", () =>
+      cli(target, dir, [...draftArgs, ...(doc ? ["--version", String(doc.version)] : [])])
+    );
   if (doc && idPattern.test(doc.artifact_id) && Number.isSafeInteger(doc.version)) {
     await get("plan-version.json", () =>
       api(`/api/v1/artifacts/${doc.artifact_id}/versions/${doc.version}?blocks=true`)
     );
   } else errors["plan-version.json"] = "no selected immutable plan was recorded";
-  await get("plan-blocks.txt", () => cli(target, dir, [...draftArgs, "--blocks"]));
+  if (!observeNative)
+    await get("plan-blocks.txt", () => cli(target, dir, [...draftArgs, "--blocks"]));
   await mkdir(join(out, "handoff-bodies"), { mode: 0o700 });
   for (const { id } of handoffs ?? []) {
     if (typeof id === "string" && idPattern.test(id))
@@ -735,6 +835,13 @@ async function main() {
   requireInput(v["run-dir"], "--run-dir is required");
   const dir = resolve(v["run-dir"]);
   const manifestFile = join(dir, "manifest.json");
+  const observeNative =
+    target.mode === "staging" &&
+    env.CODEX_RECOVERY_OBSERVE_NATIVE === "1" &&
+    (action === "start" ||
+      action === "capture" ||
+      ((action === "create" || action === "cleanup") && recoveryHook !== undefined));
+  if (observeNative) await requireObservationClient(target, dir);
   const api = (path: string) => dispatch(target, dir, path);
   if (action === "create") {
     requireInput(
@@ -827,18 +934,12 @@ async function main() {
       "manifest contains a foreign branch or invalid pull request number"
     );
     const path = `/api/v1/issues/${run.issue}`;
-    const observeNative =
-      target.mode === "staging" &&
-      env.CODEX_RECOVERY_OBSERVE_NATIVE === "1" &&
-      (action === "start" ||
-        action === "capture" ||
-        (action === "cleanup" && recoveryHook !== undefined));
     const readIssue = () =>
       observeNative ? readRecoveryIssue(dir, target, run, () => api(path)) : api(path);
     const issue = await readIssue();
     validateIssue(target, issue, run);
     const setStatus = async (status: string, args: string[] = []) => {
-      await cli(target, dir, [
+      const update = [
         "issue-update",
         "--issue",
         run.issue,
@@ -847,7 +948,22 @@ async function main() {
         "--status",
         status,
         ...args,
-      ]);
+      ];
+      if (observeNative) {
+        const pending = await beginRecoveryObservation(dir);
+        await cli(target, dir, update, undefined, async (snapshot) => {
+          if (snapshot === null) {
+            await unlink(pending);
+            return;
+          }
+          validateIssue(target, snapshot, run);
+          requireInput(
+            snapshot.last_seq > 0 && typeof snapshot.status === "string" && snapshot.status !== "",
+            "invalid Dispatch issue observation"
+          );
+          await finishRecoveryObservation(dir, pending, { issue: snapshot });
+        });
+      } else await cli(target, dir, update);
       return readIssue();
     };
     const repo = `repos/${target.repo}`;

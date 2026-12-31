@@ -66,6 +66,9 @@ function fixture({
   refuseSequence = 0,
   reopenDuringRefRead = false,
   observeNative = false,
+  supportsObservation = true,
+  beforeUpdate = initialIssue,
+  writeExit = 0,
   hookReply = null as { sequence: number; issue: typeof initialIssue } | null,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "staging-run-recovery-"));
@@ -90,8 +93,8 @@ function fixture({
     writeFileSync(
       path,
       `#!/usr/bin/env bun
-import { appendFileSync, readFileSync } from "node:fs";
-const [action, ...args] = process.argv.slice(2);
+import { appendFileSync, readFileSync, readSync, writeFileSync } from "node:fs";
+let [action, ...args] = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
 const log = ${JSON.stringify(log)};
 const record = (name, details) => appendFileSync(log, JSON.stringify({name, ...details}) + "\\n");
@@ -106,18 +109,35 @@ ${source}
     "dispatch",
     `
 const issuePath = ${JSON.stringify(dispatchIssuePath)};
+const observe = action === "--staging-observe-issue-update-v1";
+if (observe) {
+  if (!${supportsObservation}) process.exit(2);
+  if (args.length === 0) {
+    console.log(action);
+    process.exit(0);
+  }
+  action = args.shift();
+}
 const path = option("--path");
 if (action === "issue") {
   record("dispatch:create", {title: option("--title"), session: process.env.DISPATCH_SESSION_ID});
   process.exit(17);
 }
 if (action === "issue-update") {
+  if (observe) {
+    const snapshot = ${JSON.stringify(beforeUpdate)};
+    writeFileSync(3, JSON.stringify(snapshot) + "\\n");
+    const response = Buffer.alloc(1);
+    if (readSync(3, response) !== 1 || response.toString() !== "1") process.exit(17);
+    const rows = readFileSync(${JSON.stringify(observationLog)}, "utf8").trimEnd().split("\\n");
+    if (JSON.parse(rows.at(-1)).issue.last_seq !== snapshot.last_seq) process.exit(18);
+  }
   record("dispatch:stop", {
     issue: option("--issue"),
     seq: option("--expected-sequence"),
     status: option("--status"),
   });
-  process.exit(0);
+  process.exit(${writeExit});
 }
 if (action === "api" && path === issuePath) {
   const calls = readFileSync(log, "utf8").split("\\n");
@@ -240,6 +260,59 @@ if (action === "before-refs") {
   }
   return { calls, cleanup, hook, manifest, observationLog, pendingObservation, receipt, run, spec };
 }
+
+test("keeps the named update's newer issue read when the write refuses", () => {
+  const beforeUpdate = { ...initialIssue, status: "done", last_seq: 13 };
+  const rig = fixture({ observeNative: true, beforeUpdate, writeExit: 17 });
+  const result = rig.cleanup("--recovery-hook", rig.hook);
+  const observations = readFileSync(rig.observationLog, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(observations).toEqual([{ issue: initialIssue }, { issue: beforeUpdate }]);
+  expect(rig.calls()).toContainEqual({
+    name: "dispatch:stop",
+    issue: initialIssue.key,
+    seq: "10",
+    status: "backlog",
+  });
+  expect(result.stderr).toContain("dispatch issue-update exited 17");
+  expect(existsSync(rig.pendingObservation)).toBe(false);
+  expect(existsSync(rig.receipt)).toBe(false);
+});
+
+test("refuses the write and keeps the issue observation pending if the child reads a foreign issue", () => {
+  const rig = fixture({
+    observeNative: true,
+    beforeUpdate: { ...initialIssue, key: "TEST-2" },
+  });
+  const result = rig.cleanup("--recovery-hook", rig.hook);
+  expect(result.stderr).toContain("issue no longer matches the run's identity");
+  const calls = rig.calls().map(({ name }) => name);
+  expect(calls).toEqual(["dispatch:issue", "before-stop"]);
+  expect(existsSync(rig.pendingObservation)).toBe(true);
+  expect(existsSync(rig.receipt)).toBe(false);
+});
+
+test("an old Dispatch client refuses recovery before creation or the initial cleanup read", () => {
+  const rig = fixture({ observeNative: true, supportsObservation: false });
+  const create = rig.run(
+    "create",
+    "--case",
+    "recovery",
+    "--spec-file",
+    rig.spec,
+    "--recovery-hook",
+    rig.hook
+  );
+  const cleanup = rig.cleanup("--recovery-hook", rig.hook);
+  for (const result of [create, cleanup]) {
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("requires a Dispatch client");
+  }
+  expect(rig.calls()).toEqual([]);
+  expect(existsSync(rig.pendingObservation)).toBe(false);
+});
 
 const discoverOpenPull = [
   "dispatch:steps",

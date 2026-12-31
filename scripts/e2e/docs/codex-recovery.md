@@ -22,6 +22,9 @@ The durable conversation lives outside the worker Pod and must be reachable afte
 Set `STAGING_RUN_TARGET=staging` and configure the [staging runner](staging-run.md) with an isolated repository whose name ends in `-staging-sandbox`.
 Bind `DISPATCH_SESSION_ID` to the staging broker credential that creates issues and can read native v1 and v2 records.
 Put Bun, Python 3 and the selected Lean toolchain on `PATH`.
+Use the Dispatch client from the same checkout with its workspace dependencies installed.
+If `STAGING_RUN_DISPATCH_BIN` selects a bundle, it must support staging issue observation v1.
+The runner checks that capability before it creates an issue.
 Supply the scoped fault executable, the worker's `codex-recovery-checkpoint` command and the independent readers below.
 The offline checks exercise local stand-ins for these deployment services.
 

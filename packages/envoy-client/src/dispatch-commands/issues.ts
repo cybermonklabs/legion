@@ -291,6 +291,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   } catch (error) {
     throw refusalWithCode(error);
   }
+  input.observeIssueUpdateBefore?.(before);
   if (advances !== undefined) refuseServerWithoutAdvances(before);
   if (dueDate !== undefined) refuseServerWithoutDueDate(before);
   const existingLinks = before.external_links ?? [];

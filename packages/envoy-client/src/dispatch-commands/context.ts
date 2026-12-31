@@ -64,6 +64,8 @@ export interface ExecuteDispatchToolInput {
   readonly sleep?: Sleep;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
+  /** @internal */
+  readonly observeIssueUpdateBefore?: (issue: IssueDetails) => void;
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
   readonly dryRun?: boolean;

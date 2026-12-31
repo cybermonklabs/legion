@@ -87,6 +87,8 @@ export interface DispatchCliIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
   readonly userAgent?: string;
+  /** @internal */
+  readonly observeIssueUpdateBefore?: ExecuteDispatchToolInput["observeIssueUpdateBefore"];
   readonly resultBound?: ResultBound;
   readonly dryRunDeadlineMs?: number;
   readonly nearestAncestorNamed?: (names: readonly string[]) => string | undefined;
@@ -683,6 +685,7 @@ export async function runDispatchCli(
       args,
       ...defined("uploadBytes", pathBytes),
       subscriptions,
+      ...defined("observeIssueUpdateBefore", io.observeIssueUpdateBefore),
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
         const minutes = Math.floor(seconds / 60);

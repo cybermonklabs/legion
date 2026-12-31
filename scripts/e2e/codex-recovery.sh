@@ -1477,7 +1477,7 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
             stop_signal = signum
 
     def runner(action, *options, label=None, env=None):
-        if action in ("start", "capture", "cleanup"):
+        if action in ("create", "start", "capture", "cleanup"):
             env = dict(os.environ if env is None else env, CODEX_RECOVERY_OBSERVE_NATIVE="1")
         try:
             call([bun, str(RUNNER), action, "--run-dir", str(run_dir), *options],
