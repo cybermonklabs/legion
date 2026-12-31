@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var moved = time.UnixMilli(1_798_387_200_000).UTC()
-
 // The stores hold what other programs write. These are the states in which no store of the service itself
 // would leave them.
 func TestRecordsOfOthers(t *testing.T) {

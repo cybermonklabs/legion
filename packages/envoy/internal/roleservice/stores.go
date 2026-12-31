@@ -82,9 +82,11 @@ type Groups struct {
 	StoreTime   time.Time
 }
 
-// Group is the record of one group.
+// Group is the record of one group. StartedAt is when a move that is not finished yet began, zero for none: the
+// side can have changed already.
 type Group struct {
 	Side         Side
+	StartedAt    time.Time
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 }

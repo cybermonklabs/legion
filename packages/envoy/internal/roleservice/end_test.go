@@ -209,6 +209,42 @@ func TestAGapLosesNoOtherWriteOfTheLease(t *testing.T) {
 	}
 }
 
+func TestAnOldMessageEndsWhereTheListenerServes(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	s.world.Pass(72 * time.Hour)
+	began := s.world.Now()
+	for _, row := range []struct {
+		what         string
+		group        roleservice.Group
+		copies, told int
+	}{
+		{"nobody serves", roleservice.Group{}, 1, 0},
+		{"the group moves", roleservice.Group{Side: roleservice.SideMoving, StartedAt: began}, 1, 0},
+		{"the service serves, and the move is not finished", roleservice.Group{Side: roleservice.SideService, StartedAt: began}, 1, 0},
+		{"a listener serves, and the move is not finished", roleservice.Group{Side: roleservice.SideListener, StartedAt: began}, 1, 0},
+		{"a listener serves", roleservice.Group{Side: roleservice.SideListener}, 0, 1},
+		{"the next pass", roleservice.Group{Side: roleservice.SideListener}, 0, 1},
+	} {
+		s.world.Serve(roleservice.Groups{Small: row.group, Rest: row.group})
+		if err := s.world.Engine().Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if copies, told := waiting(t, s), len(notices(s)); copies != row.copies || told != row.told {
+			t.Errorf("%s: %d copies are left and the sender heard %d times, want %d and %d", row.what, copies, told, row.copies, row.told)
+		}
+	}
+	if record(t, &s.world.Leases, "ACME.reviewer").Found {
+		t.Error("the end wrote a lease of a listener's role")
+	}
+	back := roleservice.Group{Side: roleservice.SideService}
+	s.world.Serve(roleservice.Groups{Small: back, Rest: back})
+	s.engine = s.world.Engine()
+	if again := s.send(sender, "m-1", nil); again.Result != rolelease.SendEnded || again.Reason != "expired" || waiting(t, s) != 0 {
+		t.Errorf("the sender's repeat, once the service serves again, = %+v with %d copies, want ended and none", again, waiting(t, s))
+	}
+}
+
 // Nobody can say who sent it, so it stays, and an alarm is raised by its count. A pass that failed for it
 // would fail each minute, and hide every other failure.
 func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
