@@ -451,6 +451,35 @@ test("the notice of a refused outcome waits at the bridge for the running turn a
   expect(await machine.completions()).toEqual(["failed"])
 })
 
+test("a notice that a Stop takes from the pane before Claude Code confirms it is told again, and the outcome is recorded only after it stands", async () => {
+  const machine = await machineOf("Claude Code")
+  const recorded: (readonly string[])[] = []
+  const { atBridge, notices, relay } = await start(
+    machine,
+    directReplyStandIn(() => "refused", COMMAND),
+    {
+      inPane: true,
+      givesBack: [
+        async () => {
+          recorded.push(await machine.completions())
+          return { outcome: "withdrawn", reason: "a Stop withdrew the message" }
+        },
+        async () => {
+          recorded.push(await machine.completions())
+          throw new Error("Claude Code ended the step without taking the delivery")
+        },
+      ],
+    },
+  )
+
+  const answers = relay(COMMAND_POST)
+  await passUntil("the relay's done", () => answers().includes("done"))
+  expect(recorded).toEqual([[], []])
+  expect(atBridge).toHaveLength(3)
+  expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
+  expect(await machine.completions()).toEqual(["failed"])
+})
+
 test("a pane that ends while the notice of a refused outcome waits at the bridge records nothing, and the next session is told", async () => {
   const machine = await machineOf("Claude Code")
   const standIn = directReplyStandIn(() => "refused", COMMAND)

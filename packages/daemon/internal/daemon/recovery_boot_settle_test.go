@@ -53,6 +53,66 @@ func TestTheProductionBootSettlesARecoveryItsLastRunLeftPreparing(t *testing.T) 
 	}
 }
 
+func TestTheBootsRefillLeavesNoPublishedRecoveryToFoldBack(t *testing.T) {
+	t.Parallel()
+	const gone, listed = "CAPTURE-103", "CAPTURE-104"
+	pool := isolatedOutboxPool(t)
+	before := copyRuntime(t, pool, &copyBoard{}, 1)
+	generation, err := before.stageRecoveryListing(t.Context(), []dispatch.IssueSummary{{Key: gone, Status: "todo", LastSeq: 7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := before.recoveryMirrorTransaction(t.Context(), "publish the recovery a stopped daemon left unfolded", func(ctx context.Context, tx pgx.Tx) error {
+		return before.records.PublishDispatchRecovery(ctx, tx, generation)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var other int64
+	if err := pool.QueryRow(t.Context(), `insert into dispatch_recovery_generations (project, listing, state)
+		values ('OTHER', 'other', 'published') returning id`).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		fmt.Sprintf(`insert into dispatch_recovery_rows (generation, key, seq, status, parent, blockers, labels, rank, claimed_by, claim_seq)
+			values (%d, 'OTHER-1', 3, 'todo', null, '{}', '{}', '', '', 0)`, other),
+		`insert into dispatch_issues (key, project, status, blockers, dispatch_seq) values ('` + gone + `', 'CAPTURE', 'todo', '{}', 5)`,
+		`insert into dispatch_issue_refills (project) values ('CAPTURE') on conflict (project) do update set refilled_at = null`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seen := rowCount(t, before, `select count(*) from dispatch_mirror_rows(array['`+gone+`'])`); seen != 1 {
+		t.Fatalf("the copy shows %s %d times before the boot, want once: the boot would remove nothing", gone, seen)
+	}
+
+	next := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+		boardSummary(listed, "backlog", 8, nil, "A"),
+	}}, 1)
+	next.consumers = bootClaimConsumers(t, pool)
+	next.taskIssues = &taskIssueQueue{work: next}
+	if err := next.admitAtBoot(t.Context(), quietLogger(), admissionReconcileBound); err != nil {
+		t.Fatal(err)
+	}
+
+	if stamped := rowCount(t, next, `select count(*) from dispatch_issue_refills where project = 'CAPTURE' and refilled_at is not null`); stamped != 1 {
+		t.Fatalf("the boot stamped %d refill marks of CAPTURE, want 1", stamped)
+	}
+	if seen := rowCount(t, next, `select count(*) from dispatch_mirror_rows(array['`+gone+`'])`); seen != 0 {
+		t.Fatalf("the copy shows %s %d times after the boot's refill, want none: Dispatch's listing no longer holds it, and the recovery the last run published must not write it back", gone, seen)
+	}
+	if seen := rowCount(t, next, `select count(*) from dispatch_issues where key = '`+listed+`'`); seen != 1 {
+		t.Fatalf("the copy holds %s %d times after the boot, want the listed row once", listed, seen)
+	}
+	if left := rowCount(t, next, fmt.Sprintf(`select count(*) from dispatch_recovery_generations where id = %d`, generation)); left != 0 {
+		t.Fatalf("the boot left %d of CAPTURE's recovery generations, want none", left)
+	}
+	if kept := rowCount(t, next, fmt.Sprintf(`select count(*) from dispatch_recovery_rows r join dispatch_recovery_generations g on g.id = r.generation
+		where g.id = %d and g.state = 'published'`, other)); kept != 1 {
+		t.Fatalf("OTHER's published generation holds %d rows after CAPTURE's boot, want its one", kept)
+	}
+}
+
 // foldFailsAfterPublishing fails the first copy of a published generation into the base tables, and
 // answers every call after it as the store does.
 type foldFailsAfterPublishing struct {

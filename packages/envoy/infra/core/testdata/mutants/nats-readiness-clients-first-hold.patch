@@ -1,6 +1,6 @@
 # nats-readiness-clients-first-hold: at the first hold CLIENTS also imports the literal readiness get, beside the whole API import that already carries it.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/clients
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/first-hold/clients
 # must fail: TestNoMessageReachesTwoServiceImports/first-hold
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
