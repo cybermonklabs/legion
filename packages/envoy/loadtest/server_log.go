@@ -301,7 +301,7 @@ func (f *serverLogFilter) watch(after time.Duration, finished <-chan struct{}) <
 			case <-finished:
 				return
 			case <-ticker.C:
-				if f.keeping.lasts(after) || f.writing.lasts(after) {
+				if f.keeping.lasts(after) {
 					close(stuck)
 					return
 				}
