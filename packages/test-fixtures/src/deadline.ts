@@ -192,7 +192,7 @@ function rearm({ at, source }: Deadline, carry: boolean): void {
       return;
     }
   }
-  markAlarm = Number.isFinite(at) ? new Alarm(at, source) : undefined;
+  markAlarm = carry && markAlarm?.passed ? undefined : Number.isFinite(at) ? new Alarm(at, source) : undefined;
 }
 
 export function markRow(): void {
