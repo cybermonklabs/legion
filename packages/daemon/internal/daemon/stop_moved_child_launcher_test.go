@@ -4,7 +4,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,28 +22,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// These cases take a person's stop of a parent, P (gcParent), after an authorized Dispatch writer
-// moved one of its children, M, to another root, Q, and through to the launcher. The daemon keeps no
-// parent of its own that the move changes: its records still place M in P's tree, and the stop walks
-// Dispatch's children instead (lifecycleIssues, workflow.StopWalk). The tree, all in this project:
-//
-//	gcParent (P) ─┬─ gcSibling ── smlGrandchild   running, a member of P's tree
-//	              ├─ gcStopped ── gcMiddle (closed) ── gcGrandchild   running, a tree of its own
-//	              ├─ smlCancelled   cancelled by its managing parent; its shutdown waits in the outbox
-//	              └─ smlMoved       moved under smlNewParent (Q) in Dispatch, running on its first run
-//
-// P, gcSibling, smlGrandchild, gcGrandchild, smlCancelled and smlMoved each run a local agent the
-// supervisor launched. P, smlGrandchild, gcGrandchild and smlCancelled each also hold a start queued
-// before the stop, which only reaches the launcher after it.
 const (
 	smlMoved      = "LEGION-560"
 	smlNewParent  = "LEGION-561"
 	smlGrandchild = "LEGION-562"
 	smlCancelled  = "LEGION-563"
+	smlTeam       = "LEGION-564"
+
+	smlOutsideAttempt = "c3f5c0a8-5a4e-4f1e-9a51-6d1f3a2b7e64"
 )
 
 type smlRig struct {
@@ -46,6 +43,7 @@ type smlRig struct {
 	rt      *fake.Runtime
 	sup     *supervisor
 	runner  *outbox
+	trees   *store.Store
 	tokens  map[string]claim.Token
 	started map[string]record.OutboxRow
 }
@@ -72,15 +70,13 @@ func newSMLRig(t *testing.T) *smlRig {
 	trees := outboxTreeStore(t, r.pool, gcParent, gcGrandchild)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	r.rt, r.sup = rt, sup
+	r.rt, r.sup, r.trees = rt, sup, trees
 	r.runner = &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, supervisor: sup, trees: trees, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger(),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
 		}}}
-	// The rig's seed records a working implementer row for P, its sibling and the grandchild beneath
-	// the closed intermediate; each is launched here instead, so the launcher holds its process.
 	if _, err := r.pool.Exec(t.Context(), `delete from claims where issue = any($1)`, []string{gcParent, gcSibling, gcGrandchild}); err != nil {
 		t.Fatalf("clear the seeded claims: %v", err)
 	}
@@ -92,8 +88,6 @@ func newSMLRig(t *testing.T) *smlRig {
 	for key, tree := range map[string]string{gcParent: gcParent, gcGrandchild: gcGrandchild, smlGrandchild: gcParent, smlCancelled: gcParent} {
 		row := mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleImplementer, Generation: 1}, time.Now())
 		enqueueOutbox(t, r.pool, r.records, row)
-		// The start is held until after the parent's stop: the launcher reaches it only once deliver
-		// makes it due.
 		if err := r.pool.QueryRow(t.Context(), `update outbox set next_at = now() + interval '1 day'
 			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' returning id`, key).Scan(&row.ID); err != nil {
 			t.Fatalf("hold the queued start of %s: %v", key, err)
@@ -103,8 +97,6 @@ func newSMLRig(t *testing.T) *smlRig {
 	return r
 }
 
-// reparent puts key under parent in Dispatch and answers the notification of the issue.updated
-// event Dispatch stores for it, which names parent among the changed fields (gcBoard.reparent).
 func (r *smlRig) reparent(key, parent string) intake.IssueHint {
 	r.board.mu.Lock()
 	r.board.issues[key].parent = parent
@@ -114,8 +106,6 @@ func (r *smlRig) reparent(key, parent string) intake.IssueHint {
 		"labels": []string{}, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": parent})
 }
 
-// restart is the engine's restart: the issue worker settles and stops, and a new one with nothing
-// kept in memory reads the same records and board, then runs the daemon's walk.
 func (r *smlRig) restart() {
 	r.t.Helper()
 	r.settle()
@@ -125,8 +115,6 @@ func (r *smlRig) restart() {
 	r.walk()
 }
 
-// cancel closes smlCancelled as its managing parent's cancellation, as Dispatch stores it and the
-// workflow applies it. The shutdown it queues waits in the outbox until run.
 func (r *smlRig) cancel() []int64 {
 	t := r.t
 	t.Helper()
@@ -140,7 +128,6 @@ func (r *smlRig) cancel() []int64 {
 	return r.endRows(smlCancelled)
 }
 
-// endRows answers the ids of the supervise rows of key that end work: every op but a start.
 func (r *smlRig) endRows(key string) []int64 {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), `select id from outbox where issue = $1 and kind = 'supervise' and payload->>'op' <> 'start' order by id`, key)
@@ -154,8 +141,6 @@ func (r *smlRig) endRows(key string) []int64 {
 	return ids
 }
 
-// stopParent is a person's move of P to backlog, as Dispatch stores it, read by the issue worker with
-// the lifecycle handlers production composes.
 func (r *smlRig) stopParent() {
 	r.t.Helper()
 	r.board.setStatus(gcParent, "backlog")
@@ -163,13 +148,11 @@ func (r *smlRig) stopParent() {
 		"status": "backlog", "rank": "T", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"}}))
 }
 
-// run lets the launcher take the due supervise rows of keys and requires that none is left. The held
-// starts wait for deliver.
 func (r *smlRig) run(keys ...string) {
 	t := r.t
 	t.Helper()
 	for _, key := range keys {
-		r.runner.drain(context.Background(), key, []record.OutboxKind{record.OutboxKindSupervise})
+		r.runner.drain(context.Background(), key, []record.OutboxKind{record.OutboxKindSupervise, record.OutboxKindIssueSuspend})
 	}
 	rows, err := r.pool.Query(t.Context(), `select issue || ' ' || (payload->>'op') || ': ' || last_error
 		from outbox where kind = 'supervise' and issue = any($1) and next_at <= now() order by id`, keys)
@@ -185,8 +168,6 @@ func (r *smlRig) run(keys ...string) {
 	}
 }
 
-// deliver makes the starts held since before the stop due, lets the launcher take them, and requires
-// that none is left.
 func (r *smlRig) deliver(keys ...string) {
 	r.t.Helper()
 	for _, key := range keys {
@@ -197,7 +178,6 @@ func (r *smlRig) deliver(keys ...string) {
 	r.run(keys...)
 }
 
-// ends counts the launcher's Stop and Release calls on key's original agent.
 func (r *smlRig) ends(key string) int {
 	token, n := r.tokens[key], 0
 	for _, call := range r.rt.CallsOf("Stop") {
@@ -227,9 +207,6 @@ func (r *smlRig) alive(key string) bool {
 	return err == nil && observed.Kind == runtime.Alive
 }
 
-// recordsOf answers every row of the daemon's records that names key in its issue column, and its
-// issues row, table by table: its claims, flow runs, report bindings, attestations, outbox rows,
-// stop fences and the rest.
 func (r *smlRig) recordsOf(key string) map[string]string {
 	t := r.t
 	t.Helper()
@@ -255,9 +232,6 @@ func (r *smlRig) recordsOf(key string) map[string]string {
 	}
 	for _, table := range tables {
 		if table == "linger_spared" {
-			// P's linger records a member its stop leaves running as spared through that linger
-			// (record.SpareThroughLinger): tree state, which TestTheDaemonSchemaHoldsNoTreeState in the
-			// store package names, not the child's work or evidence.
 			continue
 		}
 		read(table, fmt.Sprintf(`select coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text), '[]')::text from %s r where r.issue = $1`, pgx.Identifier{table}.Sanitize()))
@@ -294,6 +268,18 @@ func (r *smlRig) requireRecordsKept(stage, key string, before map[string]string)
 // The starts queued before the stop for P and for both descendants, the grandchild and the cancelled
 // child, take no work. The cancelled child's shutdown is the same row before and after the stop, its
 // process lives until that row is released, and the launcher then ends it once.
+//
+// The daemon keeps no parent of its own that the move changes: its records still place smlMoved in
+// P's tree, and the stop walks Dispatch's children instead (workflow.StopWalk). The tree:
+//
+//	gcParent (P) ─┬─ gcSibling ── smlGrandchild   running, a member of P's tree
+//	              ├─ gcStopped ── gcMiddle (closed) ── gcGrandchild   running, a tree of its own
+//	              ├─ smlCancelled   cancelled by its managing parent; its shutdown waits in the outbox
+//	              └─ smlMoved       moved under smlNewParent (Q) in Dispatch, running on its first run
+//
+// Each of P, gcSibling, smlGrandchild, gcGrandchild, smlCancelled and smlMoved runs a local agent the
+// supervisor launched, and P, smlGrandchild, gcGrandchild and smlCancelled each hold a start queued
+// before the stop that reaches the launcher only after it.
 func TestAMovedChildKeepsItsWorkThroughAReplayAndItsFormerParentsStopWhileTheLauncherEndsTheTree(t *testing.T) {
 	t.Parallel()
 	r := newSMLRig(t)
@@ -384,5 +370,132 @@ func TestAMovedChildKeepsItsWorkThroughAReplayAndItsFormerParentsStopWhileTheLau
 	}
 	if got := r.ends(smlMoved); got != 0 || !r.alive(smlMoved) {
 		t.Errorf("%s: the moved %s's original agent took %d ends and is alive=%t, want it running untouched", released, smlMoved, got, r.alive(smlMoved))
+	}
+}
+
+func (r *smlRig) outsideTeam() store.SavedTaskLaunch {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	putOutboxIssue(t, r.pool, r.records, r.running(smlTeam, smlTeam, "", "U1"))
+	r.board.put(smlTeam, "in_progress", "", true)
+	if _, err := r.pool.Exec(ctx, `insert into slots (issue, index, admitted_at)
+		select $1, coalesce(max(index) + 1, 0), now() from slots on conflict (issue) do nothing`, smlTeam); err != nil {
+		t.Fatalf("admit the outside team %s: %v", smlTeam, err)
+	}
+	if _, err := r.trees.OpenTreeLifecycle(ctx, "legion", smlTeam, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("admit the tree of %s: %v", smlTeam, err)
+	}
+	r.tokens[smlTeam] = mustClaimToken(t, smlTeam, claim.RoleImplementer)
+	launchedClaimAs(t, r.sup, smlTeam, smlTeam, claim.RoleImplementer, "ses-"+smlTeam, r.tokens[smlTeam])
+	own, err := r.trees.ReserveTaskTake(ctx, smlTeam, "@plan", 1)
+	if err != nil {
+		t.Fatalf("hold the outside team's own plan: %v", err)
+	}
+	take, err := r.trees.ReserveOutsideTaskTake(ctx, smlTeam, own.TeamRun, smlGrandchild, "build", 7, `{"readiness_revision":7}`)
+	if err != nil {
+		t.Fatalf("reserve the outside take of %s's task: %v", smlGrandchild, err)
+	}
+	if err := r.trees.RecordTaskTake(ctx, take, smlOutsideAttempt); err != nil {
+		t.Fatalf("record the outside take of %s's task: %v", smlGrandchild, err)
+	}
+	if err := r.trees.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{{Issue: smlGrandchild, Task: "build",
+		Attempt: smlOutsideAttempt, TeamRun: own.TeamRun, Team: smlTeam}}); err != nil {
+		t.Fatalf("record the outside grant of %s's task: %v", smlGrandchild, err)
+	}
+	saved, err := r.trees.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: smlGrandchild, Task: "build", Attempt: smlOutsideAttempt, Launch: 1},
+		own.TeamRun, r.tokens[smlTeam])
+	if err != nil {
+		t.Fatalf("reserve the outside launch of %s's task: %v", smlGrandchild, err)
+	}
+	var generation uint64
+	if err := r.pool.QueryRow(ctx, `select generation from claims where token = $1`, r.tokens[smlTeam]).Scan(&generation); err != nil {
+		t.Fatalf("read the generation of %s: %v", r.tokens[smlTeam], err)
+	}
+	if err := r.trees.BindTaskProcess(ctx, saved, generation); err != nil {
+		t.Fatalf("bind the outside launch to the team's agent: %v", err)
+	}
+	bound, err := r.trees.ReadTaskLaunch(ctx, saved.TaskLaunch, own.TeamRun)
+	if err != nil || bound.ProcessGeneration == 0 || bound.ProcessLocator == nil || bound.EndedAt != nil || bound.Claim != r.tokens[smlTeam] {
+		t.Fatalf("premise: the outside launch of %s's task is not bound to the team's live agent: %+v, %v", smlGrandchild, bound, err)
+	}
+	return bound
+}
+
+// TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandparentsStop gives
+// smlGrandchild, a member of P's tree, an original task an outside team took. The team, smlTeam, is
+// a root of its own outside P's tree, and its agent, which the supervisor launched, runs the task's
+// first launch. The daemon holds the take, the grant and the bound launch as production records them,
+// and Dispatch's workflow of smlGrandchild names that attempt as the team's. The outbox that runs P's
+// stop releases outside tasks through the production hook (workflowRuntime.releaseExecutingTeamTasks).
+// After a person's stop of P and the launcher's run of its rows, smlGrandchild's suspension has
+// reached that hook, the team's agent took no end and lives, the task's launch is as it was, and
+// Dispatch received no release close or open of the task.
+func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandparentsStop(t *testing.T) {
+	t.Parallel()
+	r := newSMLRig(t)
+	launch := r.outsideTeam()
+	source := fmt.Sprintf(`{"issue":%[1]q,"project":"LEGION","open":true,"labeled":true,"status":"in_progress","repository":%[2]q,
+		"plan":{"tasks":[{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
+		"tasks":[{"id":"build","key":"build","role":"generator","attempt":%[3]q,"team_run":%[4]q,"readiness_revision":7}],
+		"attempts":[{"id":%[3]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":%[5]q,"team_run":%[4]q,"current":true,
+			"launches":[{"number":1,"binding_id":%[6]q}],
+			"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`,
+		smlGrandchild, gcRepo, smlOutsideAttempt, launch.TeamRun, smlTeam, launch.BindingID)
+	var mu sync.Mutex
+	var requests []string
+	reached := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		requests = append(requests, req.Method+" "+req.URL.Path)
+		mu.Unlock()
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+smlGrandchild+"/workflow" {
+			_, _ = fmt.Fprint(w, source)
+			return
+		}
+		http.Error(w, "the outside team holds the task", http.StatusConflict)
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: r.pool, bootStore: r.trees, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: r.runner, taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+	r.runner.releaseOutsideForTeam = func(ctx context.Context, row record.OutboxRow, mayClose bool) error {
+		mu.Lock()
+		reached[row.Issue]++
+		mu.Unlock()
+		return work.releaseExecutingTeamTasks(ctx, row, mayClose)
+	}
+	if !r.alive(smlTeam) || r.ends(smlTeam) != 0 {
+		t.Fatalf("premise: the outside team's agent is not live before the stop (alive %t, %d ends)", r.alive(smlTeam), r.ends(smlTeam))
+	}
+
+	r.stopParent()
+	r.run(gcParent, gcSibling, smlGrandchild, gcGrandchild, smlCancelled, smlMoved, smlTeam)
+	const stopped = "after the person's stop of P and the launcher's run of its rows"
+	if got := readIssue(t, r.pool, smlGrandchild); got == nil || got.StoppedBy != gcParent || r.ends(smlGrandchild) == 0 {
+		t.Fatalf("premise: %s, the source %s stands as %+v with %d ends of its own agent, want it stopped by %s and ended",
+			stopped, smlGrandchild, got, r.ends(smlGrandchild), gcParent)
+	}
+	mu.Lock()
+	reachedSource := reached[smlGrandchild]
+	seen := slices.Clone(requests)
+	mu.Unlock()
+	if reachedSource == 0 {
+		t.Fatalf("premise: %s, the suspension of %s never reached the outbox's outside release", stopped, smlGrandchild)
+	}
+	if got := readIssue(t, r.pool, smlTeam); got == nil || got.StoppedBy != "" {
+		t.Errorf("%s: the outside team %s stands as %+v, want it unstopped", stopped, smlTeam, got)
+	}
+	if got := r.ends(smlTeam); got != 0 || !r.alive(smlTeam) {
+		t.Errorf("%s: the outside team's agent running %s's task took %d ends and is alive=%t, want it running on its original attempt",
+			stopped, smlGrandchild, got, r.alive(smlTeam))
+	}
+	if after, err := r.trees.ReadTaskLaunch(t.Context(), launch.TaskLaunch, launch.TeamRun); err != nil || !reflect.DeepEqual(after, launch) {
+		t.Errorf("%s: the outside launch of %s's task is %+v (%v), want it as it was: %+v", stopped, smlGrandchild, after, err, launch)
+	}
+	for _, request := range seen {
+		if strings.HasSuffix(request, "/release/close") || strings.HasSuffix(request, "/release/open") {
+			t.Errorf("%s: Dispatch received %q, want no release of %s's task from its outside team", stopped, request, smlGrandchild)
+		}
 	}
 }
