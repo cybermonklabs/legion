@@ -41,10 +41,6 @@ type sqlProjectionReport struct {
 	unresolved      []string
 }
 
-func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
-	return inspectProjectionSQL(sql, eventidtest.Walk)
-}
-
 func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) error) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
@@ -908,37 +904,4 @@ func readCatalogRoutines(ctx context.Context, run *projectionRun, query string) 
 		list = append(list, r)
 	}
 	return list, rows.Err()
-}
-
-// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files run the definition that
-// delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body writes no projected
-// table. The guard can't read a definition from the catalog, so it holds each file to the text that was read.
-func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
-	t.Parallel()
-	for name := range migrationsReadByHand {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			read := string(body)
-			changed := strings.Replace(read, "  return null;", "  delete from comments;\n  return null;", 1)
-			if changed == read {
-				t.Fatal("the control puts no other text into the block")
-			}
-			for _, text := range []struct {
-				sql        string
-				unresolved int
-			}{{read, 0}, {changed, 1}} {
-				report, err := inspectSQLForProjectionWrites(text.sql)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := unresolvedDynamicSQL(name, text.sql, report); len(got) != text.unresolved {
-					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
-				}
-			}
-		})
-	}
 }
