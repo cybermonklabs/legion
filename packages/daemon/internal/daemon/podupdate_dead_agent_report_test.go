@@ -50,7 +50,7 @@ func TestAPodUpdateWaitsUntilTheReportOfADeadAgentReachedDispatch(t *testing.T) 
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), taskway.NewRegistry(), func(claim.Token, supervise.Event) bool { return true },
 				&endRecorder{}, time.Now, quietLogger())
-			runs.sends(savedReports{launches: recordedLaunches{launches: []store.SavedTaskLaunch{launched}}, dispatch: board, log: quietLogger(),
+			runs.sends(savedReports{launches: recordedLaunches{launches: []store.SavedTaskLaunch{launched}}, dispatch: board, log: quietLogger(), now: time.Now,
 				tellArchitect: func(context.Context, string, string, string) error { return nil }})
 
 			states := t.TempDir()
