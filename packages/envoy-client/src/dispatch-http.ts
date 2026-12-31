@@ -169,7 +169,6 @@ import {
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfArchitectureSource,
-  type PageOfArtifactReviewRead,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
   type ProjectV2,
@@ -630,8 +629,6 @@ function listMoved(path: readonly string[]): Error {
 
 const TEXT_LIST_PAGE = 20;
 
-const ARTIFACT_REVIEW_PAGE = 200;
-
 const LIST_PAGES_AT_ONCE = 4;
 
 export class ListMovedError extends Error {
@@ -682,7 +679,8 @@ async function readListPages<Row extends ListedRow>(
     if (short || apart || page.total !== first.total) return undefined;
     rows.push(...(index === 0 ? items : items.slice(1)));
   }
-  return rows;
+  const kept = new Set(rows.map(rowKey)).size;
+  return kept === rows.length && kept >= first.total ? rows : undefined;
 }
 
 interface ReadOptions {
@@ -2896,18 +2894,10 @@ export class DispatchClient {
   }
 
   async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
-    const reviews: ArtifactReviewRead[] = [];
-    for (;;) {
-      const page = await this.#json<PageOfArtifactReviewRead>(
-        "GET",
-        ["api", "v2", "artifacts", id, "reviews"],
-        undefined,
-        { limit: ARTIFACT_REVIEW_PAGE, offset: reviews.length }
-      );
-      const items = page.items ?? [];
-      reviews.push(...items);
-      if (items.length === 0 || reviews.length >= page.total) return reviews;
-    }
+    return this.#everyRow<ArtifactReviewRead>(
+      ["api", "v2", "artifacts", id, "reviews"],
+      (review) => review.id
+    );
   }
 
   async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {

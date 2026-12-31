@@ -9861,8 +9861,8 @@ describe("executeDispatchTool", () => {
       expect(started).toEqual(["document", "asks", "comments"]);
     } finally {
       document.resolve(response({ markdown: "# Notes", version: 1, token: "sha256:notes" }));
-      asks.resolve(response([]));
-      comments.resolve(response([]));
+      asks.resolve(pageResponse([]));
+      comments.resolve(pageResponse([]));
     }
 
     await expect(run).resolves.toEqual({
@@ -13487,6 +13487,7 @@ describe("executeDispatchTool", () => {
         return response(
           pageOf([
             {
+              id: "review-12",
               artifact_id: "artifact-42",
               version: 12,
               state: "approved",
@@ -13496,6 +13497,7 @@ describe("executeDispatchTool", () => {
               carries_version: 10,
             },
             {
+              id: "review-10",
               artifact_id: "artifact-42",
               version: 10,
               state: "approved",
@@ -13716,6 +13718,7 @@ describe("executeDispatchTool", () => {
           return answer(
             pageOf(
               [...events].reverse().map((event) => ({
+                id: `review-${event.seq}`,
                 ...event.payload,
                 actor: event.actor,
                 created_at: event.created_at,
@@ -15376,12 +15379,12 @@ describe("executeDispatchTool", () => {
                 urgency: "med",
               })
             )
-          : response([]);
+          : pageResponse([]);
       }
       if (request.pathname.endsWith("/comments")) {
         return init?.method === "POST"
           ? response({ id: "comment-42", issue_key: null, artifact_id: artifact.id })
-          : response([]);
+          : pageResponse([]);
       }
       throw new Error(`unexpected request: ${request.pathname}`);
     };
@@ -15466,12 +15469,12 @@ describe("executeDispatchTool", () => {
                   urgency: "med",
                 })
               )
-            : response([]);
+            : pageResponse([]);
         }
         if (request.pathname.endsWith("/comments")) {
           return init?.method === "POST"
             ? response({ id: "comment-42", issue_key: null, artifact_id: artifact.id })
-            : response([]);
+            : pageResponse([]);
         }
         if (request.pathname.endsWith("/edits")) return response({ applied: 1, version: null });
         throw new Error(`unexpected request: ${request.pathname}`);
@@ -22781,7 +22784,9 @@ describe("executeDispatchTool", () => {
           return rowResponse({ id: "doc-1", project: "CORE", slug: "runbook", name: "runbook.md" });
         }
         if (path === versionsPath) return response({ markdown: "# v", version: { number: 1 } });
-        if (path.endsWith("/versions")) return pageResponse([]);
+        if (/^\/api\/v2\/artifacts\/[^/]+\/(asks|comments|reviews|versions)$/.test(path)) {
+          return pageResponse([]);
+        }
         return response([]);
       };
       const result = await executeDispatchTool({
