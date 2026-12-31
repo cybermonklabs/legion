@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // given are the variables that the engine gives the plug-in here: what the go command needs, and each that a test sets.
@@ -42,9 +45,8 @@ func (h *host) lines(program, store string) (lines []string, analysed int) {
 	return lines, strings.Count(said, "gotests: analysed ")
 }
 
-// try gives a command of the engine's program, what it says on its standard error, and how it ended.
-func (h *host) try(command, program, store string) (lines []string, said string, err error) {
-	h.t.Helper()
+// command gives a command of the engine's program, which has not started yet.
+func (h *host) command(command, program, store string) *exec.Cmd {
 	args := []string{command, "--store", store, "--root", h.root, "--accept", "plug-in"}
 	if command == "run" && !h.blind {
 		args = append(args, "--watch")
@@ -62,10 +64,17 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 	}
 	cmd := exec.Command(program, slices.Concat(args, []string{"--", os.Args[0]}, h.args)...)
 	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
 	// In a session of its own the engine has no terminal, also where whoever runs this suite has one.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd
+}
+
+// try gives a command of the engine's program, what it says on its standard error, and how it ended.
+func (h *host) try(command, program, store string) (lines []string, said string, err error) {
+	h.t.Helper()
+	cmd := h.command(command, program, store)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	if h.terminal {
 		there, end := terminal(h.t)
 		cmd.Stdin, cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = there, true, 0
@@ -132,4 +141,56 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 	h.edit("go.mod", "go 1.24", "go 1.25")
 	expect("the language version of the module", 1, "all")
 	expect("no edit, once more", 0)
+}
+
+// The tests of a package are one request to the plug-in. A run is killed while TestWaits still runs, and the next one keeps TestPasses.
+func TestAKilledRunKeepsWhatHadPassedInAPackage(t *testing.T) {
+	engine := program(t)
+	h := newHost(t)
+	h.env = []string{"GOWORK=off"}
+	h.root = tree(t, map[string]string{
+		"go.mod": "module example.com/project\n\ngo 1.24\n",
+		"project_test.go": `package project
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestPasses(t *testing.T) { t.Parallel() }
+
+func TestWaits(t *testing.T) {
+	t.Parallel()
+	for _, err := os.Stat("now"); err != nil; _, err = os.Stat("now") {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+`,
+	})
+	store := t.TempDir()
+	cmd := h.command("run", engine, store)
+	said, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	passed := false
+	for all := bufio.NewScanner(said); !passed && all.Scan(); {
+		passed = strings.Contains(all.Text(), "--- PASS: TestPasses")
+	}
+	for range 1000 {
+		if records, _ := os.ReadDir(filepath.Join(store, "records")); len(records) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Wait()
+	h.write("now", "")
+	if ran, _ := h.engine(engine, store); !passed || !slices.Equal(ran, []string{"TestWaits"}) {
+		t.Errorf("TestPasses passed before the kill: %v. The next run ran %v, want TestWaits alone", passed, ran)
+	}
 }
