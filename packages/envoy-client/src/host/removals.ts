@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic } from "@legion/contracts";
 import {
   answeredByOlderBuild,
   type DispatchClient,
@@ -104,6 +105,9 @@ function claimedBefore(records: RecordView, removal: Removal): Removal {
   const followed = new Set(savedFollows(records).state?.topics);
   return { ...saved, topics: saved.topics.filter((topic) => !followed.has(topic)) };
 }
+
+const isDispatchTopic = (topic: string): boolean =>
+  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
 
 export function removalRequest(
   raw: string,
@@ -244,7 +248,12 @@ export function createRemovals(
   };
 
   const carryOut = async ({ eventId, topics }: RemovalRequest): Promise<void> => {
-    const named = topics.filter((topic) => topic !== "");
+    const named = topics.filter(isDispatchTopic);
+    const foreign = topics.filter((topic) => topic !== "" && !isDispatchTopic(topic));
+    if (foreign.length > 0) {
+      host.log(`request ${eventId} names topics that are not Dispatch's: ${foreign.join(", ")}`);
+      if (named.length === 0) return;
+    }
     if (!known.has(eventId) && !takenOut.has(eventId)) {
       const removal: Removal = {
         eventId,

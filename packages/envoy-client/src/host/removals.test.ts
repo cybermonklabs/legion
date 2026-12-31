@@ -18,6 +18,7 @@ import { followChange, savedFollows } from "./saved-follows";
 
 const ISSUE = "notifications.dispatch.issue.CORE-2";
 const TOPIC = `${ISSUE}.>`;
+const TEAM = "notifications.team.alpha";
 const REQUEST = { eventId: "dispatch-7", topics: [TOPIC] };
 const UNFOLLOW = `unfollow ${ISSUE} ${TOPIC}`;
 const HOUR_MS = 60 * 60_000;
@@ -313,6 +314,28 @@ describe("an unsubscribe request", () => {
     await settled();
     expect(f.steps).toEqual(["dispatch-7 taken-out"]);
   });
+
+  test.each(["as a message", "in Dispatch's list"] as const)(
+    "that comes %s ends only follows of Dispatch's topics",
+    async (how) => {
+      const f = removalHost();
+      const requests = [
+        { eventId: "dispatch-6", topics: [TEAM] },
+        { eventId: "dispatch-7", topics: [TEAM, TOPIC] },
+      ];
+      f.followed.add(TEAM).add(ISSUE).add(TOPIC);
+      const removals = createRemovals(f.host);
+      if (how === "as a message") for (const request of requests) await removals.carryOut(request);
+      else {
+        f.answers.open = async () => requests.map(({ eventId, topics }) => row(eventId, topics));
+        removals.start();
+      }
+      await settled();
+      expect(f.followed).toEqual(new Set([TEAM]));
+      expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([UNFOLLOW]);
+      expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    }
+  );
 
   test("goes on after a kill that came before the listener answered", async () => {
     const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
