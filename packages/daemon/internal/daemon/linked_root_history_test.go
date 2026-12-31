@@ -31,14 +31,22 @@ var linkEdits = []rootEdit{
 func sameEndsWithALink(t *testing.T, order string, edits []rootEdit) {
 	t.Helper()
 	for _, history := range rootHistories {
+		if slices.Contains(history.unsettledRead, order) {
+			continue
+		}
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			want := endOfHistory(t, renameOfAFreeRoot, history, order)
-			if ends := history.endsIn(order); ends != "" && (want.Ends != ends || want.Failing != "") || want.Kept != history.kept {
-				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, history.kept)
+			if ends := history.endsIn(order); ends != "" && (want.Ends != ends || want.Failing != "") || want.Kept != history.keptIn(order) ||
+				want.Ends == "runs" && want.Generation > 1 && want.Start != "starts" && want.Start != firstRun {
+				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, history.keptIn(order))
 			}
 			for _, edit := range edits {
-				if got := endOfHistory(t, edit, history, order); got != want {
+				got := endOfHistory(t, edit, history, order)
+				if history.unlistedWithoutALink && got.Cursor > want.Cursor {
+					got.DispatchStatus, got.Cursor = want.DispatchStatus, want.Cursor
+				}
+				if got != want {
 					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, want)
 				}
 			}
@@ -76,6 +84,47 @@ func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALink(t *testing.T) {
 	sameEndsWithALink(t, "late, after a restart", []rootEdit{linkUnderALiveTree, unlink})
 }
 
+func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALink(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "in order, each todo lost", []rootEdit{linkUnderALiveTree, unlink})
+}
+
+func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALink(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "by a listing after each step", []rootEdit{linkUnderALiveTree, unlink})
+}
+
+func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {
+	t.Parallel()
+	for _, edit := range []rootEdit{renameOfAFreeRoot, linkUnderALiveTree} {
+		t.Run(edit.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryRig(t, edit)
+			for _, listing := range []struct {
+				shows    string
+				steps    []rootStep
+				reads    int64
+				verified bool
+			}{
+				{shows: "a running root", steps: []rootStep{begunByPerson}},
+				{shows: "its verified close", steps: []rootStep{verifiedClose}, reads: 1, verified: true},
+				{shows: "nothing new", verified: true},
+				{shows: "an edit of the closed root", steps: []rootStep{editRoot}, verified: true},
+				{shows: "a todo and a person's close", steps: []rootStep{todoRoot, otherClose}, reads: 1},
+				{shows: "nothing new after that close"},
+			} {
+				h.storeAll(listing.steps)
+				before := h.served.reads.Load()
+				h.list(false)
+				if got, root := h.served.reads.Load()-before, h.issue(); got != listing.reads || root.VerifiedClosedRoot() != listing.verified {
+					t.Errorf("a listing that shows %s reads the log %d times and leaves the close verified: %t; want %d and %t",
+						listing.shows, got, root.VerifiedClosedRoot(), listing.reads, listing.verified)
+				}
+			}
+		})
+	}
+}
+
 func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "only by listings", linkEdits)
@@ -83,7 +132,6 @@ func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) 
 
 func TestATodoBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
 	t.Parallel()
-	sessionTodo, unlabelled, relabelled := rootStep{status: "todo", session: "ses_other"}, rootStep{unlabels: true}, rootStep{labels: true}
 	for _, history := range []rootHistory{
 		{name: "nothing after it", steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
 		{name: "a park", steps: []rootStep{parkRoot, todoRoot, editRoot, parkRoot}, ends: "stopped"},

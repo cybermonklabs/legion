@@ -1123,7 +1123,6 @@ func TestPendingBasisRefusesInvalidRequests(t *testing.T) {
 
 	reviewed := r.pendingWorld([]string{"Orchestra pit lift", "Opera house refurbishment"}, pendingOptions{place: ancestorUnrecorded})
 	r.requestChanges(reviewed.parent.PrimaryArtifactID, "Not yet.")
-	r.quiet(reviewed.parent.Key)
 	basisCases{r: r, root: reviewed.root}.refused("a pending basis on a version that holds a changes request",
 		basisCall(reviewed.grant(), reviewed.root, reviewed.rootVersion, reviewed.parent.PrimaryArtifactID, reviewed.basisVersion, basisReason),
 		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("a changes request on version %d by user:smoke", reviewed.basisVersion))
