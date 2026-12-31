@@ -32,6 +32,7 @@ func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, 
 	if !restricted || len(people) == 0 {
 		return people, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	project, _, err := graphstore.ScopeOf(ctx, q, write.IssueKey, write.ArtifactID)
 	if err != nil {
 		return nil, err

@@ -33,7 +33,7 @@ func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issu
 	t.Helper()
 	rows, err := pool.Query(ctx, `
 		select seq, actor, notify, payload from events where issue_key = $1 and type = $2 order by id
-	`, issue, AttributionEventType)
+	`, issue, model.IssuePullRequestAttributionChanged.Type())
 	if err != nil {
 		t.Fatalf("read the events of %s: %v", issue, err)
 	}
@@ -347,7 +347,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, false, true); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

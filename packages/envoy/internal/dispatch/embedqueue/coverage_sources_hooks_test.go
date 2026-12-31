@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A pass whose report Postgres ends at its bound (coverageStatementTimeout) fails nothing: every
-// step before the report is done, so Cover returns nil, and the pass logs the failed report at
-// WARN with its error and what the pass changed, rather than failing and being run again whole by
-// runCoverage. After the seed search_coverage_counts is locked in another connection, so the
-// report's read of the base rows waits however fast the statement would run, and the bound is what
-// ends it; no step before the report touches that table, since a write's triggers write delta rows
-// and never the base. The bound is a server's timer no clock of
-// this module reaches, so the test shortens it to 50 ms for the first pass alone and restores it as
-// soon as that pass returns, while the lock is still held: no verdict reads the 50 ms, and the
-// second pass runs at the production bound. Once the lock is released, that pass logs its ordinary
-// line with the coverage it leaves.
-//
 //nolint:paralleltest // it shortens coverageStatementTimeout (ShortenCoverageBoundForTest), a package variable every coverage report reads, and sets the default logger (logtest.SetDefault).
 func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	database := storetest.Open(t)
@@ -37,18 +25,16 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	t.Cleanup(restore)
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds search_coverage_counts: %v", err)
+		t.Fatalf("begin the transaction that holds search_upkeep_counts: %v", err)
 	}
 	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-	if _, err := hold.Exec(ctx, `lock table search_coverage_counts in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_coverage_counts: %v", err)
+	if _, err := hold.Exec(ctx, `lock table search_upkeep_counts in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_upkeep_counts: %v", err)
 	}
 
-	if err := Cover(ctx, deps); err != nil {
+	if err := testCover(t, ctx, deps); err != nil {
 		t.Fatalf("Cover with its report past the bound = %v, want nil: the steps before the report are done", err)
 	}
-	// The first pass has returned, with the lock still held: the bound is production's again for
-	// the second pass, which must finish its report.
 	restore()
 	failed := passRecords(records, slog.LevelWarn, "dispatch embedqueue: coverage pass report failed")
 	if len(failed) != 1 {
@@ -66,9 +52,9 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	}
 
 	if err := hold.Rollback(ctx); err != nil {
-		t.Fatalf("release the lock on search_coverage_counts: %v", err)
+		t.Fatalf("release the lock on search_upkeep_counts: %v", err)
 	}
-	if err := Cover(ctx, deps); err != nil {
+	if err := testCover(t, ctx, deps); err != nil {
 		t.Fatalf("Cover once the lock is released = %v, want nil", err)
 	}
 	ordinary := passRecords(records, slog.LevelInfo, "dispatch embedqueue: coverage pass")

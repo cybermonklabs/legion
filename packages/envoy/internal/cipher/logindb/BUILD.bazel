@@ -6,6 +6,7 @@ go_library(
         "dead_linux.go",
         "dead_other.go",
         "logindb.go",
+        "rows.go",
         "tx.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
@@ -33,6 +34,7 @@ go_test(
     size = "small",
     srcs = [
         "dead_linux_test.go",
+        "kept_plan_test.go",
         "logindb_test.go",
         "pool_test.go",
         "silent_test.go",
@@ -41,6 +43,7 @@ go_test(
     deps = [
         ":logindb",
         "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",

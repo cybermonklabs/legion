@@ -19,6 +19,9 @@ import {
   type Har,
   type HarEntry,
   normalise,
+  READS_ROUTE,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
   recordable,
   recordedWrite,
 } from "../stub/recording";
@@ -126,6 +129,8 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AgentMessageV2.body",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
+  "AskCreatedV2.question",
+  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "AskV2.question",
   "AskWriteV2.question",
   "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
@@ -874,6 +879,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -882,6 +893,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -1045,6 +1062,75 @@ describe("every committed recording answers what the generated contract declares
         ({ request }) => `${request.method} ${new URL(request.url).pathname}`
       )
     ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
+  });
+
+  test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
+    const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
+    const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
+      const query = new URLSearchParams(members.map(({ read }) => ["read", read]));
+      const entry = answered("GET", `${recordedOrigin}${READS_ROUTE}?${query}`, 200, {
+        items: members,
+        limit: 50,
+        offset: 0,
+        total: members.length,
+      });
+      entry.response.headers = [
+        { name: "Content-Type", value: "application/json" },
+        { name: "Link", value: '<?offset=0>; rel="first"' },
+      ];
+      return entry;
+    };
+    const paged = (entry: HarEntry, page: string): HarEntry => ({
+      ...entry,
+      request: { ...entry.request, url: `${entry.request.url}&${page}` },
+    });
+    const failed = (entry: HarEntry): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, status: 500 },
+    });
+    const answering = (entry: HarEntry, items: unknown[]): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, content: { text: JSON.stringify({ items }) } },
+    });
+    const alone = (path: string, entries: HarEntry[], method = "GET", origin = recordedOrigin) =>
+      readAloneFromItsBatch({ log: { entries } }, method, `${origin}${path}`);
+    const open = { body: { id: "a", state: "open" }, read: ask, status: 200 };
+    const gone = { body: { code: "NOT_FOUND" }, read: other, status: 404 };
+    const lost = { ...gone, read: ask };
+
+    expect(alone(ask, [batch(open, gone), batch(open)])).toEqual({
+      body: JSON.stringify(open.body),
+      headers: [{ name: "Content-Type", value: "application/json" }],
+      status: 200,
+    });
+    expect(alone(ask, [batch({ ...open, body: null })])?.body).toBe("null");
+    const unread = [paged(batch(gone), "limit=1"), batch(gone, gone), failed(batch(gone))];
+    expect(alone(ask, [batch(open), ...unread])?.body).toBe(JSON.stringify(open.body));
+    const settled = { ...open, body: { id: "a", state: "answered" } };
+    const [both, last] = [`${ask}\n${other}`, "/api/v1/asks/c"];
+    const crossed = answering(batch(open, { ...gone, read: both }, { ...gone, read: last }), [
+      open,
+      lost,
+      { ...gone, read: `${other}\n${last}` },
+    ]);
+    const refused: [string, ReplayedAnswer | undefined][] = [
+      ["members that match the names asked only when joined", alone(ask, [crossed])],
+      ["two batches that answer it differently", alone(ask, [batch(open), batch(settled)])],
+      ["a member the server refused", alone(other, [batch(open, gone)])],
+      ["a member the server answered, then refused", alone(ask, [batch(open), batch(lost)])],
+      ["a refusal beside a read named twice", alone(ask, [batch(open), batch(lost, gone, gone)])],
+      ["a refusal in a page by limit", alone(ask, [batch(open), paged(batch(lost), "limit=1")])],
+      ["a page that agrees", alone(ask, [batch(open), paged(batch(open), "offset=0")])],
+      ["a batch that failed whole", alone(ask, [batch(open), failed(batch(open, gone))])],
+      ["a member with no body", alone(ask, [batch({ read: ask, status: 200 })])],
+      ["a read no batch holds", alone("/api/v1/asks/c", [batch(open)])],
+      ["the same path with a query", alone(`${ask}?at=1`, [batch(open)])],
+      ["the same path with a bare question mark", alone(`${ask}?`, [batch(open)])],
+      ["a bare question mark before a fragment", alone(`${ask}?#top`, [batch(open)])],
+      ["a write", alone(ask, [batch(open)], "PATCH")],
+      ["a read of another origin", alone(ask, [batch(open)], "GET", "http://other.stub")],
+    ];
+    for (const [what, answer] of refused) expect(answer, what).toBeUndefined();
   });
 
   test("a recorded write answers only the body it was recorded with, each body its own answer", () => {

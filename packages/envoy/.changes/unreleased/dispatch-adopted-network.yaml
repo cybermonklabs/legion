@@ -1,0 +1,5 @@
+kind: Added
+body: >-
+  `gcp:Dispatch` accepts `adoptedNetwork` to use a caller-owned network and subnet while the
+  component continues to manage its Google Kubernetes Engine cluster and Cloud SQL instance.
+time: 2026-12-30T05:56:52Z

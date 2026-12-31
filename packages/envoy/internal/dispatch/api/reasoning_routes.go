@@ -23,17 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const (
-	codeLensKindRequired          = "LENS_KIND_REQUIRED"
-	codeLensInput                 = "LENS_INPUT"
-	codeFindingInput              = "FINDING_INPUT"
-	codeRiskInput                 = "RISK_INPUT"
-	codeConstraintInput           = "CONSTRAINT_INPUT"
-	codePointerInput              = "POINTER_INPUT"
-	codeInvalidPointer            = "INVALID_POINTER"
-	codeVisibilityWiderThanParent = "VISIBILITY_WIDER_THAN_PARENT"
-)
-
 func writtenAuthor(node graphstore.Node) *core.ReasoningAuthor {
 	kind, id, ok := graphstore.AuthorOf(node.MadeBy)
 	if !ok || !graphstore.AddressFits(id) {
@@ -387,8 +376,9 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	var unlocked core.UnlockedDocuments
 	if input.PreventedBy != nil {
-		if err := core.LockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
+		if unlocked, err = core.LockReasoningOwners(ctx, tx, reader, key, []string{*input.PreventedBy}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = core.NodeNotFound(key, input.Lens)
 			}
@@ -412,6 +402,10 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	var checkEnd core.StoredEnd
 	var checks []core.StoredEnd
 	if input.PreventedBy != nil {
+		if unlocked.Hold(*input.PreventedBy) {
+			s.WriteHandlerError(w, r, core.NodeNotFound(key, *input.PreventedBy))
+			return
+		}
 		check, checkEnd, err = pointerEnd(ctx, tx, reader, key, graphstore.TuplePreventedBy, *input.PreventedBy)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
