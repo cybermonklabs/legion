@@ -13,7 +13,9 @@ const DOCUMENT_TEXTS: Readonly<Record<string, string>> = {
 };
 
 const LISTED_UNDER_DOCUMENT: ReadonlySet<string> = new Set(["asks", "comments"]);
-const SAME_UNDER_DOCUMENT: ReadonlySet<string> = new Set(["events", "spec-form"]);
+export function keptRoute(route: string): string {
+  return movedDocumentRead(route)?.route ?? route;
+}
 
 export function movedDocumentRead(route: string): MovedRead | undefined {
   const { pathname, search, searchParams } = new URL(route, "http://localhost");
@@ -25,7 +27,10 @@ export function movedDocumentRead(route: string): MovedRead | undefined {
     if (sub === undefined) return documentRead(document, id, searchParams);
     if (name !== undefined) {
       return sub === "versions"
-        ? moved(`${document}/versions/${part}${search}`, (body) => body)
+        ? moved(
+            `${document}/versions/${part}${search.replace(/(?<=[?&])include=blocks(?=&|$)/, "blocks=true")}`,
+            (body) => body
+          )
         : undefined;
     }
     if (sub === "versions") {
@@ -40,7 +45,19 @@ export function movedDocumentRead(route: string): MovedRead | undefined {
     if (LISTED_UNDER_DOCUMENT.has(sub)) {
       return moved(`${document}/${sub}`, (body) => pageOf(rowsOf(body), searchParams));
     }
-    return SAME_UNDER_DOCUMENT.has(sub)
+    if (sub === "events") {
+      return moved(`${document}/${sub}${search}`, (body) =>
+        Array.isArray(body)
+          ? {
+              items: body,
+              limit: Number(searchParams.get("limit") ?? 200),
+              offset: 0,
+              total: body.length,
+            }
+          : body
+      );
+    }
+    return sub === "spec-form"
       ? moved(`${document}/${sub}${search}`, (body) => body)
       : undefined;
   }
