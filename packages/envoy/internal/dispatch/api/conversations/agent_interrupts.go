@@ -103,6 +103,10 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.BeforeOutsideWrite(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	deadline := clock.Now().Add(stopAnswerWait)
 	press := s.readPressTime(ctx, deadline)
 	frame, err := s.WaitForAgentStop(ctx, actor, sessionID, input.TurnID, started, deadline, press)
@@ -124,6 +128,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
+		core.OutsideWriteMayStand(ctx)
 		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
 		return
 	case err != nil:
@@ -134,6 +139,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	if !valid {
 		cause = "unreadable"
+		core.OutsideWriteMayStand(ctx)
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
@@ -141,6 +147,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
+		core.OutsideWriteMayStand(ctx)
 		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string

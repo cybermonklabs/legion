@@ -45,6 +45,10 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page.From, page.To = from, to
+	project := page.Project
+	if !core.ProjectSeen(r.Context())(project) {
+		project = ""
+	}
 	limit, err := core.ParseEventLimit(query.Get("limit"), core.NearCopyChecksPageMax)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -67,7 +71,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		var at time.Time
 		err = pool.QueryRow(r.Context(), `
 			select created_at from near_copy_checks where id = $1::uuid and project_key = $2
-		`, id, page.Project).Scan(&at)
+		`, id, project).Scan(&at)
 		if errors.Is(err, pgx.ErrNoRows) {
 			core.WriteError(w, r, apicode.InvalidQuery,
 				fmt.Sprintf("after %s is no near-copy check of project %s", raw, page.Project))
@@ -80,7 +84,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		afterAt, afterID = &at, &id
 	}
 	rows, err := pool.Query(r.Context(), nearCopyChecksPageQuery,
-		page.Project, page.From, page.To, afterAt, afterID, limit+1)
+		project, page.From, page.To, afterAt, afterID, limit+1)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -139,6 +143,9 @@ func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.N
 	`, id), &checks[0])
 	if err != nil {
 		return model.NearCopyCheck{}, err
+	}
+	if !core.ProjectSeen(ctx)(checks[0].Project) {
+		return model.NearCopyCheck{}, pgx.ErrNoRows
 	}
 	if err := core.ProjectNearCopyParents(ctx, q, checks[:]); err != nil {
 		return model.NearCopyCheck{}, err

@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	apiMoveContext "context"
 	"net/http"
 	apiMoveTime "time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
@@ -43,26 +45,26 @@ var ServerLiveSocketAgeForTest = func(apiMoveServer *server) apiMoveTime.Duratio
 
 var ServerLoadOwnerCommentsForTest = (*server).LoadOwnerComments
 
-var ServerRecordCommentIntentResolutionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 model.DeliveryIntent, arg2 model.Comment, arg3 conversations.ResolvedMention, arg4 conversations.AttemptClaim, arg5 *string) (model.CommentDelivery, conversations.AttemptClaim, bool, error) {
+var ServerRecordCommentIntentResolutionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.DeliveryIntent, arg2 apiMoveModel.Comment, arg3 conversations.ResolvedMention, arg4 conversations.AttemptClaim, arg5 *string) (apiMoveModel.CommentDelivery, conversations.AttemptClaim, bool, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).RecordCommentIntentResolution(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
-var ServerReplayAgentStreamForTest = func(apiMoveServer *server, arg0 context.Context, arg1 agentstream.Source, arg2 string) apiaccess.AgentStreamReplay {
+var ServerReplayAgentStreamForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 agentstream.Source, arg2 string) apiaccess.AgentStreamReplay {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).ReplayAgentStream(arg0, arg1, arg2)
 }
 
-var ServerSendResolvedDeliveryForTest = func(apiMoveServer *server, arg0 context.Context, arg1 conversations.PreparedDelivery) conversations.SendOutcome {
+var ServerSendResolvedDeliveryForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.PreparedDelivery) conversations.SendOutcome {
 	return (&conversations.Server{Server: apiMoveServer.Server}).SendResolvedDelivery(arg0, arg1)
 }
 
-var ServerStartAgentSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 core.LiveStreamer, arg2 string, arg3 string) core.LiveSubscription {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).StartAgentSubscription(arg0, arg1, arg2, arg3)
+func ServerStartAgentSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub, sessionID string) core.LiveSubscription {
+	return (&apiaccess.Server{Server: v.Server}).StartAgentSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, sessionID)
 }
 
-var ServerWaitForAgentStopForTest = func(apiMoveServer *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 string, arg4 apiMoveTime.Time, arg5 apiMoveTime.Time, arg6 *conversations.PressTime) (agentstream.Frame, error) {
+var ServerWaitForAgentStopForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.Actor, arg2 string, arg3 string, arg4 apiMoveTime.Time, arg5 apiMoveTime.Time, arg6 *conversations.PressTime) (agentstream.Frame, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).WaitForAgentStop(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 
-var ServerWarmCommentListsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 conversations.CommentListWarmPlan) {
+var ServerWarmCommentListsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.CommentListWarmPlan) {
 	(&conversations.Server{Server: apiMoveServer.Server}).WarmCommentLists(arg0, arg1)
 }

@@ -79,7 +79,6 @@ type AppContext struct {
 	hosts                          hostOrigins
 	trustedProxies                 []netip.Prefix
 	eventHead                      func(context.Context) (int64, error)
-	apiV1End                       time.Time
 	now                            func() time.Time
 	cspReports, cspReportsRefused  *metrics.Counter
 	conversationFrame              string
@@ -143,7 +142,6 @@ type AppContextOptions struct {
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
-	APIV1End                 time.Time
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
@@ -304,7 +302,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		apiDeps:             apiDeps,
 		eventHead:           eventHead,
 		lifetime:            opts.Lifetime,
-		apiV1End:            opts.APIV1End,
 		cspReports:          cspReports,
 		cspReportsRefused:   cspReportsRefused,
 		conversationFrame:   conversationFrame,
@@ -368,7 +365,6 @@ type router struct {
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
-	apiV1Ending   apiV1Ending
 }
 
 func newRouter(ctx *AppContext) *router {
@@ -378,7 +374,6 @@ func newRouter(ctx *AppContext) *router {
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pageScripts:   pageScripts{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
-		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
 }
 
@@ -409,7 +404,7 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 	var handler http.Handler = mux
 	switch {
 	case set.Has(roles.API):
-		handler = r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+		handler = deprecateAPIV1(r.enforceCookieOrigin(mux))
 		if ctx.devSignInHost != "" {
 			handler = requireHost(ctx.devSignInHost, handler)
 		}
@@ -446,7 +441,6 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 		return r, mount(mux, ctx.lifetime, deps)
 	}
 	shares := deps.Shares
-	deps.ReferenceReadGate = r.gateAPIV1Member
 	background := mount(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
@@ -1071,13 +1065,17 @@ func contentType(path string) string {
 
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	form := routeRefusalForm(req)
-	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
-	if form == apirefusal.V2 {
-		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
+	call := req.Method + " " + req.URL.Path
+	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
+	switch {
+	case form == apirefusal.V2:
+		code = apicode.NoRoute
+	case underAPIV1(req.URL.Path) && !awaitsAPIV1Route(req):
+		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
 	}
 	w.Header().Set("Connection", "close")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
-		return hintedBody{Code: name, Error: "no route for " + req.Method + " " + req.URL.Path, Hint: hint}
+		return hintedBody{Code: name, Error: message, Hint: hint}
 	})
 }
 
@@ -1198,73 +1196,43 @@ var apiV1Roots = []string{"/api/v1"}
 
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
-func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
+const apiV1EndedMessage = "Dispatch does not serve %s. " +
+	"If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. " +
+	"If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. " +
+	"Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. " +
+	"For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. " +
+	"For Codex: codex plugin add codex-envoy@legion-plugins."
+
+func deprecateAPIV1(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !underAPIV1(req.URL.Path) {
-			next.ServeHTTP(w, req)
-			return
-		}
-		header := w.Header()
-		header.Set("Deprecation", apiV1Deprecation)
-		header.Set("Link", apiV1Index)
-		if r.apiV1Ended() {
-			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended, r.ctx.apiDeps.Shares)(w, req)
-			return
-		}
-		if sunset := r.apiV1Ending.sunset; sunset != "" {
-			header.Set("Sunset", sunset)
+		if underAPIV1(req.URL.Path) {
+			w.Header().Set("Deprecation", apiV1Deprecation)
+			w.Header().Set("Link", apiV1Index)
 		}
 		next.ServeHTTP(w, req)
 	})
 }
 
-func (r *router) gateAPIV1Member(read http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if underAPIV1(req.URL.Path) && r.apiV1Ended() {
-			r.answerAPIV1Ended(w, req)
-			return
-		}
-		read.ServeHTTP(w, req)
-	})
+// AwaitedAPIV1Routes are the /api/v1 routes that clients call before any build serves them. Until one
+// does, their addresses answer 404 "no route for", which those clients send again; a 410 ends the call.
+var AwaitedAPIV1Routes = []string{
+	"GET /api/v1/agents/{session_id}/comments",
+	"POST /api/v1/agents/{session_id}/comments",
+	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v1/comments/{id}/direct-replies",
 }
 
-type apiV1Ending struct {
-	at           time.Time
-	sunset       string
-	endedMessage string
-}
-
-func newAPIV1Ending(end time.Time) apiV1Ending {
-	if end.IsZero() {
-		return apiV1Ending{}
+var awaitedAPIV1 = func() *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, route := range AwaitedAPIV1Routes {
+		mux.Handle(route, http.NotFoundHandler())
 	}
-	return apiV1Ending{
-		at:           end,
-		sunset:       end.UTC().Format(http.TimeFormat),
-		endedMessage: "/api/v1 ended at " + end.Format(time.RFC3339Nano) + "; GET /api/v2 lists every route",
-	}
-}
+	return mux
+}()
 
-func (r *router) apiV1Ended() bool {
-	at := r.apiV1Ending.at
-	return !at.IsZero() && !r.now().Before(at)
-}
-
-func (r *router) answerAPIV1Ended(w http.ResponseWriter, req *http.Request) {
-	apirefusal.WriteBody(w, req, apirefusal.V1, apicode.APIV1Ended, 0, func(name string) any {
-		return hintedBody{Code: name, Error: r.apiV1Ending.endedMessage, Hint: "GET /api/v2"}
-	})
-}
-
-func endedRoute(mux *http.ServeMux, req *http.Request) string {
-	_, pattern := mux.Handler(req)
-	if _, path, withMethod := strings.Cut(pattern, " "); withMethod {
-		pattern = path
-	}
-	if pattern == "" || pattern == "/" {
-		return unmatchedRoute
-	}
-	return pattern
+func awaitsAPIV1Route(req *http.Request) bool {
+	_, pattern := awaitedAPIV1.Handler(req)
+	return pattern != ""
 }
 
 func underAPIV1(path string) bool {
