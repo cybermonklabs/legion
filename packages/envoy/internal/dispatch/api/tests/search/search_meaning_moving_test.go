@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -29,7 +30,14 @@ import (
 // every public project; alice owns VAULT.
 func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	t.Parallel()
+	phase := func(name string) func() {
+		start := time.Now()
+		return func() {
+			t.Logf("move-vector-phase phase=%s start_ns=%d elapsed_ns=%d", name, start.UnixNano(), time.Since(start).Nanoseconds())
+		}
+	}
 	const alice, bob, rita = "alice", "bob", "rita@example.com"
+	finishSetup := phase("fixture_setup")
 	f := testserver.SeedProjectAccess(t, true)
 	deps := api.ServerDepsForTest(f.Served)
 	testserver.SeedMember(t, f.Database, *deps, rita, "restricted", "OPEN")
@@ -37,7 +45,10 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	deps.MeaningVectorArms = true
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
+	finishSetup()
+	finishGraphs := phase("initial_index_builds")
 	graphs(t, f.Database)
+	finishGraphs()
 
 	word := "?q=" + url.QueryEscape(apitest.ProjectAccessWord)
 	forms := []struct {
@@ -61,15 +72,21 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		t.Helper()
 		answers := make([]answer, len(forms))
 		for index, form := range forms {
+			finishRequest := phase("walk_request")
 			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, form.target, nil, login)
+			finishRequest()
 			id := apitest.SearchIDOf(t, form.target+" as "+login, response)
 			body := took.ReplaceAllString(response.Body.String(), `"took_ms":0`)
 			mark := apitest.DecodeBody[struct {
 				Degraded string `json:"degraded"`
 			}](t, response)
 			answers[index] = answer{strings.Replace(body, id, "", 1), mark.Degraded}
+			finishWait := phase("detached_wait")
 			api.ServerDetachedForTest(f.Served).Wait()
+			finishWait()
+			finishRecord := phase("search_record")
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
+			finishRecord()
 			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
 				if shape != core.SearchShapeKeywordForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, core.SearchShapeKeywordForTest)
@@ -107,6 +124,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	const partition = "public.meaning_vectors_p_vault"
 	moveHalf := func() {
 		t.Helper()
+		defer phase("move_half")()
 		apitest.SeedExec(t, f.Database, "move half of the vectors of each kind out", `with half as (
 				select kind, id from (select kind, id, row_number() over (partition by kind order by id) as place from `+partition+`) v where place % 2 = 1
 			), moved as (
@@ -126,7 +144,9 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		}
 	}
 
+	finishDetach := phase("partition_detach")
 	apitest.SeedExec(t, f.Database, "detach VAULT's partition", `alter table public.meaning_vectors detach partition `+partition)
+	finishDetach()
 	for _, stage := range []string{"detached", "half moved out"} {
 		if stage != "detached" {
 			moveHalf()
@@ -140,17 +160,21 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	marked("public again, half moved", bob, true)
 	marked("public again, half moved", alice, true)
 
+	finishMoveBack := phase("move_back")
 	if err := f.Database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("end the move back: %v", err)
 	}
+	finishMoveBack()
 	unchanged("moved back", rita)
 	marked("moved back", bob, false)
 	marked("moved back", alice, false)
 
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
+	finishMoveOut := phase("move_out")
 	if err := f.Database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the whole move out: %v", err)
 	}
+	finishMoveOut()
 	unchanged("moved out", bob)
 	unchanged("moved out", rita)
 	marked("moved out", alice, false)
