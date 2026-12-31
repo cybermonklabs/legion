@@ -137,14 +137,17 @@ test.each([
   }
 });
 
-test("an Enter held down on a closed owner opens its box no second time", async () => {
-  const user = userEvent.setup({ delay: null });
+test("an Enter still held when a closed owner takes the focus does not open its box", () => {
   const view = render(<InPlaceField closed="chip" label="Owner" onSave={() => {}} value="Old" />);
-  const page = within(view.container);
   try {
-    act(() => page.getByRole("button", { name: "Owner Old" }).focus());
-    await user.keyboard("{Enter>3/}");
-    expect(page.getByRole("button", { name: "Owner Old" })).toHaveFocus();
+    const owner = within(view.container).getByRole("button", { name: "Owner Old" });
+    act(() => owner.focus());
+    const opens = (repeat: boolean) =>
+      owner.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(opens(true)).toBe(false);
+    expect(opens(false)).toBe(true);
   } finally {
     view.unmount();
   }
