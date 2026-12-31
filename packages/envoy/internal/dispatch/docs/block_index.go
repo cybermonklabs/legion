@@ -486,7 +486,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, source.tx.Commit(ctx)
 	}
 	if source.lacksLiveID() {
-		if replaced, err := documentReplaced(ctx, source.tx, artifactID, source.read); err != nil || replaced {
+		if replaced, err := documentReplaced(ctx, source.tx, artifactID, source.read); err != nil || replaced && false {
 			return false, err
 		}
 	}
