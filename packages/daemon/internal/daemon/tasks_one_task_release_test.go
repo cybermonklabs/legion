@@ -7,16 +7,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -91,6 +92,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 		{"left at its step 2 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 2}},
 		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
 			place: defaultStepsAtTesting.place, held: true}},
+		{"held at testing in its parent's tree", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
+			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, held: true, child: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,6 +102,18 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r.resumedInItsSession(claim.RoleArchitect)
 			r.meet(tc.left.role())
 			r.resumedInItsSession(tc.left.role())
+			if tc.left.child {
+				token := r.token(claim.RoleTester)
+				worker, found, err := r.st.ReadClaim(t.Context(), token)
+				if err != nil || !found || worker.Tree == worker.Issue || worker.Generation != 2 {
+					t.Fatalf("the resumed tester is not in the parent's tree at generation 2: %+v, found %t, error %v", worker, found, err)
+				}
+				launches, err := r.st.TaskProcessLaunches(t.Context(), token, worker.Generation)
+				if err != nil || len(launches) != 1 {
+					t.Fatalf("the child tester resumed in session %s with %d imports bound to its process, want one: %v",
+						worker.Session, len(launches), err)
+				}
+			}
 			_, step := r.nextStep("the first resumed step of " + r.key)
 			if tc.left.role() == claim.RoleReviewer &&
 				(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
@@ -133,24 +148,17 @@ func TestBootResumesAnImportedFailedTaskAfterTheRequeueWasCommitted(t *testing.T
 		}
 		return c
 	}
-	restore := func() (*supervision, *fake.Runtime, []claim.Token) {
-		t.Helper()
-		sup, rt := newOutboxSupervisor(t, r.project, t.TempDir())
-		onTheClaimsStore(sup, r.st, false)
-		sup.deps.TaskClaim = r.st.HasTaskClaim
-		unfinished, err := sup.restore(ctx, []supervise.Claim{readClaim()})
-		if err != nil {
-			t.Fatalf("restore the tester: %v", err)
-		}
-		boot := &supervision{log: sup.log, supervisor: sup, runtime: rt, refreshGate: sup.deps.RefreshGate}
-		return boot, rt, unfinished
+	first, firstRuntime := newOutboxSupervisor(t, r.project, t.TempDir())
+	onTheClaimsStore(first, r.st, false)
+	first.deps.TaskClaim = r.st.HasTaskClaim
+	unfinished, err := first.restore(ctx, []supervise.Claim{readClaim()})
+	if err != nil {
+		t.Fatalf("restore the failed tester: %v", err)
 	}
-
-	first, firstRuntime, unfinished := restore()
 	if len(unfinished) != 0 {
 		t.Fatalf("the failed tester was already among unfinished launches %v", unfinished)
 	}
-	m, ok := first.supervisor.Machine(token)
+	m, ok := first.Machine(token)
 	if !ok {
 		t.Fatalf("the first boot restored no tester machine for %s", token)
 	}
@@ -159,34 +167,32 @@ func TestBootResumesAnImportedFailedTaskAfterTheRequeueWasCommitted(t *testing.T
 	}); err != nil || !requeued {
 		t.Fatalf("requeue the imported tester: requeued %t, error %v", requeued, err)
 	}
-	first.supervisor.stop()
+	first.stop()
 	if launched := launchesOf(firstRuntime, token); len(launched) != 0 {
 		t.Fatalf("the first daemon made %d launches before the restart, want none", len(launched))
 	}
 
-	second, secondRuntime, unfinished := restore()
-	if !slices.Equal(unfinished, []claim.Token{token}) {
-		t.Fatalf("the second boot restored unfinished launches %v, want tester %s alone", unfinished, token)
+	if c := readClaim(); c.State != supervise.StateQueued || c.Locator != nil || c.BootRelaunchOwed ||
+		c.Session != r.sessions[claim.RoleTester] || c.Generation != 1 {
+		t.Fatalf("the first boot did not leave the kept tester's requeue committed: %+v", c)
 	}
-	if refused := second.launchUnfinished(ctx, waitingLaunches(unfinished)); len(refused) != 0 {
-		t.Fatalf("the second boot refused %v", refused)
-	}
-	made := launchesOf(secondRuntime, token)
+	r.boot()
+	r.meet(claim.RoleTester)
+	r.resumedInItsSession(claim.RoleTester)
+	r.nextStep("the tester's imported task after the restart")
+	made := launchesOf(r.rt, token)
 	wantFile := sessionFile(r.sessions[claim.RoleTester])
 	if len(made) != 1 || made[0].Method != "Resume" || made[0].Spec.Generation != 2 || made[0].Spec.ResumeSessionFile != wantFile {
 		t.Fatalf("the second boot made %+v, want one resume of %s at generation 2", made, wantFile)
 	}
-	second.supervisor.stop()
-	if c := readClaim(); c.Locator == nil || c.BootRelaunchOwed || c.KeptSessionResume != 0 {
-		t.Fatalf("the second boot left process %v, relaunch owed %t and resume generation %d", c.Locator, c.BootRelaunchOwed, c.KeptSessionResume)
+	if c := readClaim(); c.Locator == nil || c.Generation != 2 {
+		t.Fatalf("the second boot did not retain the resumed tester's process: %+v", c)
 	}
-	third, thirdRuntime, unfinished := restore()
-	if len(unfinished) != 0 {
-		t.Fatalf("the third boot restored unfinished launches %v after the resume", unfinished)
-	}
-	third.launchUnfinished(ctx, waitingLaunches(unfinished))
-	if launched := launchesOf(thirdRuntime, token); len(launched) != 0 {
-		t.Fatalf("the third boot made %d duplicate launches", len(launched))
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+	r.boot()
+	if testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(launchesOf(r.rt, token)) != 1 }) {
+		t.Fatalf("the third boot started the tester again: %+v", launchesOf(r.rt, token))
 	}
 }
 

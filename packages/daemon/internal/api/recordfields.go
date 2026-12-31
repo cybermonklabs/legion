@@ -83,7 +83,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "BootRelaunchOwed", Column: ColumnWithheld,
 		Reason: "supervision reads this mark to finish an interrupted launch or a launch owed by the end of a pause"},
 	{Field: "BootRelaunchCancelled", Column: ColumnWithheld, Reason: BookkeepingReason},
-	{Field: "KeptSessionResume", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts", "launchFailures"},
 		Reason: "the four counts a failed claim failed with, read against the limits in `settings`, served inside the failure record, which is where a reader acts on them; the launch-failure count also stands beside the registration deadline while a machine watches the claim's process"},
 	{Field: "LaunchFailureTimes", Column: ColumnWithheld,

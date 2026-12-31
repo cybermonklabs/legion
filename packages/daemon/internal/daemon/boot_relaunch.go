@@ -107,12 +107,11 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	exact, err := s.recoverUnfinishedTaskProcess(ctx, m, true)
-	if err != nil {
-		s.log.Warn("recover the task process", "claim", token, "error", err)
-		return releaseRefused
-	}
-	if exact && !m.Published().ResumesKeptSession() {
+	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m, true); exact || err != nil {
+		if err != nil {
+			s.log.Warn("recover the task process", "claim", token, "error", err)
+			return releaseRefused
+		}
 		return releaseSettled
 	}
 	released, err := m.ReleaseUnfinishedLaunch(ctx)

@@ -455,8 +455,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 			if resumed {
-				sup.post(c.Token, supervise.RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)})
-				return nil
+				c = m.View().Claim
 			}
 		}
 		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {

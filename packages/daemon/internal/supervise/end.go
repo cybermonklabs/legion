@@ -194,7 +194,7 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if m.claim.State != StateQueued {
 		m.claim.MessageMarkAt = time.Time{}
 	}
-	m.claim.State, m.claim.BootRelaunchOwed, m.claim.KeptSessionResume = StateQueued, false, 0
+	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, false
 	m.claim.BootRelaunchCancelled = true
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd

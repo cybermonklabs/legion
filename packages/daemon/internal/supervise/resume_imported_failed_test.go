@@ -106,7 +106,7 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 				if !tc.resumed {
 					if c.State != seeded.State || c.Failure != seeded.Failure || c.FailureCause != seeded.FailureCause ||
 						!c.FailedAt.Equal(seeded.FailedAt) || c.Budgets != seeded.Budgets || c.Generation != seeded.Generation ||
-						c.BootRelaunchOwed || c.KeptSessionResume != 0 {
+						c.BootRelaunchOwed != seeded.BootRelaunchOwed {
 						t.Fatalf("%s holds %s, %q, %s, %v, %+v at generation %d after a refused resume, want the claim as it was: %s, %q, %s, %v, %+v at %d",
 							got.where, c.State, c.Failure, c.FailureCause, c.FailedAt, c.Budgets, c.Generation,
 							seeded.State, seeded.Failure, seeded.FailureCause, seeded.FailedAt, seeded.Budgets, seeded.Generation)
@@ -123,8 +123,8 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 					t.Fatalf("%s holds session %q at generation %d with locator %v, want session ses_tester_legion-209 at 2 with no process",
 						got.where, c.Session, c.Generation, c.Locator)
 				}
-				if !c.BootRelaunchOwed || c.KeptSessionResume != 2 {
-					t.Fatalf("%s owes launch %t and resume generation %d, want a relaunch of generation 2", got.where, c.BootRelaunchOwed, c.KeptSessionResume)
+				if c.BootRelaunchOwed {
+					t.Fatalf("%s left a generic boot relaunch owed before the roster binds the kept session", got.where)
 				}
 				if len(c.LaunchFailureTimes) != 1 || !c.LaunchFailureTimes[0].Equal(failedAt) {
 					t.Fatalf("%s holds the failed launches %v, want %v kept, as a retry nobody asked keeps them", got.where, c.LaunchFailureTimes, failedAt)
@@ -134,95 +134,26 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 	}
 }
 
-func TestTheImportedFailedTaskClaimResumesItsKeptSession(t *testing.T) {
+func TestARequeuedImportedTaskWaitsForTheRosterToBindItsProcess(t *testing.T) {
 	t.Parallel()
-	for _, wait := range []bool{false, true} {
-		name := "the first launch"
-		if wait {
-			name = "the launch after a temporary wait"
-		}
-		t.Run(name, func(t *testing.T) {
-			h := newBareHarness(t)
-			c := importedFailedTaskClaim(h.clock.Now())
-			c.SessionFile = sessionFile
-			h.token = c.Token
-			h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
-			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation, func(context.Context) (bool, error) { return true, nil })
-			if err != nil || !resumed {
-				t.Fatalf("requeue the imported claim %s: resumed %t, error %v", c.Token, resumed, err)
-			}
-			h.must(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation - 1)})
-			h.wantCalls("Resume", 0)
-			if err := h.m.StartTaskProcess(h.ctx, "a second roster pass", func(context.Context, uint64, string) error {
-				return errors.New("the roster tried to bind a new process before the owed resume")
-			}); err != nil {
-				t.Fatalf("the native start must leave the owed resume to its unfinished request: %v", err)
-			}
-			h.wantCalls("Resume", 0)
-			h.wantCalls("Spawn", 0)
-			if current := h.m.Claim(); current.Generation != c.Generation || !current.ResumesKeptSession() {
-				t.Fatalf("a native start changed the owed resume before launch: generation %d, mark %d", current.Generation, current.KeptSessionResume)
-			}
-
-			spawn := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
-			if wait {
-				h.specs.err = ErrLaunchWaits
-				if err := h.handle(spawn); !errors.Is(err, ErrLaunchWaits) {
-					t.Fatalf("the first launch returned %v, want the spec's temporary wait", err)
-				}
-				h.wantCalls("Resume", 0)
-				h.specs.err = nil
-				h.clock.Advance(testProbe)
-			} else {
-				h.must(spawn)
-			}
-			call := h.wantCalls("Resume", 1)[0]
-			if call.Spec.ResumeSessionFile != sessionFile || call.Spec.Generation <= c.Generation {
-				t.Fatalf("the replacement launch used %+v, want a later generation resuming %s", call.Spec, sessionFile)
-			}
-			if err := h.handle(spawn); err == nil {
-				t.Fatal("a request for the original generation was accepted after the session resumed")
-			}
-			h.wantCalls("Resume", 1)
-			h.wantCalls("Spawn", 0)
-			if machine, stored := h.m.Claim(), h.store.load(c.Token); machine.KeptSessionResume != 0 || stored.KeptSessionResume != 0 {
-				t.Fatalf("the successful resume left marks in the machine (%d) or store (%d)", machine.KeptSessionResume, stored.KeptSessionResume)
-			}
-		})
+	h := newBareHarness(t)
+	c := importedFailedTaskClaim(h.clock.Now())
+	c.SessionFile = sessionFile
+	h.token = c.Token
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestAnUnfinishedTaskLaunchRequiresItsOwnCurrentKeptSessionMark(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		mark uint64
-	}{
-		{name: "a mark from the previous generation", mark: 1},
-		{name: "a current mark for a different claim"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			c := testerClaim()
-			c.Generation, c.Session, c.SessionFile = 2, "ses_tester_legion-209", sessionFile
-			c.BootRelaunchOwed, c.KeptSessionResume = true, tc.mark
-			h.token = c.Token
-			h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
-			other := queuedClaim()
-			other.Generation, other.Session, other.KeptSessionResume = 2, "ses_implementer", 2
-			for _, row := range []Claim{c, other} {
-				if _, err := h.store.PutClaim(h.ctx, row); err != nil {
-					t.Fatal(err)
-				}
-			}
-			h.start(c)
-			h.must(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)})
-			h.wantCalls("Resume", 0)
-			h.wantCalls("Spawn", 0)
-		})
+	h.start(c)
+	resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation, func(context.Context) (bool, error) { return true, nil })
+	if err != nil || !resumed {
+		t.Fatalf("requeue the imported claim %s: resumed %t, error %v", c.Token, resumed, err)
+	}
+	h.must(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)})
+	h.wantCalls("Resume", 0)
+	h.wantCalls("Spawn", 0)
+	if current := h.store.load(c.Token); current.State != StateQueued || current.Generation != c.Generation ||
+		current.Session != c.Session || current.Locator != nil {
+		t.Fatalf("an unfinished spawn changed the retained tester before binding: %+v", current)
 	}
 }
