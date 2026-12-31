@@ -339,52 +339,62 @@ type announced struct {
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
-	tx, err := a.deps.Pool.Begin(ctx)
-	if err != nil {
-		return announced{}, err
-	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	var read announced
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&read.decided); err != nil {
-		return announced{}, err
-	}
-	var latest *string
-	var now time.Time
-	var earliest *time.Time
-	if err := tx.QueryRow(ctx, passRead, processes.LiveWindow.Seconds()).Scan(&latest, &read.unpublished, &now, &earliest); err != nil {
-		return announced{}, fmt.Errorf("read the announcements and the earliest live heartbeat: %w", err)
-	}
-	var live []processes.Process
-	var commit string
-	var committed func()
-	if read.decided {
-		if live, err = processes.Live(ctx, tx); err != nil {
-			return announced{}, err
-		}
-		var agreed bool
-		commit, agreed = servedByEvery(live)
-		if agreed && commit == a.deps.Commit {
-			if a.deps.Agreed != nil {
-				if committed, err = a.deps.Agreed(ctx, tx); errors.Is(err, ErrAgreedUndone) {
-					slog.Warn("dispatch: act on every live server process serving one build; the pass retries what it left undone", "commit", commit, "error", err)
-					read.undone = true
-				} else if err != nil {
-					return announced{}, fmt.Errorf("act on every live server process serving %s: %w", commit, err)
-				}
+	var (
+		read      announced
+		latest    *string
+		now       time.Time
+		earliest  *time.Time
+		live      []processes.Process
+		commit    string
+		agreed    bool
+		undone    error
+		committed func()
+	)
+	if err := a.deps.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "build-announcements", GiveWay: 500 * time.Millisecond,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			read, committed, agreed, undone = announced{}, nil, false, nil
+			if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&read.decided); err != nil {
+				return err
 			}
-			if latest == nil || *latest != commit {
-				var seq int64
-				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2, $3, $4) returning seq`,
-					commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
-					return announced{}, fmt.Errorf("insert the announcement of %s: %w", commit, err)
-				}
-				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
-				latest, read.unpublished = &commit, true
+			if err := tx.QueryRow(ctx, passRead, processes.LiveWindow.Seconds()).Scan(&latest, &read.unpublished, &now, &earliest); err != nil {
+				return fmt.Errorf("read the announcements and the earliest live heartbeat: %w", err)
 			}
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+			if !read.decided {
+				return nil
+			}
+			if live, err = processes.Live(ctx, tx); err != nil {
+				return err
+			}
+			commit, agreed = servedByEvery(live)
+			if agreed = agreed && commit == a.deps.Commit; !agreed || a.deps.Agreed == nil {
+				return nil
+			}
+			if committed, err = a.deps.Agreed(ctx, tx); errors.Is(err, ErrAgreedUndone) {
+				undone = err
+			} else if err != nil {
+				return fmt.Errorf("act on every live server process serving %s: %w", commit, err)
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if undone != nil {
+				slog.Warn("dispatch: act on every live server process serving one build; the pass retries what it left undone", "commit", commit, "error", undone)
+				read.undone = true
+			}
+			if !agreed || latest != nil && *latest == commit {
+				return nil
+			}
+			var seq int64
+			if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2, $3, $4) returning seq`,
+				commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
+				return fmt.Errorf("insert the announcement of %s: %w", commit, err)
+			}
+			slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
+			latest, read.unpublished = &commit, true
+			return nil
+		},
+	}); err != nil {
 		return announced{}, err
 	}
 	if committed != nil {

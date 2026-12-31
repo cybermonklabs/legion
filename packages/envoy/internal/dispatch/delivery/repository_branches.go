@@ -242,7 +242,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
 	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
 	defer cancel()
-	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) ([]model.Event, error) {
+	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(ctx context.Context, tx pgx.Tx) ([]model.Event, error) {
 		var changed, windowChanged bool
 		if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
 			return nil, err
@@ -264,20 +264,23 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	})
 }
 
-func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, write func(pgx.Tx) ([]model.Event, error)) error {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}); err != nil {
-		return err
-	}
-	written, err := write(tx)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
+func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, write func(context.Context, pgx.Tx) ([]model.Event, error)) error {
+	var written []model.Event
+	if err := pool.InBackground(ctx, store.BackgroundStep{
+		Name: "repository-branches", Subject: repo,
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}); err != nil {
+				return err
+			}
+			written, err = write(ctx, tx)
+			return err
+		},
+		Work: func(context.Context, pgx.Tx) error { return nil },
+	}); err != nil {
 		return err
 	}
 	for _, event := range written {
@@ -298,7 +301,7 @@ func correctFinalizedPullRequests(ctx context.Context, pool *store.Pool, broker 
 		return fmt.Errorf("read whether %s owes corrections: %w", repo, err)
 	}
 	for batches := 0; owed; batches++ {
-		if err := inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) (corrected []model.Event, err error) {
+		if err := inRepositoryBranchWrite(ctx, pool, broker, repo, func(ctx context.Context, tx pgx.Tx) (corrected []model.Event, err error) {
 			corrected, owed, err = correctFinalizedBatch(ctx, tx, broker, repo)
 			return corrected, err
 		}); err != nil {

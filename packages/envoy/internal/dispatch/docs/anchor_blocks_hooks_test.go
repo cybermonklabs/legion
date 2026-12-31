@@ -1,0 +1,179 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
+	t.Parallel()
+	const holdKey = int64(4815162342)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n\nOther passage.\n")
+	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
+	commentID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000002", "Target passage")
+
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update asks
+		set anchor = jsonb_set(jsonb_set(anchor, '{orphaned}', to_jsonb(true)), '{block_id}', to_jsonb('already-pinned'::text), true)
+		where id = $1
+	`, askID); err != nil {
+		t.Fatalf("stale the ask anchor: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update comments set anchor = jsonb_set(anchor, '{orphaned}', to_jsonb(true)) where id = $1
+	`, commentID); err != nil {
+		t.Fatalf("stale the comment anchor: %v", err)
+	}
+	const legacyID = "00000000-0000-4000-8000-000000000003"
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor, resolved)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Legacy comment', $2::jsonb, true)
+	`, legacyID, fmt.Sprintf(
+		`{"artifact_id":%q,"mark_id":"a mark the document never held","version":1,"quote":"Other passage","orphaned":false}`,
+		artifactID)); err != nil {
+		t.Fatalf("insert the legacy comment the backfill reads: %v", err)
+	}
+	if standing, err := quoteBlock(context.Background(), service, artifactID, "Other passage"); err != nil || standing == "" {
+		t.Fatalf("the legacy comment's quote resolves to %q (%v), so the row cannot show that the backfill passed its quote's block by", standing, err)
+	}
+	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, "Target passage")
+	if err != nil {
+		t.Fatalf("resolve target block: %v", err)
+	}
+
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		create function dispatch_test_hold_anchor_refresh() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(4815162342);
+			return new;
+		end;
+		$$
+	`); err != nil {
+		t.Fatalf("create anchor refresh hold function: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		create trigger dispatch_test_hold_anchor_refresh
+		before update on asks for each row
+		when (new.anchor is distinct from old.anchor)
+		execute function dispatch_test_hold_anchor_refresh()
+	`); err != nil {
+		t.Fatalf("create anchor refresh hold trigger: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		_, _ = service.store.Pool.Exec(context.Background(), `drop trigger if exists dispatch_test_hold_anchor_refresh on asks`)
+		_, _ = service.store.Pool.Exec(context.Background(), `drop function if exists dispatch_test_hold_anchor_refresh()`)
+	})
+
+	editLiveTree(t, service, artifactID, replaceRun("Introduction.", "Intro."))
+	settleCtx := testwait.Context(t)
+	if err := service.waitForPendingUpdates(settleCtx, artifactID); err != nil {
+		t.Fatalf("wait for live updates to reach persistence: %v", err)
+	}
+	if err := service.waitForDurableAppends(settleCtx, artifactID); err != nil {
+		t.Fatalf("wait for live updates to become durable: %v", err)
+	}
+	state := service.room(artifactID)
+	state.mu.Lock()
+	generation := state.roomGeneration
+	state.mu.Unlock()
+
+	hold, err := service.store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin anchor refresh hold: %v", err)
+	}
+	defer hold.Rollback(context.Background())
+	if _, err := hold.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, holdKey); err != nil {
+		t.Fatalf("hold the anchor refresh: %v", err)
+	}
+
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		service.settleRoom(artifactID, generation)
+	}()
+	waitForHeldAnchorRefresh(t, service, holdKey, settled)
+
+	backfilled := make(chan backfillResult, 1)
+	go func() {
+		report, err := service.BackfillAnchorBlocks(context.Background())
+		backfilled <- backfillResult{report: report, err: err}
+	}()
+	testwait.Until(t, "the backfill to wait in memory for the settlement's turn", func() (int, bool) {
+		select {
+		case result := <-backfilled:
+			t.Fatalf("the backfill returned (%+v) while the settlement had its turn", result)
+		default:
+		}
+		waiting := service.store.Pool.WritersInMemoryForTest()
+		return waiting, waiting == 1
+	})
+
+	if err := hold.Rollback(context.Background()); err != nil {
+		t.Fatalf("release the anchor refresh: %v", err)
+	}
+	testwait.Receive(t, "settleRoom to return once the anchor refresh's hold rolled back", settled)
+
+	result := testwait.Receive(t, "the backfill to finish once the settlement released the comment's owner lock", backfilled)
+	if result.err != nil {
+		t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
+	}
+	backfill := result.report
+	if backfill.Comments != 0 || backfill.Skipped != 1 {
+		t.Fatalf("backfill after the settlement = %#v, want no row pinned and the legacy comment skipped", backfill)
+	}
+
+	var encoded []byte
+	if err := service.store.Pool.QueryRow(context.Background(), `select anchor from comments where id = $1`, commentID).Scan(&encoded); err != nil {
+		t.Fatalf("load comment anchor: %v", err)
+	}
+	var anchor model.Anchor
+	if err := json.Unmarshal(encoded, &anchor); err != nil {
+		t.Fatalf("decode comment anchor: %v", err)
+	}
+	if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
+		t.Fatalf("comment block_id after the settlement = %v, want %q, the block of its mark that the settlement's refresh pinned", anchor.BlockID, wantBlockID)
+	}
+	if anchor.Orphaned {
+		t.Fatalf("comment anchor stayed orphaned, so the settlement never refreshed it")
+	}
+	if block := anchorBlockID(t, service, "comments", legacyID); block != "" {
+		t.Fatalf("the legacy comment names the block %q, want none: its mark is gone, so the backfill pins it nowhere", block)
+	}
+}
+
+func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled <-chan struct{}) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the settlement to reach its anchor refresh: a transaction waiting on the test's advisory lock %d", key), func() (int, bool) {
+		select {
+		case <-settled:
+			t.Fatalf("settleRoom returned before it reached its anchor refresh and waited on the test's advisory lock %d", key)
+		default:
+		}
+		var waiting int
+		if err := service.store.Pool.QueryRow(context.Background(), `
+			select count(*) from pg_locks
+			where locktype = 'advisory' and not granted
+				and database = (select oid from pg_database where datname = current_database())
+				and ((classid::bigint << 32) | objid::bigint) = $1
+		`, key).Scan(&waiting); err != nil {
+			t.Fatalf("read the anchor refresh hold: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+}
+
+type backfillResult struct {
+	report AnchorBlockBackfill
+	err    error
+}

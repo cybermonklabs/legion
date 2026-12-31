@@ -75,19 +75,30 @@ func (s *Service) anchorBlockCandidates(ctx context.Context) ([]string, error) {
 }
 
 func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, skipped bool, err error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	var found bool
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "anchor-block-backfill", Subject: id, Hold: -1, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if _, found, err = refs.LockItemOwner(ctx, tx, refs.ItemComment, id); err != nil {
+				return fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if !found {
+				return tx.Rollback(ctx)
+			}
+			updated, skipped, err = s.pinAnchorBlock(ctx, tx, id)
+			return err
+		},
+	})
 	if err != nil {
-		return false, false, fmt.Errorf("begin the comment anchor %s backfill: %w", id, err)
+		return false, false, err
 	}
-	defer tx.Rollback(ctx)
+	return updated, skipped, nil
+}
 
-	switch _, found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
-	case err != nil:
-		return false, false, fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
-	case !found:
-		return false, false, nil
-	}
-
+func (s *Service) pinAnchorBlock(ctx context.Context, tx pgx.Tx, id string) (updated, skipped bool, err error) {
 	var encoded []byte
 	row := anchoredMark{id: id}
 	switch err := tx.QueryRow(ctx, `
@@ -112,7 +123,7 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 		return false, false, fmt.Errorf("find the mark of comment anchor %s: %w", id, err)
 	}
 	if blockID == "" {
-		return false, true, nil
+		return false, true, tx.Rollback(ctx)
 	}
 
 	command, err := tx.Exec(ctx, `

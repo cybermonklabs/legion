@@ -139,48 +139,94 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
 	}
-	tx, err := s.pool.Begin(ctx)
+	var judged judgedGroup
+	var projects []string
+	var inserted bool
+	var recorded []model.Event
+	err := s.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-groups", Subject: g.Repo,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if judged, err = judgeGroup(ctx, tx, g); err != nil || judged.stale || judged.same {
+				return err
+			}
+			projects, err = events.LockRepositoryProjects(ctx, tx, g.Repo)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			switch {
+			case judged.stale:
+				return tx.Rollback(ctx)
+			case judged.same:
+				return nil
+			case !judged.first:
+				if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
+					return err
+				}
+			}
+			if inserted, err = insertGroup(ctx, tx, g); err != nil || !inserted {
+				return err
+			}
+			recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
+				model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
+			if err != nil {
+				return fmt.Errorf("record group of %s: %w", g.Repo, err)
+			}
+			return recordForkDepartures(ctx, tx, g)
+		},
+	})
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	for _, event := range recorded {
+		s.broker.Publish(event)
+	}
+	return inserted, nil
+}
+
+type judgedGroup struct {
+	stale bool
+	first bool
+	same  bool
+}
+
+func judgeGroup(ctx context.Context, tx pgx.Tx, g mergebot.Group) (judgedGroup, error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
 		on conflict (repo) do nothing`, g.Repo); err != nil {
-		return false, err
+		return judgedGroup{}, err
+	}
+	if _, err := store.LockRows(ctx, tx, `select 1 from merge_bot_judgements where repo = $1 for update`, g.Repo); err != nil {
+		return judgedGroup{}, err
 	}
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
-		return false, err
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1`, g.Repo).Scan(&latest); err != nil {
+		return judgedGroup{}, err
 	}
-	if latest > g.Judgement {
-		return false, nil
+	judged := judgedGroup{stale: latest > g.Judgement, first: latest < g.Judgement}
+	if judged.stale {
+		return judged, nil
 	}
-	isJudgedPass := latest < g.Judgement
-	if isJudgedPass && g.PassAt.IsZero() {
-		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
-	}
-	if isJudgedPass {
+	if judged.first {
+		if g.PassAt.IsZero() {
+			return judgedGroup{}, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
+		}
 		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
-			return false, err
+			return judgedGroup{}, err
 		}
 	}
 	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
 	if err != nil {
-		return false, err
+		return judgedGroup{}, err
 	}
 	groups, err := pgx.CollectRows(rows, scanGroup)
 	if err != nil {
-		return false, err
+		return judgedGroup{}, err
 	}
-	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
-		return false, tx.Commit(ctx)
-	}
-	if !isJudgedPass {
-		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
-			return false, err
-		}
-	}
+	judged.same = len(groups) != 0 && mergebot.SameGroup(groups[0], g)
+	return judged, nil
+}
+
+func insertGroup(ctx context.Context, tx pgx.Tx, g mergebot.Group) (bool, error) {
 	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
@@ -196,31 +242,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (repo, id) do nothing`,
 		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits), verdicts)
-	if err != nil {
-		return false, err
-	}
-	var recorded []model.Event
-	if tag.RowsAffected() == 1 {
-		projects, err := events.RepositoryProjects(ctx, tx, g.Repo)
-		if err != nil {
-			return false, err
-		}
-		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
-			model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
-		if err != nil {
-			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
-		}
-		if err := recordForkDepartures(ctx, tx, g); err != nil {
-			return false, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	for _, event := range recorded {
-		s.broker.Publish(event)
-	}
-	return tag.RowsAffected() == 1, nil
+	return tag.RowsAffected() == 1, err
 }
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
