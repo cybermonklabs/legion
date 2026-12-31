@@ -27,6 +27,7 @@ go_test(
         "config_test.go",
         "envoyops_test.go",
         "grant_retry_test.go",
+        "one_outcome_test.go",
         "outcomes_test.go",
     ],
     deps = [
