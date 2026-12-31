@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An agent's own done of an issue in verifying (`issue.closed` with status done, from a session or the daemon, with no person and no verified close) is now an ordinary done, also where the issue carries a pending `unmerged_head` reason.
+  Before, such a reason held the issue in verifying while Dispatch showed done, and nothing could end the reason: nothing proves it, and the withdrawal refuses it (`DEFECT_HEAD_NOT_MERGED`).
+  `CarriedUnmergedHeads` and `ProveCarriedUnmergedHeads`, which nothing else called, are deleted from the record store.
+time: 2026-12-31T02:36:51Z
+custom:
+    Issue: SAMI-1

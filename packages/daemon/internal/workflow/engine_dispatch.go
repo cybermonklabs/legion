@@ -102,16 +102,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if issue.Phase == phase.Verifying && fact.Type == "issue.closed" && fact.Status == record.DoneStatus &&
-		fact.VerifiedCloseAt == nil && fact.DispatchUser() == "" && (fact.ActorSession != "" || fact.DaemonActor) {
-		heads, err := e.store.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if len(heads) != 0 {
-			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-		}
-	}
 	taskClose := taskSynchronize && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
