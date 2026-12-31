@@ -60,6 +60,10 @@ const recordsIn = (entries: readonly unknown[]) =>
 export const followChangesIn = (entries: readonly unknown[]): readonly unknown[] =>
   payloadsIn(entries, "follow-change");
 
+export const removalsIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["removal"][] => payloadsIn(entries, "removal");
+
 export const followsIn = (entries: readonly unknown[]): LedgerState | undefined =>
   savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) }).state;
 

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -392,7 +393,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{approval})
 	requireCIRecordGaps(t, database, repo, apitest.HeadCommit, cievents.Gap{SuiteID: 82, Reason: cievents.GapSuiteRunning})
 
-	r := gateRig{handler: handler, served: served, gate: api.NewGateReader((*api.ServerDepsForTest(served)), nil),
+	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader((*api.ServerDepsForTest(served)), nil),
 		github: &ciEachHeadGitHub{record: options.CiRecord, counter: github}, issue: issue, repo: repo}
 	recordAssigneeGateAcceptance(t, r, apitest.HeadCommit)
 	readsOf := func() int {
@@ -456,7 +457,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	deps := (*api.ServerDepsForTest(served))
 	deps.DispatchChecks = cievents.DispatchChecks{}
 	listless := r
-	listless.gate = api.NewGateReader(deps, nil)
+	listless.gate = delivery.NewGateReader(deps, nil)
 	failing(t, listless, "the gate that lists no run", "c2")
 	if c3 := listless.gateCheckAt(t, apitest.HeadCommit, "c3"); c3.CI == nil || c3.CI.State != model.CIStatePass ||
 		len(c3.Results) != 1 || c3.Results[0].ID != "ci-run:83" {

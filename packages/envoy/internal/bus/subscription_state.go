@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 // SubOKForTest reports whether the client's JetStream subscription, the registration Subscribe
