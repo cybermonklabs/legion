@@ -370,6 +370,7 @@ func (w *idleRigTaskWork) take(key, task string, take dispatch.TaskTake) (dispat
 	}
 	attempt := uuid.NewString()
 	given.attempt, given.team = attempt, take.TeamRun
+	given.definition.Text = ""
 	w.held[key][at] = given
 	published := w.custodyChanged(key, task)
 	w.runs["/api/v2/issues/"+key+"/runs/"+attempt+"/launches/"] = key
