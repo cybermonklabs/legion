@@ -459,19 +459,19 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return taskActs(ctx, tx, project, "i.project = $1")
+	return taskActs(ctx, tx, "every issue of "+project, "i.project = $1", project)
 }
 
 // TaskActsOfIssue reads of one issue what TaskActsOf reads of a project.
 func (s *Postgres) TaskActsOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string]map[string]RunningStep, error) {
-	return taskActs(ctx, tx, issue, "i.key = $1")
+	return taskActs(ctx, tx, issue, "i.key = $1", issue)
 }
 
-func taskActs(ctx context.Context, tx pgx.Tx, what, of string) (map[string]map[string]RunningStep, error) {
+func taskActs(ctx context.Context, tx pgx.Tx, what, of, arg string) (map[string]map[string]RunningStep, error) {
 	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
 		from issues i where `+of+` and exists (
 			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
-		)`, what)
+		)`, arg)
 	if err != nil {
 		return nil, fmt.Errorf("list the task acts of %s: %w", what, err)
 	}

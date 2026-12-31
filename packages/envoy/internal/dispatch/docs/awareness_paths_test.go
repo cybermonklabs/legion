@@ -931,6 +931,7 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 
 			host.setConnected(false)
 			requireQuery(true, "at the next outage")
+			requireNone("after the next outage's query")
 			now.AwaitArmedAt(t, "the next outage's first renewal", now.Now().Add(15*time.Second))
 			stop()
 			testwait.Receive(t, "the watch of the bus to end", stopped)
@@ -939,4 +940,50 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARoomClosedUnderARelayedCursorIsNotLoadedAgain(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	host := &reloadingRelayHost{Service: pair.taskB, room: pair.artifactID, reached: make(chan struct{}), resume: make(chan struct{})}
+	pair.taskB.awarenessRelay.host = host
+	var loads atomic.Int32
+	load := pair.taskB.srv.OnLoadDocument
+	pair.taskB.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if room == pair.artifactID {
+			loads.Add(1)
+		}
+		return load(ctx, room, doc)
+	}
+	runAwareness(t, pair.taskA)
+	handled := runAwareness(t, pair.taskB)
+	resume := sync.OnceFunc(func() { close(host.resume) })
+	testcleanup.Add(t, resume)
+	otherRoom, _, observer := openTypingRoom(t, pair)
+	dave := connectWriter(t, pair.serverA.URL, otherRoom, "dave")
+	bob := pair.openReader(t, pair.serverB, "bob")
+	carol := pair.openReader(t, pair.serverA, "carol")
+	before := loads.Load()
+	host.armed.Store(true)
+	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
+	testwait.Receive(t, "task B to find bob's room resident and start on carol's cursor", host.reached)
+	if err := pair.taskB.srv.CloseRoom(pair.artifactID, true); err != nil {
+		t.Fatalf("close bob's room under carol's cursor: %v", err)
+	}
+	requireEnds(t, bob, "task B closing bob's room")
+	setAwareness(t, dave, bobClient, cursorOf("dave", 1))
+	resume()
+	waitForAwarenessState(t, handled, pair.artifactID, "task B to be done with carol's cursor")
+	if after := loads.Load(); after != before {
+		t.Fatalf("carol's cursor loaded the room that closed under it %d times, want none", after-before)
+	}
+	if slices.Contains(pair.taskB.srv.Rooms(), pair.artifactID) {
+		t.Fatal("carol's cursor left task B a room of the document whose room closed")
+	}
+	requireAwareness(t, observer, holdsAwareness(bobClient, cursorOf("dave", 1)),
+		"dave's cursor in another document, sent behind carol's, reaching a reader on task B")
+
+	returned := pair.openReader(t, pair.serverB, "bob")
+	requireAwareness(t, returned, holdsAwareness(carolClient, cursorOf("carol", 1)),
+		"a reader reopening the room receiving carol's cursor from the awareness query")
 }
