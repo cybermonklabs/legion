@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"os"
 	"context"
 	"errors"
 	"fmt"
@@ -145,6 +146,7 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 	if sent == nil {
 		return confirmPublished(ctx, conn, subject, before)
 	}
+	fmt.Fprintln(os.Stderr, "BUS-CONFIRM")
 	after, answered := observeWithin(ctx, conn)
 	after.connected = after.connected && answered
 	if !after.connected || after.reconnects != before.reconnects {

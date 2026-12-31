@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -460,23 +461,30 @@ func (c *Client) drainOf(conn *nats.Conn) (<-chan struct{}, bool) {
 func (s *pendingSend) drainedWithin(ctx context.Context, deadline time.Time) bool {
 	done, counted := s.owner.drainOf(s.conn)
 	if !counted {
+		fmt.Fprintln(os.Stderr, "BUS-DRAIN none")
 		return false
 	}
 	select {
 	case <-done:
+		fmt.Fprintln(os.Stderr, "BUS-DRAIN fast")
 		return true
 	default:
 	}
+	began := time.Now()
+	drained, why := false, "ctx"
 	wait := time.NewTimer(min(confirmDrainWait, time.Until(deadline)))
 	defer wait.Stop()
 	select {
 	case <-done:
-		return true
+		drained, why = true, "drained"
 	case <-ctx.Done():
 	case <-wait.C:
+		why = "cap"
 	case <-s.owner.confirmDrainEndsForTest():
+		why = "hook"
 	}
-	return false
+	fmt.Fprintf(os.Stderr, "BUS-DRAIN waited %d %s\n", time.Since(began).Microseconds(), why)
+	return drained
 }
 
 func (c *Client) fenceGhosts(conn *nats.Conn) {
