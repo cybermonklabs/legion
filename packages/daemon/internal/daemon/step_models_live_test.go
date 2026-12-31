@@ -941,7 +941,7 @@ func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 func (r *stepModelsLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects",
+	r.dispatch.user(http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": r.cfg.Project, "name": "Step models chain"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
 		map[string]any{"repo": liveRepo}, http.StatusOK, nil)
@@ -953,13 +953,14 @@ func (r *stepModelsLive) setUpDispatch() {
 			LastSeq           int64  `json:"last_seq"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{
+		r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": r.cfg.Project, "title": issue.title, "spec": "The issue's change, as its owner states it.\n",
+			"force": true,
 		}, http.StatusCreated, &created)
 		if created.Key == "" || created.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created the issue %q as %q with the spec %q; want a key and a spec", issue.title, created.Key, created.PrimaryArtifactID)
 		}
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key,
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key,
 			map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
 		issue.key, issue.spec, issue.rank, issue.lastSeq = created.Key, created.PrimaryArtifactID, created.Rank, created.LastSeq
 		number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
@@ -1353,7 +1354,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+	r.dispatch.user(http.MethodPost, "/api/v2/issues/"+issue.key+"/artifacts",
 		map[string]string{"name": "plan.md", "content": planOf("implementer", "tester")}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
@@ -1368,7 +1369,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
 		GrantID: r.architectGrant(issue), Issue: issue.key, ArtifactID: issue.spec, Version: 1}, false)
 	if status != http.StatusOK {
@@ -1462,7 +1463,7 @@ func (r *stepModelsLive) parkIssue(issue *stepModelsIssue, event stepModelsEvent
 		r.fails("the Backlog move", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
 			stepModelsWait, event.token, state, pane.where())
 	}
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.key,
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+issue.key,
 		map[string]string{"status": "backlog"}, http.StatusOK, nil)
 	r.note("%s's step %d ended its turn and the claim sat idle with its stand-in settled before the person moved %s to Backlog",
 		event.token, event.step+1, issue.key)

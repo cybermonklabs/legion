@@ -286,7 +286,7 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 	proxy.forward(board.base)
 	home := newProjectRigOn(t, board, nats, ciphertest.DelegationProject, "example-org/source", 8)
 	other := newProjectRigOn(t, board, nats, ciphertest.OtherProject, "example-org/contributor", 8)
-	if status, body := dispatchAnswerWith(t, board.base, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
+	if status, body := dispatchAnswerWith(t, board.base, http.MethodGet, "/api/v2/me", nil, func(req *http.Request) {
 		req.Header.Set("X-Dispatch-User", ciphertest.DelegationDaemonPerson)
 	}); status != http.StatusOK {
 		t.Fatalf("sign in the broker fixture's operator: HTTP %d %s", status, body)
@@ -410,8 +410,8 @@ func (f *composedOutside) holdSpec(source scratchIssue) {
 
 func (f *composedOutside) holdSpecIn(rig *personHandoverRig, source scratchIssue) {
 	f.t.Helper()
-	dispatchCallAs(f.t, f.board.base, http.MethodPut, "/api/v1/projects/"+rig.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"spec"}}, nil, asSession)
+	dispatchCallAs(f.t, f.board.base, http.MethodPatch, "/api/v2/projects/"+rig.cfg.Project,
+		map[string]any{"gated_steps": []string{"spec"}}, nil, asSession)
 	dispatchCallAs(f.t, f.board.base, http.MethodPatch, "/api/v2/issues/"+source.Key, map[string]any{
 		"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.PrimaryArtifactID, "holds": true}},
 	}, nil, asPerson)

@@ -46,20 +46,20 @@ func newBacklogReopenRigOn(t *testing.T, child bool, options scratchDispatchOpti
 	const project = "LEGION"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, options)
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Backlog reopen proof"}, nil, asPerson)
-	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}}
+	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}, "force": true}
 	var parent scratchIssue
 	if child {
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": project, "title": "Parent", "labels": []string{"legion"}}, &parent, asPerson)
-		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent.Key,
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues",
+			map[string]any{"project": project, "title": "Parent", "labels": []string{"legion"}, "force": true}, &parent, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+parent.Key,
 			map[string]string{"status": "in_progress"}, nil, asPerson)
-		created = map[string]any{"project": project, "title": "Started task", "parent": parent.Key}
+		created = map[string]any{"project": project, "title": "Started task", "parent": parent.Key, "force": true}
 	}
 	var issue scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", created, &issue, asPerson)
-	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", created, &issue, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 		map[string]string{"status": "in_progress"}, nil, asPerson)
 	cfg := config.Config{Project: project, DispatchURL: board.base, DispatchTokenBroker: true}
 	identity := sharedScratchBroker().withDaemonIdentity(nil)
@@ -178,7 +178,7 @@ func (r *backlogReopenRig) move(status string) intake.IssueHint {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{"status": status}, nil, asPerson)
+	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]any{"status": status}, nil, asPerson)
 	events, err := r.client.EventsAfter(r.ctx, r.issue, before.LastSeq)
 	if err != nil {
 		r.t.Fatal(err)
