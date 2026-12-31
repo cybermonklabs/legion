@@ -30,6 +30,7 @@ func logsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/events", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := tour.Issue(t).Key
+				tour.writeEventsOfEachType(t)
 				return TourRequest{As: alice, Holds: tourHoldsEventOf(key, nil)}
 			},
 		},
@@ -211,11 +212,37 @@ func tourHoldsEventOf(key string, query url.Values) TourHolds {
 }
 
 // openAsksOfEachType opens, on an issue of alice's, an ask of each type her Inbox lists: a question
-// a session asks, a question block of the issue's spec, and the spec's approval request.
+// a session asks, a question block of the issue's spec, the spec's approval request, and an ask on a
+// document of alice's.
 func (tour *RouteTour) openAsksOfEachType(t *testing.T) {
 	t.Helper()
 	issue := tour.Issue(t)
 	tour.Ask(t, issue)
 	tour.questionBlock(t, issue)
 	tour.ApprovalRequest(t, issue)
+	tour.DocumentAsk(t, tour.Document(t))
+}
+
+// writeEventsOfEachType writes, on objects of its own, an event of each type that the route tour's
+// steps before GET /events write: it sends those steps, and opens asks and writes the file and the
+// run step they make.
+func (tour *RouteTour) writeEventsOfEachType(t *testing.T) {
+	t.Helper()
+	tour.SendTourSteps(t,
+		"DELETE /api/v2/artifacts/{id}",
+		"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}",
+		"DELETE /api/v2/asks/{id}/followers/{session_id}",
+		"DELETE /api/v2/comments/{id}",
+		"PATCH /api/v2/comments/{id}",
+		"DELETE /api/v2/issues/{key}/claim",
+		"DELETE /api/v2/issues/{key}/subscribers/{session_id}",
+		"DELETE /api/v2/messages/{id}",
+		"DELETE /api/v2/priorities/{id}",
+		"DELETE /api/v2/projects/{key}/access/persons/{email}",
+		"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+		"GET /api/v2/agents/{session_id}/unsubscribe-requests",
+	)
+	tour.openAsksOfEachType(t)
+	tour.AgentFile(t, "session-tour-files-"+uuid.NewString()[:8])
+	tour.WriteStep(t, tour.Issue(t), uuid.NewString(), apitest.TourStepStart())
 }
