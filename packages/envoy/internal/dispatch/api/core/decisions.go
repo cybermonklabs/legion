@@ -80,10 +80,10 @@ func (s *Server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
-	event, err := s.AppendEvent(ctx, tx, own.Event("decision.kept", actor, map[string]any{
-		"artifact_id":     document.ID,
-		"block_id":        decision.BlockID,
-		"changed_version": keep.ChangedVersion,
+	event, err := s.AppendEvent(ctx, tx, model.DecisionKept.New(own.Event("", actor, nil), actor, model.DecisionKeptEventPayload{
+		ArtifactID:     document.ID,
+		BlockID:        decision.BlockID,
+		ChangedVersion: keep.ChangedVersion,
 	}))
 	return keep, event, err
 }
@@ -150,10 +150,10 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 		`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion, login, at).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
 		})
-		if err := s.Deps.Events.QueueAppend(b, own.Event("decision.kept", actor, map[string]any{
-			"artifact_id":     document.ID,
-			"block_id":        decision.BlockID,
-			"changed_version": decision.ChangedVersion,
+		if err := s.Deps.Events.QueueAppend(b, model.DecisionKept.New(own.Event("", actor, nil), actor, model.DecisionKeptEventPayload{
+			ArtifactID:     document.ID,
+			BlockID:        decision.BlockID,
+			ChangedVersion: decision.ChangedVersion,
 		}), func(written model.Event) { event = written }); err != nil {
 			return err
 		}
