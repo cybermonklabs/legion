@@ -16,7 +16,7 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
   await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
   const mod = await modKey(page);
   const palette = page.getByRole("dialog", { name: "Search" });
-  const filters = page.getByRole("dialog", { name: "Filter" });
+  const filters = page.getByRole("dialog", { name: "Filters" });
   const authorMenu = filters.getByRole("button", { exact: true, name: "Author" });
   await page.locator("body").focus();
   await withAnimationFramesHeld(page, async (framesHeld) => {

@@ -1021,7 +1021,7 @@ test("searched words put the first hit on top: Enter opens it, and the arrows re
   }
 });
 
-test("with Ask marked, the bar says nothing about search forms the person did not use", async () => {
+test("the bar says nothing about search forms under the box, with Ask marked or not", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   const forms = () => screen.queryByRole("list", { name: "What the words can do" });
   try {
@@ -1033,7 +1033,7 @@ test("with Ask marked, the bar says nothing about search forms the person did no
     await bar.user.clear(box());
     await bar.user.paste('"astrolabe history"');
     await flush();
-    expect(forms()).not.toBeNull();
+    expect(forms()).toBeNull();
   } finally {
     bar.restore();
   }
@@ -1465,12 +1465,12 @@ test("a question from the bar is said beside the drawn mark, and the box asks fo
   }
 });
 
-test("the search Filter leaves the box while a run is open", async () => {
+test("the search Filters leave the box while a run is open", async () => {
   const bar = openBar();
   try {
-    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
     await startRun(bar);
-    expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
   } finally {
     bar.restore();
   }

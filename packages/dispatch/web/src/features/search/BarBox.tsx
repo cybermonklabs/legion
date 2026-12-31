@@ -27,7 +27,7 @@ import {
 import { scopeWords } from "./bar-scope";
 import type { BarScopeChip } from "./useBarScope";
 
-const FILTER_WORD = "Filter";
+const FILTER_WORD = "Filters";
 
 const SIDE = "flex min-h-[30px] shrink-0 items-center gap-1 self-start touch-floor:min-h-11";
 
