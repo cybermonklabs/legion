@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -30,7 +32,9 @@ import (
 // A move's end that comes while Dispatch confirms the kept worker's session waits for the launch to record the
 // session and its process (settleBeforeMove), so it stops nothing until the launch is settled. Another end that
 // comes then, which waits for nothing, leaves the launch the process it saw before the confirmation, so the
-// next passes end that launch and start the next one in the child's tree.
+// next passes end that launch and start the next one in the child's tree. A kept worker that asks for its task
+// with a command (StartTask) between the launch the move refused and the next pass is told to wait, not to start
+// it: the launch bound the worker's process and its session before it found the child gone from the worker's tree.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -41,6 +45,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		moveAt     int
 		stopWithin bool
 		endWithin  bool
+		asks       bool
 		launch     uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
@@ -48,6 +53,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1, launch: 2},
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
+		{name: "a kept worker that asks for its task after the launch the move refused", kept: true, moveAt: 1, asks: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -153,6 +159,25 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			}
 			if row.kept && row.moveAt == 1 && len(conn.Prompts()) != prompts {
 				t.Errorf("with the child moved during the confirmation the kept worker got %d prompts in the tree the child left, want none", len(conn.Prompts())-prompts)
+			}
+			if row.asks {
+				c := m.Claim()
+				saved, _, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				registry := taskway.NewRegistry()
+				registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-asks"})
+				runs := newTaskwayRuns()
+				runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+				runs.decide(st, r.sup.claimView, w.taskWorkHold, &startTaskAuthority{eligible: true, current: []store.SavedTaskLaunch{saved}})
+				answer := runs.StartTask(ctx, worker, "pod-asks", shimwire.LauncherStartTask{ID: "ask-after-move", Generation: c.Generation, Session: saved.Session})
+				t.Logf("the kept worker in tree %s asked for launch %d (session %q, process generation %d) and was answered %s: %s",
+					c.Tree, saved.Launch, saved.Session, saved.ProcessGeneration, answer.State, answer.Reason)
+				if saved.Session == "" || saved.EndedAt != nil || answer.State != shimwire.StartTaskWait {
+					t.Errorf("the kept worker in the tree the child left asked for its task and was answered %s (launch session %q, ended %v), want to wait",
+						answer.State, saved.Session, saved.EndedAt)
+				}
 			}
 			if row.moveAt == 2 && (len(first) != 0 || m.Claim().Budgets.LaunchFailures != 0) {
 				t.Errorf("with the child moved at the last confirmation the first launch started workers in trees %v and charged %d launch failures, want no start and no charge",
