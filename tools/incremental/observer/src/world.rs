@@ -1437,7 +1437,7 @@ impl World {
         }
     }
 
-    fn rename(&self, tid: i32, from: &[u8], to: &[u8]) {
+    fn rename(&self, tid: i32, from: &[u8], to: &[u8], replaces: bool) {
         for at in [from, to] {
             self.means(tid, at, false);
             self.state().owned.turns_dir(at, Turn::Moves);
@@ -1447,6 +1447,9 @@ impl World {
         let Ok(there) = answer::stat(from, false) else {
             return;
         }; // it moves nothing
+        if !replaces && answer::stat(to, false).is_ok() {
+            return; // the kernel refuses it: `mv` asks so first
+        }
         let (is_dir, is_link) = (there.st_mode & S_IFMT == S_IFDIR, there.st_mode & S_IFMT == S_IFLNK);
         if answer::stat(to, false).is_ok_and(|other| (other.st_dev, other.st_ino) == (there.st_dev, there.st_ino)) {
             // The kernel does nothing then. Whether two names are of one file is no question.
@@ -2392,7 +2395,8 @@ impl World {
                     && !from.is_empty()
                     && !to.is_empty()
                 {
-                    self.rename(tid, &from, &to);
+                    let replaces = call.nr as c_long != SYS_renameat2 || args[4] & u64::from(RENAME_NOREPLACE) == 0;
+                    self.rename(tid, &from, &to, replaces);
                 }
             }
             SYS_unlink | SYS_rmdir => {
