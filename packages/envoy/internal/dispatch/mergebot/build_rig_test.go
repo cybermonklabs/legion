@@ -715,7 +715,7 @@ func newBuildRig(t *testing.T) *buildRig {
 			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
 		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
-		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
+		Bucket: r.bkt, Journal: r.jr, Clock: watchClock, SecondRuns: true,
 		PublishTargetReports: r.publishTargetReports,
 	}
 	r.mgr.t, r.workers.t, r.second.t = t, t, t
@@ -765,7 +765,7 @@ func (r *buildRig) restartWithoutWaiting(edit func(*BuildTester)) {
 	old := r.tester
 	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Workers: old.Workers, Bucket: old.Bucket,
 		Journal: old.Journal, Log: old.Log, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports,
-		MainRunsAt: old.MainRunsAt}
+		MainRunsAt: old.MainRunsAt, SecondRuns: old.SecondRuns}
 	if edit != nil {
 		edit(r.tester)
 	}
@@ -1314,6 +1314,9 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 		bep.WriteString(bepAttempt(label, config, status, output))
 		bep.WriteString(bepSummary(label, config, status))
 		objects[output] = []byte(`<testsuite name="worker">` + testCase + `</testsuite>`)
+		if result == "halted" {
+			bep.WriteString(bepCompletion(label, "halted", true) + bepHaltedTest(label, "halted"))
+		}
 	}
 	if len(part.Targets) != 0 {
 		bep.WriteString(bepEnd(exit))

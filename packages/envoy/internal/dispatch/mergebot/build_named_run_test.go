@@ -528,20 +528,21 @@ func (r *buildRig) writeFlakyTests(second StagingPush) map[string]string {
 }
 
 // A flaky test is a test that failed a test attempt in the first run and passed in its second
-// run. A test that Bazel aborted before it ran, or a test that failed to build, runs in the second
-// run, but its pass there is its first result, not a flake; a build target that is not a test is
-// never a flaky test.
+// run. A test that Bazel aborted before it ran, a test that failed to build, or a test that passed
+// in one configuration and halted before testing in another runs in the second run, but its pass
+// there is no flake: no attempt of it failed. A build target that is not a test is never a flaky
+// test.
 func TestBuildFlakyTestsAreFailedTestsThatPassed(t *testing.T) {
 	t.Parallel()
-	const generated, unbuilt = "//g:gen", "//h:h_test"
+	const generated, unbuilt, halted = "//g:gen", "//h:h_test", "//i:i_test"
 	r := newBuildRig(t)
-	r.targets = append(r.targets, buildTarget{Label: generated}, buildTarget{Label: unbuilt, Test: true})
+	r.targets = append(r.targets, buildTarget{Label: generated}, buildTarget{Label: unbuilt, Test: true}, buildTarget{Label: halted, Test: true})
 	r.recordRun(r.push, map[int]jobRun{
-		1: {objects: r.partObjects(1, 1, map[string]string{"//a:a_test": "failed", generated: "build_failed"})},
+		1: {objects: r.partObjects(1, 1, map[string]string{"//a:a_test": "failed", generated: "build_failed", halted: "halted"})},
 		2: {objects: r.partObjects(2, 1, map[string]string{"//b:b_test": "aborted", unbuilt: "build_failed"})},
 	}, BuildFailed)
 	second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun,
-		Named: []string{"//a:a_test", "//b:b_test", generated, unbuilt}, NamedOf: 1}
+		Named: []string{"//a:a_test", "//b:b_test", generated, unbuilt, halted}, NamedOf: 1}
 	r.recordRun(second, nil, BuildPassed)
 	if flaky := r.writeFlakyTests(second); !slices.Equal(slices.Sorted(maps.Keys(flaky)), []string{"//a:a_test"}) {
 		t.Fatalf("flaky tests = %v; want //a:a_test alone", flaky)

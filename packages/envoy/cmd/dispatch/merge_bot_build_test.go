@@ -160,6 +160,18 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	if bot.BuildTester.MainRunsAt == nil {
 		t.Fatal("the configured build tester cannot read its recorded base results")
 	}
+	if bot.BuildTester.SecondRuns {
+		t.Fatal("the build tester runs failed tests a second time with DISPATCH_MERGE_BOT_SECOND_RUN unset")
+	}
+	on, err := resolveBootConfig(bootEnvironment(map[string]string{
+		"DISPATCH_MERGE_BOT_BUILD_TESTER_FILE": buildTesterFile(t), "DISPATCH_MERGE_BOT_NEW_STAGING_TESTER": "build", "DISPATCH_MERGE_BOT_SECOND_RUN": "on",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second := newMergeBot(on, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{}, nil); second.BuildTester == nil || !second.BuildTester.SecondRuns {
+		t.Fatal("the build tester does not run failed tests a second time with DISPATCH_MERGE_BOT_SECOND_RUN on")
+	}
 	const repo = "acme/widgets"
 	const landed = "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859"
 	const parent = "b8f576130e0d37560566ce59d981cf00644bfcaf"

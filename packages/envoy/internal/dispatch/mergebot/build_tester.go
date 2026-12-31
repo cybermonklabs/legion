@@ -16,6 +16,9 @@ import (
 )
 
 // BuildTester submits plan and part Jobs to the build service and reads their published results.
+// SecondRuns turns on the second run of a failed group's failed targets at the same staging commit
+// (R5, DISPATCH_MERGE_BOT_SECOND_RUN); off, the tester judges each failed run at once and makes no
+// named push, as the release before second runs does.
 type BuildTester struct {
 	Settings             BuildSettings
 	Manager              BuildManager
@@ -27,6 +30,7 @@ type BuildTester struct {
 
 	MainRunsAt func(context.Context, string, string) ([]BuildRunRef, error)
 	Clock      clock.Clock
+	SecondRuns bool
 
 	mu      sync.Mutex
 	watched buildWatched

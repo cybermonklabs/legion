@@ -228,10 +228,7 @@ const wholeTreeReportsDigest = "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0e
 func finishWholeTreeSecondRun(t *testing.T, r *stagingRig, staging mergebot.Staging, job string, group *mergebot.FailedTargetsFile) {
 	t.Helper()
 	finishSecondRun(t, r, func(s mergebot.Staging, failed *mergebot.FailedTargetsFile) {
-		second := s.Pushes[1]
-		appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: s.ID, Push: second.N, Kind: mergebot.BuildJobIntent, Job: "whole-tree-second-plan",
-			Role: mergebot.BuildRolePlan, Named: second.Named, Commit: s.SHA})
-		appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: s.ID, Push: second.N, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+		appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: s.ID, Push: s.Pushes[1].N, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
 			TargetReportsDigest: wholeTreeReportsDigest, FailedParts: []mergebot.BuildFailedPart{{Job: job, File: failed}}})
 	}, staging, group)
 	r.step(t)

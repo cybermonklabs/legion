@@ -35,6 +35,7 @@ type deliveryBootConfig struct {
 	CancelApp                      *auth.AppConfig
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
+	MergeBotSecondRun              bool
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
