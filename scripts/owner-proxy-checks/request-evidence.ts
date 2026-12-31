@@ -48,10 +48,62 @@ interface Route {
   item?: string;
   revision?: string;
   repository?: string;
+  redactQuery?: true;
+}
+
+const dispatchCredentialEndpoints = new Set([
+  "/auth/start",
+  "/auth/callback",
+  "/auth/logout",
+  "/auth/github/start",
+  "/auth/github/callback",
+  "/auth/github/complete",
+  "/auth/_dev/signin",
+  "/api/v1/credential-requests",
+  "/api/v1/credential-requests/machine-lookup",
+  "/api/v1/credential-grants",
+  "/api/v1/machine-logins",
+  "/api/v1/signins",
+  "/api/v1/credentials/capabilities",
+  "/api/v1/me/agent-tokens",
+  "/api/v2/credential-requests",
+  "/api/v2/credential-grants",
+  "/api/v2/machine-logins",
+  "/api/v2/machine-login-lookups",
+  "/api/v2/me/signins",
+  "/api/v2/me/agent-tokens",
+  "/api/v2/me/github-account",
+  "/api/v2/settings/credential-broker",
+]);
+
+const dispatchCredentialIdRoutes = [
+  /^(\/api\/v1\/credential-requests)\/[^/]+(\/(?:approve|deny|dismiss))$/,
+  /^(\/api\/v1\/(?:credential-grants|machine-logins|signins))\/[^/]+(\/revoke)$/,
+  /^(\/api\/v2\/credential-requests)\/[^/]+(\/state)$/,
+  /^(\/api\/v2\/(?:credential-grants|machine-logins|me\/signins))\/[^/]+$/,
+  /^(\/api\/v[12]\/me\/agent-tokens)\/[^/]+$/,
+];
+
+function pathLiterals(path: string) {
+  return path.replace(/%([0-9a-f]{2})/gi, (encoded: string, hex: string) => {
+    const literal = String.fromCharCode(Number.parseInt(hex, 16));
+    return /^[A-Za-z0-9._~-]$/.test(literal) ? literal : encoded;
+  });
+}
+
+function dispatchCredentialRoute(path: string): Route | undefined {
+  const normalized = pathLiterals(path);
+  if (dispatchCredentialEndpoints.has(normalized)) return { path: normalized, redactQuery: true };
+  for (const pattern of dispatchCredentialIdRoutes) {
+    const matched = pattern.exec(normalized);
+    if (matched) return { path: `${matched[1]}/{id}${matched[2] ?? ""}`, redactQuery: true };
+  }
 }
 
 export function routeFor(service: Service, path: string, names: EvidenceNames): Route {
   if (service === "dispatch") {
+    const credential = dispatchCredentialRoute(path);
+    if (credential) return credential;
     if (
       [
         "/auth/whoami",
@@ -107,16 +159,33 @@ export function routeFor(service: Service, path: string, names: EvidenceNames): 
     }
   }
   if (service === "broker") {
-    if (["/v1/requests", "/v1/enrollments/self", "/oauth/token"].includes(path)) return { path };
-    const request = /^\/v1\/requests\/([^/]+)(\/cancel)?$/.exec(path);
+    const normalized = pathLiterals(path);
+    if (
+      [
+        "/v1/requests",
+        "/v1/enrollments/self",
+        "/v1/settings",
+        "/v1/oauth/token",
+        "/oauth/token",
+        "/signin/callback",
+        "/signin/logout",
+        "/signin/status",
+      ].includes(normalized)
+    )
+      return { path: normalized };
+    const request = /^\/v1\/requests\/([^/]+)(\/cancel)?$/.exec(normalized);
     if (request) return { path: `/v1/requests/{id}${request[2] ?? ""}`, item: id(request[1]) };
-    const grant = /^\/v1\/grants\/([^/]+)\/values$/.exec(path);
+    const grant = /^\/v1\/grants\/([^/]+)\/values$/.exec(normalized);
     if (grant) return { path: "/v1/grants/{id}/values", item: id(grant[1]) };
+    if (/^\/v1\/grants\/[^/]+\/revoke$/.test(normalized)) return { path: "/v1/grants/{id}/revoke" };
+    if (/^\/v1\/enrollments\/[^/]+\/renew$/.test(normalized))
+      return { path: "/v1/enrollments/{id}/renew" };
   }
   return { path: "other" };
 }
 
-export function queryFor(service: Service, url: URL, names: EvidenceNames) {
+export function queryFor(service: Service, url: URL, names: EvidenceNames, redactQuery = false) {
+  if (redactQuery) return { params: {}, redactedQueryCount: url.searchParams.size };
   const query: Record<string, string[]> = {};
   let redacted = 0;
   for (const [key, value] of url.searchParams) {

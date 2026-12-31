@@ -133,7 +133,7 @@ function serverFor(config: RequestConfig, fd: number) {
       const credential =
         (authentication && config.credentials[service]?.get(authentication)) || null;
       const fields = {
-        version: 1,
+        version: 2,
         id: crypto.randomUUID(),
         ...worker,
         judge_session: judgeSessionId(request.headers.get(judgeHeader)),
@@ -145,7 +145,7 @@ function serverFor(config: RequestConfig, fd: number) {
         item: route.item,
         revision: route.revision,
         repository: route.repository,
-        ...queryFor(service, target, config.names),
+        ...queryFor(service, target, config.names, route.redactQuery),
       };
       const requestIdHeader = { "x-request-log-id": fields.id };
       function log(phase: string, details?: Record<string, unknown>) {
