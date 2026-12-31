@@ -1603,12 +1603,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {
@@ -2254,16 +2249,16 @@ func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) { //noli
 
 func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	owed, err := trySettlementOwed(context.Background(), database, artifactID)
+	owed, err := trySettlementOwed(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return owed
 }
 
-func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+func trySettlementOwed(ctx context.Context, database store.Queryer, artifactID string) (bool, error) {
 	var owed bool
-	if err := database.Pool.QueryRow(ctx,
+	if err := database.QueryRow(ctx,
 		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
 	).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read the pending settlement: %w", err)
@@ -2294,8 +2289,8 @@ func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID strin
 	t.Helper()
 	state := map[bool]string{true: "there", false: "gone"}
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
-		held, err := trySettlementOwed(reading, database, artifactID)
+	testwait.Until(t, fmt.Sprintf("the pending-settlement row of document %s to be %s", artifactID, state[owed]), func() (string, bool) {
+		held, err := trySettlementOwed(reading, database.Pool, artifactID)
 		if err != nil {
 			return err.Error(), false
 		}

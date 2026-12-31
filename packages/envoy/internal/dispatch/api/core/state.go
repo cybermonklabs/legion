@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,8 +23,11 @@ type UserAgentState struct {
 
 type UserAgentStates map[string]UserAgentState
 
-const userAgentStatesQuery = `
-	with recursive` + UnreadDirectRepliesCTE + `,
+var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAgentStatesQuery("$4")
+
+func userAgentStatesQuery(viewer string) string {
+	return `
+	with recursive` + UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	),
@@ -39,9 +43,18 @@ const userAgentStatesQuery = `
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
 	order by 1
 `
+}
 
 func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, userAgentStatesQuery, UnreadDirectRepliesArgs(login, sessionID)...)
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	statement, args := everyUserAgentStates, UnreadDirectRepliesArgs(login, sessionID)
+	if !access.SeesEveryRow(viewer) {
+		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +75,7 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.LeaveOutUnseenReplies(ctx, states)
+	return s.LeaveOutUnseenAgents(ctx, states)
 }
 
 type personMarksLock int

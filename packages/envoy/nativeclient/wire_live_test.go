@@ -308,7 +308,7 @@ func TestWireARefusalAndAReleaseGoOutLikeTheOtherCalls(t *testing.T) {
 	t.Parallel()
 	_, answer := signIn(t, "agent-7", 7)
 	w := newWire(t, answer)
-	w.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("not for this agent")) }
+	w.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.Never }
 	w.serve(t)
 	w.start(t)
 	w.awaitHeld(t, w.under[0].Authority)
