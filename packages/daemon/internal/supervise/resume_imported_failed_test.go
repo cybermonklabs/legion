@@ -1,9 +1,12 @@
 package supervise
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -35,6 +38,22 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 		resumed    bool
 	}{
 		{name: "the claim the release before failed at its launch", generation: 2, resumed: true},
+		{name: "a claim that never registered", generation: 2, resumed: true, claim: func(c Claim) Claim {
+			c.FailureCause = CauseNeverRegistered
+			return c
+		}},
+		{name: "a provider failure", generation: 2, claim: func(c Claim) Claim {
+			c.FailureCause = CauseProviderError
+			return c
+		}},
+		{name: "a failure with no recorded cause", generation: 2, claim: func(c Claim) Claim {
+			c.FailureCause = ""
+			return c
+		}},
+		{name: "a failure with no kept session", generation: 2, claim: func(c Claim) Claim {
+			c.Session = ""
+			return c
+		}},
 		{name: "a claim that is not failed", generation: 2, claim: func(c Claim) Claim {
 			c.State, c.Failure, c.FailureCause, c.FailedAt = StateLaunching, "", "", time.Time{}
 			return c
@@ -65,6 +84,12 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 			if err != nil || resumed != tc.resumed {
 				t.Fatalf("resume at generation %d = %t, %v; want %t and no error", tc.generation, resumed, err, tc.resumed)
 			}
+			if tc.resumed {
+				again, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, tc.generation)
+				if err != nil || again {
+					t.Fatalf("second resume at generation %d = %t, %v, want a refusal", tc.generation, again, err)
+				}
+			}
 			for _, got := range []struct {
 				where string
 				claim Claim
@@ -93,6 +118,53 @@ func TestAnImportedTaskClaimTheReleaseBeforeFailedAtItsLaunchIsQueuedAgainOnlyWh
 					t.Fatalf("%s holds the failed launches %v, want %v kept, as a retry nobody asked keeps them", got.where, c.LaunchFailureTimes, failedAt)
 				}
 			}
+		})
+	}
+}
+
+func TestTheImportedFailedTaskClaimResumesItsKeptSession(t *testing.T) {
+	t.Parallel()
+	for _, wait := range []bool{false, true} {
+		name := "the first launch"
+		if wait {
+			name = "the launch after a temporary wait"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newBareHarness(t)
+			c := importedFailedTaskClaim(h.clock.Now())
+			c.SessionFile = sessionFile
+			h.token = c.Token
+			h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation)
+			if err != nil || !resumed {
+				t.Fatalf("requeue the imported claim %s: resumed %t, error %v", c.Token, resumed, err)
+			}
+			h.must(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation - 1)})
+			h.wantCalls("Resume", 0)
+
+			spawn := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
+			if wait {
+				h.specs.err = ErrLaunchWaits
+				if err := h.handle(spawn); !errors.Is(err, ErrLaunchWaits) {
+					t.Fatalf("the first launch returned %v, want the spec's temporary wait", err)
+				}
+				h.wantCalls("Resume", 0)
+				h.specs.err = nil
+				h.clock.Advance(testProbe)
+			} else {
+				h.must(spawn)
+			}
+			call := h.wantCalls("Resume", 1)[0]
+			if call.Spec.ResumeSessionFile != sessionFile || call.Spec.Generation <= c.Generation {
+				t.Fatalf("the replacement launch used %+v, want a later generation resuming %s", call.Spec, sessionFile)
+			}
+			h.must(spawn)
+			h.wantCalls("Resume", 1)
+			h.wantCalls("Spawn", 0)
 		})
 	}
 }
