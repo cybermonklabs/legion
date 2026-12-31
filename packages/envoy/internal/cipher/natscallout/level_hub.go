@@ -21,7 +21,6 @@ type natsHub struct {
 	deliver  func(*nats.Msg)
 	pending  int
 	clock    clock.Clock
-	loginNow func() time.Time
 
 	mu          sync.Mutex
 	stopped, up bool
@@ -32,7 +31,7 @@ type natsHub struct {
 }
 
 func newNATSHub(pending int, clk clock.Clock) *natsHub {
-	return &natsHub{clock: clk, loginNow: clk.Now, dialled: make(chan struct{}), changed: make(chan struct{}, 1), refusals: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
+	return &natsHub{clock: clk, dialled: make(chan struct{}), changed: make(chan struct{}, 1), refusals: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
 }
 
 func (h *natsHub) start(dial func() (*nats.Conn, error), deliver func(*nats.Msg)) {
@@ -56,7 +55,7 @@ func (h *natsHub) hear(up bool, err error) {
 	case up:
 		h.keyRefused = time.Time{}
 	case errors.Is(err, nats.ErrAuthorization) && h.keyRefused.IsZero():
-		h.keyRefused = h.loginNow()
+		h.keyRefused = h.clock.Now()
 	}
 	h.mu.Unlock()
 	h.wake()
