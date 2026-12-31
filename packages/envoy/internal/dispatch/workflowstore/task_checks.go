@@ -468,16 +468,44 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			if !held.Known && saved != report.TaskWaiting {
+			required := w.unfinishedReviewChecks(pull, head, held)
+			if !held.Known && saved != report.TaskWaiting && len(required) == 0 {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
+			if len(required) != 0 {
+				if read.Reason != "checks_pending" {
+					read.Reason, read.Checks = "checks_unread", nil
+				}
+				read.Checks = append(read.Checks, required...)
+				slices.Sort(read.Checks)
+				read.Checks = slices.Compact(read.Checks)
+			}
 		default:
 			continue
 		}
 		reads = append(reads, read)
 	}
 	return reads, nil
+}
+
+func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held ReviewCIEvidence) []string {
+	policy := w.pullFacts(pull).reviewCheckPolicy
+	if policy == nil || policy.Head != head {
+		return nil
+	}
+	observed := make([]taskPullCheck, 0, len(held.Runs)+len(held.Statuses))
+	for _, run := range held.Runs {
+		state := strings.ToUpper(string(run.Status))
+		if run.Unresolved || run.Held {
+			state = "PENDING"
+		}
+		observed = append(observed, taskPullCheck{Name: run.Name, App: run.AppID, Run: run.ID, State: state})
+	}
+	for _, status := range held.Statuses {
+		observed = append(observed, taskPullCheck{Name: status.Context, State: strings.ToUpper(string(status.State)), At: status.CreatedAt})
+	}
+	return policy.unfinishedRequiredChecks(observed)
 }
 
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {

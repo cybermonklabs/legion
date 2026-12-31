@@ -3,11 +3,15 @@
 package legion_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -56,6 +60,40 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 			got := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
 			if got.Decision != tc.decision || got.PassStands != (tc.decision == report.TaskPass) {
 				t.Fatalf("the direct review decision is %q with checks %+v, want %q", got.Decision, got.ReviewChecks, tc.decision)
+			}
+			if tc.decision == report.TaskPass {
+				return
+			}
+			if len(got.ReviewChecks) != 1 || got.ReviewChecks[0].Number != number || got.ReviewChecks[0].Head != head ||
+				got.ReviewChecks[0].Reason != "checks_unread" || !slices.Equal(got.ReviewChecks[0].Checks, []string{"ci-ok"}) {
+				t.Fatalf("the review did not name the missing required check at the bound head: %+v", got.ReviewChecks)
+			}
+
+			settler := apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settle := func() {
+				t.Helper()
+				for round := range 5 {
+					more, err := apiDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+					if err != nil {
+						t.Fatalf("settle reviewer CI in round %d: %v", round+1, err)
+					}
+					if !more {
+						return
+					}
+				}
+				t.Fatal("the review still owed a check-state read after five rounds")
+			}
+			ci := cieventstest.New(t, r.Database.Pool)
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "unrelated", ID: 9501, SuiteID: 9500, Conclusion: "success"})
+			settle()
+			if held := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run); held.Decision != report.TaskWaiting || held.PassStands {
+				t.Fatalf("an unrelated success satisfied the known required check: decision %q, checks %+v", held.Decision, held.ReviewChecks)
+			}
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, Conclusion: "success"})
+			settle()
+			settled := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
+			if settled.Decision != report.TaskPass || !settled.PassStands || settled.Report == nil || settled.Report.ID != review.ID {
+				t.Fatalf("the required CI did not settle the original reviewer receipt: %+v", settled)
 			}
 		})
 	}
