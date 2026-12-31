@@ -37,6 +37,7 @@ import {
 } from "../../packages/pi-shared/src/legion-phase-ops";
 import { createPhaseReminder } from "../../packages/pi-shared/src/phase-reminder";
 import { phaseStallEntryFrom } from "../../packages/pi-shared/src/phase-stall";
+import type { PiApi } from "../../packages/pi-shared/src/pi-types";
 import { DEFAULT_STALL_LIMITS } from "../../packages/pi-shared/src/stall-limits";
 
 // biome-ignore lint/suspicious/noExplicitAny: the test hands the client untyped JSON, as a model does.
@@ -146,13 +147,14 @@ async function hostReminder(
   throw new Error(`owner-client: no host ${host}`);
 }
 
-async function hostTool(host: string, input: unknown): Promise<unknown> {
+async function hostTool(host: string, input: Record<string, unknown>): Promise<unknown> {
   const reminder = await hostReminder(host);
   const handoffReport = paneHandoffReport(process.env);
   const branchHead = (step: StepCopy) => findPushedBranchHead({ env: process.env, step });
   if (host === "omp") {
     const tool = createLegionTool({
-      pi: { zod: z },
+      // The tool reads only the host's zod, so the driver hands it nothing else.
+      pi: { zod: z } as unknown as PiApi,
       daemon: () => client,
       session: () => ({
         kind: claim.role === "architect" ? "architect" : "phase-worker",
@@ -169,7 +171,10 @@ async function hostTool(host: string, input: unknown): Promise<unknown> {
       dispatch,
     });
     const result = await tool.execute("owner-client", input, undefined, undefined, {} as Loose);
-    if (result.isError === true) throw new Error(result.content[0]?.text ?? "");
+    if (result.isError === true) {
+      const first = result.content[0];
+      throw new Error(first?.type === "text" ? first.text : "");
+    }
     return result.details;
   }
   return answerLegionTool(
@@ -210,9 +215,10 @@ async function call(): Promise<unknown> {
     case "state": {
       const state = await client.state(reader);
       const issue = String(args.issue);
+      const projects = state.settings?.projects as Readonly<Record<string, unknown>> | undefined;
       return {
         issue: state.issues[issue],
-        settings: state.settings?.projects?.[String(args.project)],
+        settings: projects?.[String(args.project)],
       };
     }
     case "tool":

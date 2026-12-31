@@ -653,7 +653,10 @@ filegroup(
         "package.json",
         "src/tools.ts",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(
