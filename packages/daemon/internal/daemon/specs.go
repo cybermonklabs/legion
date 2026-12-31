@@ -221,6 +221,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			worktree := task.taskWorktree(c.Issue)
 			spec.TaskWorktree = &worktree
 		}
+		if task.Placement.Workspace == "pod" && task.PodUID == "" {
+			return runtime.SpawnSpec{}, fmt.Errorf("task workspace pod is unavailable: this runtime gives no task of %s a pod of its own, so the task would share the issue's working copy", c.Issue)
+		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
 		spec.WaitForPodRound = task.Definition.Type == "production"
