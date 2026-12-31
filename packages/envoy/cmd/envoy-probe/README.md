@@ -148,6 +148,7 @@ The `code` of `refused` is the broker's or the read service's own word, or `auth
 Where the hub refuses a token that the broker gave with a problem, the `code` is that problem, such as `another_list`.
 The `code` of `not_offered` is what the broker named instead, such as `legacy`, and is left out where it named nothing.
 A word of the broker's that is not 1 to 64 letters and underscores could hold a credential, so the `code` is `not_printed` in its place.
+So is the code of a broker refusal that is not one the broker's OAuth library or the broker registers.
 The log on standard error has one line for each of these changes.
 A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every ten minutes or so.
 

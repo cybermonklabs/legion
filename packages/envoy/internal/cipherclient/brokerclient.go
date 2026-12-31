@@ -123,8 +123,13 @@ type RefusedError struct {
 	Identity               string
 	podSessionUnregistered bool
 	subjectNotHonoured     bool
+	codeWithheld           bool
 	answer                 oauth2.RetrieveError
 }
+
+// CodeWithheld reports whether the broker named a code that Code leaves empty, because it is not
+// one the broker's OAuth library or the broker registers.
+func (e *RefusedError) CodeWithheld() bool { return e.codeWithheld }
 
 func newRefusedError(identity string, status int, code, description string, secrets ...string) *RefusedError {
 	return tradeRefusedError(identity, status, code, description, refusalContext{}, secrets...)
@@ -135,6 +140,7 @@ type refusalContext struct {
 }
 
 func tradeRefusedError(identity string, status int, code, description string, sent refusalContext, secrets ...string) *RefusedError {
+	said := code
 	code = brokerOAuthCode(code)
 	podSessionUnregistered := code == "invalid_grant" && strings.HasPrefix(description, oauthwire.PodSessionNotRegistered+":")
 	subjectNotHonoured := status == http.StatusBadRequest &&
@@ -144,6 +150,7 @@ func tradeRefusedError(identity string, status int, code, description string, se
 	return &RefusedError{
 		Status: status, Code: code, Description: description, Identity: identity,
 		podSessionUnregistered: podSessionUnregistered, subjectNotHonoured: subjectNotHonoured,
+		codeWithheld: said != "" && code == "",
 		answer: oauth2.RetrieveError{
 			Response:         &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status))},
 			ErrorCode:        code,

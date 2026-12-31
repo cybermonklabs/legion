@@ -383,6 +383,8 @@ func (n *nativeSession) failure(at string, err error) (state, code string) {
 	}
 	var refused *cipherclient.RefusedError
 	switch {
+	case errors.As(err, &refused) && refused.CodeWithheld():
+		return NativeRefused, codeNotPrinted
 	case errors.As(err, &refused):
 		return NativeRefused, printed(refused.Code)
 	case errors.Is(err, nats.ErrAuthorization):
