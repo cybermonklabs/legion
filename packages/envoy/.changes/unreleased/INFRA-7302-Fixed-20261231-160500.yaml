@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A search by meaning over `meaning_vectors` stays fast where PostgreSQL has no statistics on the
+  model of the vectors: after a restore, or after the embedding model changed, until the table
+  `embeddings` is analyzed. The search looks up the source of each copy that it ranks, and each
+  lookup then read every row of that model. In a table of 212,000 rows with a new model such a
+  search took 27 s, past its limit of 15 s. It now takes 0.2 s.
+time: 2026-12-31T16:05:00Z
+custom:
+  Issue: INFRA-7302

@@ -25,7 +25,9 @@ import (
 // document and comment arms do: it misses the message.
 //
 // The test copies the windows in one statement, since the trigger that copies each as it is written
-// takes 40 s for so many.
+// takes 40 s for so many. It analyzes embeddings too, as autovacuum does on a server: without
+// statistics the planner looks up each copy's source by the index of its model, which reads
+// thousands of rows for each, and the search can then pass its bound on a busy database.
 func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) {
 	t.Parallel()
 	const query = "brontalwick"
@@ -49,6 +51,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
+	apitest.SeedExec(t, database, "count the windows in the statistics of embeddings", `analyze embeddings`)
 	apitest.SeedExec(t, database, "count BIG's copies in its partition's statistics", `analyze `+meaningVectorPartitionOf(t, database, "BIG"))
 	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	reach, err := store.ReadMeaningReach(t.Context(), database.Pool, []string{"BIG"}, []store.MeaningGraphKind{graph})

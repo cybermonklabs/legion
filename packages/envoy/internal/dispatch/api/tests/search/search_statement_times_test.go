@@ -309,12 +309,14 @@ func TestTheHelpersTimeIsTheSumOfTheirHolds(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "", nil)
-	first := core.MeaningQueueTimingHoldForTest(q, fake.Now(), func() {})
+	first := core.MeaningQueueTimingHoldForTest(q, fake.Now(), func() error { return nil })
 	fake.Advance(2 * time.Millisecond)
-	second := core.MeaningQueueTimingHoldForTest(q, fake.Now(), func() { fake.Advance(time.Millisecond) })
+	second := core.MeaningQueueTimingHoldForTest(q, fake.Now(), func() error {
+		fake.Advance(time.Millisecond)
+		return nil
+	})
 	fake.Advance(3 * time.Millisecond)
-	first()
-	second()
+	_, _ = first(), second()
 	trace := core.NewSearchTrace()
 	core.MeaningQueueRecordHelpersForTest(q, trace, core.SearchOutcomeOK)
 	if got := core.SearchTraceStepsForTest(trace)[0].US; got != 9000 {

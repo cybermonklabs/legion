@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -132,6 +134,8 @@ var ReadSearchQueryForTest = ReadSearchQuery
 func ReadyEmbeddingForTest(vector []float32) *queryEmbedding {
 	return &queryEmbedding{vector: vector, recorded: true}
 }
+
+var ReadWithinForTest = readWithin
 
 const RelatedAccessTimedOutForTest = relatedAccessTimedOut
 
@@ -732,11 +736,20 @@ const (
 
 type RelatedCandidateForTest = relatedCandidate
 
+type BeginnerForTest interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
 func ReadRelatedTermCountsForTest(
-	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	ctx context.Context, database BeginnerForTest, project string, lexemes []string, exclude relatedExclusion,
 	viewer model.Viewer,
 ) (int, map[string]int, error) {
-	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	tx, err := database.Begin(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	counts, err := readRelatedTermCounts(ctx, tx, project, lexemes, exclude, viewer)
 	return counts.items, counts.df, err
 }
 
