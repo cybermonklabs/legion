@@ -137,6 +137,36 @@ func TestAVerifiedCloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T
 	}
 }
 
+func TestAVerifiedCloseReadsTheDefaultBranchAgainAfterAStaleAttempt(t *testing.T) {
+	t.Parallel()
+	var renamed atomic.Bool
+	rig := newDocumentCloseRig(t, "VCFX", apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+		branch := "main"
+		if renamed.Load() {
+			branch = "trunk"
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, apitest.TestRepositoryIDOf(apitest.CloseRepo), apitest.CloseRepo, branch)
+	}})
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
+	confirmations := countVerifiedCloseConfirmations(rig, func() {
+		renamed.Store(true)
+		apitest.SeedExec(t, rig.Database, "another request retracts the older pass", `
+			insert into check_result_retractions (result_id, reason, actor)
+			select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+			from check_results where issue_key = $1 order by created_at, id limit 1
+		`, rig.Issue)
+	})
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "d1")
+	if confirmations.Load() == 0 {
+		t.Fatal("premise: the close confirmed no read, so no attempt went stale")
+	}
+	if rig.Status(t) == "done" {
+		t.Errorf("the close closed %s on a check of a branch that is the default one no more", rig.Issue)
+	}
+}
+
 func TestAVerifiedCloseAsksAgainForACommitListThatFailedInAStaleAttempt(t *testing.T) {
 	t.Parallel()
 	const elsewhere = "5d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"

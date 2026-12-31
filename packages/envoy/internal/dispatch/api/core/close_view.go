@@ -594,12 +594,16 @@ func (f *viewFacts) Predicate(_ context.Context, repo, sha, issue string) predic
 	case !held:
 		f.misses.keys.head(repo, sha)
 		return predicateAnswer{failed: true}
-	case fact.Unattributed:
-		return predicateAnswer{failed: true}
-	case fact.Stored:
+	case fact.Stored && !fact.Unattributed:
 		return predicateAnswer{learned: true}
 	}
 	pair := [2]string{key.Repo, sha}
+	if fact.Unattributed {
+		if f.remote.unstored[pair] {
+			f.unstored.predicates = append(f.unstored.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})
+		}
+		return predicateAnswer{failed: true}
+	}
 	if f.requested != nil {
 		if answer, held := f.requested.predicates[pair]; held {
 			f.unstored.predicates = append(f.unstored.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})

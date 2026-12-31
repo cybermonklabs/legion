@@ -161,11 +161,12 @@ func (a *closeAnswers) forgetStale() {
 }
 
 // startAttempt drops the answers that a confirmation compares with a newer one, which would make
-// each later attempt stale again, the check runs, which can turn while an attempt runs, and the
-// commit lists, which hold failed reads too.
+// each later attempt stale again, the default branches of a read-only read, which no confirmation
+// compares, the check runs, which can turn while an attempt runs, and the commit lists, which hold
+// failed reads too.
 func (a *closeAnswers) startAttempt() {
 	a.defaults, a.exact, a.confirmed, a.runs = nil, nil, nil, nil
-	a.messages = delivery.CommitMessageReads{}
+	a.messages, a.carried = delivery.CommitMessageReads{}, delivery.BranchCarry{}
 }
 
 // readUnder starts a check read of the issue under schema. A read that repeats one that a schema
