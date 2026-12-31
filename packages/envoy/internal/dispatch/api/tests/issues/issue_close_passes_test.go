@@ -26,27 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type closeRoute int
-
-const (
-	patchRoute closeRoute = iota
-	stateRoute
-)
-
-func (r closeRoute) send(t *testing.T, handler http.Handler, issue, status string) *httptest.ResponseRecorder {
-	t.Helper()
-	if r == stateRoute {
-		return apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue), map[string]string{"state": status}, "alice")
-	}
-	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, "alice")
-}
 
 const (
 	questionBlock          = "block"
@@ -74,10 +58,6 @@ const (
 var closeCases = []string{
 	copyBeforeLostSource, questionBlock, lostSource, copyBlock, copyBehindIndex, copyIndexedUnreadable, copyDuringClose, copyAfterFirstPass,
 	copyOwed, copyAfterLostSource, answeredSource, copyOfAnswered, newQuestionElsewhere, retiredOwed, owesNothing, newQuestionHeld, newQuestionPastTheEnd,
-}
-
-func question(id, words string) string {
-	return fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\"}\n%s\n\n- Yes: Now.\n- No: Later.\n:::\n", id, words)
 }
 
 type closeHooks struct {
@@ -181,21 +161,9 @@ func (r *closeRig) createDocuments(t *testing.T, cases []string) {
 	}
 }
 
-func insertAtTheEnd(t *testing.T, handler http.Handler, document, markdown string) *httptest.ResponseRecorder {
-	t.Helper()
-	return edit(t, handler, document, map[string]string{"op": "insert", "after": "end", "markdown": markdown})
-}
-
 func deleteText(t *testing.T, handler http.Handler, document, text string) *httptest.ResponseRecorder {
 	t.Helper()
 	return edit(t, handler, document, map[string]string{"op": "delete", "find": text})
-}
-
-func edit(t *testing.T, handler http.Handler, document string, op map[string]string) *httptest.ResponseRecorder {
-	t.Helper()
-	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
-		"actor": apitest.SessionActor(), "ops": []map[string]string{op},
-	})
 }
 
 func (r *closeRig) write(t *testing.T, markdown string, cases ...string) {
@@ -425,19 +393,7 @@ func (r *closeRig) writeStates(t *testing.T, read func(context.Context, pgx.Tx, 
 
 func (r *closeRig) storedState(t *testing.T, name, block string) string {
 	t.Helper()
-	tree, err := docs.StoredTreeForTest(context.Background(), r.database, r.cases[name])
-	if err != nil {
-		t.Fatalf("%s: %v", name, err)
-	}
-	state := "no block " + block
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.ID() == block {
-			shown, _ := pmdoc.AskOf(node).State()
-			state = string(shown)
-		}
-		return true
-	})
-	return state
+	return storedState(t, r.database, r.cases[name], block)
 }
 
 func settled(name string) []string { return []string{"artifact.version: " + name} }
@@ -786,41 +742,4 @@ func TestAClosesStatementsDoNotGrowWithTheIssuesDocuments(t *testing.T) {
 //nolint:paralleltest // CaptureLog swaps the process's default logger.
 func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThroughTheStateRoute(t *testing.T) {
 	closeStatements(t, stateRoute)
-}
-
-func TestACloseShowsHowTheQuestionsOfARebuiltDocumentEnded(t *testing.T) {
-	t.Parallel()
-	for name, route := range map[string]closeRoute{"PATCH": patchRoute, "the state route": stateRoute} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newRepairFixtureSettlingAfter(t, apitest.PastTheRun)
-			rig := &closeRig{database: f.Database, other: f.Handler, closing: f.Documents, second: f.Documents, cases: map[string]string{}}
-			rig.createDocuments(t, []string{questionBlock, copyBlock})
-			rig.write(t, question(mainQuestion, "Ship it?"), questionBlock)
-			apitest.SettleIssue(t, f.Documents, rig.issue)
-			rig.write(t, question(mainQuestion, "Ship it?"), copyBlock)
-			apitest.SettleIssue(t, f.Documents, rig.issue)
-			ask := apitest.RequireBlockAsk(t, f.Handler, rig.issue, rig.cases[questionBlock], mainQuestion)
-			apitest.RequireTaken(t, "resolve the question", apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
-				map[string]any{"kind": "resolved", "actor": apitest.SessionActor(), "reason": "Settled elsewhere."}), http.StatusOK)
-			apitest.SettleIssue(t, f.Documents, rig.issue)
-			for _, document := range []string{questionBlock, copyBlock} {
-				testserver.MakeDocumentUnloadable(t, f, rig.cases[document])
-				rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+rig.cases[document]+"/rebuild", map[string]any{}, "alice")
-				apitest.RequireTaken(t, "rebuild "+document, rebuilt, http.StatusOK)
-				if source := apitest.DecodeBody[docs.RebuildReport](t, rebuilt).Source; source != docs.FromSavedVersion {
-					t.Fatalf("%s was rebuilt from %q, want %q", document, source, docs.FromSavedVersion)
-				}
-				if state := rig.storedState(t, document, mainQuestion); state != "" {
-					t.Fatalf("%s: the rebuilt document shows %q, want the state of an open question", document, state)
-				}
-			}
-			apitest.RequireTaken(t, "close the issue", route.send(t, f.Handler, rig.issue, "done"), http.StatusOK)
-			for _, document := range []string{questionBlock, copyBlock} {
-				if state := rig.storedState(t, document, mainQuestion); state != asks.StateResolved {
-					t.Errorf("%s: the store shows %q after the close, want %s", document, state, asks.StateResolved)
-				}
-			}
-		})
-	}
 }

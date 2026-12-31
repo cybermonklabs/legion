@@ -21,10 +21,9 @@ func TestTheEventsOfADocumentUploadedDuringAClose(t *testing.T) {
 		name, method string
 		path         func(issue string) string
 		body         map[string]string
-		// The upload comes right after this statement of the close ran for the given time.
-		after string
-		times int
-		want  []string
+		uploadAfter  string
+		itsRun       int
+		want         []string
 	}{
 		{
 			"PATCH", http.MethodPatch, func(issue string) string { return "/api/v1/issues/" + issue }, map[string]string{"status": "done"},
@@ -39,14 +38,14 @@ func TestTheEventsOfADocumentUploadedDuringAClose(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
-			hook := &apitest.StatementHook{Request: "the close", SQL: route.after}
+			hook := &apitest.StatementHook{Request: "the close", SQL: route.uploadAfter}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Tracer: hook})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An upload during a close", "Context\n")
 			apitest.SettleNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 			before := apitest.IssueLastSeq(t, database, issue.Key)
 			ran := 0
 			hook.After = func() {
-				if ran++; ran == route.times {
+				if ran++; ran == route.itsRun {
 					testserver.UploadIssueDocument(t, handler, issue.Key, "late.md", apitest.CloseDecision)
 				}
 			}

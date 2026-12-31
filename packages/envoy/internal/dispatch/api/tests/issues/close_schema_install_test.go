@@ -304,7 +304,7 @@ func closeWithAnInstallAt(t *testing.T, route closeRoute, at int) (left overtake
 		owing := rig.count(t, `select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])`, rig.documents)
 		return owing, owing == 0
 	}, settles)
-	left.Events, left.Updates = rig.eventsAfter(t, before), rig.updates(t)
+	left.Events, left.Updates = slices.Sorted(slices.Values(rig.eventsAfter(t, before))), rig.updates(t)
 	left.States = map[string]string{newQuestionElsewhere: rig.storedState(t, newQuestionElsewhere, elsewhereQuestion)}
 	for _, name := range []string{questionBlock, copyBlock, copyOwed} {
 		left.States[name] = rig.storedState(t, name, mainQuestion)

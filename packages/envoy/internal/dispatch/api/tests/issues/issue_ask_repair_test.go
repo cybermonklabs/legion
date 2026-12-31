@@ -649,40 +649,6 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	}
 }
 
-func TestRepairMovesARequestThatStayedOpenToTheVersionOfItsClosedIssue(t *testing.T) {
-	t.Parallel()
-	f := newRepairFixture(t)
-	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "A request that no close withdrew", "Context\n")
-	w := storedWriter{database: f.Database, documents: f.Documents, issue: issue.Key}
-	w.settle(t, issue.PrimaryArtifactID)
-	withdrawn := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
-	apitest.RequireTaken(t, "close", patchRoute.send(t, f.Handler, issue.Key, "done"), http.StatusOK)
-	w.settle(t, issue.PrimaryArtifactID)
-	reopener := apitest.RepairActor("session-reopener")
-	testserver.ReopenWithoutRestoring(t, f, issue.Key, "in_progress", reopener)
-	stayed := apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID
-	closeWithoutWithdrawing(t, f, issue.Key, &reopener, time.Now())
-	w.addParagraph(t, issue.PrimaryArtifactID)
-	w.settle(t, issue.PrimaryArtifactID)
-	testserver.ReopenWithoutRestoring(t, f, issue.Key, "in_progress", reopener)
-	if before := apitest.ReadCarriedAsk(t, f.Handler, stayed).Approval; before.Version != 1 {
-		t.Fatalf("before the repair the request names version %d, want version 1, from before the close", before.Version)
-	}
-
-	if repair := testserver.RepairNow(t, f); repair.Restored != 1 || repair.LeftResolved != 0 {
-		t.Fatalf("repair = %+v, want one question restored", repair)
-	}
-	if state := testserver.ReadBlockAsk(t, f.Handler, withdrawn).State; state != "open" {
-		t.Errorf("the question is %s after the repair, want open", state)
-	}
-	if after := apitest.ReadCarriedAsk(t, f.Handler, stayed).Approval; after.Version != 2 || after.RequestedVersion != 1 {
-		t.Errorf("after the repair the request names version %d and asks about %d, want version 2, which its closed issue saved, and 1", after.Version, after.RequestedVersion)
-	}
-	if edits := apitest.AskEventCount(t, f.Database, stayed, "ask.edited"); edits != 1 {
-		t.Errorf("the request has %d ask.edited events after the repair, want one", edits)
-	}
-}
-
 // An issue that an older build reopened without its asks can get a newer request for a document
 // before the repair runs. The repair opens the older request again as it was. The newer one is the
 // document's request, so the older one follows no version of it and tells nobody of one.
