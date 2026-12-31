@@ -169,9 +169,9 @@ var (
 	//carry:part issues_codes.go
 
 	//carry:part identity_codes.go
-	PushOff                  = both("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
-	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
-	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
+	PushOff                  = v2Only("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
+	PushEndpointRefused      = v2Only("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
+	PushSubscriptionNotFound = v2Only("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
 	//carry:part documents_codes.go
 
 	//carry:part legion_codes.go
@@ -214,7 +214,7 @@ var (
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, a plan-document write could not lock the plan holder's changing issue in time, or a v1 plan-document write finds that the plan holder or its authority is no longer current. A stale-mark answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go

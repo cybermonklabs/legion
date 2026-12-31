@@ -74,10 +74,9 @@ type TaskImportWait struct {
 }
 
 type TaskImportPersonWait struct {
-	ID          string     `json:"id"`
-	AskID       string     `json:"ask_id"`
-	AskRevision int        `json:"ask_revision"`
-	Deadline    *time.Time `json:"deadline,omitempty"`
+	ID          string `json:"id"`
+	AskID       string `json:"ask_id"`
+	AskRevision int    `json:"ask_revision"`
 }
 
 type TaskWorkflowImportReceipt struct {
