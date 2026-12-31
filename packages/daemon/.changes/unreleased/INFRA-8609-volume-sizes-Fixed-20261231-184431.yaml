@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The size report of a nearly full pod volume now shows each path that a cache sweep can free, also when
+  another path has too many files to measure in time. The walk measures the paths that hold what a sweep
+  can free first, and no path can use all of the one minute that the walk has. A path that is cut short
+  shows the bytes counted until then: the notice says that it holds at least that much, and its size
+  carries `cut`. Before, one such path left the paths after it without a size.
+time: 2026-12-31T18:44:31Z
+custom:
+  Issue: INFRA-8609
