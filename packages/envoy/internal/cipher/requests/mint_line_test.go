@@ -42,8 +42,9 @@ func sha256Hex(token string) string {
 // bare token to the session writes one line of the value slot, naming that account and the
 // repositories of it the mint asked for; the proxy's read of a github-app profile of value app
 // writes one line of the value slot naming the App alone, since the App's JSON Web Token has no
-// account, repository or permission, whatever the profile names; and its read of an
-// anthropic-federation name writes one line naming the service account it was minted as. Each
+// account, repository or permission, whatever the profile names; its read of an
+// anthropic-federation name writes one line naming the service account it was minted as; and a
+// release of a tailscale-federation name to the session writes one line naming the client id. Each
 // line names the enrollment, the grant, the secret, the way, its reason (each of these releases
 // minted its own token: release-minted) and the type, and its sha256 is the
 // hex SHA-256 of the token. A session's release of a name behind the proxy mints nothing, so it
@@ -58,6 +59,8 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		bareToken      = "ghs_" + "AdaBareTokenOfOneRepository0003"
 		anthropicToken = "sk-ant-oat01-" + "FederationTokenMinted000004"
 		appJWT         = "eyJ" + "AppJSONWebTokenMinted0000000005"
+		tailnetToken   = "tskey-api-" + "FederatedTokenMinted00006"
+		tailnetClient  = "exampleCNTRL-exampleCNTRL"                       // policytest.TypeValue's tailscale-federation value
 		appID          = "123456"                                          // policytest.TypeValue's github-app value
 		serviceAccount = "robot-1@acme-deployment.iam.gserviceaccount.com" // policytest.TypeValue's anthropic-federation value
 	)
@@ -74,6 +77,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	retag(t, m,
 		policytest.TypeSecret("APP_KEY", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.TypeSecret("FEDERATION_KEY", fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)),
+		policytest.TypeSecret("TAILNET_READ", fixtureOperator, policy.TierAgent, policy.TypeTailscaleFederation, policytest.TypeValue(policy.TypeTailscaleFederation)),
 		policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"),
 	)
 	fixture := m.Minters
@@ -92,6 +96,9 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		policy.TypeAnthropicFederation: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: anthropicToken}, nil
 		}, Metadata: fixture[policy.TypeAnthropicFederation].Metadata},
+		policy.TypeTailscaleFederation: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			return secrets.Minted{Value: tailnetToken}, nil
+		}},
 	}
 
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")
@@ -105,6 +112,10 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	_, apps := grantOf(t, m, enr, key, "read the App's installations", "APP_KEY", "APP_ADA_TOKEN", "SECOND_TOKEN")
 	if release, err := m.Values(t.Context(), apps, enr, ReleaseCall{}); err != nil || release.Airlock == nil || release.Values["APP_ADA_TOKEN"] != bareToken {
 		t.Fatalf("Values(APP_KEY, APP_ADA_TOKEN, SECOND_TOKEN) = %+v, %v; want APP_KEY behind the proxy and APP_ADA_TOKEN's bare token handed over", release, err)
+	}
+	_, tailnet := grantOf(t, m, enr, key, "read the tailnet", "TAILNET_READ")
+	if release, err := m.Values(t.Context(), tailnet, enr, ReleaseCall{}); err != nil || release.Airlock != nil || release.Values["TAILNET_READ"] != tailnetToken {
+		t.Fatalf("Values(TAILNET_READ) = %+v, %v; want the access token handed over", release, err)
 	}
 	_, jwt := grantOf(t, m, enr, key, "read the App", "APP_JWT")
 	if release, err := m.Values(t.Context(), jwt, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
@@ -121,8 +132,8 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
 		t.Fatalf("Values(FEDERATION_KEY) = %+v, %v; want it released behind the anthropic kind", release, err)
 	}
-	if lines := mintLines(t, capture); len(lines) != 1 || lines[0]["sha256"] != sha256Hex(bareToken) {
-		t.Fatalf("the sessions' releases wrote the mint lines %v; want the bare token's alone: a name behind the proxy is minted by the proxy", lines)
+	if lines := mintLines(t, capture); len(lines) != 2 || lines[0]["sha256"] != sha256Hex(bareToken) || lines[1]["sha256"] != sha256Hex(tailnetToken) {
+		t.Fatalf("the sessions' releases wrote the mint lines %v; want those of the two tokens they were handed: a name behind the proxy is minted by the proxy", lines)
 	}
 	for _, grantID := range []string{apps, jwt, decided.GrantID} {
 		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
@@ -141,6 +152,8 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			"slot": SlotValue, "app": appID, "sha256": sha256Hex(appJWT)},
 		anthropicToken: {"enrollment": enr, "grant": decided.GrantID, "secret": "FEDERATION_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeAnthropicFederation,
 			"slot": SlotValue, "account": serviceAccount, "sha256": sha256Hex(anthropicToken)},
+		tailnetToken: {"enrollment": enr, "grant": tailnet, "secret": "TAILNET_READ", "way": "mint", "reason": "release-minted", "type": policy.TypeTailscaleFederation,
+			"slot": SlotValue, "client_id": tailnetClient, "sha256": sha256Hex(tailnetToken)},
 	}
 	lines := mintLines(t, capture)
 	if len(lines) != len(want) {
