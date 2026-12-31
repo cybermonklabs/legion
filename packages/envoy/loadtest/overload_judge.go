@@ -1105,7 +1105,7 @@ type overloadVerdict struct {
 func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	minutes := d.minutes()
 	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts(), Waits: d.waits()}
-	out.Pools = poolWaits(d.pools, d.steps[0].From, d.steps[len(d.steps)-1].To)
+	out.Pools = overloadPoolWaits(d.pools, d.steps[0].From, d.steps[len(d.steps)-1].To)
 	out.Lines = d.judge(minutes)
 	for _, l := range out.Lines {
 		out.Pass = out.Pass && l.Pass

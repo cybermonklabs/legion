@@ -88,7 +88,7 @@ type overloadPool struct {
 	AtMostMs int64  `json:"longest_wait_at_most_ms"`
 }
 
-func poolWaits(readings []poolReading, from, to time.Time) []overloadPool {
+func overloadPoolWaits(readings []poolReading, from, to time.Time) []overloadPool {
 	byServer := map[string][]poolReading{}
 	pools := map[string]*overloadPool{}
 	for _, r := range readings {

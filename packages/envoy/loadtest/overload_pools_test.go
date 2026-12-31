@@ -38,7 +38,7 @@ func TestTheOverloadPoolsWaitedNoLongerThanBetweenTwoFreeReadings(t *testing.T) 
 		{Pool: "rooms", Readings: 40, Unread: 2, Full: 5, AtMostMs: 4100},
 		{Pool: "requests", Readings: 80, Unread: 2, Full: 0, AtMostMs: 1600},
 	}
-	if got := poolWaits(readings, from, at(20)); !reflect.DeepEqual(got, want) {
+	if got := overloadPoolWaits(readings, from, at(20)); !reflect.DeepEqual(got, want) {
 		t.Errorf("the pools read\n%+v, want\n%+v", got, want)
 	}
 }
