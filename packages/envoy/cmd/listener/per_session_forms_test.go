@@ -230,6 +230,7 @@ func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 						asked[req.Sequence]++
 						fail := failing
 						mu.Unlock()
+						t.Logf("CUSTODY-REQ failsFirst=%t seq=%d session=%q role=%q stream=%q quarantined=%t consumer_seq=%d consumer=%q deliveries=%d fail=%t", failsFirst, req.Sequence, req.SessionID, req.Role, req.StreamID, req.Quarantined, req.ConsumerSequence, req.ConsumerName, req.ConsumerDeliveries, fail)
 						if fail {
 							return nil, errors.New("custody is unavailable")
 						}
@@ -276,6 +277,7 @@ func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 					}
 				}
 			}
+			t.Logf("CUSTODY-SEQ failsFirst=%t classless=%v deliberate=%v", failsFirst, sequences, deliberateAt)
 			payload, key := servingDispatchAside(t, replaced, "")
 			aside := contracts.AgentSendEnvelope(replaced, key, contracts.Message{Source: "dispatch", Text: "Please take this manuscript.", Payload: payload})
 			ack, err := storeServingDispatchSend(t, client, aside)
