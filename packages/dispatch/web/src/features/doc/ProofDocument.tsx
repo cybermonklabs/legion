@@ -93,13 +93,11 @@ import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import {
-  blockHeldUntilCards,
   CARDS_WAITING_ATTRIBUTE,
   CardsWaiting,
   HostedAskCard,
   keepCaretAboveCards,
   MARKS_HELD_ATTRIBUTE,
-  markHeldUntilCards,
 } from "./cards-wait";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
@@ -706,7 +704,7 @@ export function ProofDocument({
           followedHashRef.current = linkHash;
           window.history.replaceState(null, "", linkHash);
         }
-        return !blockHeldUntilCards(handle.view.dom, whole) && handle.focusBlock(whole, { reveal });
+        return handle.focusBlock(whole, { reveal });
       });
     },
     [focusInEditor]
@@ -935,19 +933,10 @@ export function ProofDocument({
           },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
-              if (bound)
-                focusInEditor(
-                  (reveal) =>
-                    !blockHeldUntilCards(handle.view.dom, blockId) &&
-                    handle.focusBlock(blockId, { reveal })
-                );
+              if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
             });
           },
-          focusMark: (markId) =>
-            focusInEditor(
-              (reveal) =>
-                !markHeldUntilCards(handle.view.dom, markId) && handle.focusMark(markId, { reveal })
-            ),
+          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
           removeMark: (markId) => handle.removeMark(markId),
           remarkMark: (markId, kind, quote, placement) =>
             handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
@@ -1442,14 +1431,7 @@ export function ProofDocument({
                     return;
                   }
                   window.location.hash = blockFragment(blockID);
-                  focusInEditor((reveal) => {
-                    const editor = editorRef.current;
-                    return (
-                      editor !== undefined &&
-                      !blockHeldUntilCards(editor.view.dom, blockID) &&
-                      editor.focusBlock(blockID, { reveal })
-                    );
-                  });
+                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
                 title={tooltips ? (question ?? openDecision.question) : undefined}
               >
@@ -1569,14 +1551,9 @@ export function ProofDocument({
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);
-                          focusInEditor((reveal) => {
-                            const editor = editorRef.current;
-                            return (
-                              editor !== undefined &&
-                              !blockHeldUntilCards(editor.view.dom, block.id) &&
-                              editor.focusBlock(block.id, { reveal })
-                            );
-                          });
+                          focusInEditor((reveal) =>
+                            editorRef.current?.focusBlock(block.id, { reveal })
+                          );
                         }}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
                         type="button"

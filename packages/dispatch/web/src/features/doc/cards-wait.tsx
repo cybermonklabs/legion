@@ -6,7 +6,6 @@ import { skeletonBg } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { askCardFailed, askCardWaits, retryAskCard, useAskCardCode } from "../inbox/ask-card-code";
 import type { DocumentOwner } from "../refs/routes";
-import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 
 export const CARDS_WAITING_ATTRIBUTE = "data-ask-cards-waiting";
 
@@ -23,10 +22,6 @@ const CARDS_WAITING_RULES = [
   `${WAITING} [data-ask-cards-rows] { display: none; }`,
   `${WAITING}:has(.ProseMirror ${ASK_BLOCK}) [data-ask-cards-rows] { display: block; }`,
 ].join("\n");
-
-function attributeValue(value: string): string {
-  return value.replace(/["\\]/g, "\\$&");
-}
 
 function hiddenUntilCards(editorRoot: Element, target: Element | null): boolean {
   if (target === null || editorRoot.closest(`[${CARDS_WAITING_ATTRIBUTE}]`) === null) {
@@ -65,20 +60,6 @@ export function keepCaretAboveCards(editorRoot: HTMLElement): () => void {
   };
   document.addEventListener("selectionchange", kept);
   return () => document.removeEventListener("selectionchange", kept);
-}
-
-export function blockHeldUntilCards(editorRoot: Element, blockId: string): boolean {
-  return hiddenUntilCards(
-    editorRoot,
-    editorRoot.querySelector(`[${BLOCK_ID_ATTRIBUTE}="${attributeValue(blockId)}"]`)
-  );
-}
-
-export function markHeldUntilCards(editorRoot: Element, markId: string): boolean {
-  return hiddenUntilCards(
-    editorRoot,
-    editorRoot.querySelector(`[data-id="${attributeValue(markId)}"]`)
-  );
 }
 
 export function CardsWaiting(): ReactNode {
