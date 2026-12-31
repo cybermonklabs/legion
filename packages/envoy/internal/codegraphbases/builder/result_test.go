@@ -14,7 +14,7 @@ import (
 func TestEachRepositoryModeWritesTheRunSchema(t *testing.T) {
 	t.Parallel()
 	schema := receiptSchema(t, "run-result.schema.json")
-	for _, kind := range []jobspec.Kind{jobspec.Full, jobspec.Update, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire, jobspec.FetchProbe} {
+	for _, kind := range []jobspec.Kind{jobspec.Full, jobspec.Update, jobspec.InitializeIndex, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire, jobspec.FetchProbe} {
 		t.Run(string(kind), func(t *testing.T) {
 			j := testBuildJob(kind)
 			j.result.Job = "builder-job-from-worker"

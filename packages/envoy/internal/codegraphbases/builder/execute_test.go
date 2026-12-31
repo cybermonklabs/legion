@@ -158,6 +158,67 @@ func TestExecuteListPublishesAndRecordsTenantRun(t *testing.T) {
 }
 
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
+func TestExecuteInitializeIndexWritesOnlyWithBothRolesVerified(t *testing.T) {
+	for _, centralVerified := range []bool{true, false} {
+		t.Run(fmt.Sprintf("central_verified=%t", centralVerified), func(t *testing.T) {
+			fake, store := newPublicationStore(t)
+			fake.put(publicationWest, "v1/bucket-role.json", []byte(`{"role":"production"}`), fake.now())
+			if centralVerified {
+				fake.put(publicationCentral, "v1/bucket-role.json", []byte(`{"role":"production"}`), fake.now())
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/computeMetadata/v1/") {
+					serveBuilderFixtureMetadata(w, r, "example-central")
+					return
+				}
+				fake.serve(w, r)
+			}))
+			defer server.Close()
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+			t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+			t.Setenv("POD_JOB_NAME", "example-initialize-index")
+			t.Setenv("POD_NAMESPACE", "builds")
+			t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
+			t.Setenv("POD_UID", fixturePodUID)
+			t.Setenv("CODEGRAPH_BASES_FAULT", "")
+			engine := publicationEngine()
+			production := codegraphbases.BucketPair{"example-west": publicationWest, "example-central": publicationCentral}
+			req := Request{
+				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Attempt: 1, Engine: engine,
+				Run: "00000000-0000-4000-8000-000000000041", DefaultBranch: "main",
+				Sources: codegraphbases.Sources{Revision: 1, Sources: []codegraphbases.Source{
+					{Repo: publicationRepo, RepositoryID: publicationRepositoryID, DefaultBranch: "main"},
+				}},
+				Buckets: production, ProductionBuckets: production,
+				TestBuckets: codegraphbases.BucketPair{"example-west": "example-test-west", "example-central": "example-test-central"},
+			}
+			err := Execute(t.Context(), jobspec.InitializeIndex, req, io.Discard)
+			var indexed []string
+			for _, bucket := range []string{publicationWest, publicationCentral} {
+				if _, present := fake.object(bucket, publicationIndex(engine)); present {
+					indexed = append(indexed, bucket)
+				}
+			}
+			if !centralVerified {
+				if err == nil || len(indexed) != 0 {
+					t.Fatalf("initialize-index with an unverified central role: indexed %v, error %v", indexed, err)
+				}
+				return
+			}
+			if err != nil || len(indexed) != 2 {
+				t.Fatalf("initialize-index with both roles verified: indexed %v, error %v", indexed, err)
+			}
+			for _, bucket := range indexed {
+				index, err := store.ReadIndexForEngine(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine)
+				if err != nil || len(index.Entries) != 0 || len(index.Retired) != 0 || len(index.Withdrawn) != 0 {
+					t.Fatalf("%s initialized index = %+v, %v", bucket, index, err)
+				}
+			}
+		})
+	}
+}
+
+// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
 func TestExecuteUpdateDistinguishesParentDownloadFailureFromMissingObjects(t *testing.T) {
 	const job = "example-parent-update"
 	const throttledMessage = "temporary read quota exceeded for this parent generation"

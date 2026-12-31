@@ -257,6 +257,40 @@ func TestListRequestRejectsUnverifiedIdentity(t *testing.T) {
 	}
 }
 
+func initializeIndexRequest() Request {
+	req := sourceBuildRequest()
+	req.Engine.Settings = map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "1000"}
+	req.Run = "00000000-0000-4000-8000-000000000041"
+	req.Commit, req.RunSequence, req.WithdrawGeneration, req.BrokerURL = "", 0, "", ""
+	return req
+}
+
+func TestInitializeIndexRequestCarriesOnlyChainIdentity(t *testing.T) {
+	if err := initializeIndexRequest().Validate(jobspec.InitializeIndex); err != nil {
+		t.Fatalf("chain initialization request: %v", err)
+	}
+	for name, change := range map[string]func(*Request){
+		"run name":        func(r *Request) { r.Run = "example-run-1" },
+		"run sequence":    func(r *Request) { r.RunSequence = 1 },
+		"commit":          func(r *Request) { r.Commit = strings.Repeat("a", 40) },
+		"predecessor":     func(r *Request) { r.Predecessor = "00000000-0000-4000-8000-000000000001" },
+		"withdrawal":      func(r *Request) { r.WithdrawGeneration = "00000000-0000-4000-8000-000000000001" },
+		"source bundle":   func(r *Request) { r.Bundle = &SourceBundle{Bucket: "example-source", RepositoryID: r.RepositoryID} },
+		"broker":          func(r *Request) { r.BrokerURL = "https://broker.invalid" },
+		"engine release":  func(r *Request) { r.Engine.Release = "" },
+		"engine settings": func(r *Request) { r.Engine.Settings = nil },
+		"removed source":  func(r *Request) { r.Sources.Sources = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := initializeIndexRequest()
+			change(&req)
+			if err := req.Validate(jobspec.InitializeIndex); err == nil {
+				t.Fatal("accepted an initialize-index request beyond the chain identity")
+			}
+		})
+	}
+}
+
 func TestRequestRequiresExactStagedBundleIdentity(t *testing.T) {
 	const object = "acceptance/example-run-1/v1/github.com/example/source/repositories/12345/source.bundle"
 	for _, tc := range []struct {

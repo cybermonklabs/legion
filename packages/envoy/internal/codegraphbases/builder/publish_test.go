@@ -393,6 +393,50 @@ func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 	}
 }
 
+func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
+	engine := publicationEngine()
+	otherEngine := strings.Repeat("e", 64)
+	seeded := publicationGeneration(7)
+	for _, tc := range []struct {
+		name         string
+		engineHash   string
+		repositoryID int64
+		refused      bool
+		integrity    bool
+	}{
+		{name: "seed_receipt", engineHash: engine.Hash, repositoryID: publicationRepositoryID, refused: true},
+		{name: "foreign_receipt", engineHash: engine.Hash, repositoryID: publicationRepositoryID + 1, refused: true, integrity: true},
+		{name: "other_engine_receipt", engineHash: otherEngine, repositoryID: publicationRepositoryID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newPublicationStore(t)
+			receipt := publicationEnginePrefix + tc.engineHash + "/seed-receipts/" + seeded + ".json"
+			body, err := json.Marshal(map[string]any{
+				"repo": publicationRepo, "repositoryId": tc.repositoryID, "engine": tc.engineHash, "generation": seeded,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.put(publicationWest, receipt, body, fake.now())
+			backend := jobStorage{store: store, request: Request{
+				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+			}, stderr: io.Discard}
+			err = backend.operations(jobspec.InitializeIndex, "", "", "").maintain(t.Context(), publicationWest)
+			_, indexed := fake.object(publicationWest, publicationIndex(engine))
+			if !tc.refused {
+				if err != nil || !indexed {
+					t.Fatalf("a receipt outside the chain blocked initialization: indexed=%t error=%v", indexed, err)
+				}
+				return
+			}
+			if err == nil || indexed || !strings.Contains(err.Error(), "gs://"+publicationWest+"/"+receipt) ||
+				errors.Is(err, codegraphbases.ErrObjectIntegrity) != tc.integrity {
+				t.Fatalf("initialize-index beside %s: indexed=%t error=%v, want a refusal naming the receipt (integrity %t)", tc.name, indexed, err, tc.integrity)
+			}
+		})
+	}
+}
+
 func TestStoredIndexReadRefusesMisCasedEntries(t *testing.T) {
 	t.Parallel()
 	fake, store := newPublicationStore(t)
