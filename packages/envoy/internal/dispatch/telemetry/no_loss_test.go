@@ -93,7 +93,9 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	options.Replicas = 2
 	options.KeepSchema = fixture == keptLiveMigration
 	options.Migrations = len(migrations)
+	t.Logf("probe-time: begin %s", time.Now().UTC().Format(time.RFC3339Nano))
 	store := telemetrytest.Start(t, options)
+	t.Logf("probe-time: started %s", time.Now().UTC().Format(time.RFC3339Nano))
 	applied := store.MigrateSchema(t)
 	switch {
 	case len(applied) == len(migrations):
@@ -106,7 +108,9 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	for _, server := range store.Servers() {
 		t.Logf("%s starts with these rows outside the migration ledger (table, rows): %s", server, cmp.Or(strings.ReplaceAll(store.QueryOn(t, server, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table"), "\n", "; "), "none"))
 	}
+	t.Logf("probe-time: before clean start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	requireCleanStart(t, store)
+	t.Logf("probe-time: after clean start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	store.StartReader(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
@@ -114,6 +118,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	if servers := store.Servers(); len(servers) != 2 {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
+	t.Logf("probe-time: setup done %s", time.Now().UTC().Format(time.RFC3339Nano))
 	return store
 }
 

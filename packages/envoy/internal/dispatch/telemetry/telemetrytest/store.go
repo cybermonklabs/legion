@@ -606,12 +606,16 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		if s.migrations <= 0 {
 			t.Fatalf("the two-replica store was reset, but Options.Migrations is %d, so whether its first migration applies every one is unknown", s.migrations)
 		}
+	t.Logf("probe-time: before mark %s", time.Now().UTC().Format(time.RFC3339Nano))
 		mark = s.markServers(t)
+	t.Logf("probe-time: after mark %s", time.Now().UTC().Format(time.RFC3339Nano))
 	}
+	t.Logf("probe-time: before migrate %s", time.Now().UTC().Format(time.RFC3339Nano))
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
+	t.Logf("probe-time: after migrate %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("applied %d migrations to the store on %s", len(applied), strings.Join(s.Servers(), ", "))
 	if !live {
 		return applied
@@ -632,6 +636,7 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 			t.Fatalf("the store was reset, so its first migration applies every version that each replica's ledger then holds, but %s holds %s and the migration applied %v", server.Name, held, applied)
 		}
 	}
+	t.Logf("probe-time: after ledger %s", time.Now().UTC().Format(time.RFC3339Nano))
 	for _, server := range s.servers {
 		if held := s.QueryOn(t, server.Name, Admin, "SELECT arrayStringConcat(groupArray(token), ',') FROM "+liveMark); held != mark {
 			t.Fatalf("%s started again after the store marked it before the migration: its Memory table %s holds %q, not the mark %s, so the migration did not run on two live replicas", server.Name, liveMark, held, mark)
@@ -640,6 +645,7 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 			t.Fatalf("drop %s on %s: %v", liveMark, server.Name, err)
 		}
 	}
+	t.Logf("probe-time: after mark check %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("the two replicas ran from before the migration to after it (each still held the mark %s), and each one's ledger holds the %d versions it applied", mark, len(applied))
 	liveMigrated.Store(true)
 	return applied
