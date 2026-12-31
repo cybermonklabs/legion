@@ -506,3 +506,63 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_signed_as_next_1",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + ["-t", "'trades once for a typed input.s session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "signed-as-next"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "control_signed_as_next_2",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + ["-t", "'signs a BTW.s answer as the session it was asked of'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "signed-as-next"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "control_signed_as_next_3",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + ["-t", "'trades once for a BTW.s session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "signed-as-next"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "control_credential_dropped_4",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + ["-t", "'trades once for a typed input.s session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "credential-dropped"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "control_credential_dropped_5",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + ["-t", "'trades once for a BTW.s session'"],
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "credential-dropped"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)

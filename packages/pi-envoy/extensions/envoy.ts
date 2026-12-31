@@ -2111,7 +2111,7 @@ function installDispatchReply(
     }
     try {
       await postDeliveryReply(
-        await dispatchConfigFor(replySessionID),
+        await dispatchConfigFor(process.env["LEGION_CONTROL"] === "signed-as-next" ? vars.sessionID : replySessionID),
         replySessionID,
         delivery,
         result,
@@ -8777,7 +8777,7 @@ function installReconcile(
     );
     leftSessions.delete(host);
     for (const other of leftSessions) {
-      if (heldSessions.has(other)) continue;
+      if (!(process.env["LEGION_CONTROL"] === "credential-dropped") && heldSessions.has(other)) continue;
       forgetBrokerSession(other);
       leftSessions.delete(other);
     }
