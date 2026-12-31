@@ -1,0 +1,15 @@
+# nats-loss-counts-read-without-the-lock: a trade reads its counts without a lock, so a loss does not wait for the token that the trade is about to store.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestATokenInTheMakingEndsWithTheLoss
+# must fail: TestEveryDoorHoldsItsCounts
+--- a/packages/envoy/internal/cipher/accesscount/accesscount.go
++++ b/packages/envoy/internal/cipher/accesscount/accesscount.go
+@@ -125,7 +125,7 @@
+ 	if len(names) == 0 {
+ 		return counts, nil
+ 	}
+-	err := underLocks(ctx, tx, `pg_advisory_xact_lock_shared`, names, `select asked.kind, asked.name, coalesce(c.count, 0)
++	err := underLocks(ctx, tx, `abs`, names, `select asked.kind, asked.name, coalesce(c.count, 0)
+ 		from `+asked+` left join access_counts c using (kind, name)`, func(rows pgx.Rows) error {
+ 		var name Name
+ 		var count int64
