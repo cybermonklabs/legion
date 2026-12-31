@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -8,10 +9,11 @@ import (
 
 func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"control_unchanged", "build", "send", "completion"} {
+	for _, phase := range []string{"control_unchanged", "build", "send", "completion", "control_completed", "lost_work", "timeout"} {
 		t.Run(phase, func(t *testing.T) {
 			s, _, st := stagingFixture(t)
-			if phase == "send" || phase == "completion" {
+			completed := phase == "control_completed" || phase == "lost_work" || phase == "timeout"
+			if phase == "send" || phase == "completion" || completed {
 				if ok, err := s.RecordStagingBuild(t.Context(), st.Repo, st.ID, "sha", "tree", []string{"c1", "sha"}); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
@@ -19,11 +21,16 @@ func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 					t.Fatal(ok, err)
 				}
 			}
-			if phase == "completion" {
+			if phase == "completion" || completed {
 				if ok, err := s.MarkPushSent(t.Context(), st.Repo, st.ID, 1); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 				if ok, err := s.RecordStagingRun(t.Context(), st.Repo, st.ID, 1, 101); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			if completed {
+				if ok, err := s.RecordStagingCompletion(t.Context(), st.Repo, st.ID, 1, 101); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			}
@@ -44,12 +51,20 @@ func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 				if ok, err := s.RecordStagingCompletion(t.Context(), st.Repo, st.ID, 1, 101); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
+			case "lost_work":
+				if _, ok, err := s.ObserveCancels(t.Context(), st.Repo, st.ID, 1, 101, []string{"start"}, []int{}, mergebot.PushOutsideCancel); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			case "timeout":
+				if ok, err := s.RecordStagingTimeout(t.Context(), st.Repo, st.ID, 1, 101, []string{"slow test"}); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
 			}
 			ended, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, before.Progress(), "expired snapshot", mergebot.ModeLand)
-			if err != nil || ended != (phase == "control_unchanged") {
+			if err != nil || ended != strings.HasPrefix(phase, "control_") {
 				t.Fatalf("stalled fence after %s = %v %v", phase, ended, err)
 			}
-			if phase != "control_unchanged" {
+			if !strings.HasPrefix(phase, "control_") {
 				got, _, active, err := s.InFlightStaging(t.Context(), st.Repo)
 				if err != nil || !active || got.Verdict != "" {
 					t.Fatalf("stale stall overwrote progress: %+v %v %v", got, active, err)

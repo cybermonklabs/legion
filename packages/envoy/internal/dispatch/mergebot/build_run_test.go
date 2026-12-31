@@ -48,7 +48,7 @@ func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UU
 	return true, nil
 }
 
-func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, works []string) (map[string]int, bool, error) {
+func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, works []string, _ []int, _ string) (map[string]int, bool, error) {
 	if s.cancels == nil {
 		s.cancels = map[string]int{}
 	}
@@ -72,11 +72,10 @@ func (r *buildRig) bot() (*Bot, *buildStagings) {
 func (r *buildRig) stepBot(b *Bot) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
-	tester := b.testerOf(r.s)
-	if tester == nil {
+	if b.testerOf(r.s) == nil {
 		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
 	}
-	if _, err := tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err != nil {
+	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil {
 		r.t.Fatalf("step: %v", err)
 	}
 }
@@ -89,6 +88,22 @@ func (r *buildRig) lostRun(run jobRun) BuildRead {
 	}
 	r.run(r.jobsOf(BuildRolePlan)[0], run)
 	return r.read()
+}
+
+// A recovery stored for a push is the build-service tester's too: here an earlier build stored the
+// push's lost work with no reason and no named pull requests, which the store keeps as the push's
+// one recovery. The tester goes on with that recovery and reads the build service no more.
+func TestMergeBotBuildServiceResumesAStoredRecovery(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.push.Cancelled, r.push.CancelReason = []string{BuildServiceWork}, PushOutsideCancel
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if plans := r.jobsOf(BuildRolePlan); len(plans) != 0 || len(stagings.ended) != 0 || stagings.cancels[BuildServiceWork] != 1 ||
+		len(stagings.pushes) != 1 || stagings.pushes[0].N != r.push.N+1 || stagings.pushes[0].Reason != PushOutsideCancel {
+		t.Fatalf("plans %v, ends %v, cancels %v, pushes %+v: want the stored recovery's next push and no build-service read",
+			plans, stagings.ended, stagings.cancels, stagings.pushes)
+	}
 }
 
 func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
@@ -703,7 +718,7 @@ func checkBuildServiceTransportRetry(t *testing.T, class, detail string, actionE
 	const label = "//a:a_test"
 	const blocked = "//c:c_test"
 	r.targets = append(r.targets, buildTarget{Label: blocked, Test: true})
-	const prefix = "automation/merge-bot/01940000-0000-7000-8000-000000000001/"
+	const prefix = "automation/merge-bot-build/01940000-0000-7000-8000-000000000001/"
 	r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
 	members := slices.Clone(r.s.Members)
 	for _, nextRef := range []string{prefix + "2", prefix + "3", ""} {

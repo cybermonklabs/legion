@@ -74,7 +74,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, buildPushes, createdOnPush 
 			if i > 0 {
 				reason = mergebot.PushOutsideCancel
 			}
-			push := mergebot.StagingPush{N: buildPush, Ref: "automation/merge-bot/" + staging.ID.String() + "/" + strconv.Itoa(buildPush), Reason: reason}
+			push := mergebot.StagingPush{N: buildPush, Ref: "automation/merge-bot-build/" + staging.ID.String() + "/" + strconv.Itoa(buildPush), Reason: reason}
 			if ok, err := s.IntendPush(ctx, group.Repo, staging.ID, i, 0, push); err != nil || !ok {
 				t.Fatalf("intend push %d: %t %v", buildPush, ok, err)
 			}

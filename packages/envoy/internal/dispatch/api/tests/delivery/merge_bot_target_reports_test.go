@@ -55,7 +55,7 @@ func stageForTargetReports(t *testing.T, db *store.Store) mergebot.Staging {
 func sendTargetReportPush(t *testing.T, db *store.Store, s mergebot.Staging, push int, reason string) {
 	t.Helper()
 	records := mergebotstore.New(db.Pool)
-	p := mergebot.StagingPush{N: push, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, push), Reason: reason}
+	p := mergebot.StagingPush{N: push, Ref: fmt.Sprintf("automation/merge-bot-build/%s/%d", s.ID, push), Reason: reason}
 	if ok, err := records.IntendPush(t.Context(), s.Repo, s.ID, push-1, 0, p); err != nil || !ok {
 		t.Fatalf("intend staging push %d: %t, %v", push, ok, err)
 	}
