@@ -188,16 +188,16 @@ type reconcileEventKey struct {
 	id    int64
 }
 
-// reconcileEvents reads each Dispatch event at most once in one reconcile, and keeps Dispatch's answer
-// whether it stores the event or not.
+// reconcileEvents reads each stored Dispatch event at most once in one reconcile, and keeps whether
+// Dispatch's last answer for an event was that it stores none.
 type reconcileEvents struct {
-	q      *taskIssueQueue
-	stored map[reconcileEventKey]json.RawMessage
-	absent map[reconcileEventKey]bool
+	q          *taskIssueQueue
+	stored     map[reconcileEventKey]json.RawMessage
+	absentKeys map[reconcileEventKey]bool
 }
 
 func (q *taskIssueQueue) reconcileEventReader() *reconcileEvents {
-	return &reconcileEvents{q: q, stored: make(map[reconcileEventKey]json.RawMessage), absent: make(map[reconcileEventKey]bool)}
+	return &reconcileEvents{q: q, stored: make(map[reconcileEventKey]json.RawMessage), absentKeys: make(map[reconcileEventKey]bool)}
 }
 
 func (e *reconcileEvents) read(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
@@ -205,24 +205,19 @@ func (e *reconcileEvents) read(ctx context.Context, issue string, id int64) (jso
 	if raw, ok := e.stored[key]; ok {
 		return raw, true, nil
 	}
-	if e.absent[key] {
-		return nil, false, nil
-	}
 	raw, found, err := e.q.work.dispatch.IssueEvent(ctx, issue, id)
 	if err == nil {
 		if found {
 			e.stored[key] = raw
-		} else {
-			e.absent[key] = true
 		}
+		e.absentKeys[key] = !found
 	}
 	return raw, found, err
 }
 
-func (e *reconcileEvents) answered(issue string, id int64) bool {
-	key := reconcileEventKey{issue: issue, id: id}
-	_, stored := e.stored[key]
-	return stored || e.absent[key]
+// absent reports whether Dispatch answered a read of the event in this reconcile that it stores none.
+func (e *reconcileEvents) absent(issue string, id int64) bool {
+	return e.absentKeys[reconcileEventKey{issue: issue, id: id}]
 }
 
 type workflowBehindError struct {
@@ -234,30 +229,27 @@ func (e workflowBehindError) Error() string {
 	return fmt.Sprintf("workflow of %s is at revision %d, need at least %d", e.issue, e.shown, e.need)
 }
 
-// reconcile reads hint's issue and applies what Dispatch shows. A notification of the project's own
-// issue whose read cannot settle, because the workflow read is behind the notification or a read of
-// the event it names found nothing, is checked against Dispatch's store. Where Dispatch stores no event
-// of its id under its issue at its revision and kind, reconcile answers
-// intake.DispatchEventNotStoredError, and the intake drops the notification once instead of returning
-// it each time: such a notification is forged or misaddressed, and it applies nothing.
+// reconcile reads hint's issue and applies what Dispatch shows. For a notification of the project's
+// own issue that cannot settle, it tells the intake whether Dispatch stores the event the
+// notification names, without a read of its own: where the reconcile already read that event by id
+// and Dispatch stores none, reconcile answers intake.DispatchEventNotStoredError; where the
+// workflow read is behind the notification, it answers intake.DispatchEventUnconfirmedError, and the
+// intake asks Dispatch by id only once the notification is old. The intake drops a notification whose
+// event Dispatch does not store once instead of giving it back each time: it is forged or
+// misaddressed, and it applies nothing.
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
 	events := q.reconcileEventReader()
 	err := q.reconcileWith(ctx, hint, events)
 	if err == nil || ctx.Err() != nil || hint.Event <= 0 || hint.Revision <= 0 || !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		return err
 	}
-	var behind workflowBehindError
-	if !errors.As(err, &behind) && !events.answered(hint.Issue, hint.Event) {
+	if behind := (workflowBehindError{}); errors.As(err, &behind) {
+		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
+	}
+	if !events.absent(hint.Issue, hint.Event) {
 		return err
 	}
-	stored, answer, readErr := intake.TaskEventStored(ctx, events.read, hint)
-	if readErr != nil {
-		return errors.Join(err, readErr)
-	}
-	if stored {
-		return err
-	}
-	return &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Answer: answer}
+	return &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 }
 
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
