@@ -331,10 +331,6 @@ func validateIssueReference(value string) error {
 	return nil
 }
 
-func ParseBlockPointerValue(raw string) ([]string, error) {
-	return parseBlockPointerValue(raw, false, false)
-}
-
 func parseBlockPointerValue(raw string, allowIssueNeeds, allowRequirementNodes bool) ([]string, error) {
 	if raw == "" {
 		return []string{}, nil

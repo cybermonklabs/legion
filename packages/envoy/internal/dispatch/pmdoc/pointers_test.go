@@ -44,12 +44,12 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 	t.Parallel()
 	attr := BlockAttributeSchema{Kind: "block[]", Targets: []string{"requirement"}}
 	for _, row := range sharedPointerRows(t) {
-		parsed, err := ParseBlockPointerValue(row.Value)
+		parsed, err := parseBlockPointerValue(row.Value, false, false)
 		name := row.Attribute
 		if name == "" {
 			name = "serves"
 			if (err == nil) != row.OK {
-				t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
+				t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
 			}
 			if err != nil {
 				// The refusal names what is wrong: the whole value, or the reference in it that is.
@@ -58,20 +58,20 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
 				}
 				if !named {
-					t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want the refusal to name the value", row.Value, row.Why, err)
+					t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want the refusal to name the value", row.Value, row.Why, err)
 				}
 				if !strings.Contains(err.Error(), row.Problem) {
-					t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want the refusal to say %q", row.Value, row.Why, err, row.Problem)
+					t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want the refusal to say %q", row.Value, row.Why, err, row.Problem)
 				}
 			}
 			if row.OK && strings.Join(parsed, " ") != row.Value {
-				t.Errorf("ParseBlockPointerValue(%q) = %q, want the references as written", row.Value, parsed)
+				t.Errorf("parseBlockPointerValue(%q) = %q, want the references as written", row.Value, parsed)
 			}
 		} else if err != nil {
-			t.Errorf("ParseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
+			t.Errorf("parseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
 		}
 		// Each row of an attribute's own rule is refused with its problem by every path; the other
-		// rows' problems are ParseBlockPointerValue's words, held above.
+		// rows' problems are parseBlockPointerValue's words, held above.
 		problem := ""
 		if row.Attribute != "" {
 			problem = row.Problem
@@ -200,8 +200,8 @@ func TestAPlanTasksServesNamesARequirementOfAConversationTree(t *testing.T) {
 			t.Errorf("validateAttributeValue(%s, %s, %q) (%s) = %v, want accepted %t", row.blockType, row.name, items, row.why, err, row.ok)
 		}
 	}
-	if _, err := ParseBlockPointerValue(node); err == nil {
-		t.Errorf("ParseBlockPointerValue(%q) took the address of a node; a reading that names no attribute takes block references alone", node)
+	if _, err := parseBlockPointerValue(node, false, false); err == nil {
+		t.Errorf("parseBlockPointerValue(%q) took the address of a node; a reading that names no attribute takes block references alone", node)
 	}
 	if parsed, err := ParseTypedBlockPointerValue("plan_task", "serves", "dispatch://CORE-1/spec#b-r1 "+node); err != nil || len(parsed) != 2 {
 		t.Errorf("ParseTypedBlockPointerValue(plan_task, serves) = %q, %v; want the block and the node", parsed, err)
