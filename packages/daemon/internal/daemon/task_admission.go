@@ -230,7 +230,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	// A read past a status no delivered event applied takes it from the current facts (R53), before
 	// admission decides on the listing.
 	for _, fact := range unseen {
-		if err := w.applyUnseenListedStatus(ctx, fact); err != nil {
+		attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		err := w.applyUnseenListedStatus(attempt, fact)
+		cancel()
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
