@@ -718,8 +718,8 @@ func TestTheBinaryStaysUntilTheEngineHasSaidItsLastWord(t *testing.T) {
 	}
 }
 
-// The engine has as many run requests open at most as the plug-in says, and takes the plug-in's lines in their order. So each new request
-// says how many ends it has taken, and the binaries of these can go: a run of many packages has no room for all of them.
+// The engine says of each run request when it asks nothing any more about its tests, and then their binary can go once another one needs
+// the room: a run of many packages has no room for all of them.
 func TestABinaryGoesOnceTheEngineHasTakenTheEndOfEachRunFromIt(t *testing.T) {
 	passes := "package p\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\nfunc TestTwo(t *testing.T) {}\n"
 	began, let := filepath.Join(t.TempDir(), "began"), filepath.Join(t.TempDir(), "go on")
@@ -786,13 +786,18 @@ func TestOne(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	taken := func(id int) {
+		t.Helper()
+		c.say(map[string]any{"taken": id})
+	}
 	run(2, "b TestOne")
 	ends(2)
-	are("after the first end, which the engine may not have taken,", "a b")
+	are("after the first end", "a b")
 	first, err := os.Stat(h.binary("example.com/project/b", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
+	taken(2)
 	run(3, "b TestTwo")
 	ends(3)
 	are("where a run came whose binary is one that could go", "a b")
@@ -805,10 +810,12 @@ func TestOne(t *testing.T) {
 	ends(1)
 	run(4, "c TestOne")
 	ends(4)
-	are("after the ends of both runs of b were taken, and perhaps not that of a, which began first,", "a c")
+	are("while the engine has taken one of the two runs of b, and not that of a,", "a b c")
+	taken(3)
+	taken(4)
 	run(5, "d TestOne")
 	ends(5)
-	are("after the end of a was taken too", "c d")
+	are("after it has taken all but that of a, which began first,", "a d")
 	if err := errors.Join(c.in.Close(), c.cmd.Wait()); err != nil {
 		t.Fatal(err)
 	}

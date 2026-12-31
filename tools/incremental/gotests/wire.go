@@ -145,6 +145,8 @@ type request struct {
 			Unit string `json:"unit"`
 		} `json:"units"`
 	} `json:"run"`
+	// Taken is the number of a run request that ended, and of whose tests the engine asks nothing any more.
+	Taken *uint64 `json:"taken"`
 }
 
 // speaker writes one line of JSON for each message, from any goroutine.

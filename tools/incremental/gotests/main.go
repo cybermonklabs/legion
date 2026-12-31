@@ -103,12 +103,8 @@ type plugin struct {
 	built map[string][]*built
 	// unbuilt has each test binary whose build failed.
 	unbuilt map[string]unbuilt
-
-	// ending is held while a line says that nothing more comes for a run request, so ended has them in the order of these lines:
-	// for each the binary that its tests ran from. The first taken of them are out of it again (leaveTaken).
-	ending sync.Mutex
-	ended  []*built
-	taken  int
+	// ended has the binary that the tests of each run request ran from, which ended and which the engine has not taken yet.
+	ended map[uint64]*built
 }
 
 // builders is how many packages are built at the same time until the first of them is built, whatever -p says. Each build is a go
@@ -212,14 +208,14 @@ func run() error {
 		takes = manyRuns
 	}
 	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.
-	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes, "hears": []string{"PWD"}}); err != nil {
+	about := map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes, "taken": true, "hears": []string{"PWD"}}
+	if err := p.say.tell("plugin", about); err != nil {
 		return err
 	}
 	var running sync.WaitGroup
 	defer p.leaveBuilt()
 	defer running.Wait()
 	defer stop() // first of these, so that what still runs ends
-	runs := 0
 	return requests(os.Stdin, func(r request) error {
 		switch {
 		case r.Answer != nil:
@@ -231,11 +227,8 @@ func run() error {
 			for i, u := range r.Run.Units {
 				units[i] = u.Unit
 			}
-			// With this one the engine has this many of them open at most, so it has taken the ends of all others.
-			runs++
-			taken := runs - takes
 			running.Go(func() {
-				at, err := p.run(ctx, units, taken)
+				at, err := p.run(ctx, units)
 				if err != nil {
 					err = p.say.tell("failed", err.Error())
 				} else {
@@ -245,6 +238,8 @@ func run() error {
 					fmt.Fprintln(os.Stderr, "gotests:", err)
 				}
 			})
+		case r.Taken != nil:
+			p.took(*r.Taken)
 		}
 		return nil
 	})
@@ -367,9 +362,9 @@ func (p *plugin) inPlace(build func() error) error {
 	return err
 }
 
-// run does the work of these units, which are tests of one package, where the engine has taken the ends of this many run requests at
-// least. It gives the directory with their binary, or nil where somebody else built it.
-func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, error) {
+// run does the work of these units, which are tests of one package. It gives the directory with their binary, or nil where somebody
+// else built it.
+func (p *plugin) run(ctx context.Context, units []string) (*built, error) {
 	of, _, _ := strings.Cut(units[0], " ")
 	names := make([]string, len(units))
 	for i, u := range units {
@@ -408,7 +403,7 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	}
 	defer done()
 	// Not before builtOf, or the binary of this package could go and be built again, and not after the build, which needs the room.
-	p.leaveTaken(taken)
+	p.leaveTaken()
 	if _, err := p.imports.look(p.root, p.keep, b.imported, time.Time{}); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests:", err)
 	}
@@ -494,37 +489,44 @@ func (p *plugin) notBuilt(ctx context.Context, of string, tests []string, b *ana
 
 // end says that nothing more comes for a run request, whose tests ran from this binary.
 func (p *plugin) end(id uint64, at *built) error {
-	p.ending.Lock()
-	defer p.ending.Unlock()
-	p.ended = append(p.ended, at)
+	p.mu.Lock()
+	if p.ended == nil {
+		p.ended = map[uint64]*built{}
+	}
+	p.ended[id] = at
+	p.mu.Unlock()
 	return p.say.tell("done", id)
 }
 
-// leaveTaken takes away each binary about which the engine asks nothing any more, where it has taken the ends of this many run
-// requests at least. It takes them in the order in which the plug-in said them.
-func (p *plugin) leaveTaken(taken int) {
-	p.ending.Lock()
-	n := min(max(taken-p.taken, 0), len(p.ended))
-	ended := p.ended[:n:n]
-	p.ended, p.taken = p.ended[n:], p.taken+n
-	p.ending.Unlock()
+// took notes that the engine asks nothing any more about the tests of a run request.
+func (p *plugin) took(id uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, at := range ended {
-		if at == nil {
-			continue
-		}
-		if at.runs--; at.runs == 0 {
-			p.built[at.name] = slices.DeleteFunc(p.built[at.name], func(one *built) bool { return one == at })
-			at.leave()
-		}
+	if at := p.ended[id]; at != nil {
+		at.runs--
+	}
+	delete(p.ended, id)
+}
+
+// leaveTaken takes away each binary about which the engine asks nothing any more and from which no test runs now.
+func (p *plugin) leaveTaken() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for name, all := range p.built {
+		p.built[name] = slices.DeleteFunc(all, func(one *built) bool {
+			if one.runs > 0 {
+				return false
+			}
+			one.leave()
+			return true
+		})
 	}
 }
 
 // built is a directory with a test binary. The engine asks about each file that a test used when it takes the end of that test, and
-// that can be long after the plug-in has said it. So the directory stays until the engine has taken the end of each run request whose
-// tests ran from it, which leaveTaken knows when a later request comes, or until the engine has said its last word. As many
-// as there can be run requests at once are there at most: a run of many packages has no room for all of their binaries.
+// that can be long after the plug-in has said it. So the directory stays until the engine has said of each run request whose tests ran
+// from it that it needs nothing of them any more, and then until the next binary needs the room: another request can want the same
+// one. A run of many packages has no room for all of their binaries.
 //
 // Its name is the same in each run, since the record of a test that uses its own binary holds it. So a later run of the
 // same package takes the directory of an earlier one where the binary would be the same one.
@@ -533,7 +535,7 @@ type built struct {
 	at    home
 	leave func()
 	busy  bool
-	// runs counts the run requests that took this directory and whose end the engine may not have taken yet.
+	// runs counts the run requests that took this directory and of which the engine did not say yet that it took their end.
 	runs int
 	// asked says that the engine can still ask about this binary, since a test that ran from it may be kept. Nothing is built here
 	// again then.
