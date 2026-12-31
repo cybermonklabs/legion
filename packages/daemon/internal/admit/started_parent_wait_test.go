@@ -473,7 +473,8 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	}
 
 	closed := issue(t, pool, spChild)
-	closed.Phase, closed.Status = phase.Done, "done"
+	// The local check result closes the work before Dispatch records the close.
+	closed.Phase, closed.ClosedOnChecksAt = phase.Done, new(fixedNow)
 	putIssue(t, pool, closed)
 	spPass(t, pool, admission)
 
@@ -513,8 +514,14 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		}
 	}
 
+	const parkSeq = 3
 	applyMirrored(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person"}, admission.engine)
+		Seq: parkSeq, StatusMoveSeq: parkSeq, Type: "issue.updated", Status: "backlog",
+		Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person"}, admission.engine)
+	if got := issue(t, pool, spChild); got.StoppedBy != spChild || got.StopSeq != parkSeq || got.Phase != phase.Done || got.Generation != closed.Generation {
+		t.Fatalf("the child after the witnessed park = phase %s at generation %d, stopped by %q at %d; want the closed generation stopped by itself at %d",
+			got.Phase, got.Generation, got.StoppedBy, got.StopSeq, parkSeq)
+	}
 
 	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
