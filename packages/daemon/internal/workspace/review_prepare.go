@@ -487,11 +487,12 @@ type reviewNegotiatedFetchError struct {
 }
 
 var certificateRefusals = []string{"SSL certificate problem", "certificate verification failed", "server verification failed",
-	"certificate verify failed", "certificate subject name", "SSL peer certificate"}
+	"server cert verify failed", "certificate subject name", "common name from peer certificate", "SSL peer certificate"}
 
 func reviewTransportFailure(result Result) bool {
+	cause := causeLine.FindStringSubmatch(result.Stderr)
 	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr) ||
-		containsAny(result.Stderr, gitHubRefusals) || containsAny(result.Stderr, certificateRefusals)
+		containsAny(result.Stderr, gitHubRefusals) || cause != nil && containsAny(cause[1], certificateRefusals)
 }
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }

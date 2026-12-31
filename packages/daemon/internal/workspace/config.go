@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -603,9 +604,10 @@ func withoutIncludes(env, files []string) (direct, leftOut []string, err error) 
 }
 
 func sameConfigFile(include, file, home string) bool {
-	if rest, ok := strings.CutPrefix(include, "~/"); ok && home != "" {
-		include = filepath.Join(home, rest)
+	if include == file {
+		return true
 	}
+	include, file = expandHome(include, home), expandHome(file, home)
 	if include == file {
 		return true
 	}
@@ -617,6 +619,13 @@ func sameConfigFile(include, file, home string) bool {
 	return err == nil && os.SameFile(included, named)
 }
 
+func expandHome(path, home string) string {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok && home != "" {
+		return home + "/" + rest
+	}
+	return path
+}
+
 func environValue(env []string, key string) string {
 	for i := len(env) - 1; i >= 0; i-- {
 		if value, ok := strings.CutPrefix(env[i], key+"="); ok {
@@ -626,7 +635,7 @@ func environValue(env []string, key string) string {
 	return ""
 }
 
-var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^(url\..*\.insteadof|remote\..*\.url)$`}
+var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^url\..*\.insteadof$`}
 
 func rewritesTo(out string, hosts []string) []string {
 	var files []string
@@ -647,60 +656,44 @@ func rewritesTo(out string, hosts []string) []string {
 	return files
 }
 
-func namedHosts(args []string, out string) []string {
-	remotes := map[string]string{}
-	fields := strings.Split(out, "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		key, value, _ := strings.Cut(fields[i+1], "\n")
-		name, isRemote := strings.CutPrefix(key, "remote.")
-		if name, isURL := strings.CutSuffix(name, ".url"); isRemote && isURL {
-			remotes[name] = value
-		}
-	}
-	var urls []string
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			_, value, ok := strings.Cut(arg, "=")
-			if !ok {
-				continue
-			}
-			arg = value
-		}
-		if remote, ok := remotes[arg]; ok {
-			urls = append(urls, remote)
-		} else if strings.Contains(arg, "://") {
-			urls = append(urls, arg)
-		}
-	}
-	if remote, ok := remotes["origin"]; ok && len(urls) == 0 {
-		urls = append(urls, remote)
-	}
-	var hosts []string
-	for _, raw := range urls {
-		if to, err := url.Parse(raw); err == nil && to.Hostname() != "" {
-			hosts = append(hosts, to.Hostname())
-		}
-	}
-	return hosts
-}
+type unreachedEndpoint struct{ host, port string }
 
-var unreachedHost = regexp.MustCompile(`Failed to connect to (\S+) port \d+ after \d+ ms: |Could not resolve host: (\S+)`)
+var unreachedReport = regexp.MustCompile(`'[^']*' ?: (?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
 
-func unreachedHosts(stderr string) []string {
-	var hosts []string
+func unreachedEndpoints(stderr string) []unreachedEndpoint {
+	var unreached []unreachedEndpoint
 	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "remote error:") {
+			break
+		}
 		for _, part := range strings.Split(line, "\r") {
-			if strings.HasPrefix(part, "remote:") || strings.Contains(part, "remote error:") {
+			if strings.HasPrefix(part, "remote:") {
 				break
 			}
-			for _, match := range unreachedHost.FindAllStringSubmatch(part, -1) {
-				if host := match[1] + match[2]; !slices.Contains(hosts, host) {
-					hosts = append(hosts, host)
+			for _, match := range unreachedReport.FindAllStringSubmatch(part, -1) {
+				if endpoint := (unreachedEndpoint{host: match[1] + match[3], port: match[2]}); !slices.Contains(unreached, endpoint) {
+					unreached = append(unreached, endpoint)
 				}
 			}
 		}
 	}
-	return hosts
+	return unreached
+}
+
+func namesUnreached(args []string, unreached []unreachedEndpoint) bool {
+	for _, arg := range args {
+		to, err := url.Parse(arg)
+		if strings.HasPrefix(arg, "-") || !strings.Contains(arg, "://") || err != nil || to.Hostname() == "" {
+			continue
+		}
+		port := cmp.Or(to.Port(), map[string]string{"https": "443", "http": "80"}[to.Scheme])
+		if slices.ContainsFunc(unreached, func(endpoint unreachedEndpoint) bool {
+			return strings.EqualFold(endpoint.host, to.Hostname()) && (endpoint.port == "" || endpoint.port == port)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func pastUnreachedRoute(argv []string, result Result, env []string, ask func(args ...string) (string, error)) (line string, direct []string, ok bool) {
@@ -708,17 +701,18 @@ func pastUnreachedRoute(argv []string, result Result, env []string, ask func(arg
 	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
 		return "", nil, false
 	}
-	hosts := unreachedHosts(result.Stderr)
-	if len(hosts) == 0 {
+	unreached := unreachedEndpoints(result.Stderr)
+	if len(unreached) == 0 || namesUnreached(args, unreached) {
 		return "", nil, false
+	}
+	var hosts []string
+	for _, endpoint := range unreached {
+		if !slices.Contains(hosts, endpoint.host) {
+			hosts = append(hosts, endpoint.host)
+		}
 	}
 	rewrites, err := ask(rewriteProbe...)
 	if err != nil {
-		return "", nil, false
-	}
-	if slices.ContainsFunc(namedHosts(args, rewrites), func(named string) bool {
-		return slices.ContainsFunc(hosts, func(host string) bool { return strings.EqualFold(host, named) })
-	}) {
 		return "", nil, false
 	}
 	direct, routes, err := withoutIncludes(env, rewritesTo(rewrites, hosts))

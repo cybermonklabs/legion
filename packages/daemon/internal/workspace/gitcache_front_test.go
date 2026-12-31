@@ -171,8 +171,7 @@ func TestOnlyARewriteToAnUnreachedHostIsARoute(t *testing.T) {
 func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 	t.Parallel()
 	env := appendGitConfig([]string{"PATH=/usr/bin"}, 0, [][2]string{{"include.path", "/r"}, {"include.path", "/m"}})
-	rewrites := rewriteEntry("file:/r", "https://"+frontHost+"/") + rewriteEntry("file:/m", "https://"+mirrorHost+"/") +
-		"file:/c\x00remote.cache.url\nhttps://" + frontHost + "/acme/widgets\x00" + "file:/c\x00remote.upstream.url\nhttps://github.com/acme/widgets\x00"
+	rewrites := rewriteEntry("file:/r", "https://"+frontHost+"/") + rewriteEntry("file:/m", "https://"+mirrorHost+"/")
 	ask := func(args ...string) (string, error) {
 		if !slices.Equal(args, rewriteProbe) {
 			return "", errors.New("not the rewrite probe")
@@ -226,10 +225,13 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 		{"a server's remote error", fetch, failed("fatal: remote error: Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"a server's message with a carriage return", fetch, failed("remote: Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: x\n" +
 			"fatal: unable to access 'https://" + frontHost + "/acme/widgets/': The requested URL returned error: 403\n"), "", "", ""},
-		{"a fetch from a remote whose URL GitHub's rewrite changes", []string{"git", "fetch", "upstream"}, refused, "git fetch", "/r", frontHost},
-		{"a fetch from a remote whose URL names the routed host itself", []string{"git", "fetch", "cache"}, refused, "", "", ""},
+		{"a server's error over more lines", fetch, failed("fatal: remote error: Permission denied.\nfatal: unable to access 'https://" + frontHost + "/acme/widgets/': Failed to connect to " +
+			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
+		{"curl's words outside git's report", fetch, failed("error: Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"a fetch from a URL that names the routed host itself", []string{"git", "fetch", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
-		{"a jj fetch from a remote whose URL names the routed host itself", []string{"jj", "git", "fetch", "--remote=cache"}, refused, "", "", ""},
+		{"a jj clone from a URL that names the routed host itself", []string{"jj", "git", "clone", "https://" + frontHost + "/acme/widgets", "/d"}, refused, "", "", ""},
+		{"a fetch from a URL that names the routed host at another port", []string{"git", "fetch", "https://" + frontHost + ":8443/acme/widgets"}, refused, "git fetch", "/r", frontHost},
+		{"a fetch from a remote, whatever its URL", []string{"git", "fetch", "cache"}, refused, "git fetch", "/r", frontHost},
 		{"words that are not curl's report", fetch, failed("fatal: Failed to connect to " + frontHost + " port 443\n"), "", "", ""},
 		{"a command its bound stopped", fetch, Result{TimedOut: true, ExitCode: -1, Stderr: refused.Stderr}, "", "", ""},
 		{"a success", fetch, Result{Stderr: refused.Stderr}, "", "", ""},
@@ -286,11 +288,9 @@ type fakeGitConfig struct {
 }
 
 var fakeGitConfigFiles = map[string]string{
-	"routes":       "[url \"https://" + frontHost + "/\"]\n\tinsteadOf = https://github.com/\n",
-	"elsewhere":    "[url \"https://" + mirrorHost + "/\"]\n\tinsteadOf = https://github.com/\n",
-	"other":        "[user]\n\tname = other\n",
-	"frontorigin":  "[remote \"origin\"]\n\turl = https://" + frontHost + "/acme/widgets\n",
-	"githuborigin": "[remote \"origin\"]\n\turl = https://github.com/acme/widgets\n",
+	"routes":    "[url \"https://" + frontHost + "/\"]\n\tinsteadOf = https://github.com/\n",
+	"elsewhere": "[url \"https://" + mirrorHost + "/\"]\n\tinsteadOf = https://github.com/\n",
+	"other":     "[user]\n\tname = other\n",
 }
 
 type fakeTransport struct {
@@ -372,7 +372,6 @@ func TestAPodRunnerRunsAGitTransferAgainPastAnUnreachedRoute(t *testing.T) {
 		{name: "a pod that includes another file as well", config: fakeGitConfig{pairs: []string{"other", "routes"}}, runs: []string{"routed+other", "direct+other"}},
 		{name: "a route to another host", config: fakeGitConfig{pairs: []string{"elsewhere"}}, host: mirrorHost},
 		{name: "a route included from HOME", config: fakeGitConfig{pairs: []string{"routes"}, fromHome: true}},
-		{name: "a remote whose URL GitHub's include rewrites", config: fakeGitConfig{pairs: []string{"routes", "githuborigin"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -419,7 +418,6 @@ func TestAPodRunnerRunsOnceWhatItCannotTakePastAnUnreachedRoute(t *testing.T) {
 		{"a pair whose file sends GitHub to a host curl did not name", NewPodRunner, fakeGitConfig{pairs: []string{"elsewhere"}, global: "routes"}, nil, fetch},
 		{"an include for a host curl did not name", NewPodRunner, routedPod, []string{"FAKE_UNREACHED=127.0.0.1"}, fetch},
 		{"a URL that names the routed host itself", NewPodRunner, routedPod, nil, []string{"git", "fetch", "https://" + frontHost + "/acme/widgets"}},
-		{"a remote whose URL names the routed host itself", NewPodRunner, fakeGitConfig{pairs: []string{"routes", "frontorigin"}}, nil, fetch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -609,8 +607,8 @@ func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) 
 		t.Fatal(err)
 	}
 	r := refuseTheDirectAttemptAt(t, route, "direct")
-	r.run.environ = merge(r.run.environ, []string{"GIT_ALLOW_PROTOCOL=http:https"})
-	result, err := r.run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", "https://github.com/acme/widgets"}, Dir: t.TempDir(), Timeout: time.Minute})
+	result, err := r.run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", "https://github.com/acme/widgets"}, Dir: t.TempDir(), Timeout: time.Minute,
+		Env: []string{"GIT_ALLOW_PROTOCOL=http:https"}})
 	if err != nil || result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
 		t.Fatalf("Run = exit %d, stderr %q, %v; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr, err)
 	}
@@ -618,6 +616,58 @@ func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) 
 	defer r.mu.Unlock()
 	if len(r.past) != 0 {
 		t.Fatalf("the pod runner logged %q, want no second run past a host that answered", r.past)
+	}
+}
+
+func TestAnIncludeIsFoundByThePathGitGivesIt(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "sub", "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "sub", "inner"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	route := filepath.Join(home, "sub", "routes.gitconfig")
+	if err := os.WriteFile(route, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, pair, named string
+		found             bool
+	}{
+		{"an absolute pair", route, route, true},
+		{"a pair in HOME", "~/sub/routes.gitconfig", route, true},
+		{"a pair and a push marker both in HOME", "~/sub/routes.gitconfig", "~/sub/routes.gitconfig", true},
+		{"a pair through a link and up, as git reports it", "~/link/../routes.gitconfig", home + "/link/../routes.gitconfig", true},
+		{"a pair through a link and up, by the file's own path", "~/link/../routes.gitconfig", route, true},
+		{"another file", "~/sub/other.gitconfig", route, false},
+	} {
+		env := appendGitConfig([]string{"HOME=" + home}, 0, [][2]string{{"include.path", tc.pair}})
+		if _, leftOut, err := withoutIncludes(env, []string{tc.named}); err != nil || (len(leftOut) == 1) != tc.found {
+			t.Errorf("%s: withoutIncludes left out %q, %v; want the pair %q left out %t for %q", tc.name, leftOut, err, tc.pair, tc.found, tc.named)
+		}
+	}
+}
+
+func TestOnlyGitsOwnReportOfACertificateRefusalIsATransportFailure(t *testing.T) {
+	t.Parallel()
+	access := "fatal: unable to access 'https://github.com/acme/widgets/': "
+	for _, tc := range []struct {
+		name, stderr string
+		transport    bool
+	}{
+		{"GnuTLS's untrusted signer", access + "server verification failed: certificate signer not trusted. (CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none)\n", true},
+		{"GnuTLS's older report", access + "server certificate verification failed. CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none\n", true},
+		{"GnuTLS's failed verify", access + "server cert verify failed: -48\n", true},
+		{"OpenSSL's self-signed certificate", access + "SSL certificate problem: self-signed certificate\n", true},
+		{"OpenSSL's name mismatch", access + "SSL: no alternative certificate subject name matches target host name 'github.com'\n", true},
+		{"a server's error that names a certificate check", "fatal: remote error: server verification failed while preparing refs\n", false},
+		{"a server's message", "remote: SSL certificate problem\nerror: some refs were not updated\n", false},
+	} {
+		if got := reviewTransportFailure(Result{ExitCode: gitFatalExit, Stderr: tc.stderr}); got != tc.transport {
+			t.Errorf("%s: reviewTransportFailure = %t, want %t", tc.name, got, tc.transport)
+		}
 	}
 }
 
