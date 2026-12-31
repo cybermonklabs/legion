@@ -5142,8 +5142,8 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const switches = (): Json[] => jsonl(readFileSync(join(own, SWITCHES), "utf8"));
+  const known = new Set([host.id]);
   const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
-  const changes: Json[] = [];
   for (const [name, command] of [
     ["a-clear", "/clear"],
     ["a-resume", `/resume ${host.id}`],
@@ -5184,18 +5184,29 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       });
       await soon(() => readBy(agent.words).length > 0, Math.max(0, agent.at + COMES_AGAIN_MS - Date.now()));
     };
-    await sends("at-once");
-    await Bun.sleep(Math.max(0, namedAt + (SLOW_SECONDS + 15) * 1_000 - Date.now()));
-    await sends("later");
-    await Bun.sleep(QUIET_MS);
-    isOver = true;
+    try {
+      await sends("at-once");
+      await Bun.sleep(Math.max(0, namedAt + (SLOW_SECONDS + 15) * 1_000 - Date.now()));
+      await sends("later");
+      await Bun.sleep(QUIET_MS);
+    } finally {
+      isOver = true;
+    }
     await watching;
     await host.capture(`after-${name}`);
     const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
     of.pluginData = host.pluginData;
-    const transcript = await of.stored("transcript").catch(() => "");
-    changes.push({
+    let missing: string | null = null;
+    const transcript = await of.stored("transcript").catch((error: unknown) => {
+      missing = String(error).slice(0, 200);
+      return "";
+    });
+    writeFileSync(join(own, `after-${name}-transcript.txt`), transcript);
+    const events = switches().slice(before).map(({ hook_event_name, source, reason, session_id }) => ({ hook_event_name, source, reason, session_id }));
+    const change = {
       name,
+      events,
+      missing,
       session,
       source: start()!.source,
       namedAfterMs: namedAt - typedAt,
@@ -5212,17 +5223,19 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
         most: whatTheAgentHad(scenarios, words, asked),
         isDone: relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
       })),
-    });
-  }
-  record(join(dir, "slow-start-hook.jsonl"), { at: Date.now(), before: host.id, changes });
-  for (const change of changes) {
+    };
+    record(join(dir, "slow-start-hook.jsonl"), { at: Date.now(), before: host.id, ...change });
     const said = JSON.stringify(change);
-    if (!(change.hookEndedAfterMs as number[]).some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
-    for (const { which, readAfterMs, rows, most, isDone } of change.messages as Json[]) {
-      assert(readAfterMs !== null && rows > 0, `${which} never shows after ${change.name}: ${said}`);
-      assert(most.itself <= 1 && most.quotes <= 1, `The agent has ${which} twice after ${change.name}: ${said}`);
-      assert(isDone, `${which} shows after ${change.name} and is never settled: ${said}`);
+    const named = new Set(events.filter(({ hook_event_name }) => hook_event_name === "SessionStart").map(({ session_id }) => session_id as string));
+    const isRight = named.size === 1 && (name === "a-resume" ? session === host.id : !known.has(session));
+    if (!isRight) throw new Refusal(`Claude Code names another session than the row expects: ${said}`);
+    known.add(session);
+    for (const { which, readAfterMs, rows, most, isDone } of change.messages) {
+      assert(readAfterMs !== null && rows > 0, `${which} never shows after ${name}: ${said}`);
+      assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
+      assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
+    if (!change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
   }
 }
 
