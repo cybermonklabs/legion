@@ -396,8 +396,9 @@ var readThroughWriter = parentWriter{name: "a read-through of the head's commit"
 // A24, A25, A26 and A27 of the tables through every writer that can meet each, with the App
 // installed on the parent and not. The parent's event of a fork's head whose commits could decide
 // its issue, and whose head holds no stored commit keys, reads no commit (rows A14, A22 and A25,
-// as main's event of a fork's head read none): it keeps the row's issue, incomplete and unread,
-// for the reconcile's read.
+// as main's event of a fork's head read none) and holds no issue (holdNone): complete where the
+// event names the head repository (A14), and else incomplete and unread, keeping the row's issue
+// for the reconcile's read (A22, A25).
 // Mutant: M-EventReadsForkCommits, M-EventIgnoresStoredOnly.
 func TestEveryWriterOfAParentPullRequestHoldsItsCreditToTheHeadRepository(t *testing.T) {
 	t.Parallel()
@@ -441,7 +442,7 @@ func TestEveryWriterOfAParentPullRequestHoldsItsCreditToTheHeadRepository(t *tes
 				rows = append(rows, row{"A14 older listener, names nothing", writerPull{number: next(), headRepo: forkRepo, headID: writerForkID, headRef: "popup-fix", title: "Fix " + r.issue},
 					writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue},
 					[]parentWriter{{name: "an older listener's event", event: true, write: func(r *writerRig, p writerPull) error { return r.event(p, false) }}},
-					writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, incomplete: true, commits: 0}})
+					writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 0}})
 			}
 			for _, w := range deletedWriters {
 				a22 := writerWant{headRepo: forkRepo, headRepoID: writerForkID, readVia: readVia, commits: -1}
@@ -1153,14 +1154,16 @@ func TestAWriteNamingTheStoredNameWithNoIdKeepsTheId(t *testing.T) {
 	r.check("A31", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerBaseID, commits: 0})
 }
 
-// TestAForkOfAProjectsRepositoryIsReadForItsCommits is the no-issue guard's control: a fork whose
-// name issues resolve to has its commits read and is credited by a trailer. The parent's event of
-// such a head, whose head and base hold no stored commit keys, sends GitHub no request, as main's
-// event of a fork's head read none: it writes the row incomplete and unread, and the reconcile's
-// pass then reads the commits and credits the trailer. A later event of the same head is credited
-// from the keys that read stored, again with no request.
-// Mutant: M-EventReadsForkCommits, M-EventIgnoresStoredOnly.
-func TestAForkOfAProjectsRepositoryIsReadForItsCommits(t *testing.T) {
+// TestAForkHeadWhoseKeyIsOnlyInItsCommitsIsNotHeld is the head repository rule's limit: a fork of
+// a project's repository whose issue key is only in its commit messages, with the App installed
+// on the parent, is held to no issue by the parent's event, the reconcile's pass and a refresh,
+// and none of them reads its commit list, as none did before the rule (holdNone). A read-through
+// of the fork's commit reads that list, as it did before the rule, credits the trailer and
+// stores its keys; a refresh at the same event time and the parent's next event are then credited
+// from those keys, again with no read of the commits.
+// Mutant: M-EventReadsForkCommits, M-EventIgnoresStoredOnly, M-RefreshReadsForkCommits,
+// M-RefreshIgnoresStoredKeys.
+func TestAForkHeadWhoseKeyIsOnlyInItsCommitsIsNotHeld(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	var requests atomic.Int64
@@ -1171,22 +1174,38 @@ func TestAForkOfAProjectsRepositoryIsReadForItsCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sent := requests.Load(); sent != 0 {
-		t.Errorf("the parent's event of a fork's head with no stored commit keys sent %d GitHub requests, want none: an event decides from stored commit keys alone", sent)
+		t.Errorf("the parent's event of a fork's head with no stored commit keys sent %d GitHub requests, want none", sent)
 	}
-	r.check("the cold event", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, incomplete: true, commits: 0})
+	r.check("the cold event", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 0})
 	if err := NewReconcile(r.pool, client, events.NewBroker(), NewAttributor()).reconcilePullRequestHeads(r.ctx, time.Now()); err != nil {
 		t.Fatalf("the reconcile's head pass: %v", err)
 	}
-	read := requests.Load()
-	if read == 0 {
-		t.Fatal("control: GitHub was sent no request at all, so nothing read the commits the trailer is in")
+	if sent := requests.Load(); sent != 0 {
+		t.Errorf("the reconcile's head pass after the event sent %d GitHub requests, want none: the event's write is complete", sent)
 	}
-	r.check("the guard's control, after the reconcile's pass", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+	refresh := func() {
+		t.Helper()
+		if err := NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, client, events.NewBroker(), nil, p.repo, p.number, time.Now()); err != nil {
+			t.Fatalf("refresh %s: %v", p.key(), err)
+		}
+	}
+	refresh()
+	if requests.Load() == 0 {
+		t.Fatal("control: the refresh sent GitHub no request, so it read nothing")
+	}
+	r.check("a refresh", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 0})
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, client, events.NewBroker(), forkRepo, p.sha(), time.Now()); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	r.check("a read-through of the fork's commit", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+	refresh()
+	r.check("a refresh after the read-through", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+	read := requests.Load()
 	if err := r.eventThrough(client, p, true, writerLaterAt); err != nil {
 		t.Fatal(err)
 	}
 	if sent := requests.Load() - read; sent != 0 {
-		t.Errorf("a later event of the head the reconcile read sent %d GitHub requests, want none: the read stored its commit keys", sent)
+		t.Errorf("a later event of the head the read-through read sent %d GitHub requests, want none: the read stored its commit keys", sent)
 	}
 	r.check("a later event of the same head", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
 }

@@ -107,6 +107,8 @@ type headAttributionCheck struct {
 	headRepo          string
 	readVia           string
 	commitReadRefused bool
+	// holdsNone: the write's verdict is holdNone's, so commits that could decide decide nothing.
+	holdsNone bool
 }
 
 func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, row PullRequestKey, lockedReadVia string, issue *string, source string) (again headAttributionResult, overtaken bool, err error) {
@@ -117,6 +119,9 @@ func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, row 
 	}
 	if c.commitReadRefused && again.commitMessagesCanDecide() {
 		again.refuseCommitRead()
+	}
+	if c.holdsNone && again.commitMessagesCanDecide() {
+		again.holdNone(row.Repo, c.headRepo)
 	}
 	overtaken = !sameText(again.issueKey, issue) || again.source != source || c.readVia != "" && c.readVia != lockedReadVia
 	return again, overtaken, nil
@@ -237,26 +242,27 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // Only a write that read every attribution source may replace the row's issue
 // (AttributionComplete); an incomplete one leaves issue_key and attribution_source exactly as
 // they stand, unless GitHub's ids show that the row's issue is another pull request's, one that had
-// the same repository name and number: then the write clears it. Four writes are incomplete: one
+// the same repository name and number: then the write clears it. Three writes are incomplete: one
 // whose envelope named no head repository and does not say GitHub named it null, which cannot tell
 // a branch of this repository from a fork's and so attributes nobody; one whose commit-message
 // read failed or ran past its deadline, which includes a rate limit for an envelope
 // (recordPullRequestHead), while a rate limit stops the reconcile's batch and writes nothing
-// (attributeHead); an envelope of a head of another repository, a fork's, whose commits could
-// decide its issue and whose head and base hold no stored keys and no kept read, since an envelope
-// reads no commit of a fork's head from GitHub, as none did before the head repository held the
-// row (headCommitRead.storedOnly), and the reconcile's pass of the unread rows reads them; and an
-// envelope of a head of this repository whose body the listener cut and that carries no inputs of
-// the whole body of this build's parser (`body_inputs`, which an older listener sends none of),
-// which attributes nothing (recordPullRequestHead). Each saw less of the
+// (attributeHead); and an envelope of a head of this repository whose body the listener cut and
+// that carries no inputs of the whole body of this build's parser (`body_inputs`, which an older
+// listener sends none of), which attributes nothing (recordPullRequestHead). Each saw less of the
 // pull request than the read that stored the row's issue may have, so it never replaces that
 // issue, and the issue's results at its head keep their basis until a full read decides. An
 // incomplete write never carries an issue of its own, so keeping the stored pair costs it nothing.
 // A write that did read every source and found nobody is complete, and clears: GitHub's answer is
 // the whole truth about the row. A cut envelope of a fork's head can be complete because the
-// fork's body is not a source of issue credit. A deleted fork names no merge-bot claim in either
-// a GitHub read or an envelope. An envelope that carries the inputs of its whole body is
-// attributed as one that carries the body, from those inputs (attributionFacts.body).
+// fork's body is not a source of issue credit. So is a write of a head of another repository, a
+// fork's, whose commits could decide its issue, whose head and base hold no stored keys and no
+// kept read, and whose commit list the write may not page (an envelope's, or a read that holds
+// the pull request to the row's own repository: commitListReadable): it holds no issue
+// (holdNone), as the attribution before the head repository rule did. A deleted fork names no
+// merge-bot claim in either a GitHub read or an envelope. An envelope that carries the inputs of
+// its whole body is attributed as one that carries the body, from those inputs
+// (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
 // them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
@@ -2715,6 +2721,8 @@ type headAttributionResult struct {
 	kept                 *keptRead
 	keptForID            bool
 	creditableByID       bool
+	// unheld says holdNone gave the verdict: the recheck judges the same (headAttributionCheck).
+	unheld bool
 }
 
 var readIssueUnidentified = `with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
@@ -2754,6 +2762,21 @@ func (r *headAttributionResult) commitMessagesCanDecide() bool {
 func (r *headAttributionResult) refuseCommitRead() {
 	r.issueKey, r.source, r.complete = nil, string(sourceNone), false
 	r.commitReadRefused = true
+}
+
+// holdNone is the verdict for a pull request whose head is another repository's than rowRepo, the
+// row's key, where only the head's commit messages could name its issue and the write pages no
+// commit list of it (commitListReadable): no issue, as the attribution before the head repository
+// rule (headRepositoryRule) gave it, complete where the write names the head repository
+// (headRepo) and incomplete where it names none (an envelope with no head repository, which
+// cannot tell a fork's head from this repository's). That rule holds such a pull request to its
+// head repository by the sources the write already holds (its branch, a link, stored commit keys,
+// a kept read), and adds no GitHub request for it: a pull request whose head is another
+// repository's and whose issue key is only in its commit messages is not held.
+func (r *headAttributionResult) holdNone(rowRepo, headRepo string) {
+	r.issueKey, r.source, r.complete, r.unheld = nil, string(sourceNone), headRepo != "", true
+	r.kept, r.keptForID, r.creditableByID = nil, false, false
+	r.reason = attributionReasonOf(rowRepo, headRepo, nil, nil, nil)
 }
 
 func commitReadRefusedForGood(err error) bool {
@@ -2847,9 +2870,11 @@ type headCommitRead struct {
 	stored func() (*commitKeys, error)
 	kept   func(keptRead) (bool, error)
 	bound  func(context.Context) (context.Context, context.CancelFunc)
-	// storedOnly reads no commit from GitHub: where neither stored nor kept answers, the head
-	// is attributed incomplete and unread, as an unanswered read leaves it, for the reconcile.
-	storedOnly bool
+	// storedOnly reads no commit from GitHub, for a head the write holds as another repository's
+	// (commitListReadable; an envelope of a fork's head): where neither stored nor kept answers,
+	// the head is held to none (holdNone), incomplete where headUnnamed says the write's source
+	// named no head repository.
+	storedOnly, headUnnamed bool
 }
 
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func(context.Context) (string, error), messages *CommitMessageReads, read headCommitRead, facts attributionFacts, headRepo, pullRepo string, number int) (headAttributionResult, error) {
@@ -2891,8 +2916,11 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		}
 	}
 	if read.storedOnly {
-		attributed.refuseCommitRead()
-		attributed.commitReadUnanswered = true
+		named := headRepo
+		if read.headUnnamed {
+			named = ""
+		}
+		attributed.holdNone(facts.row.Repo, named)
 		return attributed, nil
 	}
 	owner, repo, err := refs.SplitGitHubRepo(pullRepo)
@@ -3099,11 +3127,33 @@ func mergeCommitOf(payload pullRequestPayload) string {
 
 // attributePayload attributes one GitHub read of a pull request (payloadRead): its commits are
 // paged from commitsRepo with token, and an unknown head identity answers no issue, incomplete
-// (payloadAttribution.finished).
-func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, commitsRepo string, read payloadAttribution, payload pullRequestPayload) (headAttributionResult, error) {
+// (payloadAttribution.finished). heldTo is the repository the read holds the pull request's
+// attribution to: the row's read_via, the repository a read-through read, or else the key. A
+// commit list heldTo cannot page (commitListReadable) is not read: the keys a read of it stored
+// at the same head and base decide, as they do for an envelope, and else the head is held to none.
+func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, commitsRepo, heldTo string, read payloadAttribution, payload pullRequestPayload) (headAttributionResult, error) {
+	commits := headCommitRead{at: payloadCommitHead(payload)}
+	if !commitListReadable(payload, heldTo, read.in.rowKey) {
+		commits.storedOnly = true
+		commits.stored = func() (*commitKeys, error) {
+			return storedCommitKeys(ctx, pool, read.in.rowKey, payload.Number, payload.Head.SHA, payload.Base.Ref)
+		}
+	}
 	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, func(context.Context) (string, error) { return token, nil },
-		messages, headCommitRead{at: payloadCommitHead(payload)}, read.facts, read.headRepo, commitsRepo, payload.Number)
+		messages, commits, read.facts, read.headRepo, commitsRepo, payload.Number)
 	return read.finished(attributed, err)
+}
+
+// commitListReadable says whether a read of payload, held to heldTo for the row keyed key, may
+// page the pull request's commit list: only where the head is heldTo's own, by name, or because
+// heldTo is another repository than the key, the head repository a read through it holds. These
+// are the commit lists the attribution read before the head repository rule (headRepositoryRule),
+// so that rule adds no GitHub request (holdNone).
+func commitListReadable(payload pullRequestPayload, heldTo, key string) bool {
+	if payload.Head.Repo != nil && !strings.EqualFold(heldTo, key) {
+		return true
+	}
+	return headInOwnRepository(heldTo, headRepositoryOf(payload, heldTo))
 }
 
 // payloadAttribution is one GitHub read of a pull request as its row's key holds it: in and out are
@@ -3414,7 +3464,7 @@ func (a *Attributor) readPullRequestHead(
 		}
 	}
 	read := payloadRead(repoFull, stored, payload)
-	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, commitsRepo, read, payload)
+	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, commitsRepo, cmp.Or(stored.readVia, repoFull), read, payload)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -3434,13 +3484,14 @@ func (a *Attributor) readPullRequestHead(
 		checkedAt = nil
 	}
 	facts := read.facts
-	facts.CommitMessages = attributed.messages
+	facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 	head := read.identified(headRow(repoFull, "", payload, attributed, checkedAt))
 	head.owesRead = attributed.commitReadUnanswered && stored.readVia != ""
 	head.HeldRepositoryID = facts.ids.storedHeldID()
 	head.unreadMarks = marks
 	head.attributionCheck = &headAttributionCheck{
 		attributor: a, facts: facts, headRepo: read.headRepo, readVia: stored.readVia, commitReadRefused: attributed.commitReadRefused,
+		holdsNone: attributed.unheld,
 	}
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
 		head.windowClaimRead = true
@@ -3675,7 +3726,7 @@ func (a *Attributor) ReadCommitPulls(
 			return pulls, err
 		}
 		read := payloadRead(key, stored, payload)
-		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, commitsToken, key, read, payload)
+		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, commitsToken, key, repoFull, read, payload)
 		if err != nil {
 			return pulls, err
 		}
@@ -3691,8 +3742,8 @@ func (a *Attributor) ReadCommitPulls(
 		head.unreadMarks = marks
 		if attributed.complete {
 			facts := read.facts
-			facts.CommitMessages = attributed.messages
-			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: read.headRepo}
+			facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
+			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: read.headRepo, holdsNone: attributed.unheld}
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
@@ -3790,7 +3841,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			at:         at,
 			stored:     func() (*commitKeys, error) { return storedCommitKeys(ctx, w.pool, repoFull, number, head, base) },
 			bound:      w.boundCommitRead,
-			storedOnly: out.fork,
+			storedOnly: out.fork, headUnnamed: in.headName == "" && !deleted,
 		}
 		if stated {
 			commits.kept = func(kept keptRead) (bool, error) {
@@ -3818,7 +3869,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	var check *headAttributionCheck
 	if attributed.complete && attributed.kept == nil && (!out.fork || facts.ids.heldID() > 0) {
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
-		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
+		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo, holdsNone: attributed.unheld}
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
