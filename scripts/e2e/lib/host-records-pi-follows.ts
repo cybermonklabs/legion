@@ -127,6 +127,7 @@ const owedPosts = async (scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   await post(scenarios, host, roles.own, "owed-own"),
 ];
 
+/** Registers the stopped session as a process of an older release does, which keeps no records of what it follows. */
 async function registeredByAnOlderRelease(
   scenarios: PiScenarios,
   host: PiHost,
