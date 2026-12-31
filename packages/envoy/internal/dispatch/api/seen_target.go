@@ -64,6 +64,7 @@ var (
 		union all
 		select m.id::text from messages m
 		where m.id = any($1::uuid[]) and m.issue_key is null and (` + access.MessageClause("m", "$2") + `) is not true`
+	unseenThreadStatement = `select exists (` + unseenThreadsStatement + `)`
 )
 
 type hidingResolver func(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error)
@@ -71,6 +72,18 @@ type hidingResolver func(ctx context.Context, q core.Queryer, path core.PathValu
 func askUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
 	found, sees, err := core.ReadAskSeen(ctx, q, path.PathValue("id"), viewer)
 	return found && !sees, err
+}
+
+func threadUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
+	id, named := access.CanonicalID(path.PathValue("id"))
+	if !named {
+		return false, nil
+	}
+	var unseen bool
+	if err := q.QueryRow(ctx, unseenThreadStatement, []string{id}, access.VisibilityArgument(viewer)).Scan(&unseen); err != nil {
+		return false, fmt.Errorf("read whether the caller sees the thread %s: %w", id, err)
+	}
+	return unseen, nil
 }
 
 func markedAskUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
@@ -100,7 +113,7 @@ func misplacedIssueTargets(routes []core.ApiRoute) []string {
 func (s *server) seenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (hidingResolver, http.HandlerFunc) {
 	switch {
 	case holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return askUnseen, markedByID(handler, noContentAnswer)
+		return threadUnseen, markedByID(handler, noContentAnswer)
 	case route.IDs != nil && route.IDs.Kind == "ask":
 		return askUnseen, markedByID(handler, missingAskAnswer(*route.IDs))
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):

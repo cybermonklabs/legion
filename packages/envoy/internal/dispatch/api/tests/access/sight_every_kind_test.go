@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -218,8 +219,12 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
 	})
-	readers, database := sightReaders(t, f), f.Rig.Database
+	readers, database, handler := sightReaders(t, f), f.Rig.Database, f.Rig.Handler
 	agents := sightAgents(t, f, apitest.SightOutsider)
+	f.Rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Prefer", core.RecipientPreference)
+		handler.ServeHTTP(w, r)
+	})
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	types := []string{"question", "decision", "approval", "comment", "message", "agent"}
 	question, missingID := everyKindWords([]string{"issue"}, kindOpenQuestion)[0], "00000000-0000-4000-8000-0000000000ff"
@@ -263,6 +268,9 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		{"snooze a question", http.MethodPut, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID,
 			fixed(map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}), false, false},
 		{"end a question's snooze", http.MethodDelete, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID, fixed(nil), true, false},
+		{"read a question's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindQuestionThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
+		{"read a comment's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindCommentThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
+		{"read a message's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindMessageThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a document", http.MethodPut, "/api/v1/me/documents/{id}/read", func(rows everyKind) string { return rows.document }, missingID,
 			fixed(map[string]any{"version": 1}), false, false},
 		{"pin an issue", http.MethodPut, "/api/v1/me/issues/{id}/state", func(rows everyKind) string { return rows.issue }, apitest.SightHidden + "-1999999999",
@@ -301,13 +309,19 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				response := reader.send(write.method, strings.ReplaceAll(write.path, "{id}", id), json.RawMessage(body))
 				return fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String()))
 			}
+			compared := func(answer string) string {
+				if write.own {
+					return ownWrite.ReplaceAllString(answer, "")
+				}
+				return answer
+			}
 			before := f.Lookup(everyMark, login)
 			answer := send(id, string(encoded))
 			changed := f.Lookup(everyMark, login) != before
 			if shown := strings.Contains(answer, `"pinned_at":"`); write.own && shown != reader.own {
 				t.Errorf("%s as %s answered with the person's pin %t: %s", write.name, reader.name, shown, answer)
 			}
-			answer = ownWrite.ReplaceAllString(answer, "")
+			answer = compared(answer)
 			if reader.hidden {
 				if !changed || !strings.HasPrefix(answer, "20") {
 					t.Errorf("%s as %s, who reads HIDDEN: changed a mark %t and answered %s, want a change", write.name, reader.name, changed, answer)
@@ -323,7 +337,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				}
 				continue
 			}
-			if missing := send(write.missing, strings.ReplaceAll(string(encoded), id, write.missing)); strings.ReplaceAll(answer, id, write.missing) != ownWrite.ReplaceAllString(missing, "") {
+			if missing := send(write.missing, strings.ReplaceAll(string(encoded), id, write.missing)); strings.ReplaceAll(answer, id, write.missing) != compared(missing) {
 				t.Errorf("%s as %s answered %s, and for a row that nobody holds %s", write.name, reader.name, answer, missing)
 			}
 		}
