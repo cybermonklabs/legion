@@ -4,6 +4,7 @@ package store
 
 var writingSQLFunctions = map[string]struct{}{
 	"agent_sessions_row_security_propagate":                {},
+	"append_controller_feed":                               {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
 	"artifact_versions_document_search":                    {},

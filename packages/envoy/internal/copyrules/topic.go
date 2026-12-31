@@ -46,6 +46,16 @@ func StoredRole(storedSubject, envelopeTopic, roleMark string) (role string, mar
 	return roleMark, roleMark != "", ""
 }
 
+// TopicNamesSubject reports whether an envelope's topic names the subject its message is stored on:
+// the same role claim on a role subject, the same session on a four-token agent subject in either
+// of its forms, and the same words on every other subject.
+func TopicNamesSubject(storedSubject, envelopeTopic string) bool {
+	if lane, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
+		return sameRoleClaim(lane, envelopeTopic)
+	}
+	return sameSender(storedSubject, envelopeTopic)
+}
+
 func sameRoleClaim(lane, envelopeTopic string) bool {
 	named, ok := strings.CutPrefix(envelopeTopic, contracts.RoleTopicPrefix)
 	stored, storedErr := contracts.RoleClaimOf(lane)

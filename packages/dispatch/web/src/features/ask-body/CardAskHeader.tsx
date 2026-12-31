@@ -184,9 +184,10 @@ export function CardAskHeader({
             <AgentName
               actor={session}
               className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-              control={control}
               kind="control"
-            />
+            >
+              {control}
+            </AgentName>
           )
         : sessionName(
             control(
