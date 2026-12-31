@@ -137,6 +137,27 @@ test("check facts name the branches and say when none has a pull request of the 
   expect(factsByName(check()).branches).toBeUndefined();
 });
 
+test("check facts say Dispatch has no GitHub reader where it compared nothing for that, and nothing more where a read failed", () => {
+  const noReader = factsByName(
+    check({
+      when: "default_branch",
+      compared_nothing: "no_github_reader",
+      pass_stands: { answer: "unknown", reason: "read_failed" },
+    })
+  );
+  expect(noReader.compared_nothing).toBe(
+    "Dispatch has no GitHub reader configured, so it read no repository."
+  );
+  const failedRead = factsByName(
+    check({
+      when: "default_branch",
+      compared_nothing: "read_failed",
+      pass_stands: { answer: "unknown", reason: "read_failed" },
+    })
+  );
+  expect(failedRead.compared_nothing).toBeUndefined();
+});
+
 test("a check CI proves names the CI run that proves it", () => {
   const derived = recorded({ id: "ci-run:9001", role: "ci", run: "contracts" });
   const facts = factsByName(

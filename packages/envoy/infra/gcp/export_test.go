@@ -297,6 +297,10 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 	return renderKubeconfig(endpoint, ca, name)
 }
 
+func RefuseGkeCluster(endpoint, ca, name string) error {
+	return refuseGkeCluster(endpoint, ca, name)
+}
+
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err

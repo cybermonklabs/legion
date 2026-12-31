@@ -34,6 +34,7 @@ go_test(
         "answers_from_forms_test.go",
         "answers_from_recipients_test.go",
         "changes_test.go",
+        "direct_messages_test.go",
         "main_query_test.go",
         "position_test.go",
         "sessionanswers_test.go",

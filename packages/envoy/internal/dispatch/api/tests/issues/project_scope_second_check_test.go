@@ -142,7 +142,9 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 	elsewhere := tour.Project(t)
 	steps := map[string]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
-		steps[step.Route()] = step
+		if _, held := steps[step.Route()]; !held {
+			steps[step.Route()] = step
+		}
 	}
 	for _, route := range []string{
 		"PUT /api/v2/issues/{key}/state",

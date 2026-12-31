@@ -154,6 +154,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-5", 5, "The other sessions' earlier work", new("role:reviewer"), nil)
 	f.items = f.writeItems()
 	f.writeNoise()
+	f.placeOtherSessions()
 	f.send()
 	pass, err := f.database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
 	switch {
@@ -242,6 +243,12 @@ func (f *answersFixture) writeItems() answersItems {
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
 	return items
+}
+
+func (f *answersFixture) placeOtherSessions() {
+	for _, table := range []string{"session_projects", "session_reached_projects"} {
+		f.exec(`insert into ` + table + ` (session_id, project_key) select 'session-elsewhere-' || n, 'AN' from generate_series(1, 5000) n`)
+	}
 }
 
 func (f *answersFixture) writeNoise() {
@@ -449,7 +456,7 @@ func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string
 	previous := ask.Answer
 	ask.State = "answered"
 	ask.Answer = &model.AskAnswer{User: person.ID, Selected: []string{}, Text: &text, At: at}
-	f.exec(`update asks set state = 'answered', answer = $2 where id = $1`, ask.ID, f.encode(ask.Answer))
+	f.exec(`select by_hand.settle($1, 'answered', $2)`, ask.ID, f.encode(ask.Answer))
 	f.event(ask.owner, "ask.answered", person, model.AskAnsweredEventPayload{
 		AskEventPayload: model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""),
 		PreviousAnswer:  previous,
@@ -461,7 +468,7 @@ func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note strin
 	ask.Resolution = &model.AskResolution{
 		Kind: model.AskResolutionDeclined, Reason: note, DispatchWords: model.DeclineDispatchWords, Actor: person, At: at,
 	}
-	f.exec(`update asks set state = 'resolved', resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
+	f.exec(`select by_hand.settle($1, 'resolved', null, $2)`, ask.ID, f.encode(ask.Resolution))
 	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 
