@@ -48,7 +48,8 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
-			const repo, pull, task, producer = "acme/widgets", 73, "converted-merge", "converted-work"
+			const repo, pull, producer = "acme/widgets", 73, "converted-work"
+			task := "converted-" + uuid.NewString()
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
@@ -150,7 +151,8 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			const repo, pull = mergewindowtest.Repo, 73
-			const producer, reviewer, merger = "converted-work", "converted-review", "converted-merge"
+			const producer, reviewer = "converted-work", "converted-review"
+			merger := "converted-" + uuid.NewString()
 			rig.ServeTaskPullIdentity(repo, pull)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
 			h := mergewindowtest.NewHarness(t, rig.Database)
@@ -294,21 +296,30 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 // HeadCommit and ends with checkout_mismatch or at a handoff, and the head moves to
 // LifecycleNextHead. After the checkout mismatch, launch 2 at the present head takes a new place
 // there, for the merger as for the checker: the converted merger's rule
-// (ConvertedMergerHeadApproved) is only for a merger that the import converted. After a handoff,
-// launch 2 keeps launch 1's place, so launch 2 at the moved head is refused.
+// (ConvertedMergerHeadApproved) is only for a merger that the import converted. That holds also
+// for a merger that the plan itself names converted-merge: the import names a converted task
+// converted- and a UUID. After a handoff, launch 2 keeps launch 1's place, so launch 2 at the
+// moved head is refused.
 func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		role, end, workspace string
-		want                 int
+		id, role, end, workspace string
+		want                     int
 	}{
 		{role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "merger", end: "mismatch", workspace: "worktree", want: http.StatusOK},
 		{role: "merger", end: "handoff", workspace: "issue", want: http.StatusConflict},
+		{id: "converted-merge", role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "checker", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "checker", end: "handoff", workspace: "issue", want: http.StatusConflict},
 	} {
-		t.Run(tc.role+"/"+tc.end+"/"+tc.workspace, func(t *testing.T) {
+		name := tc.role + "/" + tc.end + "/" + tc.workspace
+		id := "merge"
+		if tc.id != "" {
+			id = tc.id
+			name += "/" + id
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
@@ -321,10 +332,10 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) 
 				apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			}
 			see(apitest.HeadCommit)
-			rig.SetPlan(t, map[string]any{"id": "merge", "role": tc.role, "merges": false, "repository": repo, "pull_request": pull,
+			rig.SetPlan(t, map[string]any{"id": id, "role": tc.role, "merges": false, "repository": repo, "pull_request": pull,
 				"workspace": tc.workspace})
 			team := uuid.NewString()
-			attempt := rig.Take(t, "merge", team)
+			attempt := rig.Take(t, id, team)
 			launch := func(number, session, head string) (*httptest.ResponseRecorder, string) {
 				t.Helper()
 				binding := uuid.NewString()
@@ -388,13 +399,13 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
-			team, attempt, work := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			team, attempt, work, merger := uuid.NewString(), uuid.NewString(), uuid.NewString(), "converted-"+uuid.NewString()
 			importID, planID, session := uuid.NewString(), uuid.NewString(), rig.Worker(t, "session-stale-implementer").Token
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": importID, "team_run": team,
 				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
 					{"id": "converted-work", "role": "implementer", "merges": true},
-					{"id": "converted-merge", "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}},
+					{"id": merger, "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}},
 				"attempts": []map[string]any{
 					{"id": work, "task": "converted-work", "team_run": team, "current": true, "legacy_task": "default", "decision": "pass",
 						"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
@@ -403,7 +414,7 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 						"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session,
 							"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
 							"pull_request": map[string]any{"repository": repo, "number": pull}}},
-					{"id": attempt, "task": "converted-merge", "team_run": team, "current": true, "legacy_task": "default",
+					{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
 						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-stale-merger").Token,
 							"binding_id": uuid.NewString(), "agent_key": "legion-stale-merger", "placement": report.Placement{Workspace: "issue",
 								PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: apitest.HeadCommit}}}}},
