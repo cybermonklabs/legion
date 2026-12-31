@@ -1078,6 +1078,47 @@ func TestReceiptUsesOneCompleteRenamedRunAlongsideAConsistentPartialRun(t *testi
 	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "PASS", "passed")
 }
 
+func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testing.T) {
+	const leaf = "TestGate/leaf"
+	skipped := packageLog(newPackage, "pass", caseLog(newPackage, "TestGate", "skip"))
+	passed := packageLog(newPackage, "pass", eventLine("run", newPackage, "TestGate")+
+		caseLog(newPackage, leaf, "pass")+eventLine("pass", newPackage, "TestGate"))
+	for _, tc := range []struct {
+		name, selector, verdict, status string
+	}{
+		{"excluded", "^TestGate$/^other$", "PASS", "passed"},
+		{"selected", "^TestGate$/^leaf$", "UNKNOWN", "ambiguous-observation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, newPackage, leaf)}, skipped, passed)
+			approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api",
+				"baseline_test":"TestRecordsResult",
+				"current_package":"example.org/project/internal/api",
+				"current_test":"TestGate/leaf",
+				"baseline_revision":"`+testBaselineRevision+`",
+				"current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/gate",
+				"required_current_tests":["TestGate/leaf"]
+			}]`)
+			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", "^TestGate$/^leaf$", "."})
+			records[0].Args = []string{"go", "test", "-json", "-count=1", "-run", tc.selector, "."}
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			wantOutcomes(t, rows, tc.verdict, tc.status, "UNKNOWN", "absent-mapping")
+			if tc.name == "selected" {
+				want := []any{
+					map[string]any{"test": "TestGate", "verdict": "SKIP", "file": files[0], "line": float64(4)},
+					map[string]any{"test": leaf, "verdict": "PASS", "file": files[1], "line": float64(5)},
+				}
+				if !reflect.DeepEqual(rows[0]["observed_current_terminals"], want) {
+					t.Fatalf("receipt did not identify the conflicting terminals: %v", rows[0])
+				}
+			}
+		})
+	}
+}
+
 func TestReceiptDistinguishesSelectedMissingFromExcludedNativeChild(t *testing.T) {
 	const (
 		pkg     = "example.test/actualframes"
