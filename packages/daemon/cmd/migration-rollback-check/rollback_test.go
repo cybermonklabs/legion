@@ -1988,8 +1988,8 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 }
 
 // taskwayRecord is the record that accepted.go held for 20261230032324_taskway_runs_and_turn_ends
-// until a release shipped that migration. Its path, SHA-256 and six findings are those of the
-// migration as this commit embeds it.
+// until a release shipped that migration. Its path, SHA-256 and six findings are those of
+// taskwaySQL, the file that record's audit read.
 var taskwayRecord = acceptedMigration{
 	version:    20261230032324,
 	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
@@ -2004,6 +2004,62 @@ var taskwayRecord = acceptedMigration{
 	},
 	reason: "the taskway migration's audit",
 }
+
+// taskwaySQL is 20261230032324_taskway_runs_and_turn_ends.up.sql as legion-v42.0.24 through
+// legion-v45.2.0 ship it. It is a copy, so taskwayRecord stays a record of the file its audit read
+// when the embedded migration's comments change.
+const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
+--
+-- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
+-- because the launcher sends an end again until it has the daemon's answer.
+--
+-- Both tables carry the write fence of the claim's tree, as each table with a claim's rows does
+-- (record/fence_test.go). It refuses a write only in a transaction that holds other trees.
+--
+-- Run the way back with every daemon sharing the database stopped, in reverse recorded application
+-- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It drops both tables with what they hold,
+-- and deletes this version from schema_version so a roll forward applies it again.
+--
+-- begin;
+-- drop table if exists taskway_turn_ends;
+-- drop table if exists taskway_runs;
+-- delete from schema_version where version = 20261230032324;
+-- commit;
+create table taskway_runs (
+  claim_token text primary key references claims (token) on delete cascade,
+  generation bigint not null,
+  recorded_at timestamptz not null
+);
+create trigger taskway_runs_tree_fence after insert or update or delete on taskway_runs
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_runs_truncate_fence before truncate on taskway_runs
+  for each statement execute function legion_tree_fence();
+
+create table taskway_turn_ends (
+  session text not null,
+  turn text not null,
+  claim_token text not null references claims (token) on delete cascade,
+  generation bigint not null,
+  number bigint not null,
+  record jsonb not null,
+  recorded_at timestamptz not null,
+  primary key (session, turn)
+);
+
+create index taskway_turn_ends_claim_token on taskway_turn_ends (claim_token);
+create trigger taskway_turn_ends_tree_fence after insert or update or delete on taskway_turn_ends
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
+  for each statement execute function legion_tree_fence();
+`
+
+// taskwayMigrations is what the fixture's tests read in place of migrations.All: taskwaySQL under
+// its version and name.
+var taskwayMigrations = []migrations.Migration{{
+	Version: 20261230032324,
+	Name:    "20261230032324_taskway_runs_and_turn_ends.up.sql",
+	SQL:     taskwaySQL,
+}}
 
 // recordMismatches lists each way record differs from the migration of its version that all holds.
 func recordMismatches(all []migrations.Migration, record acceptedMigration) []string {
@@ -2163,8 +2219,8 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 
 // TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
-// hold no record, so the test also compares taskwayRecord, which matches, and that record with another
-// version, path or SHA-256, which the comparison must each refuse.
+// hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
+// and that record with another version, path or SHA-256, which the comparison must each refuse.
 func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2189,7 +2245,7 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			record := taskwayRecord
 			tc.change(&record)
-			problems := recordMismatches(all, record)
+			problems := recordMismatches(taskwayMigrations, record)
 			if tc.want == "" && len(problems) > 0 || tc.want != "" && (len(problems) != 1 || !strings.HasPrefix(problems[0], tc.want)) {
 				t.Errorf("mismatches = %q, want %q", problems, tc.want)
 			}
@@ -2232,20 +2288,20 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
 // a record's migration as this commit embeds it, with that record alone and a previous commit whose
 // daemon reads claims. The record accepts each finding it lists, each on a line of its own, and the
-// check goes on to the replay. The test runs for each compiled-in record and for taskwayRecord, whose
-// six findings are the taskway migration's four triggers and two foreign keys, so it still runs a
-// record while accepted.go holds none.
+// check goes on to the replay. The test runs for each compiled-in record and for taskwayRecord with
+// taskwaySQL, whose six findings are the taskway migration's four triggers and two foreign keys, so it
+// still runs a record while accepted.go holds none.
 func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(t *testing.T, record acceptedMigration) {
-		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+	run := func(t *testing.T, from []migrations.Migration, record acceptedMigration) {
+		i := slices.IndexFunc(from, func(m migrations.Migration) bool { return m.Version == record.version })
 		if i < 0 {
 			t.Fatalf("record %d names a version this commit does not embed", record.version)
 		}
-		gitRepository(t, claimsReader, map[string]string{record.path: all[i].SQL})
+		gitRepository(t, claimsReader, map[string]string{record.path: from[i].SQL})
 		record.previous = []string{commitAt(t, "HEAD~1")}
 		useRecords(t, record)
 		t.Setenv("LEGION_TEST_PG_DSN", "")
@@ -2260,9 +2316,9 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	}
 	t.Logf("compiled-in records: %d", len(acceptedMigrations))
 	for _, record := range acceptedMigrations {
-		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, record) })
+		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, all, record) })
 	}
-	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayRecord) })
+	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayMigrations, taskwayRecord) })
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
