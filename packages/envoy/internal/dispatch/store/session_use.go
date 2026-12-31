@@ -154,12 +154,12 @@ const recordSessionUse = `
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
-			used_without_list_by = case when cardinality($4::text[]) = 0 and not $6::boolean
-				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
+			used_without_list_by = case when excluded.used_without_list_by <> '{}'
+				then array(select distinct used from unnest(held.used_without_list_by || excluded.used_without_list_by) used order by used)
 				else held.used_without_list_by end
 		where held.person <> $2::text
 			or not held.target_project_keys @> $4::text[]
-			or cardinality($4::text[]) = 0 and not $6::boolean and not coalesce(held.used_without_list_by @> array[$2::text], false)
+			or excluded.used_without_list_by <> '{}' and not coalesce(held.used_without_list_by @> excluded.used_without_list_by, false)
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
 		returning project_key, person
 	)
