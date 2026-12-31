@@ -254,15 +254,15 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A copy held for its session's own consumer is such a message to the standby, which cannot tell it from one the dead pod had in hand; the pod's own held copies are not: a settle hold counts each copy its own pod holds as in hand while that copy's hold runs, since it comes back only to be decided and is delivered to nobody (`unplaceableDeferrals.consumerHoldsWaiting`, `receiveTerm.settle`).
   So a pod whose late join adopts its own subscription over a dead holder's record ("Without the grant: no-lease mode" below) ends its hold at its first read when nothing but its own held copies is outstanding.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
-  The tests bound it at 15 s, except for an idle session after a node or network loss.
+  The tests bound it at 15 s, an idle session after a node or network loss included (`TestTwoPodsNodeLossDeliversAnIdleSessionsNextMessagesWithin15s`).
   A server lost with the dead pod's node can leave a request of the take-over unanswered.
   So each read of the durable through `readListenerDurable` (among them the take-over's preparation, the bind and the bind's claim, the reconnect check, the probe, the settle hold's reads, the hand-back read and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
   The bound is the caller's deadline, or 10 s (`bus.RequestTimeout`) where the caller sets none, and a repeat due after it is not sent.
   One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
   An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.
-  The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
-  Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
-  A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
+  The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`), and while it lasts the request would take the session's next message, which would come back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), late and behind later ones.
+  So a relay that the gain of a receive term starts makes its session's consumer again at its ack floor, before it pulls, where the server reports a pull request waiting on it, until a restart of that relay works (`relayRun.gained`, `bus.SessionConsumers.RestartAtFloorDroppingRequests`): no request of its own waits then, and the delete ends the lost pod's.
+  A consumer that the gain's list read with a waiting request is not kept as listed (`KeepListed`).
   A pod that is killed or stops closes its connection, which ends its requests.
   A pod that takes its own lease back after such a loss drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
   A consumer list read while an old request could still take a message is not used to restart that session, even if the request ended before the restart.

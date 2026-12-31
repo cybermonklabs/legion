@@ -1973,6 +1973,7 @@ _MULTIPROCESS_ALONE = [
     "kill_lost_answer",
     "kill_unanswered",
     "node_loss",
+    "node_loss_idle",
     "receive_lost",
     "receive_lost_dropping_route",
     "receive_lost_hooks_hang",
@@ -2080,6 +2081,10 @@ go_test_part(
         (
             "node_loss",
             ["TestTwoPodsNodeLossHandsOverInOrderWithin15s"],
+        ),
+        (
+            "node_loss_idle",
+            ["TestTwoPodsNodeLossDeliversAnIdleSessionsNextMessagesWithin15s"],
         ),
         (
             "receive_lost",

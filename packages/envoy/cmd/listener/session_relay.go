@@ -652,6 +652,7 @@ type relayRun struct {
 	lost              *bus.SessionPull
 	pull              *bus.SessionPull
 	requestLeft       time.Time
+	gained            bool
 	connLost          error
 	connLostOnMain    bool
 	missingUntil      time.Time
@@ -1492,7 +1493,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, gained: m.gaining, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1511,7 +1512,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 		defer close(run.done)
 		if before != nil {
 			<-before.done
-			run.requestLeft = before.requestLeft
+			run.requestLeft, run.gained = before.requestLeft, run.gained || before.gained
 		}
 		cause := m.relay(ctx, run)
 		if ended := run.endCause(ctx); ended != relayCancelUnknown {
@@ -1683,15 +1684,15 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 // neither while the relay waits for the connection to come back (relay), and a registration of
 // the session takes the lock at once.
 //
-// The restart that follows a pull of the run that itself ended (relayRun.lost), or a pull that an
-// earlier run of the session could not take back (mayMeetOwnRequest), keeps the consumer
-// only when the server reports no waiting pull request for it
-// (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
-// floor: a pull lost with its connection can leave the server a request that the old connection's
-// subscription reaches until the server reads that connection's close, which nothing on the
-// client can take away, and a consumer kept with that request waiting would hand it the next
-// message stored, which the session would then be sent only once the consumer's ack wait had
-// passed.
+// The restart that follows a pull of the run that itself ended (relayRun.lost), a pull that an
+// earlier run of the session could not take back (mayMeetOwnRequest), or the gain of the receive
+// term (relayRun.gained, until a restart works), keeps the consumer only when the server reports no
+// waiting pull request for it (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise
+// creates it again at its floor: a pull lost with its connection, this pod's or a lost node's, can
+// leave the server a request that the old connection's subscription reaches until the server reads
+// that connection's close, which nothing on the client can take away, and a consumer kept with that
+// request waiting would hand it the next message stored, which the session would then be sent only
+// once the consumer's ack wait had passed. So the gain's list keeps no consumer a request waited on.
 //
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
@@ -1752,7 +1753,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	listed := run.listed
 	run.listed = nil
-	if listed != nil && !run.listAsked.Before(run.requestLeft) {
+	if listed != nil && (listed.NumWaiting == 0 || !run.gained) && !run.listAsked.Before(run.requestLeft) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
@@ -1833,7 +1834,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	switch {
 	case run.unfollowed:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(restartCtx, sessionID, filter)
-	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
+	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run) || run.gained:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(restartCtx, sessionID, filter)
 	default:
 		start, err = m.delivery.consumers.RestartAtFloor(restartCtx, sessionID, filter)
@@ -1976,7 +1977,7 @@ func relayRestartCallBudget() time.Duration {
 
 func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
 	run.restartedAt.Store(at)
-	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed, run.gained = start.Name, start.CreatedAt, filter, time.Time{}, false, false
 	m.consumerCounts().started(run.sessionID, start)
 	return m.relayStarted(run, start)
 }
