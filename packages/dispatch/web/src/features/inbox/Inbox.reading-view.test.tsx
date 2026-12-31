@@ -2586,9 +2586,19 @@ test("below the split width an open row the reader's own Assign to me left in th
       },
       rows[1] as InboxRow,
     ];
+    const readsBeforeLanding = getInbox.mock.calls.length;
     await act(async () => {
       save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
       await save.promise;
+    });
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBeforeLanding));
+    const landingRead = getInbox.mock.results[readsBeforeLanding]?.value;
+    await act(async () => {
+      const drawnAfterLanding = await landingRead;
+      expect(drawnAfterLanding?.find((row) => row.id === "ask-oa")?.waiting_on_person).toBe(
+        "alice"
+      );
+      await afterFrameAndTasks();
     });
     await waitFor(() =>
       expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
@@ -2602,6 +2612,49 @@ test("below the split width an open row the reader's own Assign to me left in th
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?assignee=everyone");
     expect(screen.getByText("This item left your Inbox.")).toBeTruthy();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below the split width an open row the list read after the reader's own Assign to me no longer holds moves the view to the next row and says nothing left", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    orphanAsk("ask-oa", "CORE-3", "First orphan?"),
+    orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const { unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
+    await user.click(shortRow("ask-oa"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-oa"));
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
+    );
+    served = [rows[1] as InboxRow];
+    await act(async () => {
+      save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
+      await save.promise;
+    });
+
+    await waitFor(() => expect(address()).toBe("/?item=ask-ob&assignee=everyone"));
+    expect(screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row")).toBe(
+      "ask-ob"
+    );
+    expect(screen.queryByText("This item left your Inbox.")).toBeNull();
   } finally {
     unmount();
     patchIssue.mockRestore();
