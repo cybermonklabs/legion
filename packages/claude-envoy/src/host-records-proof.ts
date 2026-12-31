@@ -20,6 +20,7 @@ export type HostRecordsProofOperation =
   | "hand-over"
   | "after-confirmRow"
   | "after-append"
+  | "command-start"
   | "mod-before-next"
   | "mod-after-next"
 export interface HostRecordsProofPoint {
@@ -144,12 +145,16 @@ export function provenFileRecords(binding: Binding, store: HostFileRecords): Hos
       return { kind: "unavailable", reason: messageFor(error) }
     }
   }
-  const append = async (
+  const append = async <Saved extends { readonly kind: string }>(
     records: readonly HostRecord[],
-    save: () => Promise<HostWrite>,
-  ): Promise<HostWrite> => {
+    save: () => Promise<Saved>,
+  ): Promise<Saved | NonNullable<Refused>> => {
     const point = { recordIds: records.map(({ id }) => id), identity: identityIn(records) }
-    const refused = await step("append", point)
+    const isStart = records.some(
+      (record) => record.kind === "command-state" && record.payload.state === "started",
+    )
+    const refused =
+      (await step("append", point)) ?? (isStart ? await step("command-start", point) : undefined)
     if (refused !== undefined) return refused
     const saved = await save()
     return saved.kind === "committed" ? ((await step("after-append", point)) ?? saved) : saved
@@ -188,6 +193,8 @@ export function provenFileRecords(binding: Binding, store: HostFileRecords): Hos
     findRepeat: (address, identity, now) =>
       find(identity, () => store.findRepeat(address, identity, now)),
     append: (address, records) => append(records, () => store.append(address, records)),
+    appendIf: (address, records, may) =>
+      append(records, () => store.appendIf(address, records, may)),
     recoverLegacyRecords: (records) => append(records, () => store.recoverLegacyRecords(records)),
     confirmRows,
     async confirmRow(address, row) {
