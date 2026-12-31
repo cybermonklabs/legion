@@ -1,9 +1,12 @@
 package delivery
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -11,21 +14,22 @@ import (
 // TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy: a pull request's row under GitHub's
 // spelling of the repository is stored while a pass attributes the row under the setting's. A deploy
 // that ended earlier is recorded before the next pass. After that pass each row of the pull request
-// shows the deploy that the first one gave it, whatever GitHub answers and whichever row is left, and
-// a row that showed none before is in the change log. No pass looks for another deploy of either row,
-// also where the second one is stored after the pass has given out the stored deploys.
+// shows the deploy that the first one gave it, whatever GitHub answers, and a row that showed none
+// before is in the change log. No pass looks for another deploy of either row, also where the second
+// one is stored after the pass has given the deploys of other rows. A pass that listed the second row
+// before the first one had its deploy gives it that deploy too, not the one it found.
 func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) {
 	t.Parallel()
 	merge := commitNumbered(101)
 	for name, tc := range map[string]struct {
 		secondMerge *string
 		late        string
-		firstGoes   bool
+		listed      bool
 	}{
-		"a late deploy holds the merge":                      {secondMerge: &merge, late: answerBehind},
-		"GitHub does not compare a late deploy":              {secondMerge: &merge, late: answerNotFound},
-		"the second row has no merge commit":                 {late: answerBehind},
-		"the attributed row is deleted before the next pass": {secondMerge: &merge, late: answerBehind, firstGoes: true},
+		"a late deploy holds the merge":                {secondMerge: &merge, late: answerBehind},
+		"GitHub does not compare a late deploy":        {secondMerge: &merge, late: answerNotFound},
+		"the second row has no merge commit":           {late: answerBehind},
+		"a pass listed the second row before all that": {secondMerge: &merge, late: answerBehind, listed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -65,11 +69,6 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 			}
 			keptMerge, keptAt := rig.attributionOf(t)
 
-			if tc.firstGoes {
-				if _, err := rig.pool.Exec(rig.ctx, `delete from delivery_pull_requests where repo = 'acme/widgets' and number = 1`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			before, logged := rig.shownDeploys(t), rig.changesOf(t, "Acme/Widgets")
 			late := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(3), merged.Add(time.Hour))
 			rig.compares.answer(commitNumbered(3), merge, tc.late)
@@ -80,7 +79,15 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 			for _, pr := range listed {
 				t.Errorf("LIST: the pass's list holds %s#%d, which has the deploy %d", pr.repo, pr.number, first)
 			}
-			rig.pass(t)
+			if tc.listed {
+				if err := attributePullRequest(rig.ctx, rig.pool, unattributedPullRequest{
+					repo: "Acme/Widgets", number: 1, merge: merge, mergedAt: merged,
+				}, late); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				rig.pass(t)
+			}
 
 			if got := rig.deployOf(t, "acme/widgets", 1); got != first {
 				t.Errorf("KEPT TABLE: after the second pass the pull request is deployed by %d (the late one is %d), want %d still", got, late, first)
@@ -90,9 +97,6 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 			}
 			after := rig.shownDeploys(t)
 			want := []string{"Acme/Widgets", "acme/widgets"}
-			if tc.firstGoes {
-				want = want[:1]
-			}
 			if len(after) != len(want) {
 				t.Errorf("the reader lists %v, want the rows %v", after, want)
 			}
@@ -105,6 +109,38 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 				t.Errorf("CHANGE LOG: Acme/Widgets#1 showed no deploy before the second pass, and that pass logged no change of it")
 			}
 		})
+	}
+}
+
+// TestAPassThatLostItsLeaseAttributesNoDeploy: once another server holds the reconcile's lease, both
+// writes of the pass that held it before are refused, and no row takes a deploy.
+func TestAPassThatLostItsLeaseAttributesNoDeploy(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merge, merged := commitNumbered(101), time.Now().Add(-48*time.Hour)
+	rig.merged(t, "acme/widgets", 1, merge, merged)
+	deploy := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	for name, write := range map[string]func(context.Context) error{
+		"the deploys of other rows": func(ctx context.Context) error { return takeDeploysOfOtherRows(ctx, rig.pool) },
+		"the deploy it found": func(ctx context.Context) error {
+			return attributePullRequest(ctx, rig.pool, unattributedPullRequest{repo: "acme/widgets", number: 1, merge: merge, mergedAt: merged}, deploy)
+		},
+	} {
+		fence, err := duty.AdvanceGeneration(rig.ctx, rig.pool, deliveryReconcileLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		former, end := duty.WithFence(rig.ctx, fence)
+		defer end()
+		if _, err := duty.AdvanceGeneration(rig.ctx, rig.pool, deliveryReconcileLease); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(former); !errors.Is(err, duty.ErrFenced) {
+			t.Errorf("%s: a pass that lost its lease wrote with %v, want %v", name, err, duty.ErrFenced)
+		}
+	}
+	if shown := rig.shownDeploys(t); shown["acme/widgets"] != 0 {
+		t.Errorf("acme/widgets#1 shows the deploy %d of a pass that lost its lease, want none", shown["acme/widgets"])
 	}
 }
 

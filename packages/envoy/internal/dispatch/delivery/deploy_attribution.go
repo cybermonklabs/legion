@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -36,7 +37,10 @@ const unattributedPullRequestsQuery = `
 		from delivery_pull_requests pr
 		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
 			and pr.deploy_id is null
-			and not exists (select 1 from pull_request_deploys a where a.repo = lower(pr.repo) and a.number = pr.number)
+			and not exists (
+				select 1 from delivery_pull_requests other
+				where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+			)
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
@@ -56,11 +60,12 @@ const deployCandidatesQuery = `
 	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
-const storedAttributionsQuery = `
+const deploysOfOtherRowsQuery = `
 	update delivery_pull_requests pr
-	set deploy_id = stored.deploy_id, deploy_merge_sha = stored.merge_sha, deploy_attributed_at = stored.attributed_at
-	from pull_request_deploys stored
-	where stored.repo = lower(pr.repo) and stored.number = pr.number and pr.deploy_id is null and pr.merged_at is not null
+	set deploy_id = other.deploy_id, deploy_merge_sha = other.deploy_merge_sha, deploy_attributed_at = other.deploy_attributed_at
+	from delivery_pull_requests other
+	where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+		and pr.deploy_id is null and pr.merged_at is not null
 	returning pr.repo, pr.number, pr.merged_at`
 
 type unattributedPullRequest struct {
@@ -77,8 +82,8 @@ type deployCandidate struct {
 }
 
 func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
-	if err := takeStoredAttributions(ctx, r.pool); err != nil {
-		return fmt.Errorf("give merged pull requests the deploys that are stored for them: %w", err)
+	if err := takeDeploysOfOtherRows(ctx, r.pool); err != nil {
+		return fmt.Errorf("give merged pull requests the deploys that their other rows have: %w", err)
 	}
 	pending, err := listUnattributedPullRequests(ctx, r.pool, attributionPassPullRequests)
 	if err != nil {
@@ -250,13 +255,13 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 	})
 }
 
-func takeStoredAttributions(ctx context.Context, pool *store.Pool) error {
-	tx, err := pool.Begin(ctx)
+func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, storedAttributionsQuery)
+	rows, err := tx.Query(ctx, deploysOfOtherRowsQuery)
 	if err != nil {
 		return err
 	}
@@ -283,14 +288,22 @@ func logAttribution(ctx context.Context, tx pgx.Tx, repo string, number int, mer
 }
 
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `update delivery_pull_requests
-		set deploy_id = $4, deploy_merge_sha = $3, deploy_attributed_at = now()
-		where lower(repo) = lower($1) and number = $2 and deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
+	tag, err := tx.Exec(ctx, `update delivery_pull_requests pr
+		set deploy_id = attribution.deploy_id, deploy_merge_sha = attribution.deploy_merge_sha, deploy_attributed_at = attribution.deploy_attributed_at
+		from (
+			select deploy_id, deploy_merge_sha, deploy_attributed_at, true as stored from delivery_pull_requests
+			where lower(repo) = lower($1) and number = $2 and deploy_id is not null
+			union all
+			select $4::bigint, $3::text, now(), false
+			order by stored desc, deploy_attributed_at
+			limit 1
+		) attribution
+		where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
 	if err != nil {
 		return err
 	}
