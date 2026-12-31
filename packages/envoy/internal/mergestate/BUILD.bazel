@@ -9,6 +9,7 @@ go_library(
         "github.go",
         "listener.go",
         "move.go",
+        "push_index.go",
         "read_counts.go",
         "reader.go",
         "record.go",
@@ -101,6 +102,7 @@ SMALL_PARTS = {
 go_test(
     name = "mergestate_test",
     srcs = [
+        "base_push_test.go",
         "callers_recovery_drive_test.go",
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
