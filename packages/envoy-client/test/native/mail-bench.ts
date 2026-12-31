@@ -23,6 +23,7 @@ import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { Timeline } from "./role-mail-runs/timeline";
 import { SessionService } from "./session-mail/service";
 import type { LiveFault, Verb } from "./session-mail/types";
+import { withoutPublish } from "./silent-connection";
 
 /** The session and role services share one driven in-memory hub. */
 export class Bench {
@@ -61,15 +62,8 @@ export class Bench {
       this.sent.push({ at: this.clock.now(), subject, data });
       deliver(subject, data, reply, messageHeaders);
     };
-    const heartbeatSink = new Proxy(this.server, {
-      get: (target, key) => {
-        if (key === "publish") return () => {};
-        const value: unknown = Reflect.get(target, key);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
     this.roles = new StandInRoleService(
-      { calls: this.server, pushes: this.server, heartbeats: heartbeatSink },
+      { calls: this.server, pushes: this.server, heartbeats: withoutPublish(this.server) },
       this.clock
     );
     for (const verb of ["heartbeat", "list", "mail", "receipt", "refuse"] as const) {

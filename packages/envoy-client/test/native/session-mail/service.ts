@@ -14,6 +14,7 @@ import { Transport } from "./transport";
 import type {
   Clock,
   Delivery,
+  Entry,
   Fault,
   Frame,
   LiveFault,
@@ -233,6 +234,11 @@ export class SessionService {
     } = {}
   ): SessionMailPageGap {
     return this.#ledger.note(session, options);
+  }
+
+  /** Copies of the mailbox's entries, without its first `from`. */
+  entries(session: string, from = 0): Entry[] {
+    return structuredClone((this.#state.mailboxes.entries.get(session) ?? []).slice(from));
   }
 
   list(session: string) {
