@@ -237,6 +237,11 @@ type turningCloseRig struct {
 // the merge and is not on main until landed.
 func newTurningCloseRig(t *testing.T, project string) turningCloseRig {
 	t.Helper()
+	return newTurningCloseRigOf(t, project, apitest.CloseDocumentCheck)
+}
+
+func newTurningCloseRigOf(t *testing.T, project, document string) turningCloseRig {
+	t.Helper()
 	rig := turningCloseRig{pulls: &atomic.Pointer[string]{}, landed: &atomic.Bool{}}
 	rig.CloseRig = testserver.NewCloseRig(t, project, closeCommitList,
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
@@ -259,7 +264,7 @@ func newTurningCloseRig(t *testing.T, project string) turningCloseRig {
 			fmt.Fprintf(w, `{"status":%q}`, status)
 		}})
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
-	rig.ApproveVerification(t, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CloseDocumentCheck)
+	rig.ApproveVerification(t, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+document)
 	rig.ProtectedMerge(t, 70)
 	rig.Record(t, "k1", "pass", closeTurnOlder)
 	rig.Record(t, "k1", "pass", apitest.HeadCommit)

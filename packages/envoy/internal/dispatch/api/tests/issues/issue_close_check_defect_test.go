@@ -23,12 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// newCheckDefectCloseRig is newTurningCloseRig with its task delivered by the merged pull request and
-// a pass of d1 after its failure at closeTurnLanded. So d1 passes, and that failure, whose id it
-// returns, is a defect of the issue only while closeTurnLanded stands on main.
+// newCheckDefectCloseRig is newTurningCloseRig with d1 as an after_merge check, a pass of d1 after its
+// failure at closeTurnLanded, and its task delivered by the merged pull request. So d1 passes, and that
+// failure, whose id it returns, is a defect of the issue only while closeTurnLanded stands on main.
 func newCheckDefectCloseRig(t *testing.T, project string) (turningCloseRig, string) {
 	t.Helper()
-	rig := newTurningCloseRig(t, project)
+	rig := newTurningCloseRigOf(t, project, ":::check{#d1 when=\"after_merge\"}\nThe merge holds the document.\n:::\n")
 	apitest.WantStatus(t, "register a task plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
 	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)

@@ -69,26 +69,28 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 	}
 }
 
+// fullOnly marks a route that Dispatch serves to no limited member, whatever their token names.
 type reachAttempt struct {
-	name string
-	send func(token, issue, project string) *httptest.ResponseRecorder
+	name     string
+	fullOnly bool
+	send     func(token, issue, project string) *httptest.ResponseRecorder
 }
 
 func reachAttempts(t *testing.T, rig *testserver.PrivateProjectRig) []reachAttempt {
 	return []reachAttempt{
-		{"a v1 read of the issue", func(token, issue, _ string) *httptest.ResponseRecorder {
+		{"a v1 read of the issue", false, func(token, issue, _ string) *httptest.ResponseRecorder {
 			return rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+issue, nil)
 		}},
-		{"a v2 read of the issue", func(token, issue, _ string) *httptest.ResponseRecorder {
+		{"a v2 read of the issue", false, func(token, issue, _ string) *httptest.ResponseRecorder {
 			return rig.Send(t, token, http.MethodGet, "/api/v2/issues/"+issue, nil)
 		}},
-		{"a comment on the issue", func(token, issue, _ string) *httptest.ResponseRecorder {
+		{"a comment on the issue", false, func(token, issue, _ string) *httptest.ResponseRecorder {
 			return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})
 		}},
-		{"a new title of the issue", func(token, issue, _ string) *httptest.ResponseRecorder {
+		{"a new title of the issue", false, func(token, issue, _ string) *httptest.ResponseRecorder {
 			return rig.Send(t, token, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": "Another title"})
 		}},
-		{"a new issue of the project", func(token, _, project string) *httptest.ResponseRecorder {
+		{"a new issue of the project", true, func(token, _, project string) *httptest.ResponseRecorder {
 			return rig.Send(t, token, http.MethodPost, "/api/v2/issues", map[string]any{"project": project, "title": "A new issue", "force": true})
 		}},
 	}
@@ -118,8 +120,11 @@ func TestATokenThatLostItsProjectReachesNoOtherPrivateProject(t *testing.T) {
 			}
 		}
 	}
-	reaches := func(who, token, issue, project string, want bool) {
+	reaches := func(who, token, kind, issue, project string, want bool) {
 		for _, attempt := range attempts {
+			if kind == "restricted" && attempt.fullOnly {
+				continue
+			}
 			if answer := attempt.send(token, issue, project); (answer.Code < http.StatusBadRequest) != want {
 				t.Errorf("%s: %s in %s answers %d %s, want it taken: %t", who, attempt.name, project, answer.Code, answer.Body, want)
 			}
@@ -159,13 +164,13 @@ func TestATokenThatLostItsProjectReachesNoOtherPrivateProject(t *testing.T) {
 
 			refusedAsMissing(who+" that lost its project", lost)
 			if person.listed {
-				reaches(who+" that names the private project", names, hidden, apitest.PrivateTestProject, true)
+				reaches(who+" that names the private project", names, person.kind, hidden, apitest.PrivateTestProject, true)
 			} else {
 				refusedAsMissing(who+" that names the private project", names)
 			}
-			reaches(who+" that lost its project", lost, open, apitest.BrokerTestProject, person.kind == "full")
-			reaches(who+" that never named one", never, open, apitest.BrokerTestProject, true)
-			if scope != ciphertoken.ProjectScopeNamed {
+			reaches(who+" that lost its project", lost, person.kind, open, apitest.BrokerTestProject, person.kind == "full")
+			reaches(who+" that never named one", never, person.kind, open, apitest.BrokerTestProject, true)
+			if scope != ciphertoken.ProjectScopeNamed || person.kind != "full" {
 				continue
 			}
 			if status, code := newProject(lost, person.projects[0]); status != http.StatusForbidden || code != apicode.ProjectScopeDeployment.V1Name() {
