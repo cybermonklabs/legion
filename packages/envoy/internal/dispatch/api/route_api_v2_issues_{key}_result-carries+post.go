@@ -19,5 +19,7 @@ var routePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    carryResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 		RefusalForm: core.RefusalProblem,
+
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredResult,
 	}
 })

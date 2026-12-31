@@ -63,10 +63,13 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if s.Deps.BrokerTokens == nil {
 		return core.ErrNoBrokerConfigured()
 	}
-	kept, _ := r.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
+	admitted, _, found := core.AdmittedCallerOf(r)
+	kept, socket := r.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 	var from time.Time
-	if kept != nil {
-		from = kept.Get()
+	if socket {
+		admitted, from = kept.Admitted(), kept.Get()
+	} else if !found {
+		return core.ErrNoAdmittedCaller
 	}
 	if from.IsZero() {
 		from = s.Clock().Now()
@@ -78,9 +81,12 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	checkCtx, cancel := s.Clock().WithDeadline(r.Context(), from.Add(window))
 	defer cancel()
 
-	_, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
-		if kept != nil {
+		if err := requireSameBrokerActor(caller, admitted); err != nil {
+			return err
+		}
+		if socket {
 			kept.Set(nextKept)
 		}
 		return nil
@@ -103,10 +109,17 @@ func (s *server) recheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	if err != nil {
 		return s.VerifyRefusal(r, err)
 	}
-	if !reflect.DeepEqual(core.BrokerSessionActor(caller), prior) {
-		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	if err := requireSameBrokerActor(caller, prior); err != nil {
+		return err
 	}
 	return core.CheckBrokerSessionAssignment(r.Context(), q, caller)
+}
+
+func requireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	if !reflect.DeepEqual(core.BrokerSessionActor(caller), admitted) {
+		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return nil
 }
 
 const brokerResultsWriterPrefix = "ci-results:"
