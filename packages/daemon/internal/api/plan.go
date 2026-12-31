@@ -212,6 +212,9 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		return 0, false
 	}
 	if recorded != nil {
+		if !s.ownsPlanOf(w, r, grant, *recorded, "register_plan") {
+			return 0, false
+		}
 		var reenters bool
 		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error

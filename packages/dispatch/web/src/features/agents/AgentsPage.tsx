@@ -221,7 +221,8 @@ function AgentExchangeReply({
                 "message",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               ...(parent.issue_key === null
                 ? {}
@@ -245,7 +246,13 @@ function AgentExchangeReply({
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
-            source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
+            source={textSourceOf(
+              "message",
+              reply.id,
+              reply.issue_key,
+              reply.question_document,
+              reply.author.kind
+            )}
             surface="agents-row-reply"
             tree={reply.body_tree}
             wholeText
@@ -297,7 +304,8 @@ function AgentTargetedMessage({
                   "message",
                   read.message.id,
                   read.message.issue_key,
-                  read.message.question_document
+                  read.message.question_document,
+                  read.message.author.kind
                 )}
                 surface="agents-row-message"
                 tree={read.message.body_tree}

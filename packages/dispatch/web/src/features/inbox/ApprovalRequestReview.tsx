@@ -17,7 +17,6 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { readOut } from "../../components/read-button";
 import { StripMeasure } from "../../components/strip-measure";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -58,6 +57,7 @@ import {
   approvalSubject,
   requestApprovalWrite,
 } from "./request-approval-write";
+import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 export type RequestDocument = {
@@ -336,7 +336,7 @@ export function ApprovalRequestReview({
   textRead?: QueryKey | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
@@ -500,14 +500,16 @@ export function ApprovalRequestReview({
             if (kept === undefined || writes.retryRefusal(kept.id) !== null) return;
             const button = approveButton.current;
             const notice = keptNotice.current;
-            pressOn(
-              refusalSurface,
-              versions,
-              (node) => button?.contains(node) === true || notice?.contains(node) === true,
-              { id: kept.id, queryClient },
-              answerFormOf(notice)
-            );
-            kept.retry();
+            submitGuard.press(() => {
+              pressOn(
+                refusalSurface,
+                versions,
+                (node) => button?.contains(node) === true || notice?.contains(node) === true,
+                { id: kept.id, queryClient },
+                answerFormOf(notice)
+              );
+              kept.retry();
+            });
           }}
           ref={keptNotice}
           refusal={hold ?? keptRetryRefusal}

@@ -22,6 +22,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawAgentTimestamps } from "./agent-timestamps";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
@@ -68,6 +69,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
 import { type HoldsTreeRow, useHoldsTreeRow } from "./tree-row-words";
 
@@ -229,6 +231,7 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "framed" | "inline";
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
   onPaintFailed?: () => void;
@@ -666,6 +669,7 @@ export function useRenderedMarkdown(
     pictures = "block",
     decorate,
     keepsPlace = true,
+    localizeAgentTimestamps = false,
     onRendered,
     onPaintFailed,
     paintInSlices,
@@ -887,7 +891,11 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
+      const beforeAttach = (body: ParentNode): void => {
+        if (localizeAgentTimestamps) drawAgentTimestamps(body);
+        drawDateMentions(body);
+        if (references === undefined) prepareDraftMarkdown(body);
+      };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
@@ -1127,6 +1135,7 @@ export function useRenderedMarkdown(
     framed,
     holdsTreeRow,
     host,
+    localizeAgentTimestamps,
     markdown,
     paint,
     paintInSlices,
@@ -1150,9 +1159,7 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
-      return;
-    }
+    if (element === null) return;
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 

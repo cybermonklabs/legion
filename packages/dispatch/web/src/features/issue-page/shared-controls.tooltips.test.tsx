@@ -591,7 +591,7 @@ const MOUNTS: readonly Mount[] = [
     outside: documentEditor,
     settle: async (view) => {
       await within(view.container).findByRole("button", {
-        name: "Rebuild from the latest version",
+        name: "Rebuild this document",
       });
     },
   },

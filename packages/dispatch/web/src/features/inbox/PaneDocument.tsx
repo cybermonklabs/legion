@@ -26,9 +26,9 @@ import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
-  liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
@@ -231,9 +231,15 @@ function useDocumentAtBlock({
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const refused = artifactRead.replaced || textRead.replaced;
-  if (refused && unavailable !== undefined) setUnavailable(undefined);
+  if ((refused || textQuery.isSuccess) && unavailable !== undefined) setUnavailable(undefined);
   const failed = refused || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
+  useTextAgainOnFocus({
+    artifact,
+    artifactId,
+    failed: textQuery.isError,
+    watches: settled && textQuery.data !== undefined,
+  });
 
   useEffect(() => {
     setSectionBar(undefined);

@@ -59,7 +59,8 @@ import type {
 } from "../../api/types";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
-import { DOCUMENT_DRAWN_ATTRIBUTE, liveTextQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -4087,7 +4088,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(openPage()).toBeDefined();
     expect(opened).toEqual([]);
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -4171,6 +4172,8 @@ test("a decision whose document's text cannot be read names the document and rea
 
 test("one press of Retry draws a decision's document whose text could not be opened and was then refused", async () => {
   const user = userEvent.setup();
+  getArtifact.mockResolvedValue(document());
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   getArtifactText.mockRejectedValue(noAnswer());
   const { client, runtime, view } = renderPane({
     ask: decisionAsk(),
@@ -4196,6 +4199,7 @@ test("one press of Retry draws a decision's document whose text could not be ope
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
+    getArtifactBlocks.mockRestore();
   }
 });
 
@@ -4271,7 +4275,7 @@ test("a document the editor is refused admission to leaves the column on the car
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
     expect(opened).toEqual([]);
   } finally {
@@ -4780,7 +4784,13 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     const nextCard = screen.getByTestId("ask-ask-y");
     expect(within(nextCard).queryByRole("alert")).toBeNull();
 
-    await user.click(within(nextCard).getByLabelText("Your answer"));
+    await user.pointer([
+      {
+        coords: { clientX: 300, clientY: 200 },
+        keys: "[MouseLeft]",
+        target: within(nextCard).getByLabelText("Your answer"),
+      },
+    ]);
     await user.paste("YAML");
     await user.click(within(nextCard).getByRole("button", { name: "Answer" }));
     await user.click(await within(nextCard).findByRole("button", { name: "Retry" }));
