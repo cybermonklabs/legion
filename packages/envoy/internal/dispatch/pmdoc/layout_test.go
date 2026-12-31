@@ -59,7 +59,10 @@ func recordPmdocPhases() func() {
 	if output == "" {
 		panic("profile needs TEST_UNDECLARED_OUTPUTS_DIR")
 	}
-	cpu, err := os.Create(filepath.Join(output, "pmdoc-cpu.pprof"))
+	cpu, err := os.OpenFile(filepath.Join(output, "pmdoc-cpu.pprof"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if os.IsExist(err) {
+		return func() {}
+	}
 	if err != nil {
 		panic(err)
 	}
