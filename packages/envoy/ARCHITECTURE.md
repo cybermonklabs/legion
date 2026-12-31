@@ -551,6 +551,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A session that its own token proves is recorded earlier, when the token is checked.
   A check that can still discard the session records nothing (`ResolveBearerSession`).
   A read at a past time records the use too, because the agent gets what its credential may see now.
+  A direct conversation that is read as a session records the use before the request answers anything, once the session is known to belong to it.
+  A personal token that reads an agent's answers, or a conversation with `?session=`, records the use unless the agent is known to act for another person (`refuseAnswersOfAnotherPerson` and `readableThreadAs`, `internal/dispatch/api`).
+  A person's look at a colleague's agent is no use of it, and the token's projects would hide the agent from everybody who does not see them.
+  A browser records nothing, because its person looks at agents and does not go on as one.
+  The empty list of answers that a hidden agent gives records nothing either.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.

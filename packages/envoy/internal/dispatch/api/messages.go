@@ -415,12 +415,30 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
-		if err := s.ActThroughSession(r, caller, session); err != nil {
+		if err := s.ActThroughSession(r, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	} else if session != "" && holdsPersonalToken(caller) && read.hasSession(session) {
+		err := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+		if err == nil {
+			err = s.ActThroughSession(r, session)
+		}
+		if err != nil && !refusesAnotherPerson(err) {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
 	}
 	return read, true
+}
+
+func holdsPersonalToken(caller model.Actor) bool {
+	return caller.Credential != nil && caller.Credential.TokenID != ""
+}
+
+func refusesAnotherPerson(err error) bool {
+	var refused *apicode.Refused
+	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch
 }
 
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {

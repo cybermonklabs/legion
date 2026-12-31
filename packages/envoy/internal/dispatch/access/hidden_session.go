@@ -7,14 +7,10 @@ package access
 // places in such a project does not pass, so a read that leaves out what passes keeps a session that
 // nothing places yet; SessionContentClause, the rule of a session's transcript, holds that one too.
 //
-// It names public.projects, so a statement bound at a cut judges a session by the projects of the
-// present: one made after the cut hides it there as well.
+// HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
+// project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
-	hidden := func(keyExpr string) string {
-		return `not ` + ProjectClause(keyExpr, viewerParam) + ` and exists (
-			select from public.projects hiding where hiding.key = (` + keyExpr + `) and hiding.visibility = 'private'
-			offset 0)`
-	}
+	hidden := func(keyExpr string) string { return HiddenPrivateProjectClause(keyExpr, viewerParam) }
 	return clause("HiddenSessionClause", `((`+sessionExpr+`) is distinct from (`+viewerParam+`::jsonb->>'session') and (exists (
 		select from session_projects placed
 		where placed.session_id = (`+sessionExpr+`) and `+hidden("placed.project_key")+`

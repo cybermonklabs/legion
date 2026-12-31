@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -38,14 +37,24 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
 // conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
-// its own person. A refusal says that the session exists and works for somebody else, so a session
-// out of the caller's sight is not refused but answered hidden, and the read lists nothing.
-func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
-	if caller.Credential.Holds(model.ScopePerson) {
+// its own person. A refusal says that the session exists and works for somebody else, so where the
+// session is out of the caller's sight it answers hidden in its place, and the read lists nothing.
+// A credential that is neither refused nor recorded gets no hidden for such a session: the list
+// itself leaves everything out.
+//
+// The owner is read before the sight, because a broker's request commits the place of its session
+// before the session's owner: a session whose owner stands is judged with its place.
+//
+// A personal token that gets the answers is recorded as a use of the session. One with the person
+// scope gets the answers of another person's session too: that read only looks at the agent and is
+// no use of it.
+func (s *server) refuseAnswersOfAnotherPerson(r *http.Request, caller model.Actor, session string) (hidden bool, err error) {
+	ctx, person, recorded := r.Context(), caller.Credential.Holds(model.ScopePerson), holdsPersonalToken(caller)
+	if person && !recorded {
 		return false, nil
 	}
 	refusal := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
-	if refusal == nil {
+	if refusal == nil && !recorded || person && refusesAnotherPerson(refusal) {
 		return false, nil
 	}
 	viewer, err := s.ViewerAt(ctx, caller)
@@ -55,7 +64,10 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
-	return false, refusal
+	if refusal != nil {
+		return false, refusal
+	}
+	return false, s.ActThroughSession(r, session)
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +78,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	session, err := core.RequestSessionID(r)
 	hidden := false
 	if err == nil {
-		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+		hidden, err = s.refuseAnswersOfAnotherPerson(r, caller, session)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
