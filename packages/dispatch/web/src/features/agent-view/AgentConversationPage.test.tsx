@@ -7153,7 +7153,7 @@ test("a pick for an agent over ACP is a request to change the setting and never 
   });
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
 
-  await user.selectOptions(picker("Model"), "custom/model@v2:high");
+  await pickIn(user, () => picker("Model"), "custom/model@v2:high");
   expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
     "Switching model to custom/model@v2:high…"
   );
@@ -7162,11 +7162,11 @@ test("a pick for an agent over ACP is a request to change the setting and never 
   answers[0]?.resolve();
   await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
   expect(held(picker("Model"))).toBe(false);
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   view.frame(settingsFrame(3, { model: "custom/model@v2:high", settable: true }));
-  await waitFor(() => expect(picker("Model").value).toBe("custom/model@v2:high"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("custom/model@v2:high"));
 
-  await user.selectOptions(picker("Thinking level"), "high");
+  await pickIn(user, () => picker("Thinking level"), "high");
   expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
     "Switching thinking level to high…"
   );
@@ -7188,13 +7188,13 @@ test("an agent over ACP that refuses a change says why, and the header keeps its
     setting: "model",
     value,
   }));
-  await user.selectOptions(picker("Model"), "openai/model-c");
+  await pickIn(user, () => picker("Model"), "openai/model-c");
   await waitFor(() =>
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
       "The agent did not change it: No API key for openai/model-c"
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(held(picker("Model"))).toBe(false);
 });
 
@@ -7210,11 +7210,11 @@ for (const [cause, words] of [
     const { changes } = await renderAnAgentOverAcp(async () => {
       throw new ApiError(409, { cause, code: "AGENT_NO_ANSWER", error: "no answer" });
     });
-    await user.selectOptions(picker("Thinking level"), "low");
+    await pickIn(user, () => picker("Thinking level"), "low");
     expect((await screen.findByTestId("agent-send-error")).textContent).toBe(words);
     expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
     expect(held(picker("Thinking level"))).toBe(false);
-    expect(picker("Thinking level").value).toBe("auto");
+    expect(picker("Thinking level").textContent).toBe("auto");
     expect(changes).toHaveBeenCalledTimes(1);
   });
 }

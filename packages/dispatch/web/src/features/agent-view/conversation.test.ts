@@ -1038,6 +1038,13 @@ describe("a row that was being written when the connection went", () => {
     ]);
   });
 
+  test("keeps what came since, also when the loaded copy is older", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
+    const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
+    const live = applyFrames(joined, [message(600, "a10", 10, "First words and the rest", true)]);
+    expect(mergeHistory(live, [message(20, "a10", 10, "First words and", true)])).toBe(live);
+  });
+
   test("stays as it is when it was complete", () => {
     const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
     expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);

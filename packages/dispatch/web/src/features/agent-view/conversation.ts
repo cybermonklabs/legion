@@ -64,6 +64,7 @@ export function transcriptKey(frame: TranscriptFrame): string {
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
   readonly historyMessages?: ReadonlySet<string>;
+  readonly cutOff?: ReadonlySet<AgentStreamMessage>;
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
   readonly commands: readonly AgentStreamCommand[] | undefined;
   readonly settings?: AgentStreamSettings;
@@ -391,15 +392,18 @@ export function mergeReplay(
   if (applied === undefined && !messagesChanged && incomingResults.length === 0) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
-  const { context: _context, ...previous } = state;
+  const { context: _context, cutOff: _cutOff, ...previous } = state;
+  const messages =
+    messagesChanged && byID !== undefined
+      ? [...byID.values()].sort(compareMessages)
+      : state.messages;
+  const cutOff = messages.filter(({ id, streaming }) => streaming && !replayed.has(id));
   return {
     ...previous,
     applied: applied ?? state.applied,
     commands,
-    messages:
-      messagesChanged && byID !== undefined
-        ? [...byID.values()].sort(compareMessages)
-        : state.messages,
+    messages,
+    ...(cutOff.length === 0 ? {} : { cutOff: new Set(cutOff) }),
     results:
       incomingResults.length === 0
         ? previous.results
@@ -432,7 +436,7 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      let completed = previous.streaming ? frame.message : previous;
+      let completed = state.cutOff?.has(previous) ? frame.message : previous;
       if (completesBackgroundNotice(completed, frame.message)) {
         completed = { ...completed, parts: frame.message.parts };
       }
