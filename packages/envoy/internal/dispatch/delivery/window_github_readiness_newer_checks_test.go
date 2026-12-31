@@ -357,10 +357,10 @@ func TestANewerRequiredStatusInAChecksRecordDropsTheReadinessHeadChecks(t *testi
 // commit status that no rule pins to an App, and #7's readiness head checks show it passing as
 // GitHub created it at 09:04. The legacy record and the event view of h1 each can hold a deploy
 // status. The head checks are behind where they miss the newest deploy status of the two records.
-// Where both records hold one that GitHub created at the same time, the event view's status counts:
-// the event store orders such statuses by GitHub's id (cievidence), which the legacy record does
-// not keep. So an event failure at 09:04 makes a passing deploy at 09:04 stale, whatever the legacy
-// record holds, and an event success at 09:04 is not behind a legacy failure at 09:04.
+// Where both records hold one that GitHub created at the same time, each store ordered its own by
+// GitHub's id, which neither record keeps, so either record can be the one that lags. The head
+// checks then must show the state that both hold: where the two disagree, a passing deploy at 09:04
+// can be stale, so the head checks are behind until the records agree.
 func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *testing.T) {
 	t.Parallel()
 	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
@@ -375,9 +375,11 @@ func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *te
 		legacy, event status
 		notBehind     bool
 	}{
-		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, true},
+		{"a legacy success and an event success both at 09:04", status{"success", shown}, status{"success", shown}, true},
+		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, false},
 		{"a legacy success and an event failure both at 09:04", status{"success", shown}, status{"failure", shown}, false},
 		{"an older legacy failure and an event success at 09:04", status{"failure", shown.Add(-time.Minute)}, status{"success", shown}, true},
+		{"a legacy success at 09:04 and an older event failure", status{"success", shown}, status{"failure", shown.Add(-time.Minute)}, true},
 		{"a newer legacy failure", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, false},
 		{"a legacy failure at 09:04 and no event status", status{"failure", shown}, status{}, false},
 		{"a legacy success at 09:04 and no event status", status{"success", shown}, status{}, true},
