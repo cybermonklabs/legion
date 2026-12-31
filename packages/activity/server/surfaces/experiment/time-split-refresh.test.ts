@@ -129,7 +129,7 @@ test("the change read reads the loads once with no FINAL, counts a batch by its 
 
 test("an admission snapshot that names an issue refuses the project's admission answer, and one without does not; the admission read alone names its thread count", async () => {
   const sent: [boolean, number | undefined][] = [];
-  const admissionOf = async (issued: boolean) => {
+  const admissionOf = async (issued: boolean, startedBefore = 0) => {
     using model = experimentModel();
     const { db } = model;
     db.run("DELETE FROM experiment_memberships WHERE session_id != 'no-coverage'");
@@ -158,7 +158,7 @@ test("an admission snapshot that names an issue refuses the project's admission 
         yield decode({
           host: "box-1",
           session_id: "no-coverage",
-          span_from: String(day.from),
+          span_from: String(day.from - startedBefore),
           span_to: String(day.from + hour),
           parent_session: null,
           title: null,
@@ -210,6 +210,18 @@ test("an admission snapshot that names an issue refuses the project's admission 
     new Set([admissionThreads])
   );
   expect(sent.filter(([admission, threads]) => !admission && threads !== undefined)).toEqual([]);
+  // A session that started more than one piece before the window makes the read two statements,
+  // and the answer holds the rows of both.
+  sent.length = 0;
+  expect(
+    (await admissionOf(false, 8 * 24 * hour)).map(
+      (answer) => "rows" in answer && answer.rows.length
+    )
+  ).toEqual([2]);
+  expect(sent.filter(([admission]) => admission)).toEqual([
+    [true, admissionThreads],
+    [true, admissionThreads],
+  ]);
 });
 
 test("the stale-read delete keeps each read a member pair with a null could name, as NOT IN does", () => {

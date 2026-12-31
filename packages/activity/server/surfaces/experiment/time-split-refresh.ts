@@ -558,14 +558,13 @@ async function readBatch(
   });
   const admissions: Answer<unknown>[] = [];
   for (const [project, group] of byProject) {
-    const snapshots = await answer(project === "" ? [] : [project], covered, () =>
-      read(
-        "admission",
-        rows.admission,
-        timeSplitSql.admission(project, since, window),
-        admissionThreads
-      )
-    );
+    // Each statement reads at most one piece of the window; their rows together are the answer.
+    const snapshots = await answer(project === "" ? [] : [project], covered, async () => {
+      const out: z.output<typeof rows.admission>[] = [];
+      for (const sql of timeSplitSql.admissionReads(project, since, window))
+        out.push(...(await read("admission", rows.admission, sql, admissionThreads)));
+      return out;
+    });
     const issued = "rows" in snapshots ? issuedAdmission(project, snapshots.rows) : null;
     const admission = issued === null ? snapshots : { asked: snapshots.asked, refused: issued };
     admissions.push(admission);

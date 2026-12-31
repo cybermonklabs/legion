@@ -61,6 +61,42 @@ const earliestMs = -2_208_988_800_000;
  */
 export const admissionThreads = 4;
 
+/**
+ * The longest stretch of its window that one admission statement reads. The window starts at the
+ * earliest transcript start of the batch's sessions, however long ago that was, and the window
+ * rows' bodies are most of the read, so a statement's time and memory grow with its stretch.
+ * Pieces of seven days keep each statement a small part of Activity's 30 s statement limit
+ * whatever the window's length.
+ */
+export const admissionPieceMs = 7 * 24 * 3_600_000;
+
+function admissionText(project: string) {
+  const time64 = "toUnixTimestamp64Milli(at) AS at_ms, seq";
+  return {
+    view: "events.legion_state_events_public",
+    key: "project, issue_key, deployment, state_id, run, seq",
+    time64,
+    fields: `${time64},
+  JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`,
+    // Legion writes an admission snapshot without an issue, and the table's key starts (project,
+    // issue_key): naming the empty issue reads that key range alone, not every row of the project,
+    // which grows with the project's other events. Legion's contract types the event with no
+    // issue but does not refuse one, so the check returns any snapshot that names one, in the
+    // window or not older than the predecessor, rather than leave it out unseen.
+    scope: `project = ${literal(project)} AND issue_key = '' AND kind = 'admission'`,
+  };
+}
+
+/** The admission snapshots of one stretch of the window, from `from` up to the time `to` names. */
+function admissionRows(project: string, from: number, to: string) {
+  const { view, key, fields, scope } = admissionText(project);
+  const inWindow = `${scope} AND at >= ${time(from)} AND at < ${to}`;
+  return `SELECT ${fields}, toUInt8(0) AS prior
+FROM ${view}
+WHERE ${inWindow}
+  AND (${key}) IN (SELECT ${key} FROM ${view} WHERE ${inWindow})`;
+}
+
 const keptChars = 4000;
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
 const subscriptionAddress = /xd:\/\/envoy_(?:un)?subscribe\b/;
@@ -288,20 +324,9 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
    * narrow columns over the key range, a cost that grows with the project's history: they read no
    * bodies, but no fewer rows.
    */
-  admission(project: string, since: number, window: ExactWindow) {
-    const view = "events.legion_state_events_public";
-    const key = "project, issue_key, deployment, state_id, run, seq";
-    const time64 = "toUnixTimestamp64Milli(at) AS at_ms, seq";
-    const fields = `${time64},
-  JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`;
-    // Legion writes an admission snapshot without an issue, and the table's key starts (project,
-    // issue_key): naming the empty issue reads that key range alone, not every row of the project,
-    // which grows with the project's other events. Legion's contract types the event with no issue
-    // but does not refuse one, so the last branch returns any snapshot that names one, in the
-    // window or not older than the predecessor, rather than leave it out unseen.
-    const scope = `project = ${literal(project)} AND issue_key = '' AND kind = 'admission'`;
+  admission(project: string, since: number, window: ExactWindow, pieceEnd?: number) {
+    const { view, key, time64, fields, scope } = admissionText(project);
     const until = time(ceilMs(window.toNs));
-    const inWindow = `${scope} AND at >= ${time(since)} AND at < ${until}`;
     const older = `${scope} AND at < ${time(since)}`;
     // With no older snapshot, the bound is the earliest time a DateTime64 holds: no snapshot is the
     // predecessor, and the check reads every snapshot that names an issue before the window's end,
@@ -312,10 +337,7 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
   AND at >= ${last}`;
     // The predecessor's key pass breaks a tie on (at, seq) by the rest of the key, so the read
     // names one snapshot every time; the outer LIMIT keeps one of that key's unmerged duplicates.
-    return `SELECT ${fields}, toUInt8(0) AS prior
-FROM ${view}
-WHERE ${inWindow}
-  AND (${key}) IN (SELECT ${key} FROM ${view} WHERE ${inWindow})
+    return `${admissionRows(project, since, pieceEnd === undefined ? until : time(pieceEnd))}
 UNION ALL
 SELECT * FROM (
   SELECT ${fields}, toUInt8(1) AS prior
@@ -330,6 +352,21 @@ UNION ALL
 SELECT ${time64}, CAST([], 'Array(String)') AS waiting, toUInt8(2) AS prior
 FROM ${view}
 WHERE ${issued}`;
+  },
+
+  /**
+   * The admission read as statements that each read at most `admissionPieceMs` of its window: the
+   * first is `admission` with its window rows cut at the first piece's end, and each later one
+   * reads the window rows of the next piece alone. The pieces meet end to end, so their rows
+   * together are `admission`'s rows.
+   */
+  admissionReads(project: string, since: number, window: ExactWindow): string[] {
+    const until = ceilMs(window.toNs);
+    const first = Math.min(until, since + admissionPieceMs);
+    const reads = [timeSplitSql.admission(project, since, window, first)];
+    for (let from = first; from < until; from += admissionPieceMs)
+      reads.push(admissionRows(project, from, time(Math.min(until, from + admissionPieceMs))));
+    return reads;
   },
 
   /** Observed PR state bounds and independent lifecycle evidence at the source cutoff. */

@@ -234,6 +234,39 @@ test("the predecessor's outer read and the check bound the bare time column by t
   AND at >= ${last}`);
 });
 
+test("the admission read cuts its window into pieces of at most seven days that meet end to end", () => {
+  const day = 86_400_000;
+  const since = 250;
+  const window = { fromNs: 300_000_000n, toNs: BigInt(since + 16 * day) * 1_000_000n };
+  const reads = timeSplitSql.admissionReads("EXA", since, window);
+  const stretch =
+    /AND at >= fromUnixTimestamp64Milli\(toInt64\((-?\d+)\), 'UTC'\) AND at < fromUnixTimestamp64Milli\(toInt64\((-?\d+)\), 'UTC'\)/g;
+  const stretches = reads.map((sql) => [
+    ...new Set([...sql.matchAll(stretch)].map(([, from, to]) => `${from}-${to}`)),
+  ]);
+  expect(stretches).toEqual([
+    [`${since}-${since + 7 * day}`],
+    [`${since + 7 * day}-${since + 14 * day}`],
+    [`${since + 14 * day}-${since + 16 * day}`],
+  ]);
+  // The first statement carries the predecessor and the check over the whole window; the others
+  // read window rows alone.
+  const [first, ...rest] = reads as [string, ...string[]];
+  expect(first.split("\nUNION ALL\n")).toHaveLength(3);
+  expect(first).toContain(
+    `issue_key != '' AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(${since + 16 * day}), 'UTC')`
+  );
+  for (const sql of rest) {
+    expect(sql).not.toContain("UNION ALL");
+    expect(sql).not.toContain("issue_key != ''");
+  }
+  // A window of at most one piece is one statement, the whole read.
+  const short = { fromNs: 300_000_000n, toNs: BigInt(since + 7 * day) * 1_000_000n };
+  expect(timeSplitSql.admissionReads("EXA", since, short)).toEqual([
+    timeSplitSql.admission("EXA", since, short),
+  ]);
+});
+
 const setColumns =
   "host LowCardinality(String), session_id String, classifier LowCardinality(String), " +
   "outcome LowCardinality(String), version UInt64, intervals Array(Tuple(state LowCardinality(String), " +

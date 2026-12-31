@@ -564,6 +564,41 @@ storeTest(
 );
 
 storeTest(
+  "the admission read's pieces return together exactly the rows of the whole read",
+  async () => {
+    const days = 24 * hours;
+    const since = 10 * hours;
+    const bounds = window(since, since + 16 * days);
+    const snapshot = (at: number, seq: number) =>
+      `('EXA','','d','s','r','admission',${ts(at)},${seq},${quote(JSON.stringify({ admission: { waiting: [`EXA-${seq}`] } }))})`;
+    const rows = inline(snapshotColumns, [
+      snapshot(since - hours, 1),
+      snapshot(since, 2),
+      snapshot(since + 7 * days - 1, 3),
+      snapshot(since + 7 * days, 4),
+      snapshot(since + 14 * days, 5),
+      snapshot(since + 16 * days - 1, 6),
+      snapshot(since + 16 * days, 7),
+    ]);
+    const run = async (sql: string) =>
+      ((await runOn(sql, { "events.legion_state_events_public": rows })) as AdmissionRow[]).map(
+        ({ at_ms, seq, prior, waiting }) =>
+          [Number(at_ms), Number(seq), Number(prior), waiting] as const
+      );
+    const reads = timeSplitSql.admissionReads("EXA", since, bounds);
+    expect(reads).toHaveLength(3);
+    const pieces = (await Promise.all(reads.map(run))).flat().sort((a, b) => a[1] - b[1]);
+    const whole = (await run(timeSplitSql.admission("EXA", since, bounds))).sort(
+      (a, b) => a[1] - b[1]
+    );
+    expect(pieces).toEqual(whole);
+    // The predecessor and every window row, each once; the row at the window's end is outside.
+    expect(whole.map(([, seq]) => seq)).toEqual([1, 2, 3, 4, 5, 6]);
+  },
+  30_000
+);
+
+storeTest(
   "the admission read keeps one predecessor on a tie and every window row of an unmerged key",
   async () => {
     const since = 10 * hours;
