@@ -513,7 +513,7 @@ def select(base, head, mode='required'):
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
         check_kept(required.intersection(KNOWN_FAILURES), new_tree.keys())
-        listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
+        listed = quarantined(base, head).difference(KNOWN_FAILURES)
         labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
