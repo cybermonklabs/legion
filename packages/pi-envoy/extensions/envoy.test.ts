@@ -305,6 +305,19 @@ function expectedDirectSendTiming(body: unknown) {
   };
 }
 
+function pictureListing(url: URL, slug: string, size: number): Response | undefined {
+  const items =
+    url.pathname === `/api/v2/artifacts/${slug}-id/versions`
+      ? [{ mime: "image/png", number: 1, size }]
+      : url.pathname === "/api/v2/issues/LEGION-1/artifacts" &&
+          url.searchParams.get("slug") === slug
+        ? [{ id: `${slug}-id`, kind: "image", name: "shot.png", slug }]
+        : undefined;
+  return items === undefined
+    ? undefined
+    : Response.json({ items, limit: 200, offset: 0, total: items.length });
+}
+
 function directDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
@@ -864,15 +877,9 @@ describe("the live view's stop", () => {
       release: () =>
         picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } })),
       dispatch: (url: URL) => {
-        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-          return Response.json({
-            id: `${slug}-id`,
-            kind: "image",
-            name: "shot.png",
-            versions: [{ mime: "image/png", number: 1, size: png.length }],
-          });
-        }
-        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+        const listed = pictureListing(url, slug, png.length);
+        if (listed !== undefined) return listed;
+        if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
           reading.resolve();
           return picture.promise;
         }
@@ -18529,15 +18536,9 @@ describe("envoy OMP extension", () => {
           {
             accept: () => ({ accepted: true, body }),
             dispatch: ((url: URL) => {
-              if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-                return Response.json({
-                  id: `${slug}-id`,
-                  kind: "image",
-                  name: "shot.png",
-                  versions: [{ mime: "image/png", number: 1, size: png.length }],
-                });
-              }
-              if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+              const listed = pictureListing(url, slug, png.length);
+              if (listed !== undefined) return listed;
+              if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
                 requested.resolve();
                 return picture.promise as unknown as Response;
               }
@@ -18671,15 +18672,9 @@ describe("envoy OMP extension", () => {
         const { agent, context, delivered, fixture } = await bootDirectSession(slug, {
           accept: () => ({ accepted: true, body }),
           dispatch: (url) => {
-            if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-              return Response.json({
-                id: `${slug}-id`,
-                kind: "image",
-                name: "shot.png",
-                versions: [{ mime: "image/png", number: 1, size: png.length }],
-              });
-            }
-            if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+            const listed = pictureListing(url, slug, png.length);
+            if (listed !== undefined) return listed;
+            if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
               return new Response(png, { headers: { "Content-Type": "image/png" } });
             }
             return undefined;
@@ -20454,15 +20449,9 @@ describe("envoy OMP extension", () => {
       const { agent, fixture, replied, replies } = await bootDirectSession(slug, {
         accept: () => ({ accepted: true, body }),
         dispatch: ((url: URL) => {
-          if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-            return Response.json({
-              id: `${slug}-id`,
-              kind: "image",
-              name: "shot.png",
-              versions: [{ mime: "image/png", number: 1, size: png.length }],
-            });
-          }
-          if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+          const listed = pictureListing(url, slug, png.length);
+          if (listed !== undefined) return listed;
+          if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
             requested.resolve();
             return picture.promise as unknown as Response;
           }
@@ -23216,15 +23205,9 @@ describe("envoy OMP extension", () => {
     const pictureRoutes =
       (slug: string) =>
       (url: URL): Response | undefined => {
-        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-          return Response.json({
-            id: `${slug}-id`,
-            name: "shot.png",
-            kind: "image",
-            versions: [{ number: 1, mime: "image/png", size: png.length }],
-          });
-        }
-        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+        const listed = pictureListing(url, slug, png.length);
+        if (listed !== undefined) return listed;
+        if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
           return new Response(png, { headers: { "Content-Type": "image/png" } });
         }
         return undefined;
@@ -23372,7 +23355,7 @@ describe("envoy OMP extension", () => {
           const { agent, fixture } = await bootDirectSession(slug, {
             accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
             dispatch: ((url: URL) => {
-              if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
+              if (url.pathname !== `/api/v2/artifacts/${slug}-id/versions/1`) return routes(url);
               requested.resolve();
               return picture.promise as unknown as Response;
             }) as (url: URL) => Response | undefined,
@@ -23426,7 +23409,7 @@ describe("envoy OMP extension", () => {
         });
       const { agent, fixture } = await bootDirectSession(slug, {
         dispatch: ((url: URL) => {
-          if (live === moved || url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) {
+          if (live === moved || url.pathname !== `/api/v2/artifacts/${slug}-id/versions/1`) {
             return routes(url);
           }
           requested.resolve();
@@ -23537,7 +23520,7 @@ describe("envoy OMP extension", () => {
         const { agent, fixture } = await bootDirectSession(slug, {
           accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
           dispatch: ((url: URL) => {
-            if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
+            if (url.pathname !== `/api/v2/artifacts/${slug}-id/versions/1`) return routes(url);
             requested.resolve();
             return picture.promise as unknown as Response;
           }) as (url: URL) => Response | undefined,

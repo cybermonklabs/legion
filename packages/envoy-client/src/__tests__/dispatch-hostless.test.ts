@@ -82,6 +82,9 @@ const PICTURED = "11111111-1111-4111-8111-111111111111";
 
 const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
+const page = (items: readonly object[]) =>
+  Response.json({ items, limit: 200, offset: 0, total: items.length });
+
 const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
   "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
   "GET /api/v1/issues/DSP-1": () =>
@@ -92,7 +95,8 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
         artifacts: [SPEC, NOTES],
       })
     ),
-  "GET /api/v1/issues/DSP-1/artifacts": () => Response.json([SPEC, NOTES]),
+  "GET /api/v2/issues/DSP-1/artifacts": () =>
+    page([SPEC, NOTES].map(({ versions, ...row }) => ({ ...row, version_count: versions.length }))),
   "POST /api/v2/markdown-round-trips": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
   "POST /api/v2/issues/DSP-1/artifacts": (body) => {
@@ -102,9 +106,9 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       status: 201,
     });
   },
-  "POST /api/v1/artifacts/doc-spec/edits": () =>
+  "POST /api/v2/artifacts/doc-spec/edits": () =>
     Response.json(
-      routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1, version: { number: 2 } })
+      routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1, version: { number: 2 } })
     ),
   [`GET /api/v1/messages/${PICTURED}`]: () =>
     Response.json({
@@ -120,18 +124,22 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       },
       replies: [],
     }),
-  "GET /api/v1/agents/ses-pic/artifacts/shot-png": () =>
-    Response.json({
-      id: "pic-1",
-      issue_key: null,
-      project: "",
-      session_id: "ses-pic",
-      slug: "shot-png",
-      name: "shot.png",
-      kind: "image",
-      versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-    }),
-  "GET /api/v1/artifacts/pic-1/versions/1": () =>
+  "GET /api/v2/agents/ses-pic/artifacts": () =>
+    page([
+      {
+        id: "pic-1",
+        issue_key: null,
+        project: "",
+        session_id: "ses-pic",
+        slug: "shot-png",
+        name: "shot.png",
+        kind: "image",
+        version_count: 1,
+      },
+    ]),
+  "GET /api/v2/artifacts/pic-1/versions": () =>
+    page([{ number: 1, mime: "image/png", size: PNG.length }]),
+  "GET /api/v2/artifacts/pic-1/versions/1": () =>
     new Response(PNG, { headers: { "Content-Type": "image/png" } }),
 };
 
@@ -293,7 +301,7 @@ describe("with no host, on a device sign-in", () => {
 
   test.each([
     { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v2/issues/DSP-1/artifacts" },
-    { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v1/artifacts/doc-spec/edits" },
+    { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v2/artifacts/doc-spec/edits" },
   ])("dispatch $name writes as the timer's session, naming no host", async ({ argv, write }) => {
     const actorOf = (ran: Ran): { id: string; origin: Record<string, unknown> } => {
       const sent = ran.sent.find(({ method, path }) => method === "POST" && path === write);
@@ -317,7 +325,7 @@ describe("with no host, on a device sign-in", () => {
     expect(hostless.stdout).toContain("- issue DSP-1 already holds notes.md ");
     expect(hostless.stdout).toBe(hosted.stdout);
     expect(hostless.sent.map(({ method, path }) => `${method} ${path}`)).toContain(
-      "GET /api/v1/issues/DSP-1/artifacts"
+      "GET /api/v2/issues/DSP-1/artifacts"
     );
     expect(hostless.sent.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
       ["/api/v2/markdown-round-trips"]

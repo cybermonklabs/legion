@@ -92,15 +92,15 @@ const issue = {
 };
 
 const served: Record<string, readonly [string, Uint8Array<ArrayBuffer>]> = {
-  "/api/v1/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
-  "/api/v1/artifacts/file-7/versions/2": ["application/json", new TextEncoder().encode(SWEEP[1])],
-  "/api/v1/artifacts/image-8/versions/1": ["image/png", new Uint8Array([...PNG, 0, 0, 0, 0])],
-  "/api/v1/artifacts/file-10/versions/1": [
+  "/api/v2/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
+  "/api/v2/artifacts/file-7/versions/2": ["application/json", new TextEncoder().encode(SWEEP[1])],
+  "/api/v2/artifacts/image-8/versions/1": ["image/png", new Uint8Array([...PNG, 0, 0, 0, 0])],
+  "/api/v2/artifacts/file-10/versions/1": [
     "application/octet-stream",
     new Uint8Array([0xff, 0xfe]),
   ],
-  "/api/v1/artifacts/file-11/versions/1": ["text/plain", new TextEncoder().encode("old\n")],
-  "/api/v1/artifacts/file-12/versions/1": ["text/plain", WITH_BOM],
+  "/api/v2/artifacts/file-11/versions/1": ["text/plain", new TextEncoder().encode("old\n")],
+  "/api/v2/artifacts/file-12/versions/1": ["text/plain", WITH_BOM],
 };
 
 const requests: string[] = [];
@@ -171,7 +171,7 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(stdout.split("\n").filter((line) => line.startsWith("Document token:"))).toHaveLength(1);
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1",
-      "GET /api/v1/artifacts/file-7/versions/2",
+      "GET /api/v2/artifacts/file-7/versions/2",
     ]);
   });
 
@@ -245,7 +245,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
       .filter((call) => !call.endsWith("/api/v1/whoami"));
   }
 
-  test("doc-read reads one whose newest version stores bytes as the file it was, not through its text route", async () => {
+  test("doc-read reads one whose newest version stores bytes as the file it was, not through its text", async () => {
     const {
       code,
       stdout,
@@ -254,7 +254,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(code, stdout).toBe(0);
     expect(documentRequests(calls)).toEqual([
       `GET /api/v1/issues/${bytes.issue}`,
-      `GET /api/v1/artifacts/${bytes.artifact}/versions/1`,
+      `GET /api/v2/artifacts/${bytes.artifact}/versions/1`,
     ]);
     const [leftOut, header] = stdout.split("\n");
     expect(leftOut).toStartWith(`Left out at ${producer.cut}: `);
@@ -277,7 +277,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(code, stdout).toBe(0);
     expect(documentRequests(calls)).toEqual([
       `GET /api/v1/issues/${bytes.issue}`,
-      `GET /api/v1/artifacts/${bytes.artifact}/versions/1`,
+      `GET /api/v2/artifacts/${bytes.artifact}/versions/1`,
     ]);
     expect(sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(stdout).toContain(`\nContent: sha256:${sha256}\n\n${planText}`);
@@ -299,7 +299,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(headerOf(refusal, "Dispatch-As-Of")).toBeUndefined();
     expect(code, `${stdout}${stderr}`).toBe(1);
     expect(`${stdout}${stderr}`).toContain(`${problem.code}: ${problem.error}`);
-    expect(documentRequests(calls)).toContain(`GET /api/v1/artifacts/${typeless.artifact}/text`);
+    expect(documentRequests(calls)).toContain(`GET /api/v2/artifacts/${typeless.artifact}`);
     expect(calls.filter((call) => call.includes("/versions/"))).toEqual([]);
   });
 });
