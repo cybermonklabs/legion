@@ -320,7 +320,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
-		return true
+		return w.retroMayLaunch(a)
 	}
 	if !w.Open && !retainedOutside {
 		return false

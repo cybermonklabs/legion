@@ -150,6 +150,7 @@ go_test(
         "issue_subject_hooks_test.go",
         "issue_subject_test.go",
         "kept_role_mention_order_test.go",
+        "lane_batch_replicated_test.go",
         "lane_batch_state_test.go",
         "lane_copies_test.go",
         "lane_window_fixture_test.go",
