@@ -96,6 +96,7 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
@@ -111,6 +112,11 @@ func RunTests(m *testing.M) int {
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -315,7 +321,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
-		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced.FileSearch = database.FileSearch
+		database = traced
 	}
 	broker := events.NewBroker()
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)

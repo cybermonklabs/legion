@@ -25,6 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PersonAnswer{},
 			NoETag: "The read times (member_kind_as_of and as_of) can change without a write."},
 		Resource: "person", Kind: core.KindSingletonForAPI,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.AccessAccountRefusal, accessPersonMissingRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.AccessAccountRefusal, accessPersonMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

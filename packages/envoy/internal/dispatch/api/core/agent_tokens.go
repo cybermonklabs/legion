@@ -80,19 +80,15 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 			return model.Actor{}, err
 		}
 	}
-	if token.Revoked {
-		return model.Actor{}, Errorf(apicode.TokenRevoked, "agent token has been revoked")
-	}
-	if token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy) {
-		return model.Actor{}, Errorf(apicode.TokenExpired,
-			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
+	if err := tokenEnded(token.Revoked, token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
+		return model.Actor{}, err
 	}
 	standing, err := s.PersonHold(ctx, token.Person, token.Hold)
 	if err != nil {
 		return model.Actor{}, err
 	}
 	if standing.Held {
-		return model.Actor{}, HeldRefusal(token.Person, standing)
+		return model.Actor{}, PersonHeldRefusal(token.Person, standing)
 	}
 	take := func() bool { return s.Deps.IdentityCache.TakeTokenUse(hash) }
 	if err := token.Use.Record(ctx, take, func(ctx context.Context) error {
@@ -112,6 +108,39 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	// which no reader of a credential writes to.
 	owner := token.Owner
 	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
+}
+
+func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
+	switch {
+	case revoked:
+		return Errorf(apicode.TokenRevoked, "agent token has been revoked")
+	case expired:
+		return Errorf(apicode.TokenExpired,
+			"agent token expired at %s; its owner mints a new one in Settings", expiresAt.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
+	hash := sha256.Sum256([]byte(plaintext))
+	var revoked, expired bool
+	var expiresAt time.Time
+	err := q.QueryRow(ctx, `
+		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
+		from agent_tokens
+		where token_hash = $1
+		union all
+		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
+		from agent_read_tokens
+		where token_hash = $1
+	`, hash[:]).Scan(&revoked, &expired, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.Unauthorized, "invalid bearer token")
+	}
+	if err != nil {
+		return fmt.Errorf("read the agent token of a write that commits: %w", err)
+	}
+	return tokenEnded(revoked, expired, expiresAt)
 }
 
 func personalTokenCredential(token identity.KeptToken) *model.Credential {
@@ -192,7 +221,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	return token, true, nil
 }
 
-// tokenExpiresHeader names, on each answer to a request a personal token makes, that token's
+// TokenExpiresHeader names, on each answer to a request a personal token makes, that token's
 // expires_at as an RFC 3339 time in UTC with every fractional digit it has: the text the token
 // lists answer for it (model.AgentToken.ExpiresAt). It is GitHub's answer,
 // GitHub-Authentication-Token-Expiration, which a script reads to warn as the date nears: the
@@ -201,7 +230,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 // other credential carries it.
 const TokenExpiresHeader = "Dispatch-Token-Expires"
 
-// setTokenExpiryHeader sets tokenExpiresHeader on w where the caller r carries resolved to a
+// SetTokenExpiryHeader sets TokenExpiresHeader on w where the caller r carries resolved to a
 // personal token (model.Credential.TokenExpiresAt), and answers the value it set. It sets nothing
 // and answers "" for every other request: one that presents no personal token, and one whose token
 // did not resolve (revoked, expired or unknown), for which resolvedCredential answers nil. Each
@@ -217,7 +246,7 @@ func SetTokenExpiryHeader(w http.ResponseWriter, r *http.Request) string {
 	return expires
 }
 
-// nameTokenExpiry is setTokenExpiryHeader for a mount behind which r may upgrade to a socket: the
+// nameTokenExpiry is SetTokenExpiryHeader for a mount behind which r may upgrade to a socket: the
 // writer it answers writes the header into that socket's 101 too (docs.WithUpgradeHeader).
 func nameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
 	expires := SetTokenExpiryHeader(w, r)

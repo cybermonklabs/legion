@@ -27,10 +27,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:                (&server{Server: s}).updateAgentTokenV2,
 		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredAgentTokenV2,
 		Resource:               "agent-tokens", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: updateAgentTokenScopesInput{}},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		Scope:    core.ScopeSessionForAPI,
-		IDs:      v2TokenIDs(),
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: updateAgentTokenScopesInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AgentToken{}},
+		Scope: core.ScopeSessionForAPI,
+		IDs:   v2TokenIDs(),
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
+			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
+		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

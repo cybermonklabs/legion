@@ -69,14 +69,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
-			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
+			"caller who sees every project; a record that names none - a search from the page of a project or an " +
+			"issue keeps only the project of a number, and names none - only to a caller that is not a restricted " +
+			"member and, once any project is private, only to the one who made it or to a caller who sees every " +
+			"project; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
 			") only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
-			"these are not projects the record leaves out. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"these are not projects the record leaves out. Among the records that name no project, those " +
+			"that a person or any of their credentials made are that person's only at their own sign-in. Every " +
+			"other caller, an agent or a personal token, counts as the one who made only those its own session " +
+			"searched, not those of another session of its person, and a record that holds no session, as each " +
+			"one that an earlier release stored, is not its own. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
-			"records and reads a session's records where the viewer may see the session; " +
+			"records within these rules and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +
@@ -96,10 +102,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&server{Server: s}).listSearchRecords,
 		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
-		TimeFields: []string{"searched_at"},
-		Query:      searchRecordsQuery{},
-		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
-		List:       searchRecordsList,
-		Refusals:   core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
+		TimeFields:  []string{"searched_at"},
+		Query:       searchRecordsQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
+		List:        searchRecordsList,
+		Refusals:    core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

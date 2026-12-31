@@ -20,13 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsOrReceipts(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	permissions := natsgrant.Dispatch("ci-intake")
+	permissions := natsgrant.Dispatch("ci-intake", natslayout.StoreAccountWords())
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: permissions.Publish, Deny: permissions.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
@@ -37,12 +38,7 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	short := func() *ciIntakeTuning {
-		tuning := newCIIntakeTuning()
-		tuning.fetchWait, tuning.bindEvery = r.tuning.fetchWait, r.tuning.bindEvery
-		return tuning
-	}
-	stop, err := startDedicatedCIIntake(ctx, short, func(name string) (*envoybustest.Client, error) {
+	stop, err := startDedicatedCIIntake(ctx, shortCIIntakeWaits, func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{server.URL()}, envoybustest.WithName(name), envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
 	}, r.pool, storetest.RawLeases(t, r.pool), r.metrics, CIWindow{})
 	if err != nil {
@@ -104,7 +100,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
 	epoch := r.streamEpoch()
-	if _, _, err := watchCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
+	if _, _, err := watchCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return ciStreamReading{epoch: epoch, consumerCreated: epoch, lastSeq: 35, delivered: 35}, nil
 	}, time.Now()); err != nil {
 		t.Fatal(err)
@@ -175,7 +171,7 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
 	watch := func() {
 		t.Helper()
-		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, reading.now); err != nil {
 			t.Fatal(err)
@@ -225,7 +221,7 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 			counted := 0
 			watch := func() {
 				t.Helper()
-				_, fresh, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				_, fresh, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return reading, nil
 				}, reading.now)
 				if err != nil {
@@ -290,7 +286,7 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 		t.Run(lane.durable, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			for _, epoch := range []int64{101, 202} {
-				_, _, err := watchCIPosition(ctx, pool, lane.durable, func(context.Context) (ciStreamReading, error) {
+				_, _, err := watchCIPosition(ctx, pool, lane.durable, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return ciStreamReading{epoch: epoch, consumerCreated: epoch, metadataOnly: true, lastSeq: 10}, nil
 				}, time.Now())
 				if err != nil {

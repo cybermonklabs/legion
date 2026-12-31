@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -24,6 +25,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES":        "MAILBOXES",
 	"KV_envoy_interests":          "LEGACY",
 	"KV_envoy_sessions":           "LEGACY",
 	"KV_envoy_known_sessions":     "LEGACY",
@@ -37,6 +39,8 @@ var containmentHolders = map[string]string{
 	"OBJ_envoy_intake_bodies":     "STORE",
 	"KV_envoy_role_leases":        "ROLELEASES",
 	"KV_envoy_role_succession":    "ROLESUCCESSION",
+	"KV_envoy_role_groups":        "STORE",
+	"KV_envoy_role_outcomes":      "STORE",
 	"KV_envoy_presence":           "PRESENCE",
 	"KV_envoy_webhook_redelivery": "REDELIVERY",
 	"KV_envoy_listener":           "STORE",
@@ -45,6 +49,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
 	"KV_envoy_privacy_answer":     "STORE",
+	"KV_envoy_waiting_items":      "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -271,6 +276,23 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 		"operator-roleleases", "operator-rolesuccession", "operator-presence", "operator-redelivery", "operator-store",
 	}, users)
 	require.ElementsMatch(t, users, OperatorUsers())
+}
+
+// StoreAccountWords names the word of every store account of every step. None is the token under
+// which the role service answers a listener beside its per-account prefixes, or a listener's right
+// to that account's deliveries would reach the role service's answers.
+func TestNoStoreAccountsWordIsTheRoleServicesReplyToken(t *testing.T) {
+	t.Parallel()
+	var words []string
+	for _, step := range declaredSteps {
+		for _, a := range declared(t, step, Inputs{}).StoreAccounts() {
+			if word := AccountWord(a.Name); !slices.Contains(words, word) {
+				words = append(words, word)
+			}
+		}
+	}
+	require.ElementsMatch(t, words, StoreAccountWords())
+	require.NotContains(t, words, native.RoleReplyToken)
 }
 
 func accountsMissingINFO(l Layout) []string {
@@ -843,6 +865,18 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	}
 }
 
+func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
+	t.Parallel()
+	for stream, account := range containmentHolders {
+		require.Equal(t, "$G", HolderAt(StepNone, stream), "%s with no layout", stream)
+		require.Equal(t, "JETSTREAM", HolderAt(StepFirstHold, stream), "%s at the first hold", stream)
+		require.Equal(t, account, HolderAt(StepContainment, stream), "%s at the containment cut", stream)
+	}
+	for _, step := range []Step{StepNone, StepFirstHold, StepContainment} {
+		require.Empty(t, HolderAt(step, "KV_undeclared"), "an undeclared stream at step %q", step)
+	}
+}
+
 // The stores a step moves out of the global account are every store at the first hold, each once
 // and named by its stream, and none at the containment cut, whose moves all leave JETSTREAM; with no
 // layout there are none.
@@ -895,7 +929,8 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications, and
 // each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them. At
 // each step the account that holds ENVOY_CI_COPIES exports its create and delete advisories to
-// CLIENTS, which the webhook listener host watches.
+// CLIENTS, which the webhook listener host watches, and the account that holds the leases exports the
+// one inbox prefix of their watch to ROLE.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -904,7 +939,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		{"JETSTREAM", "export", "_INBOX_envoy.>", "CLIENTS"},
 		{"CLIENTS", "import", "_INBOX.>", "JETSTREAM"},
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
-	}, ciCopyAdvisoryRows("JETSTREAM")...), streamRows(first))
+	}, append(ciCopyAdvisoryRows("JETSTREAM"), leaseWatchRows("JETSTREAM")...)...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -922,8 +957,13 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
-	want = append(want, ciCopyAdvisoryRows("STORE")...)
+	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), leaseWatchRows("ROLELEASES"))
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
+}
+
+func leaseWatchRows(holder string) []streamRow {
+	const inbox = "_INBOX_envoy.role-storage.service.roleleases.>"
+	return []streamRow{{holder, "export", inbox, "ROLE"}, {"ROLE", "import", inbox, holder}}
 }
 
 func ciCopyAdvisoryRows(holder string) []streamRow {
@@ -1103,21 +1143,22 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.authority.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.retire.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
-	{"notifications.envoy.mailbox.role.>", "ENVOY_MAILBOXES", []string{"ROLE"}},
-	{"notifications.envoy.kept.session.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
-	{"notifications.envoy.deadletter.r.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
+	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }
 
 // Each protected family whose writer sits in FANOUT or ROLE, and the notice lane, crosses at each
-// step from the account that holds its stream into its writers' accounts alone, the expiry notices
-// into CLIENTS and ROLE both, the notice lane into CLIENTS and neither of its other writers'
-// accounts: the holder exports it once, as a same-name service whose one response carries the stored
-// publish's acknowledgement, to exactly those accounts; each of them imports it from the holder
-// under its own name; and no other import or export of any account carries a subject of it. Every
-// fixture input leaves the crossings as the bare declaration has them.
+// step from the account that holds its stream into its writers' accounts alone. The expiry notices
+// cross into CLIENTS and ROLE both. The notice lane crosses whole into CLIENTS and by a crossing of
+// its own, of the two tokens of a notice, into ROLE, and not at all into the account of catch-up's
+// storage, the lane's third writer. The holder exports each crossing once, as a same-name service
+// whose one response carries the stored publish's acknowledgement, to exactly those accounts; each
+// of them imports it from the holder under its own name; and no other import or export of any
+// account carries a subject of a family. Every fixture input leaves the crossings as the bare
+// declaration has them.
 func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	t.Parallel()
 	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
@@ -1125,45 +1166,120 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	catchup := fixtureCatchupInputs()
 	fixtures.FanoutReaders, fixtures.CatchupLiveSubjects = fixtureReaders, []string{"envoy.live.session.>"}
 	fixtures.CatchupStorageCalls, fixtures.CatchupStreamSubjects = catchup.CatchupStorageCalls, catchup.CatchupStreamSubjects
+	inNoFamily := func(subject string) bool {
+		for _, row := range writerFamilyRows {
+			if natsgrant.SubjectsOverlap(subject, row.family) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, step := range declaredSteps {
 		for name, in := range map[string]Inputs{"bare": {}, "fixtures": fixtures} {
 			t.Run(string(step)+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				l := declared(t, step, in)
+				imports, exports := map[string][]ServiceImport{}, map[string][]ServiceExport{}
 				for _, row := range writerFamilyRows {
 					holder := containmentHolderAt(step, row.stream)
 					require.Equal(t, holder, holderOf(l, row.stream), "the account that holds %s", row.stream)
-					exports := 0
-					for _, a := range l.Accounts {
-						for _, i := range a.ServiceImports {
-							if natsgrant.SubjectsOverlap(i.Subject, row.family) {
-								require.Contains(t, row.writers, a.Name, "%s imports %s, which carries %s", a.Name, i.Subject, row.family)
-								require.Equal(t, ServiceImport{Subject: row.family, From: holder}, i, "%s's import that carries %s", a.Name, row.family)
-							}
-						}
-						for _, i := range a.StreamImports {
-							require.False(t, natsgrant.SubjectsOverlap(i.Subject, row.family) || natsgrant.SubjectsOverlap(i.LocalSubject(), row.family),
-								"%s imports the stream %s, which carries %s", a.Name, i.Subject, row.family)
-						}
-						for _, e := range a.ServiceExports {
-							if natsgrant.SubjectsOverlap(e.Subject, row.family) {
-								exports++
-								require.Equal(t, ServiceExport{Subject: row.family, To: e.To, Response: Response{}}, e, "%s's export that carries %s", a.Name, row.family)
-								require.Equal(t, holder, a.Name, "%s exports %s", a.Name, row.family)
-								require.ElementsMatch(t, row.writers, e.To, "the accounts %s's export of %s reaches", a.Name, row.family)
-							}
-						}
-						for _, e := range a.StreamExports {
-							require.False(t, natsgrant.SubjectsOverlap(e.Subject, row.family), "%s exports the stream %s, which carries %s", a.Name, e.Subject, row.family)
-						}
-					}
-					require.Equal(t, 1, exports, "the exports that carry %s", row.family)
+					exports[holder] = append(exports[holder], ServiceExport{Subject: row.family, To: row.writers, Response: Response{}})
 					for _, writer := range row.writers {
-						require.Contains(t, mustAccount(t, l, writer).ServiceImports, ServiceImport{Subject: row.family, From: holder}, "%s's imports", writer)
+						mustAccount(t, l, writer)
+						imports[writer] = append(imports[writer], ServiceImport{Subject: row.family, From: holder})
+					}
+				}
+				for _, a := range l.Accounts {
+					imported := slices.DeleteFunc(slices.Clone(a.ServiceImports), func(i ServiceImport) bool { return inNoFamily(i.Subject) })
+					require.ElementsMatch(t, imports[a.Name], imported, "%s's imports that carry a family", a.Name)
+					exported := slices.DeleteFunc(slices.Clone(a.ServiceExports), func(e ServiceExport) bool { return inNoFamily(e.Subject) })
+					for i := range exported {
+						exported[i].To = slices.Sorted(slices.Values(exported[i].To))
+					}
+					require.ElementsMatch(t, exports[a.Name], exported, "%s's exports that carry a family", a.Name)
+					for _, i := range a.StreamImports {
+						require.True(t, inNoFamily(i.Subject) && inNoFamily(i.LocalSubject()), "%s imports the stream %s, which carries a family", a.Name, i.Subject)
+					}
+					for _, e := range a.StreamExports {
+						require.True(t, inNoFamily(e.Subject), "%s exports the stream %s, which carries a family", a.Name, e.Subject)
 					}
 				}
 			})
 		}
+	}
+}
+
+// At each step ROLE imports exactly what the storage identity's grant sends: each request and key
+// write from the account that holds the store it names, the notices and wakes from the notification
+// stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
+// crosses. Two entries of the grant reach no store: the push to a session, and the connection's
+// request about its own login, which the server answers in every account. No other account but the
+// readers and, at the first hold, CLIENTS imports a request of the role service's own stores.
+func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
+	want := map[string]string{
+		"$JS.API.INFO": "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES":      "ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES":       "ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES":    "ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
+		"$JS.FC.KV_envoy_role_leases.>":                  "KV_envoy_role_leases",
+		"$KV.envoy_role_leases.>":                        "KV_envoy_role_leases",
+		"$KV.envoy_role_succession.>":                    "KV_envoy_role_succession",
+		"$KV.envoy_role_groups.group.*":                  "KV_envoy_role_groups",
+		"$KV.envoy_role_outcomes.>":                      "KV_envoy_role_outcomes",
+		"notifications.envoy.mailbox.role.*.*.*":         "ENVOY_ROLE_MAILBOXES",
+		"notifications.envoy.kept.expired.>":             "ENVOY_NOTIFICATIONS",
+		"notifications.envoy.kept.daemon.>":              "ENVOY_NOTIFICATIONS",
+		"notifications.envoy.notice.*.*":                 "ENVOY_NOTIFICATIONS",
+		"notifications.legion.wake":                      "ENVOY_NOTIFICATIONS",
+		"notifications.legion.*.wake":                    "ENVOY_NOTIFICATIONS",
+		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
+	}
+	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups"} {
+		want["$JS.API.STREAM.PURGE."+stream] = stream
+	}
+	for _, stream := range []string{
+		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_outcomes",
+		"KV_envoy_presence", "KV_envoy_private_projects",
+	} {
+		want["$JS.API.STREAM.INFO."+stream] = stream
+		want["$JS.API.STREAM.MSG.GET."+stream] = stream
+	}
+	for _, step := range declaredSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, step, Inputs{})
+			var imports []ServiceImport
+			for subject, stream := range want {
+				imports = append(imports, ServiceImport{Subject: subject, From: containmentHolderAt(step, stream)})
+			}
+			role := mustAccount(t, l, "ROLE")
+			require.ElementsMatch(t, imports, role.ServiceImports)
+			require.Equal(t, []StreamImport{{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")}}, role.StreamImports)
+			for _, entry := range natsgrant.RoleStorage().Publish {
+				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
+				require.Equal(t, entry != "envoy.live.session.*.*" && entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
+			}
+			for _, a := range l.Accounts {
+				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {
+					continue
+				}
+				for _, i := range a.ServiceImports {
+					for _, own := range []string{
+						"$JS.API.*.*.ENVOY_ROLE_MAILBOXES", "$JS.API.*.*.ENVOY_ROLE_MAILBOXES.>", "$JS.API.STREAM.MSG.*.ENVOY_ROLE_MAILBOXES",
+						"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
+						"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
+						"$JS.FC.ENVOY_ROLE_MAILBOXES.>", "$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
+					} {
+						require.False(t, natsgrant.SubjectsOverlap(i.Subject, own), "%s imports %s, which reaches %s", a.Name, i.Subject, own)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -1209,11 +1325,12 @@ func fixtureCatchupInputs() Inputs {
 // holds the store it targets, a durable's stream for a durable, with $JS.API.INFO from JETSTREAM;
 // each call's export answers a pull with a stream of responses and every other call with one. A
 // call another account imports too, fan-out's info of the position bucket and, at the containment
-// cut, CLIENTS' info of the notification stream, shares that account's export and its zero
-// response. With no calls it imports $JS.API.INFO alone, and every other account imports the same
-// with the calls as without them. Catch-up's three stores sit in JETSTREAM at the first hold and in
-// STORE at the containment cut, where no account but CATCHUP_STORE and the reader accounts imports
-// a JetStream API call, a key or the flow control of one of them: CLIENTS imports none.
+// cut, CLIENTS' info of the notification stream, and ROLE's info of that stream, shares that
+// account's export and its zero response. With no calls it imports $JS.API.INFO alone, and every
+// other account imports the same with the calls as without them. Catch-up's three stores sit in
+// JETSTREAM at the first hold and in STORE at the containment cut, where no account but
+// CATCHUP_STORE and the reader accounts imports a JetStream API call, a key or the flow control of
+// one of them: CLIENTS imports none.
 func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T) {
 	t.Parallel()
 	in := fixtureCatchupInputs()
@@ -1229,10 +1346,10 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Nil(t, store.JetStream, "CATCHUP_STORE holds JetStream")
 			for _, p := range l.Placements {
 				if p.Account == "CATCHUP_STORE" {
-					require.Equal(t, Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.ServiceUser}, p.Occupant, "CATCHUP_STORE holds another occupant")
+					require.Equal(t, Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}, p.Occupant, "CATCHUP_STORE holds another occupant")
 				}
 			}
-			require.Equal(t, "CATCHUP_STORE", l.Place(Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.ServiceUser}))
+			require.Equal(t, "CATCHUP_STORE", l.Place(Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}))
 
 			want := []ServiceImport{info}
 			for _, c := range in.CatchupStorageCalls {
@@ -1252,16 +1369,19 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Empty(t, store.StreamImports)
 			require.Equal(t, []ServiceImport{info}, mustAccount(t, bare, "CATCHUP_STORE").ServiceImports, "CATCHUP_STORE's imports with no calls")
 
-			shared := map[string]string{"$JS.API.STREAM.INFO.KV_envoy_session_positions": "FANOUT"}
-			if step == StepContainment {
-				shared["$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"] = "CLIENTS"
+			shared := map[string][]string{
+				"$JS.API.STREAM.INFO.KV_envoy_session_positions": {"FANOUT"},
+				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        {"ROLE"},
 			}
-			for subject, other := range shared {
+			if step == StepContainment {
+				shared["$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"] = []string{"CLIENTS", "ROLE"}
+			}
+			for subject, others := range shared {
 				exporter := mustAccount(t, l, holderOf(l, strings.TrimPrefix(subject, "$JS.API.STREAM.INFO.")))
 				k := slices.IndexFunc(exporter.ServiceExports, func(e ServiceExport) bool { return e.Subject == subject })
 				require.GreaterOrEqual(t, k, 0, "%s exports no %s", exporter.Name, subject)
-				require.ElementsMatch(t, []string{other, "CATCHUP_STORE"}, exporter.ServiceExports[k].To, "%s's export of %s", exporter.Name, subject)
-				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response %s and CATCHUP_STORE share on %s", other, subject)
+				require.ElementsMatch(t, append(others, "CATCHUP_STORE"), exporter.ServiceExports[k].To, "%s's export of %s", exporter.Name, subject)
+				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response %s and CATCHUP_STORE share on %s", others, subject)
 			}
 
 			require.Len(t, l.Accounts, len(bare.Accounts))
@@ -1439,6 +1559,25 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
 		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
 	}
+}
+
+func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
+	t.Parallel()
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "PRESENCE", holderOf(contained, "KV_envoy_presence"))
+	crossed := map[string]Response{}
+	for _, e := range mustAccount(t, contained, "PRESENCE").ServiceExports {
+		if slices.Contains(e.To, "CLIENTS") {
+			crossed[e.Subject] = e.Response
+		}
+	}
+	require.Equal(t, map[string]Response{
+		"$JS.FC.KV_envoy_presence.>":               {},
+		"$KV.envoy_presence.>":                     {},
+		"$JS.API.STREAM.INFO.KV_envoy_presence":    {},
+		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},
+		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: topology.ResponseStream},
+	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
 }
 
 func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {

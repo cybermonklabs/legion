@@ -30,7 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",
 		Handler:  (&server{Server: s}).getProjectRepositories,
 		Resource: "repositories", Kind: core.KindReportForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectRepositories{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectRepositories{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

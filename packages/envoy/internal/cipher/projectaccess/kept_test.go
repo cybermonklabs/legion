@@ -101,6 +101,7 @@ func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	if got, err := r.client.MemberKind(t.Context(), person); err != nil || got != kind {
 		t.Fatalf("MemberKind(%s) %s = %q, %v; want %s", person, when, got, err, kind)
 	}
+	r.awaitKept(t)
 }
 
 func (r *keptRig) refused(t *testing.T, person, when string) {
