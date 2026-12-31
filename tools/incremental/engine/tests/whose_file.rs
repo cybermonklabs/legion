@@ -1836,6 +1836,29 @@ fn what_a_unit_wrote_that_failed_for_it_counts_in_a_run_of_another_one() {
     assert_eq!(drive("far/1", &["read"]), "read kept");
 }
 
+/// Two versions of the plug-in take turns on one store. The newest result of `one` of this version has the file, but the other version ran it
+/// since and it writes elsewhere now. So the file is one that was left, also in a run that does not come to `one`. Where the other version
+/// has it there too, it is what `one` has now, and a result of which the files are not there any more does not count.
+#[test]
+fn a_file_that_a_newer_result_of_another_version_has_no_more_was_left() {
+    for (between, gone, does) in [("far/1", None, "ran"), ("out/b", None, "kept"), ("far/1", Some("far/1"), "kept")] {
+        let scratch = Scratch::new();
+        let mut says = Says::new(&scratch);
+        let units = |one: &'static str| [("one", one), ("read", "read 1 reads out/b")];
+        says.drive(&units("out/b"), &[]);
+        says.version = "2";
+        says.drive(&units(between), &[]);
+        let last = if gone.is_some() { "out/b" } else { between };
+        says.drive(&units(last), &[]);
+        says.version = "1";
+        gone.into_iter().for_each(|path| fs::remove_file(scratch.path(path)).unwrap());
+        for _ in 0..2 {
+            let ends = says.drive(&units(last), &["read"]);
+            assert_eq!(words(&ends), format!("read {does}"), "{between}, gone: {gone:?}");
+        }
+    }
+}
+
 /// The project had the unit `p/bbb` once and has `p/aaa` now, and the plug-in says so. What the first one left stays, each run names it,
 /// and nobody is kept who looks there, until somebody deletes it. Where the plug-in gives no list, all is as if nobody knew.
 #[test]
@@ -3951,4 +3974,46 @@ fn a_copied_project_goes_on_and_stops_only_where_something_would_be_lost() {
         assert_eq!(count(&drive(one, &said("far/1", "far/d/x"))), [1, 4, 0, 1]);
         assert_eq!(all_in(&one.path("keep")), BTreeMap::from([("x".to_owned(), "somebody's".to_owned())]));
     }
+}
+
+/// Two versions of the plug-in take turns on one store, in every order: `one` writes `out/b` or elsewhere, and a run comes to all units, to
+/// the reader alone, or to it and a unit beside it. While `out/b` is there and the last run of `one`, by whichever version, wrote elsewhere,
+/// the reader of `out/b` is never kept.
+#[test]
+fn no_unit_is_kept_with_what_was_left_whatever_two_versions_did_before() {
+    let mut steps: Vec<(&str, &str, &[&str])> = Vec::new();
+    for version in ["1", "2"] {
+        for place in ["out/b", "far/1"] {
+            steps.extend([[].as_slice(), &["read"], &["read", "two"]].map(|wanted| (version, place, wanted)));
+        }
+    }
+    let count = steps.len();
+    let one_order = |no: usize| {
+        let scratch = Scratch::new();
+        let mut says = Says::new(&scratch);
+        let (mut has, mut left, mut kept) = ("", 0, 0);
+        let mut went = vec![("1", "out/b", [].as_slice())];
+        went.extend([no / count / count, no / count % count, no % count].map(|step| steps[step]));
+        for (at, (version, place, wanted)) in went.iter().enumerate() {
+            says.version = version;
+            let units = [("one", *place), ("two", "far/2"), ("read", "read 1 reads out/b")];
+            let ends = says.drive(&units, wanted);
+            if wanted.is_empty() {
+                has = place;
+            }
+            let is_left = has != "out/b" && scratch.path("out/b").exists();
+            let ran = word(&ends["read"]) == "ran";
+            assert!(ran || !is_left, "{:?}: {ends:?}", &went[..=at]);
+            (left, kept) = (left + usize::from(is_left), kept + usize::from(!ran));
+        }
+        (left, kept)
+    };
+    let part =
+        |first: usize| (first..count.pow(3)).step_by(8).map(one_order).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let found: Vec<(usize, usize)> = std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..8).map(|first| scope.spawn(move || part(first))).collect();
+        parts.into_iter().map(|part| part.join().unwrap()).collect()
+    });
+    let (left, kept) = found.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    assert!(left > 1000 && kept > 1000, "{left} times it was left, {kept} times the reader was kept");
 }

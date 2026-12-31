@@ -5021,7 +5021,8 @@ impl<'a> Engine<'a> {
     }
 
     /// What a unit has now to which the run did not come: the outputs of its result that is whole in its place. Where that is so of
-    /// more than one, nobody can tell which one is wanted, and it is what all of them have. The others count as left then.
+    /// more than one, nobody can tell which one is wanted, and it is what all of them have. The others count as left then. A result of
+    /// another version that was not taken in can be the later one, so it only takes away from that.
     fn has_now(&self, unit: &str) -> Cow<'_, BTreeMap<String, Kept>> {
         let good = || {
             let done = self.store.records(unit).iter().filter(|record| record.ended == Ended::Done);
@@ -5033,8 +5034,11 @@ impl<'a> Engine<'a> {
         };
         let has_all = |all: &BTreeMap<String, Kept>, of: &BTreeMap<String, Kept>| of.values().all(|one| has(all, one));
         let Some(newest) = good().next() else { return Cow::default() };
+        let waiting = self.store.waiting(unit);
         // Nearly all results of a unit have the same paths, and then it does not matter which one it is.
-        if good().all(|had| left::are_alike(had, newest) || has_all(had, newest) && has_all(newest, had)) {
+        let is_alike =
+            |had: &BTreeMap<String, Kept>| left::are_alike(had, newest) || has_all(had, newest) && has_all(newest, had);
+        if good().all(is_alike) && waiting.iter().all(|had| has_all(had, newest)) {
             return Cow::Borrowed(newest);
         }
         let is_there = |kept: &Kept| match kept {
@@ -5044,6 +5048,9 @@ impl<'a> Engine<'a> {
         let mut whole = good().filter(|had| had.values().all(is_there));
         let mut now = whole.next().cloned().unwrap_or_default();
         whole.for_each(|had| now.retain(|_, one| has(had, one)));
+        for had in waiting.iter().filter(|had| had.values().all(is_there)) {
+            now.retain(|_, one| has(had, one));
+        }
         Cow::Owned(now)
     }
 
