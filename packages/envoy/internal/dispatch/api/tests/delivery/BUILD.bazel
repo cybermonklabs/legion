@@ -26,6 +26,7 @@ go_test(
         "delivery_attempt_times_test.go",
         "delivery_bound_send_test.go",
         "delivery_deployed_test.go",
+        "delivery_error_author_test.go",
         "delivery_intents_answers_test.go",
         "delivery_intents_edit_cut_test.go",
         "delivery_intents_edit_targets_test.go",

@@ -47,6 +47,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "session_history.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",
