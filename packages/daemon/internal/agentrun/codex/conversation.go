@@ -176,13 +176,26 @@ func bringConversation(settings Settings) error {
 	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	file, err := rolefile.OpenFile(path, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
+	dirfd, name, err := rolefile.Walk(path)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(dirfd)
+	// Files takes each file of the conversation's name for the conversation, so a copy gets it once it is whole.
+	part := name + ".part"
+	if err := rolefile.Unlinkat(dirfd, part, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove what an interrupted copy left: %w", err)
+	}
+	file, err := rolefile.OpenRegular(dirfd, part, path+".part", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(file, old)
-	if err = errors.Join(err, file.Close()); err != nil {
-		return errors.Join(err, rolefile.Remove(path))
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		err = rolefile.RenameNoReplace(dirfd, part, name)
+	}
+	if err != nil {
+		return errors.Join(err, rolefile.Unlinkat(dirfd, part, 0))
 	}
 	return nil
 }

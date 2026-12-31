@@ -28,7 +28,7 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	settings := codex.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/codex-acp/dist/index.js"},
 		Codex:       "/opt/codex/bin/codex",
-		Environment: []string{"HOME=/home/legion"},
+		Environment: []string{"HOME=/home/legion", "APP_SERVER_LOGS=/tmp/logs"},
 		Directory:   filepath.Join(dir, "work"),
 		Home:        filepath.Join(dir, "codex"),
 		Socket:      "/tmp/a7/agent.sock",
@@ -58,6 +58,10 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment %q lacks %s", command.Environment, want)
 		}
+	}
+	logs := slices.DeleteFunc(slices.Clone(command.Environment), func(pair string) bool { return !strings.HasPrefix(pair, "APP_SERVER_LOGS=") })
+	if len(logs) == 0 || logs[len(logs)-1] != "APP_SERVER_LOGS=" {
+		t.Errorf("the adapter gets %q, want no log: it writes the environment of each tool server into it", logs)
 	}
 	const kept = `"approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
 		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
@@ -131,7 +135,8 @@ func TestEachToolServerGetsTheEnvironmentOfTheRole(t *testing.T) {
 		}
 		got[each.Name] = each.Value
 	}
-	want := map[string]string{"ENVOY_INBOUND": "off", "HOME": "/elsewhere", "CODEX_HOME": settings.Home, "ENVOY_LAUNCHER_SOCKET": settings.Socket}
+	want := map[string]string{"ENVOY_INBOUND": "off", "HOME": "/elsewhere", "CODEX_HOME": settings.Home, "ENVOY_LAUNCHER_SOCKET": settings.Socket,
+		"APP_SERVER_LOGS": "/tmp/logs"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the tool server gets %v, want %v: Codex gives it nothing but what the request names", got, want)
 	}
@@ -140,10 +145,11 @@ func TestEachToolServerGetsTheEnvironmentOfTheRole(t *testing.T) {
 func TestAConversationOfAnotherHomeIsCopiedWhenThisHomeHoldsNone(t *testing.T) {
 	t.Parallel()
 	const name = "sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + conversation + ".jsonl"
-	for what, tc := range map[string]struct{ old, held, want string }{
+	for what, tc := range map[string]struct{ old, held, part, want string }{
 		"a home without the conversation": {old: "old\n", want: "old\n"},
 		"a home that went on with it":     {old: "old\n", held: "old\nnew\n", want: "old\nnew\n"},
 		"a file that went with its pod":   {},
+		"a copy that was interrupted":     {old: "old\n", part: "ol", want: "old\n"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
@@ -160,12 +166,16 @@ func TestAConversationOfAnotherHomeIsCopiedWhenThisHomeHoldsNone(t *testing.T) {
 			}
 			put(settings.ConversationFile, tc.old)
 			put(filepath.Join(settings.Home, name), tc.held)
+			put(filepath.Join(settings.Home, name+".part"), tc.part)
 			if _, err := codex.Prepare(settings); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(filepath.Join(settings.Home, name))
 			if string(got) != tc.want || (err != nil) != (tc.want == "") {
 				t.Errorf("the home holds the conversation %q (%v), want %q", got, err, tc.want)
+			}
+			if parts, _ := filepath.Glob(filepath.Join(settings.Home, filepath.Dir(name), "*.part")); len(parts) > 0 {
+				t.Errorf("the copy left %q", parts)
 			}
 		})
 	}

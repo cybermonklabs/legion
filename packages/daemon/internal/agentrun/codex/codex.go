@@ -159,7 +159,8 @@ type enabled struct {
 
 // Command starts the adapter, which starts Codex. Codex uses each tool without a question, and the model
 // has no tool that asks a person. Codex runs the second version of its subagents with each model: with the
-// first one, it gives the model only the first result of a subagent (jobs).
+// first one, it gives the model only the first result of a subagent (jobs). The adapter keeps no log of its
+// own, which would hold the environment of each tool server.
 func (c *Codex) Command() agentrun.Command {
 	chosen := config{Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
 		Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}
@@ -179,6 +180,7 @@ func (c *Codex) Command() agentrun.Command {
 			"CODEX_CONFIG="+string(settings),
 			"CODEX_ACP_PROMPT_SUGGESTIONS=false",
 			"NO_BROWSER=1",
+			"APP_SERVER_LOGS=",
 		),
 		Directory: c.settings.Directory,
 	}
