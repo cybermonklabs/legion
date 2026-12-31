@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -3114,7 +3115,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := testserver.IssueInRepository(t, rig.Handler, "RORP", "acme/widgets", "Opened after the record")
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-		recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Daemon, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+		recorded := apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Daemon, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 		github.answersPulls(apitest.OpenPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
@@ -3142,7 +3143,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				apitest.AfterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Daemon, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
+			return apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Daemon, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", apitest.HeadCommit)
 		atMerge := record("k4", apitest.BaseMergeCommit)
@@ -3332,7 +3333,12 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return timedResultsRead{body: response.Body.String(), read: apitest.DecodeBody[apitest.IssueResults](t, response), at: at}
+	typed := apitest.DecodeBody[core.IssueCheckResultsForTest](t, response)
+	return timedResultsRead{
+		body: response.Body.String(),
+		read: apitest.IssueResults{Issue: typed.Issue, VerificationArtifactID: typed.VerificationArtifactID, Checks: typed.Checks},
+		at:   at,
+	}
 }
 
 func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, drive readOnlyDrive) (readOnly, writer timedResultsRead) {
@@ -3389,7 +3395,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read apitest.IssueResults
+	var read core.IssueCheckResultsForTest
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}
