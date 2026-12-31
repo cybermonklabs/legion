@@ -98,6 +98,7 @@ func TestAnEqualSwitchWritesOnlyWhereTheNewestSwitchSaysAnother(t *testing.T) {
 		{"public with no switch", false, "", ""},
 		{"public with a cancelled switch", false, "cancelled", ""},
 		{"public with a committed switch", false, "committed", "cancelled"},
+		{"public with a preparing switch", false, "preparing", "cancelled"},
 		{"private with a committed switch", true, "committed", ""},
 		{"private with no switch", true, "", "committed"},
 		{"private with a preparing switch", true, "preparing", "committed"},

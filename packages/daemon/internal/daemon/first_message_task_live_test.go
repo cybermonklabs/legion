@@ -50,7 +50,7 @@ func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPC
 	if err != nil {
 		t.Fatalf("authorize the test daemon for task writes: %v", err)
 	}
-	return daemonDispatchClient(clientCfg, transport, "", quietLogger())
+	return daemonDispatchClient(clientCfg, transport, "")
 }
 
 func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, assignedReview bool) {

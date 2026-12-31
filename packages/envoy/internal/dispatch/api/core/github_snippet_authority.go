@@ -19,9 +19,7 @@ func GitHubReaderReadKey(key dispatchgithub.ReaderKey) string {
 }
 
 func (c *GitHubSnippetFiles) WaitForClaim(ctx context.Context, key string) error {
-	if c.lost != nil {
-		c.lost(key)
-	}
+	c.beforeClaimWait(key)
 	return clock.Real().Sleep(ctx, 25*time.Millisecond)
 }
 
