@@ -639,7 +639,7 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 						t.Errorf("%s answered %d %s, %+v: %q; want an invalid answer, as today's server gives", tc.tool, status, body, choices, text)
 					case choices.TodaysErrorTexts && strings.Contains(text, "\n"):
 						t.Errorf("%s answered %d %s, today's form: %q; want one line", tc.tool, status, body, text)
-					case !choices.TodaysErrorTexts && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: answer_lost\n")):
+					case !choices.TodaysErrorTexts && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text+"\n", "\nApplied: answer_lost\n")):
 						t.Errorf("%s answered %d %s: %q; want INVALID_ANSWER with its answer lost", tc.tool, status, body, text)
 					}
 				}
