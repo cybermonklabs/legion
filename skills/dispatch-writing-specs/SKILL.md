@@ -76,10 +76,6 @@ Part | Content
   Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
   An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
 
-- **Price what costs time.**
-  A requirement or check that names a wait of hours or days, a soak, a recurring job or alert, a production re-read of what a `before_merge` check proved, or a dependency on another change merging first states in its own text what it costs and what is lost without it.
-  Delete it where nothing is lost.
-
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
   After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.

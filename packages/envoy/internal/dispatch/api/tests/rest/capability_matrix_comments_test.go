@@ -516,7 +516,7 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 	}
-	if err := fill.Exec("the drop of comments_one_owner", `alter table comments drop constraint if exists comments_one_owner`); err != nil {
+	if err := fill.Exec("the drop of comments_one_owner_or_session", `alter table comments drop constraint if exists comments_one_owner_or_session`); err != nil {
 		return err
 	}
 	if err := fill.Exec("a later build's resolved comment", `

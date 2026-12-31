@@ -576,6 +576,7 @@ go_test(
         "park_once_test.go",
         "parked_peer_update_test.go",
         "parked_resync_test.go",
+        "partial_ask_reading_test.go",
         "peer_test.go",
         "pending_authors_hooks_test.go",
         "pending_authors_test.go",
