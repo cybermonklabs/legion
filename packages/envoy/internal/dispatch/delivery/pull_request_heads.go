@@ -2028,7 +2028,9 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID + `,
 	unread as materialized (
 		select repo, number from pull_request_heads
-		where read_via is null and state in ('open', 'merged') and checked_at is null
+		where read_via is null
+		  and ((state = 'open' and checked_at is null)
+		    or (state = 'merged' and checked_at is null))
 		order by repo, number
 		limit $2
 	), due as (
