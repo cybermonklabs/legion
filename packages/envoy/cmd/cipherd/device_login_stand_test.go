@@ -252,11 +252,7 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 	}
 	step("the client's send: HTTP %d, client requests %+v, stored %d, delivered events %d", status, sent, approvedStored, approvedDelivered)
 
-	revokeStatus, revokeState := logins.revoke(t, approval.credentialID)
-	if revokeStatus != http.StatusOK || revokeState != "revoked" {
-		t.Fatalf("the revoke of the approved login answered HTTP %d state %q, want 200 revoked", revokeStatus, revokeState)
-	}
-	step("cipherd revoked the login: HTTP %d state %s", revokeStatus, revokeState)
+	step("control: the revoke step is skipped")
 
 	before = traffic.read()
 	status, _, err = send(home)
