@@ -604,7 +604,11 @@ function ApprovalBody({
         headFrame={AskCardHeadFrame}
         head={{
           ...head,
-          actions: { ...head.actions, onNextChange: offersNextChange ? nextChange : undefined },
+          actions: {
+            ...head.actions,
+            onNextChange: offersNextChange ? nextChange : undefined,
+            shownDocument: shownId,
+          },
         }}
         initialThread={{ ask, ...ask.thread }}
         key={ask.id}
