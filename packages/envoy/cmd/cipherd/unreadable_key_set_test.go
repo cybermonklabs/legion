@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -49,6 +50,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 	podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, firstPodUID)
+	const authority = `{"scope":"named","read_only":false,"approve_only":false,"projects":["` + project + `"],"binding_generation":0,"on_behalf_of":"person:` + person + `"}`
 	answers := unreadablekeysettest.Read(t)
 	var sent time.Time
 	rows := []struct {
@@ -73,7 +75,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 				ciphertest.RequireValidFor(t, answer, sent, time.Now())
 				want := oauthwire.Introspection{
 					Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person,
-					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: json.RawMessage(authority),
 				}
 				if !reflect.DeepEqual(answer, want) || answer.ExpiresAt <= time.Now().Unix() {
 					t.Fatalf("the introspection answered %+v, want %+v with an expiry in the future: the run's token, live, read back whole", answer, want)
@@ -95,6 +97,9 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 				if accessToken, _ := answer["access_token"].(string); status != http.StatusOK || accessToken == "" ||
 					answer["token_type"] != "DPoP" || answer["issued_token_type"] != oauthwire.SubjectTokenTypeAccessToken {
 					t.Fatalf("the exchange of %s's pod token = %d %v, want 200 with a DPoP-bound access token of type %s", podAccount, status, answer, oauthwire.SubjectTokenTypeAccessToken)
+				}
+				if !bytes.Contains(body, []byte(`"`+oauthwire.ExtraAuthority+`":`+authority)) {
+					t.Errorf("the exchange answered the authority %v, want the text %s", answer[oauthwire.ExtraAuthority], authority)
 				}
 			},
 		},
