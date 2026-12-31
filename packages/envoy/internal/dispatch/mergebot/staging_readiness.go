@@ -147,7 +147,7 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 }
 
 func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
-	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
+	results, err := b.readIssueResults(ctx, repo, event, pr, head, base, nil)
 	if err != nil {
 		return results, err
 	}
@@ -170,13 +170,16 @@ func (b *Bot) readOwnCI(ctx context.Context, repo string, pr mergewindow.PullReq
 	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
-func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func readsDesignGate(mode string) bool {
+	return mode == ModeStage || finishesLanding(mode)
+}
+
+func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string, classified *bool) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	mode := b.Modes.Of(repo)
-	if mode == ModeStage || finishesLanding(mode) {
-		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number, pr.StoredHeadRef)
+	if readsDesignGate(b.Modes.Of(repo)) {
+		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number, pr.StoredHeadRef, classified)
 		if err != nil {
 			return IssueResults{}, err
 		}
@@ -205,15 +208,18 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 	return results, err
 }
 
-func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error) {
+func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int, headBranch string, classified *bool) (bool, error) {
 	if issue == "" {
 		return false, nil
 	}
-	legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number, headBranch)
-	if err != nil {
-		return false, fmt.Errorf("classify %s#%d for its design gate: %w", repo, number, err)
+	if classified == nil {
+		legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number, headBranch)
+		if err != nil {
+			return false, fmt.Errorf("classify %s#%d for its design gate: %w", repo, number, err)
+		}
+		classified = &legion
 	}
-	if !legion {
+	if !*classified {
 		return true, nil
 	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)

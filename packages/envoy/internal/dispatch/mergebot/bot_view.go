@@ -74,7 +74,7 @@ type takeRead struct {
 // its base head, the repository's required checks and App pins, its default branch and approval
 // check, and the issue revision (BotFacts.Revisions), which moves when the issue results change.
 // ok is false where s carries no bot facts.
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
@@ -88,7 +88,7 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		DefaultBranch string
 		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck,
+	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, base, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck,
 		s.Bot.Revisions[pr.Number]})
 	if err != nil {
 		return digest, false
@@ -275,37 +275,119 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // (BotTake.Running) that names the checks and the pull request's own ci it waits on, so the bot
 // may hold the head while they run.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
+	take, check := v.prepareTake(s, pr, nil)
+	if check == nil {
+		return take
+	}
+	return v.readTake(ctx, s, pr, *check, nil)
+}
+
+type legionPullBatch interface {
+	LegionPullRequests(ctx context.Context, repo string, pulls []mergewindow.PullRequest) (map[int]bool, error)
+}
+
+// PrepareTakes reads the workflow classification for fresh take checks together and returns
+// each pull's check by its position in pulls. An unreadable batch leaves the classification to
+// the individual checks, so a malformed issue's workflow affects only that issue's pulls.
+func (v View) PrepareTakes(ctx context.Context, s mergewindow.Snapshot, pulls []mergewindow.PullRequest) func(int) mergewindow.BotTake {
+	reader, supported := v.Bot.Stagings.(legionPullBatch)
+	if !supported || !readsDesignGate(v.Bot.Modes.Of(s.Repo)) {
+		return nil
+	}
+	type prepared struct {
+		take  mergewindow.BotTake
+		check *takeCheck
+	}
+	work := make([]prepared, len(pulls))
+	bases := mergewindow.BaseHeads(s)
+	records := v.recordsForTake(s)
+	var classify []mergewindow.PullRequest
+	for i, pr := range pulls {
+		take, check := v.prepareTake(s, pr, bases)
+		work[i] = prepared{take, check}
+		if check == nil || !pr.Rank.HasIssue || pr.Rank.IssueKey == "" {
+			continue
+		}
+		if check.cached {
+			if _, _, held := v.Takes.answer(check.key, check.digest, records); held {
+				continue
+			}
+		}
+		classify = append(classify, pr)
+	}
+	var legion map[int]bool
+	if len(classify) > 0 {
+		if read, err := reader.LegionPullRequests(ctx, s.Repo, classify); err == nil {
+			legion = read
+		}
+	}
+	return func(i int) mergewindow.BotTake {
+		p := work[i]
+		if p.check == nil {
+			return p.take
+		}
+		pr := pulls[i]
+		var classified *bool
+		if isLegion, found := legion[pr.Number]; found {
+			classified = &isLegion
+		}
+		return v.readTake(ctx, s, pr, *p.check, classified)
+	}
+}
+
+type takeCheck struct {
+	key           takeKey
+	digest        [sha256.Size]byte
+	base          string
+	cached        bool
+	waitingChecks []mergewindow.RunningCheck
+	canHold       bool
+}
+
+func (v View) prepareTake(s mergewindow.Snapshot, pr mergewindow.PullRequest, bases map[string]string) (mergewindow.BotTake, *takeCheck) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
-		return mergewindow.BotTake{}
+		return mergewindow.BotTake{}, nil
 	}
 	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
 	waitingChecks, canHold := requiredChecksWhileRunning(pr, s)
 	if !r.Ready && !canHold {
-		return takeOf(r, pr)
+		return takeOf(r, pr), nil
+	}
+	if bases == nil {
+		bases = mergewindow.BaseHeads(s)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
-	cached = cached && v.Takes != nil
-	records := v.Records
+	base := bases[pr.BaseRef]
+	digest, cached := v.takeDigest(s, pr, base)
+	return mergewindow.BotTake{}, &takeCheck{key: key, digest: digest, base: base, cached: cached && v.Takes != nil,
+		waitingChecks: waitingChecks, canHold: canHold}
+}
+
+func (v View) recordsForTake(s mergewindow.Snapshot) RecordRevisions {
 	if s.EventCIEvidence {
-		records = nil
+		return nil
 	}
-	var settled func(keys []string) (string, bool)
+	return v.Records
+}
+
+func (v View) readTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, check takeCheck, classified *bool) mergewindow.BotTake {
+	records := v.recordsForTake(s)
+	var settled func([]string) (string, bool)
 	var ownCI *OwnCI
-	if cached {
-		if take, keys, held := v.Takes.answer(key, digest, records); held {
-			v.Takes.noteRead(key, pr.Head, keys)
+	if check.cached {
+		if take, keys, held := v.Takes.answer(check.key, check.digest, records); held {
+			v.Takes.noteRead(check.key, pr.Head, keys)
 			return take
 		}
-		settled, ownCI = fence(records), v.Takes.ownCI(key, digest)
+		settled, ownCI = fence(records), v.Takes.ownCI(check.key, check.digest)
 	}
-	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
+	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, check.base, classified)
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number), ResultsUnread: true}
 	}
-	issueAllowsHold := canHold && issueReadinessWithWait(results, true).Ready
+	issueAllowsHold := check.canHold && issueReadinessWithWait(results, true).Ready
 	switch {
 	case issueReadiness(results).Ready:
 		results.CI = v.Bot.ownCIFor(ctx, s.Repo, pr, pr.Head, results, ownCI)
@@ -313,9 +395,9 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		results.CI = cmp.Or(ownCI, v.Bot.readOwnCI(ctx, s.Repo, pr, pr.Head))
 	}
 	if v.Takes != nil {
-		v.Takes.noteRead(key, pr.Head, results.RecordKeys)
+		v.Takes.noteRead(check.key, pr.Head, results.RecordKeys)
 	}
-	r = readyAtSnapshot(pr, nil, results, s)
+	r := readyAtSnapshot(pr, nil, results, s)
 	take := takeOf(r, pr)
 	switch {
 	case r.Ready:
@@ -328,7 +410,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 				take = takeOf(own, pr)
 				break
 			}
-			requiredCIWaits := ciRequired && slices.ContainsFunc(waitingChecks, func(check mergewindow.RunningCheck) bool {
+			requiredCIWaits := ciRequired && slices.ContainsFunc(check.waitingChecks, func(check mergewindow.RunningCheck) bool {
 				return check.Name == CICheck
 			})
 			if mergewindow.OwnCIAfterCutover(s.Repo, s.RequiredChecks) {
@@ -339,7 +421,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 				break
 			}
 		}
-		if len(waitingChecks) > 0 || len(results.NotCompleted) > 0 || waitingOwnCI.Name != "" {
+		if len(check.waitingChecks) > 0 || len(results.NotCompleted) > 0 || waitingOwnCI.Name != "" {
 			take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompletedRuns), OwnCI: waitingOwnCI}
 		}
 	default:
@@ -347,11 +429,11 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			take = takeOf(issue, pr)
 		}
 	}
-	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
+	if settled != nil && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
 		if records == nil && results.DependsOnCI {
-			v.Takes.keep(key, takeAnswer{digest: digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
+			v.Takes.keep(check.key, takeAnswer{digest: check.digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
 		} else if version, unchanged := settled(results.RecordKeys); unchanged {
-			v.Takes.keep(key, takeAnswer{digest: digest, take: take, records: results.RecordKeys, version: version})
+			v.Takes.keep(check.key, takeAnswer{digest: check.digest, take: take, records: results.RecordKeys, version: version})
 		}
 	}
 	return take

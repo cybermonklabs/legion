@@ -18,6 +18,10 @@ type BotView interface {
 	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) BotTake
 }
 
+type preparedBotTakes interface {
+	PrepareTakes(ctx context.Context, s Snapshot, pulls []PullRequest) func(index int) BotTake
+}
+
 type BotFacts struct {
 	InFlight  []HeadRef
 	Excluded  []HeadRef
@@ -90,26 +94,32 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil
 	}
-	var asked []int
-	for i := range w.prs {
+	var asked []PullRequest
+	for i, pr := range w.prs {
 		if w.maySetRank(i) {
-			asked = append(asked, i)
+			asked = append(asked, pr)
+		}
+	}
+	wouldTake := func(i int) BotTake { return e.Bot.WouldTake(ctx, s, asked[i]) }
+	if batch, ok := e.Bot.(preparedBotTakes); ok && len(asked) > 0 {
+		if prepared := batch.PrepareTakes(ctx, s, asked); prepared != nil {
+			wouldTake = prepared
 		}
 	}
 	answers := make([]BotTake, len(asked))
 	slots := make(chan struct{}, takesAtOnce)
 	var wg sync.WaitGroup
-	for k, i := range asked {
+	for k := range asked {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k] = e.Bot.WouldTake(ctx, s, w.prs[i])
+			answers[k] = wouldTake(k)
 		})
 	}
 	wg.Wait()
 	takes := make(map[int]BotTake, len(asked))
-	for k, i := range asked {
-		takes[w.prs[i].Number] = answers[k]
+	for k, pr := range asked {
+		takes[pr.Number] = answers[k]
 	}
 	return takes
 }

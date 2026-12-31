@@ -28,7 +28,7 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	if err != nil {
 		return false, err
 	}
-	return hasProvenDaemonRun(runs, repo, number), nil
+	return HasProvenDaemonRun(runs, repo, number), nil
 }
 
 // IsLegionBranch reports whether headBranch is the issue's default or task branch.
@@ -41,7 +41,8 @@ func IsLegionBranch(issueKey, headBranch string) bool {
 	return ok && (suffix == "" || len(suffix) > 1 && suffix[0] == '.')
 }
 
-func hasProvenDaemonRun(runs []StepRead, repo string, number int) bool {
+// HasProvenDaemonRun reports whether a proven daemon run names the pull request.
+func HasProvenDaemonRun(runs []StepRead, repo string, number int) bool {
 	for i := range runs {
 		run := &runs[i]
 		if namesPullRequest(run.PullRequest, repo, number) && run.MadeByDaemon() {
@@ -62,7 +63,7 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	if err != nil {
 		return Step{}, false, err
 	}
-	legion := IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
+	legion := IsLegionBranch(issueKey, headBranch) || HasProvenDaemonRun(runs, repo, number)
 	var plan *Plan
 	if legion {
 		plan, err = NewestPlan(ctx, q, issueKey)

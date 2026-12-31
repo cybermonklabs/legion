@@ -127,6 +127,10 @@ func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
 }
 
+func BotTakesForTest(ctx context.Context, e *Evaluator, s Snapshot) map[int]BotTake {
+	return e.botTakes(ctx, s, newWindow(s))
+}
+
 // PeerReadDeferred is, by pull request number, whether the window gives the pull request a wait
 // for a peer's read (judgement.peerReadOnly), which sets its PeerReadUntil, for those tests.
 func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {

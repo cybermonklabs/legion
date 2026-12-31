@@ -15,12 +15,91 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestWindowTakeChecksReadTheirWorkflowStepsTogether(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	ctx := t.Context()
+	db := storetest.Open(t)
+	trace := storetest.NewStatementGate()
+	records := mergebotstore.New(storetest.Traced(t, db.Pool, trace, nil))
+	issues := []string{"ACME-1", "ACME-2", "ACME-3"}
+	snapshot := window(pull(1, issueAt("ACME", 1)), pull(2, issueAt("ACME", 2)), pull(3, issueAt("ACME", 3)))
+	snapshot.Bot = &mergewindow.BotFacts{}
+	for i := range snapshot.PullRequests {
+		pr := &snapshot.PullRequests[i]
+		pr.Mergeable = mergewindow.MergeableYes
+		pr.StoredHeadRef = pr.HeadRef
+		pr.SuccessfulChecks = []string{"ci-ok"}
+	}
+	const step = "1aa10b0e-faa0-437f-96c3-57a2a5bf5f80"
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
+			insert into issues (key, project_key, number, title, rank, created_by)
+				select 'ACME-' || n, 'ACME', n, 'Issue ' || n, n::text, '{"kind":"system","id":"fixture"}'
+				from generate_series(1, 3) n;
+			insert into design_gate_publications (issue, published_at, open, open_present)
+				values ('ACME-3', now(), false, true)`); err != nil {
+			return err
+		}
+		now := time.Now()
+		_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: step, Issue: "ACME-3", Project: new("ACME"), Task: new("default"), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)), StartedAt: &now,
+			PullRequest: &workflowstore.StepPullRequest{Repo: snapshot.Repo, Number: 3},
+		}, model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{snapshot.Repo: mergebot.ModeStage}, Stagings: records,
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	e := &mergewindow.Evaluator{Bot: mergebot.View{Bot: bot, Store: records}}
+	var reads [][]string
+	trace.Arm(func(data pgx.TraceQueryStartData) bool {
+		if strings.Contains(data.SQL, "n.made_at") && strings.Contains(data.SQL, "t.to_id = any($1)") {
+			keys, _ := data.Args[0].([]string)
+			reads = append(reads, slices.Clone(keys))
+		}
+		return false
+	}, func(context.Context, *pgx.Conn) {})
+
+	takes := mergewindow.BotTakesForTest(ctx, e, snapshot)
+	for n := 1; n <= 3; n++ {
+		take, found := takes[n]
+		if !found || take.Take != (n != 3) || take.Unread != "" {
+			t.Errorf("the take for #%d is %+v (found %t), want take=%t and readable", n, take, found, n != 3)
+		}
+	}
+	if len(reads) != 1 || !slices.Equal(slices.Sorted(slices.Values(reads[0])), issues) {
+		t.Fatalf("take checks read workflow steps for %v, want one read of %v", reads, issues)
+	}
+
+	tag, err := db.Pool.Exec(ctx, `update workflow_nodes set made_by = jsonb_set(made_by, '{id}', '[]')
+		where kind = 'step' and id = $1`, step)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make #3's stored workflow actor unreadable: %d rows, %v", tag.RowsAffected(), err)
+	}
+	takes = mergewindow.BotTakesForTest(ctx, e, snapshot)
+	if len(takes) != 3 || !takes[1].Take || !takes[2].Take || takes[3].Take || !takes[3].ResultsUnread {
+		t.Fatalf("one malformed issue's workflow gave takes %+v, want #1 and #2 taken and only #3 unread", takes)
+	}
+}
 
 // A pass sends each request to the conflict worker with its own deadline, the moment it stops
 // waiting on the evaluator's clock, and keeps no error answer: the pull request whose question the

@@ -524,6 +524,48 @@ func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 	}
 }
 
+type takeBatchDesignGateReads struct {
+	designGateReads
+	numbers []int
+}
+
+func (b *takeBatchDesignGateReads) LegionPullRequests(_ context.Context, _ string, pulls []mergewindow.PullRequest) (map[int]bool, error) {
+	read := make(map[int]bool, len(pulls))
+	for _, pr := range pulls {
+		b.numbers = append(b.numbers, pr.Number)
+		read[pr.Number] = true
+	}
+	return read, nil
+}
+
+func TestPreparedTakeReadsAgainWhenItsWatchedRecordMoves(t *testing.T) {
+	t.Parallel()
+	gates := &takeBatchDesignGateReads{designGateReads: designGateReads{open: new(true)}}
+	records := &fakeRevisions{revisions: map[string]uint64{foldedRecord: 1}}
+	result := mergebot.IssueResults{Read: true, RecordKeys: []string{foldedRecord}}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: gates,
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return result, nil
+		}}
+	pulls := []mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 2)}
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
+		PullRequests: pulls, Bot: &mergewindow.BotFacts{}}
+	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache), Records: records}
+	ctx := t.Context()
+	if take := view.WouldTake(ctx, s, pulls[0]); !take.Take || take.Unread != "" {
+		t.Fatalf("the first read gave %+v, want #1 taken", take)
+	}
+	prepared := view.PrepareTakes(ctx, s, pulls)
+	if prepared == nil || !slices.Equal(gates.numbers, []int{2}) {
+		t.Fatalf("the prepared read classified %v, want only cold #2", gates.numbers)
+	}
+	records.set(foldedRecord, 2)
+	result.Failing = []string{"verification"}
+	if take := prepared(0); take.Take || take.Unread != "" {
+		t.Fatalf("after the watched record moved, the prepared read gave %+v, want #1 refused and read", take)
+	}
+}
+
 func TestMergeBotWouldTakeAnswersAgainWhereTheRulesRepinACheck(t *testing.T) {
 	t.Parallel()
 	const repinned int64 = 4242
