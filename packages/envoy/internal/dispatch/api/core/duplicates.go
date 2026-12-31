@@ -389,7 +389,7 @@ func (s *Server) readDuplicateCandidates(
 			return nil, fmt.Errorf("read whether the fixture project has open issues: %w", err)
 		}
 		observed(!hasCandidates)
-		if !hasCandidates {
+		if true {
 			return nil, nil
 		}
 	}
