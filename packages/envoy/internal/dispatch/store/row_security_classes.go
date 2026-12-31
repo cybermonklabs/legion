@@ -859,7 +859,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_snapshots":                  {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_updates":                    {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"document_block_texts":           {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},
-	"document_block_versions":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true, MeetsInOneRow: "a document has one row"},
+	"document_block_versions":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"document_blocks":                {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true, KeyOrder: []string{"artifact_id", "block_id"}, OrdersRestamp: true},
 	"document_edit_notices":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"document_indexed_versions":      {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},
