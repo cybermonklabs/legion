@@ -246,7 +246,7 @@ func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, 
 		return replaySuite{}, err
 	}
 	cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending))
 	cmd.Stderr = out
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
