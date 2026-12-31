@@ -404,11 +404,9 @@ go_test(
 test_parts(
     capped_parts = [
         "alone_test",
-        "cut_bounds_test",
     ],
     long_parts = [
         "alone_test",
-        "cut_bounds_test",
         "dispatch_cli_test",
         "issue_list_stream_test",
         "norace_test",
