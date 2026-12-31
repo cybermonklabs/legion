@@ -12,8 +12,8 @@ import {
   createStoreHold,
   type DeliveryRequest,
   retryPauseMs,
-  type StoreHold,
   STORE_RETRY_MS,
+  type StoreHold,
 } from "./record-delivery";
 import {
   type Binding,
