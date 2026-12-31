@@ -60,11 +60,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	for _, summary := range listed {
-		if w.taskIssues != nil && w.taskIssues.holdListingDuringStatusReplay(summary.Key) {
+		issue := records[summary.Key]
+		if w.taskIssues != nil && w.taskIssues.holdListingDuringStatusReplay(summary.Key, issue) {
 			keys[summary.Key] = struct{}{}
 			continue
 		}
-		issue := records[summary.Key]
 		if summary.Status == record.DoneStatus {
 			if err := w.applyCommittedTaskFold(ctx, issue, summary.LastSeq); err != nil {
 				w.log.Warn("could not reconcile a committed child fold", "issue", summary.Key, "error", err)

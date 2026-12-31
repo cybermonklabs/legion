@@ -117,13 +117,66 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		}
 	}
 	if replayStatus {
-		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
-		if err != nil || len(replay) > 0 {
-			return nil, todoProof{replay: replay, orderedReplay: true}, err
+		history, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
+		if err != nil {
+			return nil, todoProof{}, err
+		}
+		replay, finished := w.taskIssues.finishedListedStatusReplay(recorded.Key, listed.Seq)
+		if len(history) > 0 && (!finished || history[len(history)-1].Revision > replay.completed) {
+			return nil, todoProof{replay: history, orderedReplay: true}, nil
+		}
+		if finished {
+			events, err = w.withoutSettledListedStops(ctx, *recorded, events, replay.completed, replay.unspentStops)
+			if err != nil {
+				return nil, todoProof{}, err
+			}
 		}
 	}
 	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
 	return change, todo, err
+}
+
+// withoutSettledListedStops leaves the latest todo and its actor available to the listing. A stop
+// remains authoritative until the worker takes it or declines it on this closed child generation.
+func (w *workflowRuntime) withoutSettledListedStops(ctx context.Context, recorded record.Issue, events []json.RawMessage, through int64, unspent map[int64]uint64) ([]json.RawMessage, error) {
+	if !workflow.ClosedHere(recorded) || recorded.StoppedBy != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		unspent = nil
+	}
+	var ids []string
+	stopAt := make(map[int]int64)
+	for i, raw := range events {
+		var event dispatch.Event
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, fmt.Errorf("read replayed event %d of %s: %w", i+1, recorded.Key, err)
+		}
+		if event.Seq > through {
+			break
+		}
+		if event.Seq > recorded.LastDispatchSeq && event.Type == intake.StopReachedEventType {
+			stopAt[i] = event.ID
+			if generation, declined := unspent[event.ID]; !declined || generation != recorded.Generation {
+				ids = append(ids, intake.DispatchEventID(event.ID))
+			}
+		}
+	}
+	if len(stopAt) == 0 {
+		return events, nil
+	}
+	taken, err := intake.Applied(ctx, w.pool, "dispatch", ids)
+	if err != nil {
+		return nil, err
+	}
+	remaining := make([]json.RawMessage, 0, len(events))
+	for i, raw := range events {
+		if event, notice := stopAt[i]; notice {
+			generation, declined := unspent[event]
+			if declined && generation == recorded.Generation || taken[intake.DispatchEventID(event)] {
+				continue
+			}
+		}
+		remaining = append(remaining, raw)
+	}
+	return remaining, nil
 }
 
 func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {

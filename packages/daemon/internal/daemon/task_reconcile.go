@@ -48,6 +48,12 @@ type pendingTaskIssue struct {
 	reload *taskHintRead
 }
 
+type listedStatusReplayState struct {
+	relist       bool
+	completed    int64
+	unspentStops map[int64]uint64
+}
+
 type taskIssueQueue struct {
 	engine            *engine.Engine
 	work              *workflowRuntime
@@ -68,10 +74,11 @@ type taskIssueQueue struct {
 	retryReads        map[string]int64
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
-	bootPass            int64
-	pass                *rosterPass
-	retryReplays        []listedReplay
-	statusReplayRelists map[string]bool
+	bootPass      int64
+	pass          *rosterPass
+	retryReplays  []listedReplay
+	statusReplays map[string]listedStatusReplayState
+	reconciling   map[string]context.CancelFunc
 	// retryAdmissions are the issues whose admission the issue reconcile decides again once the paced
 	// retry is due (deferAdmissionRead).
 	retryAdmissions map[string]bool
@@ -147,11 +154,22 @@ func (q *taskIssueQueue) offerWork(ctx context.Context, hint intake.IssueHint, r
 				return q.applyListedStatusReplay(ctx, replay)
 			}
 			q.mu.Lock()
-			_, replaying := q.statusReplayRelists[current.Issue]
-			q.mu.Unlock()
-			if replaying {
+			if state, found := q.statusReplays[current.Issue]; found && state.completed == 0 {
+				q.mu.Unlock()
 				return fmt.Errorf("the issue worker is replaying the listed status history of %s", current.Issue)
 			}
+			ctx, cancel := context.WithCancel(ctx)
+			if q.reconciling == nil {
+				q.reconciling = make(map[string]context.CancelFunc)
+			}
+			q.reconciling[current.Issue] = cancel
+			q.mu.Unlock()
+			defer func() {
+				q.mu.Lock()
+				delete(q.reconciling, current.Issue)
+				q.mu.Unlock()
+				cancel()
+			}()
 			if refreshRank && q.work.admission != nil {
 				if err := q.work.readRankOrder(ctx); err != nil {
 					return err
@@ -160,6 +178,9 @@ func (q *taskIssueQueue) offerWork(ctx context.Context, hint intake.IssueHint, r
 			err := q.reconcile(ctx, current)
 			if discoverOutside && ctx.Err() == nil {
 				err = errors.Join(err, q.discoverOutsideGrants(ctx, current.Issue))
+			}
+			if err == nil {
+				err = ctx.Err()
 			}
 			return err
 		},
@@ -535,6 +556,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
+	var stopRecord *record.Issue
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
@@ -549,6 +571,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		if err != nil || held == nil {
 			return err
 		}
+		stopRecord = held
 		by := stop.By
 		if held.StoppedBy != stop.By {
 			if held.StoppedBy == "" {
@@ -571,6 +594,9 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
+	}
+	if result.Unspent && stopRecord != nil {
+		q.rememberUnspentReplayStop(fact.Issue, event, stopRecord.Generation)
 	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
@@ -2060,27 +2086,70 @@ func (q *taskIssueQueue) deferListedReplay(next listedReplay) {
 	wake(q.work.issueReconcileWake)
 }
 
-func (q *taskIssueQueue) holdListingDuringStatusReplay(issue string) bool {
+func (q *taskIssueQueue) holdListingDuringStatusReplay(issue string, recorded *record.Issue) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	_, replaying := q.statusReplayRelists[issue]
-	if replaying {
-		q.statusReplayRelists[issue] = true
+	state, found := q.statusReplays[issue]
+	if !found {
+		return false
 	}
-	return replaying
+	if state.completed == 0 {
+		state.relist = true
+		q.statusReplays[issue] = state
+		return true
+	}
+	if recorded == nil || !recorded.Behind(state.completed) {
+		delete(q.statusReplays, issue)
+	}
+	return false
+}
+
+func (q *taskIssueQueue) finishedListedStatusReplay(issue string, listed int64) (listedStatusReplayState, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	state, found := q.statusReplays[issue]
+	return state, found && state.completed != 0 && state.completed <= listed
+}
+
+func (q *taskIssueQueue) rememberUnspentReplayStop(issue string, event int64, generation uint64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	state, found := q.statusReplays[issue]
+	if !found || state.completed != 0 {
+		return
+	}
+	if state.unspentStops == nil {
+		state.unspentStops = make(map[int64]uint64)
+	}
+	state.unspentStops[event] = generation
+	q.statusReplays[issue] = state
 }
 
 func (q *taskIssueQueue) startListedStatusReplay(ctx context.Context, replay listedReplay) {
+	issue, listed := replay.listed.Issue, replay.listed.Revision
 	q.mu.Lock()
-	if _, replaying := q.statusReplayRelists[replay.listed.Issue]; replaying {
-		q.statusReplayRelists[replay.listed.Issue] = true
-		q.mu.Unlock()
-		return
+	if state, found := q.statusReplays[issue]; found {
+		if state.completed == 0 {
+			state.relist = true
+			q.statusReplays[issue] = state
+			q.mu.Unlock()
+			return
+		}
+		if state.completed >= listed {
+			q.mu.Unlock()
+			q.work.wakeIssueReconcile(issue)
+			return
+		}
 	}
-	if q.statusReplayRelists == nil {
-		q.statusReplayRelists = make(map[string]bool)
+	if q.statusReplays == nil {
+		q.statusReplays = make(map[string]listedStatusReplayState)
 	}
-	q.statusReplayRelists[replay.listed.Issue] = false
+	q.statusReplays[issue] = listedStatusReplayState{}
+	// A notification may have passed the queue guard and started reading before the listing
+	// reserved this history. Cancel its reconciliation before offering the ordered work.
+	if cancel := q.reconciling[issue]; cancel != nil {
+		cancel()
+	}
 	q.mu.Unlock()
 	q.offerListedStatusReplay(ctx, replay)
 }
@@ -2120,10 +2189,17 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 		replay.events = replay.events[1:]
 	}
 	q.mu.Lock()
-	relist := q.statusReplayRelists[issue]
-	delete(q.statusReplayRelists, issue)
+	state := q.statusReplays[issue]
+	if behind {
+		// The worker saw every offered event. The listing at this revision can now
+		// decide the final todo without replaying the same history again.
+		state.completed = replay.listed.Revision
+		q.statusReplays[issue] = state
+	} else {
+		delete(q.statusReplays, issue)
+	}
 	q.mu.Unlock()
-	if relist || behind {
+	if state.relist || behind {
 		q.work.wakeIssueReconcile(issue)
 	}
 	return nil
