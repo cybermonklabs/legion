@@ -148,7 +148,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil, nil)
 	return response
 }
 
