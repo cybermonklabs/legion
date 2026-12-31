@@ -77,6 +77,8 @@ def plan(packages):
             return ['vets', 'other']
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
+        if {ENVOY, ENVOY + '/internal/dispatch/docs', API + '/tests/issues', API + '/tests/routes'} <= packages:
+            return ['api', 'vets', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
             return ['client', 'vets', 'other']
         return []
@@ -207,7 +209,7 @@ def receipt(name, labels):
 
 
 def check(parts, directory):
-    expected = {f"bazel-bep-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
+    expected = {f"ci-report-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
     if {path.name for path in directory.iterdir()} != expected.keys():
         sys.exit(f'Expected exactly these test artifacts: {sorted(expected)}')
     for folder, name in expected.items():
