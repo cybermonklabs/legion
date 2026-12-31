@@ -109,8 +109,8 @@ func (answer settingAnswer) same(other settingAnswer) bool {
 // member who names projects are those for the other person.
 //
 // Control: with `one` for both, every search that reads sends other statements than with neither. The
-// restricted member's search of the one project they may not read sends none and finds nothing with
-// each of the four combinations.
+// restricted member's search of the one project they may not read sends nothing but the reading of its
+// words, and finds nothing, with each of the four combinations.
 func TestTheSettingOfRestrictedMembersDecidesOnlyTheirSearchWithoutAProject(t *testing.T) {
 	t.Parallel()
 	var searches []struct{ words, projects string }
@@ -136,8 +136,8 @@ func TestTheSettingOfRestrictedMembersDecidesOnlyTheirSearchWithoutAProject(t *t
 					kinds, one := w.search(t, false, false, reader, query), w.search(t, true, true, reader, query)
 					ones[reader] = one
 					if reader == settingRestrictedReader && search.projects == "&project=OPEN" {
-						if len(kinds.sent) != 0 || !strings.Contains(kinds.body, `"items":[]`) || !one.same(kinds) {
-							t.Errorf("%s: a search of a project they may not read sends %d statements on %s and answers %s, and %d on %s and %s with the one list, want no statement and no item from both",
+						if !slices.Equal(kinds.sent, []string{core.SearchEngineReadingForTest}) || !strings.Contains(kinds.body, `"items":[]`) || !one.same(kinds) {
+							t.Errorf("%s: a search of a project they may not read sends %d statements on %s and answers %s, and %d on %s and %s with the one list, want nothing but the reading of its words and no item from both",
 								what, len(kinds.sent), kinds.path, kinds.body, len(one.sent), one.path, one.body)
 						}
 					} else if slices.Equal(kinds.sent, one.sent) || len(kinds.sent) == 0 {
