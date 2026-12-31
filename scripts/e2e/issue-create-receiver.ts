@@ -395,7 +395,7 @@ async function seed() {
     if (value) await keepSecret(value);
   const person = await brokerClient(personEnvironment(), "receiver-person");
   if (input.scopeCase) {
-    const minted = await browser("POST", "/api/v1/me/agent-tokens", {
+    const minted = await browser("POST", "/api/v2/me/agent-tokens", {
       name: "issue-create-only",
       scopes: ["issue-create"],
     });
@@ -422,7 +422,7 @@ async function seed() {
         ["person-approve", ["person", "approve"]],
         ["all-old", ["person", "approve", "p0"]],
       ] as const)) {
-    const minted = await browser("POST", "/api/v1/me/agent-tokens", { name, scopes });
+    const minted = await browser("POST", "/api/v2/me/agent-tokens", { name, scopes });
     const token = objectSchema.parse(minted.data);
     need(minted.response.status === 201 && token.token, `real-api-mint-${name}`);
     await keepSecret(token.token);
@@ -539,8 +539,8 @@ async function matrix() {
   const meta = tokenSchema.parse(
     JSON.parse(await readFile(join(input.private, "p0-token-metadata.json"), "utf8"))
   );
-  const listed = await browser("GET", "/api/v1/me/agent-tokens");
-  const tokenRows = z.array(tokenSchema).parse(listed.data);
+  const listed = await browser("GET", "/api/v2/me/agent-tokens?limit=200");
+  const { items: tokenRows } = z.object({ items: z.array(tokenSchema) }).parse(listed.data);
   need(
     listed.response.status === 200 &&
       tokenRows.some((row) => row.id === meta.id && JSON.stringify(row.scopes) === '["p0"]'),

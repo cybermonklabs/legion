@@ -23,14 +23,20 @@ type epochKeeper struct {
 
 func (k epochKeeper) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error) {
 	published, err := k.Roles.Publish(ctx, topic, message, payload, dedupeKey)
-	k.keep(ctx, strings.TrimPrefix(topic, notify.RoleTopicPrefix), published.Epoch)
+	k.keepOf(ctx, topic, published)
 	return published, err
 }
 
 func (k epochKeeper) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error) {
 	published, err := k.Roles.PublishKept(ctx, topic, message, payload, dedupeKey)
-	k.keep(ctx, strings.TrimPrefix(topic, notify.RoleTopicPrefix), published.Epoch)
+	k.keepOf(ctx, topic, published)
 	return published, err
+}
+
+func (k epochKeeper) keepOf(ctx context.Context, topic string, published notify.Published) {
+	if role, ok := strings.CutPrefix(topic, notify.RoleTopicPrefix); ok {
+		k.keep(ctx, role, published.Epoch)
+	}
 }
 
 func (k epochKeeper) RoleHolder(ctx context.Context, role string) (notify.Holder, error) {
