@@ -772,8 +772,8 @@ func TestPauseKeepsThePods(t *testing.T) {
 				!reflect.DeepEqual(c.Locator, before.Locator) || r.rt.suspendedOf(c.Token) != 0 {
 				return fmt.Sprintf("%s's worker did not keep its process under Pause: %+v", issue, c)
 			}
-			if told := r.count(`select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
-				and issue = $1`, issue); told != 0 {
+			if told := r.count(`select count(*) from outbox where issue = $1 and (kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
+				or kind = 'notice' and payload->>'kind' = 'message-refused' and payload->>'reason' like 'The update round %')`, issue); told != 0 {
 				return fmt.Sprintf("%s's round was told past its bound %d times while the project is paused, want never", issue, told)
 			}
 		}

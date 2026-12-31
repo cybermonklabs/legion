@@ -69,13 +69,6 @@ func (e Element) unknownName() string {
 	return e.Name
 }
 
-// Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
-// says none, and false when the manifest does not declare e.
-func (e Element) Versions() (BlockElementVersions, bool) {
-	versions, declared := active.Load().versions[e]
-	return versions, declared
-}
-
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
@@ -953,6 +946,12 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 // and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
 func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, false)
+}
+
+// RefuseUncreatable is what a write that puts written into held's document is refused for
+// (refuseUncreatableFragment).
+func RefuseUncreatable(written, held *Node) error {
+	return refuseUncreatableFragment([]*Node{written}, func() *Node { return held })
 }
 
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole

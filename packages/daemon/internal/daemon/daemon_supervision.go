@@ -69,7 +69,6 @@ type supervision struct {
 	podUpdateEndedMu        sync.Mutex
 	podUpdateEnded          map[string]string
 	podWaitHeldTold         map[string]podWaitHeld
-	podOpeningHolds         map[string]*podOpeningHold
 	podUpdateBootMu         sync.Mutex
 	podUpdateBootSwept      bool
 	podUpdateBootRounds     map[string]bool
@@ -491,7 +490,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		if !ok {
 			continue
 		}
-		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
+		if _, err := s.recoverUnfinishedTaskProcess(starting, m, false); err != nil {
 			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
 		}
 	}
