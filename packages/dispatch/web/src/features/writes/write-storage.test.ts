@@ -97,6 +97,23 @@ test("one versioned format, every write method kept, and an entry that does not 
   }
 });
 
+test("forgetting another person's writes removes the entry that was read, not the one whose key it names", () => {
+  const tab = keptTab();
+  try {
+    const page = tab.page();
+    page.keep(kept("own"));
+    tab.storage.setItem(
+      "dispatch.write:moved",
+      JSON.stringify({ ...kept("own", { login: "bob" }), version: 1 })
+    );
+    page.forgetWritesOf((login) => login !== "alice");
+    expect(tab.kept("moved")).toBeUndefined();
+    expect(tab.kept("own")).toMatchObject({ key: "own", login: "alice" });
+  } finally {
+    tab.close();
+  }
+});
+
 test("a missing carried is read as what the entry sent, and one that is written is read as written", () => {
   const tab = keptTab();
   const entry = (key: string, fields: Record<string, unknown>) =>
