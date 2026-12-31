@@ -888,7 +888,7 @@ const deliveredPosts = apitest.DeliveredPosts
 // its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	postModes, postRelations := cutFixtureWriteInventory(t, "comments", "messages", "comment_deliveries", "events")
+	postModes, postRelations := cutFixtureWriteInventory(t, "comments", "messages", "comment_deliveries_cut_plant", "events")
 	readRelations := make(map[string]bool)
 	recorder := &testserver.EventReads{
 		ForbiddenRelations: postRelations,
