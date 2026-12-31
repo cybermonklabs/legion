@@ -11,10 +11,11 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -82,7 +83,7 @@ func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}, true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the lens's 201 answer", invoked, "", []apitest.WrittenText{{Field: "verdict", Markdown: verdict}}, nil)
 	requireListTrees(t, "the lens's 201 answer", invoked, "findings.", findingTexts(findings...))
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	unaskedVerdict := "Measure *first*."
 	apitest.RequireNoTrees(t, "the second lens's 201 answer", apitest.PostTrees(t, rig.Handler, lensRoute, map[string]any{
 		"on": rig.Spec, "kind": "botec", "verdict": unaskedVerdict, "findings": []string{"The **p99** is unknown."},
@@ -123,7 +124,7 @@ func findingTexts(texts ...string) [][]apitest.WrittenText {
 func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	parsed, err := api.ParsePremortemForTest(rig.Capture.Document.Markdown)
+	parsed, err := documents.ParsePremortemForTest(rig.Capture.Document.Markdown)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
@@ -158,7 +159,7 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	converted := convert(rig.Slug, false, true)
 	apitest.RequireTextTrees(t, "the conversion's report", converted, "lens.", verdict, nil)
 	requireListTrees(t, "the conversion's report", converted, "risks.", risks)
-	lens := apitest.DecodeBody[api.PremortemReport](t, converted).Lens.Address
+	lens := apitest.DecodeBody[documents.PremortemReport](t, converted).Lens.Address
 	if lens == nil {
 		t.Fatalf("the conversion names no lens: %s", converted.Body.String())
 	}
