@@ -109,11 +109,20 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if tc.withChild {
 				tester = start(child, claim.RoleTester, "Test it.")
 			}
+			// The linger queues one close row for each claim, and a close leaves a claim that a queued row names
+			// to that row's own close, so the rows are stored as the linger stores them.
+			architectClose := closeOf(root, claim.RoleArchitect)
+			enqueueOutbox(t, pool, records, architectClose)
+			var testerClose record.OutboxRow
+			if tc.withChild {
+				testerClose = closeOf(child, claim.RoleTester)
+				enqueueOutbox(t, pool, records, testerClose)
+			}
 
 			until := time.Now().Add(-time.Minute)
 			root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 			putOutboxIssue(t, pool, records, root)
-			if err := runner.execute(ctx, closeOf(root, claim.RoleArchitect)); err == nil {
+			if err := runner.execute(ctx, architectClose); err == nil {
 				t.Fatal("the first close finished its cleanup; want it to wait for the running claim or fail its delete")
 			}
 			if got := architect.Claim().State; got != supervise.StateQueued {
@@ -128,14 +137,14 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 
 			rt.FailCleanupTree(nil)
 			if tc.withChild {
-				if err := runner.execute(ctx, closeOf(child, claim.RoleTester)); err != nil {
+				if err := runner.execute(ctx, testerClose); err != nil {
 					t.Fatalf("the tester's close after re-admission: %v", err)
 				}
 				if got := tester.Claim().State; got != supervise.StateQueued {
 					t.Fatalf("tester after its close under the reservation = %s, want retired", got)
 				}
 			}
-			if err := runner.execute(ctx, closeOf(root, claim.RoleArchitect)); err != nil {
+			if err := runner.execute(ctx, architectClose); err != nil {
 				t.Fatalf("the architect's retried close after re-admission: %v", err)
 			}
 			opened, err := st.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
