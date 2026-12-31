@@ -1,10 +1,10 @@
 # The overload check
 
 `overload.sh` runs INFRA-7287's checks `c-overload` and `c-live` on one machine.
-It starts two Dispatch servers of one build behind one address, loads them with production's mix, and judges what the clients and the servers saw.
+It starts two Dispatch servers of one build behind one address and a worker of the same build beside them, loads them with production's mix, and judges what the clients and the servers saw.
 
 It needs Linux without gVisor, since it pins each part to CPUs of its own and reads the machine's counters.
-`OVERLOAD_CPUS` says how many CPUs each part gets; the default needs 78.
+`OVERLOAD_CPUS` says how many CPUs each part gets; the default needs 82.
 
 ## Run it
 
@@ -59,6 +59,9 @@ On a cluster, the pods' events and the readings come from its own records, in th
 
 - **The pass that packs stored versions** is off on both builds. The copy cannot repeat a packed version, and the pass would keep the background busy for hours.
 
+- **The roles:** as in production, the two servers run `api,rooms` and the worker runs `worker`, so each has production's pools.
+  The address hands the worker no connection.
+  Production runs two workers. A run in which the one worker uses more than 80 % of its CPUs is void: give it more, on both builds.
 - **Kubernetes:** `loadgen pods` asks production's three probes, takes a server that is not ready out of the address, and starts one again that is not alive, has ended or uses more memory than its limit.
 - **The front door:** while no server is ready, the address answers 503 at once.
 - **A disk that stalls:** each commit waits for a standby that does not exist. PostgreSQL would end that wait for a cancel request, which a stalled disk does not do, so the proxy holds the cancel requests back.

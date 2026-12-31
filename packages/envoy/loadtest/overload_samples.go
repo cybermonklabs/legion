@@ -22,6 +22,7 @@ const (
 	partGenerator    = "generator"
 	partAddress      = "address"
 	partProxy        = "proxy"
+	partWorker       = "worker"
 	partOther        = "other"
 )
 

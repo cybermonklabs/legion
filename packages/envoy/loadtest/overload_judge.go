@@ -747,7 +747,7 @@ func (d *overloadData) servesOn() overloadLine {
 	from, to := d.steps[0].From, d.steps[len(d.steps)-1].To
 	var broke []string
 	for _, e := range d.events {
-		if e.At.Before(from) || e.At.After(to) || e.Event == podReady {
+		if e.At.Before(from) || e.At.After(to) || e.Event == podReady || e.Aside {
 			continue
 		}
 		if e.Event == podNotReady && !d.leavesUnderLoad(e) {
@@ -761,7 +761,7 @@ func (d *overloadData) servesOn() overloadLine {
 		}
 		in := map[string]bool{}
 		for _, e := range d.events {
-			if !e.At.After(s.From) {
+			if !e.At.After(s.From) && !e.Aside {
 				in[e.Pod] = e.Event == podReady
 			}
 		}
@@ -848,9 +848,13 @@ func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, f
 		if m.Unread != "" {
 			out = append(out, at+": a reading of the machine failed: "+m.Unread)
 		}
-		for _, part := range []string{partGenerator, partAddress, partProxy} {
-			if given := cpus[part]; given > 0 && m.CPUs[part] > overloadPartBusy*given {
-				out = append(out, fmt.Sprintf("%s: the %s used %.1f of its %g CPUs", at, part, m.CPUs[part], given))
+		for _, part := range []string{partGenerator, partAddress, partProxy, partWorker} {
+			used := m.CPUs[part]
+			if part == partWorker {
+				used = m.CPUs[partServerPrefix+partWorker]
+			}
+			if given := cpus[part]; given > 0 && used > overloadPartBusy*given {
+				out = append(out, fmt.Sprintf("%s: the %s used %.1f of its %g CPUs", at, part, used, given))
 			}
 		}
 		if own > 0 && m.OutsideCPU > overloadOutsideCPU*own {
@@ -964,6 +968,11 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	out.Lines = d.judge(minutes)
 	for _, name := range d.unjudged() {
 		out.NotRead = append(out.NotRead, "no line judges the limits of step "+name)
+	}
+	for _, e := range d.events {
+		if e.Aside && e.Event != podReady && !e.At.Before(d.steps[0].From) && e.At.Before(d.steps[len(d.steps)-1].To) {
+			out.NotRead = append(out.NotRead, fmt.Sprintf("line (f) counts the servers alone, and the worker %s was %s in %s at %s (%s)", e.Pod, e.Event, d.stepAt(e.At), e.At.Format(time.TimeOnly), e.Cause))
+		}
 	}
 	unread := 0
 	for _, s := range d.samples {

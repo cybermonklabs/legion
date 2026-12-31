@@ -275,8 +275,8 @@ func TestThePodsServeAndStartAgainAsKubernetesDoes(t *testing.T) {
 	}
 	shared := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	spec := podsSpec{Listen: []string{shared}, Events: filepath.Join(dir, "events"), State: filepath.Join(dir, "state")}
-	for i := range 2 {
-		p := podSpec{Name: fmt.Sprintf("dispatch-%d", i), Binary: self, Port: freePort(t), EnvFile: filepath.Join(dir, fmt.Sprintf("env-%d", i)), Log: filepath.Join(dir, fmt.Sprintf("log-%d", i))}
+	for i := range 3 {
+		p := podSpec{Aside: i == 2, Name: fmt.Sprintf("dispatch-%d", i), Binary: self, Port: freePort(t), EnvFile: filepath.Join(dir, fmt.Sprintf("env-%d", i)), Log: filepath.Join(dir, fmt.Sprintf("log-%d", i))}
 		if err := os.WriteFile(p.EnvFile, fmt.Appendf(nil, "%s=%s\nUNREADY=%s\n", overloadFakeServer, p.address(), filepath.Join(dir, fmt.Sprintf("unready-%d", i))), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +325,7 @@ func TestThePodsServeAndStartAgainAsKubernetesDoes(t *testing.T) {
 		defer k.mu.Unlock()
 		return k.states[i]
 	}
-	until("both servers ready", func() bool { return state(0).Ready && state(1).Ready })
+	until("both servers and the worker ready", func() bool { return state(0).Ready && state(1).Ready && state(2).Ready })
 	seen := map[string]bool{}
 	until("both servers behind the address", func() bool {
 		if status, pid := ask(shared, "/pid"); status == http.StatusOK {
@@ -345,6 +345,9 @@ func TestThePodsServeAndStartAgainAsKubernetesDoes(t *testing.T) {
 	until("the server that is not alive starts again", func() bool { return state(0).Ready && state(0).PID != first })
 	ask(spec.Pods[0].address(), "/unready")
 	until("no server ready", func() bool { return !state(0).Ready })
+	if !state(2).Ready {
+		t.Fatal("the worker is not ready, so the next answer does not show that the address passes it by")
+	}
 	if status, body := ask(shared, "/pid"); status != http.StatusServiceUnavailable {
 		t.Errorf("with no server ready, the address answered %d %s, want 503", status, body)
 	}
@@ -534,6 +537,9 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 		{"a server came back before the overload", right, func(d *overloadData) {
 			d.events = append(d.events, podEvent{At: d.steps[0].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady}, podEvent{At: d.steps[0].From.Add(9 * time.Second), Pod: "dispatch-1", Event: podReady})
 		}, nil},
+		{"the worker starts again", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[1].From.Add(-time.Second), Pod: "worker", Event: podKilled, Aside: true}, podEvent{At: d.steps[1].From.Add(time.Second), Pod: "worker", Event: podEnded, Aside: true})
+		}, nil},
 		{"answers whose request line is lost", right, each(50, stepReference, func(t *overloadTry) { t.serverMs = -1 }), []string{"a"}},
 		{"reads that hang until a second ask answers", right, each(50, "", func(t *overloadTry) {
 			t.status, t.failure, t.serverMs = 0, superseded, 10000
@@ -594,7 +600,7 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 			d.samples = append(d.samples, overloadSample{At: at, CPUSeconds: map[string]float64{partGenerator: 4 * s, partAddress: s, partProxy: s}, OwnCPU: 30 * s, MachineCPU: 30.5 * s})
 		}
 	}
-	cpus := map[string]float64{partGenerator: 16, partAddress: 4, partProxy: 4, partPostgres: 32}
+	cpus := map[string]float64{partGenerator: 16, partAddress: 4, partProxy: 4, partWorker: 4, partPostgres: 32}
 	for _, row := range []struct {
 		name   string
 		change func(*overloadData)
@@ -621,6 +627,12 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 				d.samples[i].CPUSeconds[partAddress] *= 3.5
 			}
 		}, false, "the address used 3.5"},
+		{"a worker that is the brake", func(d *overloadData) {
+			quiet(d)
+			for i := range d.samples {
+				d.samples[i].CPUSeconds[partServerPrefix+partWorker] = 3.4 * float64(i) * 5
+			}
+		}, false, "the worker used 3.4 of its 4 CPUs"},
 		{"work outside the run", func(d *overloadData) {
 			quiet(d)
 			for i := range d.samples {

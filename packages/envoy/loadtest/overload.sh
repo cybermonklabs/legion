@@ -21,8 +21,9 @@
 #   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
 #                          10 s of the peak hour of 24 to 31 December 2026)
 #   OVERLOAD_LIVE_PAGES    live pages that stand open in the live part (default 150)
-#   OVERLOAD_CPUS          CPUs of each part (default "server=9 postgres=32 generator=16 address=4 proxy=4 rest=4")
+#   OVERLOAD_CPUS          CPUs of each part (default "server=9 worker=4 postgres=32 generator=16 address=4 proxy=4 rest=4")
 #   OVERLOAD_MEMORY_GIB    memory limit of each server (default 24)
+#   OVERLOAD_WORKER_MEMORY_GIB  memory limit of the worker (default 47)
 #   OVERLOAD_MINUTE_SCALE  1 for the check's own lengths; a trial may shorten each to one minute (default 1)
 #   OVERLOAD_WARMUP        the load before each run that does not count (default 5m)
 #   OVERLOAD_FIRST_RATE    the search's first rate (default 4)
@@ -54,15 +55,15 @@ MIX=${OVERLOAD_MIX:-$here/testdata/mix/mix-2026-11-30-routes.json}
 MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
 SCALE=${OVERLOAD_MINUTE_SCALE:-1}
 WARMUP=${OVERLOAD_WARMUP:-5m}
-CPUS=${OVERLOAD_CPUS:-server=9 postgres=32 generator=16 address=4 proxy=4 rest=4}
-declare -A CPU_COUNT=() CPU_LIST=()
+CPUS=${OVERLOAD_CPUS:-server=9 worker=4 postgres=32 generator=16 address=4 proxy=4 rest=4}
+declare -A CPU_COUNT=([worker]=2) CPU_LIST=()
 
 lay_out_cpus() {
   local item part n next=0
   local -a all
   mapfile -t all < <(pod_cpus | sort -nu)
   for item in $CPUS; do CPU_COUNT[${item%%=*}]=${item#*=}; done
-  for part in server0 server1 postgres generator address proxy rest; do
+  for part in server0 server1 worker postgres generator address proxy rest; do
     n=${CPU_COUNT[${part%[01]}]:-}
     [[ $n =~ ^[1-9][0-9]*$ ]] || die "OVERLOAD_CPUS='$CPUS' gives ${part%[01]} no number of CPUs"
     ((next + n <= ${#all[@]})) || die "OVERLOAD_CPUS='$CPUS' asks for more than the ${#all[@]} CPUs of this machine"
@@ -139,19 +140,24 @@ start_parts() {
 }
 
 # The servers' environment is the one that stack.sh gives Dispatch, with ports and CPUs of their own.
+# As in production, the two servers run the roles api and rooms, and process 2 is the worker beside them.
 write_server_env() {
-  local i pid var
+  local i pid var procs roles
   LOADTEST_DISPATCH_ENV=$OV/broker.env "$here/stack.sh" start-dispatch "$OV/first-start.log"
   pid=$(cat "$ROOT/run/dispatch.pid")
-  for i in 0 1; do
+  for i in 0 1 2; do
+    procs=${CPU_COUNT[server]} roles=api,rooms
+    [ "$i" != 2 ] || procs=${CPU_COUNT[worker]} roles=worker
     (
       umask 077
+      printf '%s\n' "DISPATCH_ROLES=$roles"
       while IFS= read -r -d '' var; do
         case $var in
           DATABASE_URL=*) var="DATABASE_URL=postgres://postgres@127.0.0.1:$(port proxy)/dispatch?sslmode=disable" ;;
           DISPATCH_PORT=*) var=DISPATCH_PORT=$(server_port "$i") ;;
-          DISPATCH_PPROF_PORT=*) var=DISPATCH_PPROF_PORT=$(($(server_port "$i") + 2)) ;;
-          GOMAXPROCS=*) var=GOMAXPROCS=${CPU_COUNT[server]} ;;
+          DISPATCH_PPROF_PORT=*) var=DISPATCH_PPROF_PORT=$(pprof_port "$i") ;;
+          GOMAXPROCS=*) var=GOMAXPROCS=$procs ;;
+          DISPATCH_ROLES=*) continue ;;
         esac
         printf '%s\n' "$var"
       done <"/proc/$pid/environ" >"$OV/server-$i.env"
@@ -160,6 +166,7 @@ write_server_env() {
   "$here/stack.sh" stop dispatch
 }
 server_port() { echo $(($(port pprof) + 40 + $1)); }
+pprof_port() { echo $(($(server_port "$1") + 10)); }
 
 # stage NAME COMMAND: runs one stage of prepare, unless an earlier prepare on this root ended it.
 stage() {
@@ -229,7 +236,7 @@ prepare_credentials() {
   pg postgres -c 'drop database if exists dispatch' -c 'alter database dispatch_seed rename to dispatch'
 }
 
-prepare_environment() {
+prepare_processes() {
   start_parts
   write_server_env
 }
@@ -244,6 +251,7 @@ prepare_schema() {
 }
 
 prepare_template() {
+  end_background sampler
   pg dispatch -c 'vacuum analyze'
   pg postgres -c 'alter database dispatch rename to dispatch_seed'
 }
@@ -261,7 +269,7 @@ prepare_record() {
 cmd_prepare() {
   [ -n "${OVERLOAD_BASE_SRC:-}" ] && [ -n "${OVERLOAD_HEAD_SRC:-}" ] || die "prepare needs OVERLOAD_BASE_SRC and OVERLOAD_HEAD_SRC"
   local started=$SECONDS name
-  for name in stack builds seed copy credentials environment schema template record; do
+  for name in stack builds seed copy credentials processes schema template record; do
     stage "$name" "prepare_$name"
   done
   state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
@@ -293,14 +301,16 @@ start_servers() {
   rm -f "$OV/pods-state.json"
   jq -n --arg listen "127.0.0.1:$(port dispatch)" --arg dir "$dir" --arg ov "$OV" --arg bin "$OV/dispatch-$build" --argjson limit "$((${OVERLOAD_MEMORY_GIB:-24} << 30))" \
     --arg c0 "${CPU_LIST[server0]}" --arg c1 "${CPU_LIST[server1]}" --argjson p0 "$(server_port 0)" --argjson p1 "$(server_port 1)" \
+    --arg c2 "${CPU_LIST[worker]}" --argjson p2 "$(server_port 2)" --argjson worker_limit "$((${OVERLOAD_WORKER_MEMORY_GIB:-47} << 30))" \
     '{listen: [$listen], events: ($ov + "/pods-events.jsonl"), state: ($ov + "/pods-state.json"), pods: [
       {name: "dispatch-0", binary: $bin, env_file: ($ov + "/server-0.env"), cpus: $c0, port: $p0, log: ($dir + "/server-0.log"), memory_limit: $limit},
-      {name: "dispatch-1", binary: $bin, env_file: ($ov + "/server-1.env"), cpus: $c1, port: $p1, log: ($dir + "/server-1.log"), memory_limit: $limit}]}' >"$OV/pods.json"
+      {name: "dispatch-1", binary: $bin, env_file: ($ov + "/server-1.env"), cpus: $c1, port: $p1, log: ($dir + "/server-1.log"), memory_limit: $limit},
+      {name: "worker", binary: $bin, env_file: ($ov + "/server-2.env"), cpus: $c2, port: $p2, log: ($dir + "/worker.log"), memory_limit: $worker_limit, aside: true}]}' >"$OV/pods.json"
   background pods "${CPU_LIST[address]}" "$OV/pods.log" "$LOADGEN" pods -spec "$OV/pods.json"
   for i in $(seq 1 300); do
-    if jq -e 'length == 2 and all(.[]; .ready)' "$OV/pods-state.json" >/dev/null 2>&1; then
+    if jq -e 'length == 3 and all(.[]; .ready)' "$OV/pods-state.json" >/dev/null 2>&1; then
       state_set --arg b "$build" '.installed = $b'
-      note "two servers of $build are ready after $i s"
+      note "two servers and a worker of $build are ready after $i s"
       return
     fi
     sleep 1
@@ -380,7 +390,7 @@ pool_waits() {
 }
 
 cmd_run() {
-  local name=$1 rate=$2 steps=$3 dir build rc=0 warmup=${RUN_WARMUP:-$WARMUP}
+  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from warmup=${RUN_WARMUP:-$WARMUP}
   shift 3
   build=$(state .installed) || die "no build is installed"
   dir=$RUNS/$name
@@ -388,10 +398,11 @@ cmd_run() {
   mkdir -p "$dir"
   sampling
   read_metrics "$dir" before
+  worker_from=$(stat -c %s "$OV/servers-$build/worker.log")
   note "$name: $build at rate $rate, steps $steps ${*}"
   env -u LOADTEST_SERVER_CPUS taskset -c "${CPU_LIST[generator]}" "$LOADGEN" run -source mix -name "$name" -out "$dir" -events 0 -requests 0 -allow-foreign \
     -url "http://127.0.0.1:$(port dispatch)" -listener "http://127.0.0.1:$(port listener)" -nats "nats://127.0.0.1:$(port nats)" -nats-mon "http://127.0.0.1:$(port nats_monitor)" \
-    -pprof "http://127.0.0.1:$(($(server_port 0) + 2))" -metrics "http://127.0.0.1:$(server_port 0)" -pg-file "$OV/secrets/pg" -token-file "$OV/secrets/token" -listener-token-file "$OV/secrets/listener-token" \
+    -pprof "http://127.0.0.1:$(pprof_port 0)" -metrics "http://127.0.0.1:$(server_port 0)" -pg-file "$OV/secrets/pg" -token-file "$OV/secrets/token" -listener-token-file "$OV/secrets/listener-token" \
     -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple "$rate" -session-multiple 1 -warmup "$warmup" -grace 20s -rng-seed 1 \
     -build-commit "$(state ".builds.$build.commit")" -personal-token-file "$OV/secrets/personal-token" -broker-token-file "$OV/secrets/broker-token" \
     -broker-key-file "$OV/secrets/broker-key.pem" -daemon-broker-tokens-file "$OV/secrets/daemon-broker-tokens.json" \
@@ -401,10 +412,11 @@ cmd_run() {
     die "$name: loadgen run ended with exit $rc; log $dir/loadgen.log"
   fi
   read_metrics "$dir" after
+  tail -c "+$((worker_from + 1))" "$OV/servers-$build/worker.log" | grep -aoE '"(message|msg)": ?"[^"]*"|msg="[^"]*"' | sed -E 's/^[^"]*"(message|msg)": ?"|^msg="//; s/"$//' | sort | uniq -c | sort -rn | head -n 25 >"$dir/worker-work.txt" || true
   pool_waits "$dir" >"$dir/pool-waits.txt"
   taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" \
     -logs "$OV/servers-$build/server-0.log,$OV/servers-$build/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" \
-    -cpus "server=$((2 * CPU_COUNT[server])),postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" \
+    -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" \
     >"$dir/judge.log" 2>&1 || rc=$?
   case $rc in
     0 | 3 | 4) ;;
@@ -584,6 +596,7 @@ cmd_report() {
   {
     printf '# The overload check\n\n'
     jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(if .control == null then "not run" elif .control.works then "fails as it must" else "DOES NOT FAIL" end) \(.control // "")"' "$STATE"
+    printf '\nProduction runs two workers beside its two servers. This installation has one, on %s CPUs, and each run lists the background work that it did.\n' "${CPU_COUNT[worker]}"
     printf '\nNamed before the first run as entries that the rig cannot send:\n\n'
     sed 's/.*/- `&`/' "$OV/left-out.txt" 2>/dev/null || true
     printf '\n| Run | Build | Rate | Verdict | Lines that fail |\n| --- | --- | --- | --- | --- |\n'
@@ -596,6 +609,8 @@ cmd_report() {
       sed 's/^#/##/' "$f"
       printf '\nWaits for a connection by pool, from the warm-up on:\n\n'
       sed 's/^/- /' "$(dirname "$f")/pool-waits.txt" 2>/dev/null || true
+      printf '\nThe lines that the worker logged most, from the warm-up on, which say what background work it did:\n\n'
+      sed -E 's/^ *([0-9]+) (.*)$/- \1 of `\2`/' "$(dirname "$f")/worker-work.txt" 2>/dev/null || true
     done
   } >"$OV/report.md"
   note "report: $OV/report.md"

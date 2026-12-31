@@ -55,6 +55,8 @@ type podSpec struct {
 	Port        int    `json:"port"`
 	Log         string `json:"log"`
 	MemoryLimit int64  `json:"memory_limit"`
+	// Aside is a worker: it is kept like the servers, and the address hands it no connection.
+	Aside bool `json:"aside"`
 }
 
 func (p podSpec) address() string { return "127.0.0.1:" + strconv.Itoa(p.Port) }
@@ -97,6 +99,7 @@ type podEvent struct {
 	PID   int       `json:"pid,omitempty"`
 	Cause string    `json:"cause,omitempty"`
 	Since time.Time `json:"since,omitzero"`
+	Aside bool      `json:"aside,omitempty"`
 }
 
 type podState struct {
@@ -126,7 +129,7 @@ func runPods(args []string) error {
 		"it asks production's startup, liveness and readiness probes, hands each new connection to a ready server at random,\n"+
 		"and starts a server again that has ended, that is not alive, or that uses more memory than its limit.\n"+
 		"SIGTERM stops the servers and then this command.")
-	specPath := fs.String("spec", "", "JSON file: listen (addresses), events and state (files), and pods, each with name, binary, env_file (NAME=value lines), cpus, port, log and memory_limit in bytes (required)")
+	specPath := fs.String("spec", "", "JSON file: listen (addresses), events and state (files), and pods, each with name, binary, env_file (NAME=value lines), cpus, port, log, memory_limit in bytes and, for a worker that the address hands no connection, aside (required)")
 	stopWait := fs.Duration("stop-wait", podDefaultStopWait, "how long a server may take to end after SIGTERM before SIGKILL")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -195,7 +198,7 @@ func (k *podKeeper) note(i int, event, cause string, since time.Time, change fun
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	s := &k.states[i]
-	line, err := json.Marshal(podEvent{At: time.Now().UTC(), Pod: s.Name, Event: event, PID: s.PID, Cause: cause, Since: since})
+	line, err := json.Marshal(podEvent{At: time.Now().UTC(), Pod: s.Name, Event: event, PID: s.PID, Cause: cause, Since: since, Aside: k.spec.Pods[i].Aside})
 	if err == nil {
 		_, err = k.events.Write(append(line, '\n'))
 	}
@@ -439,7 +442,7 @@ func (k *podKeeper) readyAddress() (string, bool) {
 	defer k.mu.Unlock()
 	var ready []int
 	for i, s := range k.states {
-		if s.Ready {
+		if s.Ready && !k.spec.Pods[i].Aside {
 			ready = append(ready, i)
 		}
 	}
