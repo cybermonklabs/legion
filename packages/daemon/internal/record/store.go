@@ -641,7 +641,6 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 	return nil
 }
 
-// DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
 		root, string(DesignStepSpec), steps); err != nil {
