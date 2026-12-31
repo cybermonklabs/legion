@@ -28,10 +28,14 @@ type ReplyRead struct {
 	Duplicate     bool `json:"duplicate,omitempty"`
 }
 
+// UntriedReplacedText and PossiblySentReplacedText are what Dispatch itself says of an attempt that a retry in another mode replaced.
+const (
+	UntriedReplacedText      = "not sent: replaced by a retry in another mode"
+	PossiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
+)
+
 const MessageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
 
-// ScanMessageDelivery reads an attempt of a message, and leaves the agent's title out of its reason as ScanCommentDelivery does:
-// everybody who reads an issue reads what became of its messages.
 func ScanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery
 	var requestedBy []byte
@@ -43,7 +47,6 @@ func ScanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err
 	}
-	delivery.Error = withoutAgentTitle(delivery.Error)
 	if requestedBy != nil {
 		delivery.RequestedBy = &model.Actor{}
 		if err := json.Unmarshal(requestedBy, delivery.RequestedBy); err != nil {

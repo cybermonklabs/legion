@@ -144,7 +144,7 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 	}
 	attempt := settled[0]
 	if attempt.State != "failed" || attempt.Error == nil ||
-		*attempt.Error != "session s1 does not advertise steer" || sends != 0 {
+		*attempt.Error != "session s1 (planner) does not advertise steer" || sends != 0 {
 		t.Fatalf("the send reused a stale capability: session reads=%d sends=%d attempt=%#v", sessionReads, sends, attempt)
 	}
 }
@@ -529,7 +529,7 @@ func TestAResentMentionRechecksCapabilityAgainstCurrentRegistration(t *testing.T
 		t.Fatalf("the comment's attempts = %#v, want its one", settled)
 	}
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.State != "failed" || attempt.Error == nil ||
-		*attempt.Error != "session s1 does not advertise steer" || sends != 0 {
+		*attempt.Error != "session s1 (planner) does not advertise steer" || sends != 0 {
 		t.Fatalf("resend reused a stale capability: session reads=%d sends=%d attempt=%#v", sessionReads, sends, attempt)
 	}
 }

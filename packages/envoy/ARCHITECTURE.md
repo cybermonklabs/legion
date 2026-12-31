@@ -356,9 +356,10 @@ The four share one module, which pins their dependency versions, and one image; 
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
-  Another agent can answer or report a failure in the place of the one that was asked: a reader who may not see it gets a null `reply_id`, or `the delivery failed` for its words, in the attempt, its event and each kept answer.
-  On an issue such a reason goes by the issue, as every other word of an agent there does.
   A stop for such an agent is not sent.
+  Another agent can answer or report a failure in the place of the one that was asked.
+  A reader who may not see that other agent gets `the delivery failed` for its words, in the attempt, in its event and in the kept answer of one more attempt, and a null `reply_id` in the attempt and that kept answer.
+  On an issue the reason goes by the agent that was asked alone, since what another agent says there goes by the issue.
   The answers of a session are the exception: they close only for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   An agent of a private project that none of the four names yet therefore still answers there to everyone, except that each direct message in them goes by its parties (`access.DirectMessageClause`), as in the conversation itself.

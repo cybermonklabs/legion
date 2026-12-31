@@ -519,13 +519,11 @@ func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T)
 	if settled := testserver.SettledMessageDelivery(t, f.Rig.Database, message, 1); settled.State != model.DeliveryStateFailed {
 		t.Fatalf("the message settled as %+v, want a failed attempt", settled)
 	}
-	refusal, titled := "session "+privateAgent+" does not advertise btw", "session "+privateAgent+" ("+plantedWord+" title (2))"
+	titled := "session " + privateAgent + " (" + plantedWord + " title)"
+	unreadable := titled + " sent a delivery mode that cannot be read unambiguously"
 	for _, reason := range []struct{ name, stored, shown string }{
-		{"as this release writes it", "", refusal},
-		{"as an earlier release wrote it", titled + " does not advertise btw", refusal},
-		{"as an earlier listener wrote it of a mode that it could not read", titled + " sent a delivery mode that cannot be read unambiguously",
-			"session " + privateAgent + " sent a delivery mode that cannot be read unambiguously"},
-		{"another reason with brackets", "envoy listener: no answer (a timeout) does not advertise", "envoy listener: no answer (a timeout) does not advertise"},
+		{"as Dispatch writes it", "", titled + " does not advertise btw"},
+		{"as an earlier listener wrote it of a mode that it could not read", unreadable, unreadable},
 	} {
 		t.Run(reason.name, func(t *testing.T) {
 			if reason.stored != "" {
@@ -536,9 +534,11 @@ func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T)
 				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,
 				"/api/v1" + on + "/messages", "/api/v2" + on + "/message-threads", "/api/v1/messages/" + message, "/api/v2/messages/" + message,
 			} {
-				answer := apitest.WantStatus(t, "the outsider's read of "+path, f.get(t, path, apitest.SightOutsider), http.StatusOK).Body.String()
-				if !strings.Contains(answer, `"error":"`+reason.shown+`"`) || strings.Contains(answer, plantedWord+" title") {
-					t.Errorf("%s tells the outsider %s, want the error %q and no title of the private agent", path, answer, reason.shown)
+				for login, shown := range map[string]string{apitest.SightOutsider: contracts.HiddenDeliveryCause, apitest.SightControl: reason.shown} {
+					answer := apitest.WantStatus(t, login+"'s read of "+path, f.get(t, path, login), http.StatusOK).Body.String()
+					if !strings.Contains(answer, `"error":"`+shown+`"`) || strings.Contains(answer, plantedWord+" title") != (login == apitest.SightControl) {
+						t.Errorf("%s tells %s %s, want the error %q, and the title of the private agent for the member alone", path, login, answer, shown)
+					}
 				}
 			}
 		})

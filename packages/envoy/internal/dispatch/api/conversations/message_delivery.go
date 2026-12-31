@@ -636,16 +636,11 @@ func finishPendingMessageDelivery(
 	return tx.Commit(ctx)
 }
 
-const (
-	untriedReplacedText      = "not sent: replaced by a retry in another mode"
-	possiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
-)
-
 func replacedInAnotherModeText(untried bool) string {
 	if untried {
-		return untriedReplacedText
+		return core.UntriedReplacedText
 	}
-	return possiblySentReplacedText
+	return core.PossiblySentReplacedText
 }
 
 func (s *Server) insertMessageDeliveryAttempt(

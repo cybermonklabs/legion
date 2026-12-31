@@ -73,7 +73,7 @@ func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events
 			cuts = append(cuts, cut)
 		}
 	}
-	sessions, unnamed := sessionsBesideAuthors(cuts)
+	sessions, unnamed := sessionsNamedIn(cuts)
 	names, unread := s.readablePosts(ctx, viewer, cuts)
 	return sessions, names, errors.Join(append(failures, unnamed, unread)...)
 }
@@ -90,7 +90,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	named, err := sessionsBesideAuthors(cuts)
+	named, err := sessionsNamedIn(cuts)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	return nil
 }
 
-func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
+func sessionsNamedIn(cuts []eventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
 		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
@@ -162,9 +162,14 @@ func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func(
 }
 
 // gaveReason is the session that said in the event of a direct message why its delivery failed. It need not be the one that the
-// delivery names: another agent that took its place reports for it.
+// delivery names: another agent that took its place reports for it. The event of an attempt that a retry replaced names the one that
+// tried again, but its reason is Dispatch's own.
 func (cut eventCut) gaveReason() (session string) {
-	if cut.event.Type != model.MessageDeliveryEvent.Type() || cut.event.IssueKey != nil || cut.event.Actor.Kind != "session" || cut.text("error") == "" {
+	if cut.event.Type != model.MessageDeliveryEvent.Type() || cut.event.IssueKey != nil || cut.event.Actor.Kind != "session" {
+		return ""
+	}
+	switch cut.text("error") {
+	case "", UntriedReplacedText, PossiblySentReplacedText:
 		return ""
 	}
 	return cut.event.Actor.ID
