@@ -569,7 +569,7 @@ func TestAResultGoesInAgainWhenItsOwnTurnDidNotShowIt(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if hold && turn.Text() == result {
 						hold = false
-						return turn.Hold()
+						return turn.Hold().WithoutRow()
 					}
 					time.Sleep(time.Second)
 					return turn.Reply("Done.")

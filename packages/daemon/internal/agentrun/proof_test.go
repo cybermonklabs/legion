@@ -158,7 +158,7 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 				if turn.Text() == "Continue." {
 					time.AfterFunc(500*time.Millisecond, turn.Show)
-					return agentruntest.Outcome{}
+					return agentruntest.Outcome{}.WithoutRow()
 				}
 				turn.Show()
 				<-turn.Steers()
@@ -633,7 +633,7 @@ func TestAMessageWhoseOwnTurnFailsIsLetGoOnlyAfterALookThatCouldRead(t *testing.
 				r.launch()
 				r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome {
 					s.unread.Store(true)
-					return agentruntest.Overloaded()
+					return agentruntest.Overloaded().WithoutRow()
 				}
 				v := r.viewAs(ana, "write")
 				v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"_failed"}`)
@@ -658,7 +658,7 @@ func TestAStoppedPromptWithoutARowIsDropped(t *testing.T) {
 					r.launch()
 					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 						if turn.Text() == text {
-							return turn.Hold()
+							return turn.Hold().WithoutRow()
 						}
 						return turn.Reply("Done.")
 					}
@@ -692,7 +692,7 @@ func TestAPromptThatTheModelAnsweredIsSavedWithoutARow(t *testing.T) {
 		r.launch()
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Say("Done.")
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		v := r.viewAs(ana, "write")
 		v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"end_turn"}`)

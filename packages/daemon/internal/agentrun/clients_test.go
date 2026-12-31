@@ -335,7 +335,7 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 				turn.Show()
 			}
 			time.Sleep(time.Second)
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		r.launch()
 		r.turn("m-1", "Do it.")
