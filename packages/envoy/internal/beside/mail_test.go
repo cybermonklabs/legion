@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -460,36 +461,39 @@ func TestTheSenderHearsThatItsMessageNeverGoesIn(t *testing.T) {
 
 func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 	t.Parallel()
-	i := startMail(t)
-	read := make(chan struct{})
-	i.pictures = func(text string) []acp.ContentBlock {
-		if text == "First." {
-			<-read
+	synctest.Test(t, func(t *testing.T) {
+		i := startMail(t)
+		read := make(chan struct{})
+		i.pictures = func(text string) []acp.ContentBlock {
+			if text == "First." {
+				<-read
+			}
+			return nil
 		}
-		return nil
-	}
-	toMany := changed(t, dispatchFrame(t, "a broadcast's copy to the session"), func(_, message, _ map[string]any) { message["id"] = "d4" })
-	i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "First.")))
-	i.Receive(frame(t, 2, agentSent("m2", "Between.")))
-	i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))
-	i.Receive(frame(t, 4, toMany))
-	i.Receive(frame(t, 5, agentSent("m5", "Last.")))
-	i.waitPut("m2", "m5")
-	i.isSaved("m2")
-	i.isSaved("m5")
-	i.read(func() {
-		for _, waits := range []string{"reply-1 done", "reply-3 done", "reply-4 done"} {
-			require.NotContains(t, i.replies, waits)
-		}
-	})
-	require.Equal(t, uint64(0), *i.Registration().Resume.Seq, "a person's message that waits is passed over")
+		toMany := changed(t, dispatchFrame(t, "a broadcast's copy to the session"), func(_, message, _ map[string]any) { message["id"] = "d4" })
+		i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "First.")))
+		i.Receive(frame(t, 2, agentSent("m2", "Between.")))
+		i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))
+		i.Receive(frame(t, 4, toMany))
+		i.Receive(frame(t, 5, agentSent("m5", "Last.")))
+		synctest.Wait() // Each message is handed over or waits.
+		i.waitPut("m2", "m5")
+		i.isSaved("m2")
+		i.isSaved("m5")
+		i.read(func() {
+			for _, waits := range []string{"reply-1 done", "reply-3 done", "reply-4 done"} {
+				require.NotContains(t, i.replies, waits)
+			}
+		})
+		require.Equal(t, uint64(0), *i.Registration().Resume.Seq, "a person's message that waits is passed over")
 
-	close(read)
-	i.waitPut("m2", "m5", "d1", "d3", "d4")
-	for _, id := range []string{"d1", "d3", "d4"} {
-		i.isSaved(id)
-	}
-	testwait.Eventually(t, "all to be confirmed after Dispatch heard of them", func() bool { return *i.Registration().Resume.Seq == 5 })
+		close(read)
+		i.waitPut("m2", "m5", "d1", "d3", "d4")
+		for _, id := range []string{"d1", "d3", "d4"} {
+			i.isSaved(id)
+		}
+		testwait.Eventually(t, "all to be confirmed after Dispatch heard of them", func() bool { return *i.Registration().Resume.Seq == 5 })
+	})
 }
 
 func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {

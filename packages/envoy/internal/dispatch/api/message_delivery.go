@@ -597,9 +597,16 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return err
 	}
+	written := message
+	if message.IssueKey != nil && message.EditedAt != nil {
+		written.Author, err = editor(ctx, tx, message.Author, model.MessageEdited.Type(), "issue_key", *message.IssueKey, message.ID, *message.EditedAt)
+		if err != nil {
+			return err
+		}
+	}
 	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(
-			message, model.MessageCreated, message.Author, thread.Payload(message, model.ReferenceChanges{}),
+			written, model.MessageCreated, written.Author, thread.Payload(written, model.ReferenceChanges{}),
 		),
 		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
