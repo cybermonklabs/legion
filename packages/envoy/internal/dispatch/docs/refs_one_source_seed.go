@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
