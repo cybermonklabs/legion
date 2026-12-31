@@ -3,6 +3,7 @@ package embedqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -16,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const gateInterval = time.Second
+const (
+	gateInterval = time.Second
+	holdTTL      = 15 * time.Second
+)
 
 const maxReleaseTimeout = 2 * time.Second
 
@@ -41,7 +45,7 @@ func Run(ctx context.Context, deps Deps) {
 			deps.Holder = uuid.New()
 			var hold *duty.Hold
 			hold, err = duty.TryHold(ctx, deps.Leases, HoldName, deps.Holder, duty.HoldOptions{
-				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second,
+				TTL: holdTTL, Renew: 5 * time.Second, Margin: 2 * time.Second,
 			})
 			if hold != nil {
 				slog.Info("dispatch embedqueue: took the hold", "holder", deps.Holder)
@@ -94,6 +98,31 @@ func inactive(err error) bool {
 	return errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive)
 }
 
+func (d Deps) watchActive(ctx context.Context) error {
+	ticker := time.NewTicker(gateInterval)
+	defer ticker.Stop()
+	for passed := d.clock().Now(); ; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+		read, done := context.WithTimeout(ctx, holdTTL)
+		err := d.checkActive(read)
+		done()
+		switch {
+		case err == nil:
+			passed = d.clock().Now()
+		case inactive(err) || ctx.Err() != nil:
+			return err
+		case d.clock().Now().Sub(passed) >= holdTTL:
+			return fmt.Errorf("no gate check under the hold passed for %s: %w", holdTTL, err)
+		default:
+			slog.Warn("dispatch embedqueue: gate check under the hold failed; it runs again", "error", err, "retryIn", gateInterval)
+		}
+	}
+}
+
 func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	deps = deps.forHold()
@@ -111,27 +140,13 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 		return err
 	}
 	wg.Go(func() {
-		ticker := time.NewTicker(gateInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-hold.Lost():
-				cancel(duty.ErrHoldLost)
-				return
-			case <-ticker.C:
-				err := deps.checkActive(ctx)
-				if inactive(err) {
-					cancel(err)
-					return
-				}
-				if err != nil && ctx.Err() == nil {
-					slog.Warn("dispatch embedqueue: gate check under the hold failed; it runs again", "error", err, "retryIn", gateInterval)
-				}
-			}
+		select {
+		case <-ctx.Done():
+		case <-hold.Lost():
+			cancel(duty.ErrHoldLost)
 		}
 	})
+	wg.Go(func() { cancel(deps.watchActive(ctx)) })
 	wg.Go(func() { runCoverage(coverageCtx, deps) })
 	if deps.Wake != nil {
 		wg.Go(func() {
@@ -205,7 +220,7 @@ func scan(ctx context.Context, deps Deps) error {
 			if batch.scanned == limit {
 				after = batch.last
 			}
-			if rows := batch.rows; err != nil || batch.blocked {
+			if rows := batch.rows; err != nil {
 				firstErr, stop = err, true
 			} else if len(rows) != 0 {
 				batchCtx, err := poolguard.ForConcurrentRead(ctx)

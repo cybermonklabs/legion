@@ -1,10 +1,14 @@
 package embedqueue
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"math"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,7 +16,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -204,6 +210,9 @@ func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bo
 type failingReads struct {
 	upkeep.Leases
 	gates, identities, passed atomic.Int32
+	broken                    atomic.Bool
+	failed                    atomic.Int32
+	hanging                   chan struct{}
 }
 
 var errTestRead = errors.New("the test fails this read")
@@ -211,7 +220,19 @@ var errTestRead = errors.New("the test fails this read")
 func failOnce(left *atomic.Int32) bool { return left.CompareAndSwap(1, 0) }
 
 func (r *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if options.AccessMode == pgx.ReadOnly && failOnce(&r.gates) {
+	if options.AccessMode != pgx.ReadOnly {
+		return r.Leases.BeginTx(ctx, options)
+	}
+	if r.hanging != nil {
+		close(r.hanging)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if r.broken.Load() {
+		r.failed.Add(1)
+		return nil, errTestRead
+	}
+	if failOnce(&r.gates) {
 		return nil, errTestRead
 	}
 	return r.Leases.BeginTx(ctx, options)
@@ -240,19 +261,21 @@ func (m *contextEmbedder) Embed(ctx context.Context, _ []string, _ embed.InputTy
 	return m.call(ctx)
 }
 
-// The holder reads the gate and the active identity each second. One failed read says nothing of either, so it must not
-// end the hold: that would throw away the model calls in flight, which the next holder would pay for again.
-func TestOneFailedReadOfTheGateOrTheIdentityKeepsTheHold(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	activateTestQueue(t, db)
-	queueTestWindow(t, db, "flight#1", "One call in flight")
-	reads := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}
-	calls, finish := make(chan context.Context, 2), make(chan struct{})
-	model := &contextEmbedder{call: func(ctx context.Context) ([][]float32, error) {
-		calls <- ctx
+type flight struct {
+	call   context.Context
+	calls  chan context.Context
+	finish chan struct{}
+}
+
+func holdWithACallInFlight(t *testing.T, deps Deps) flight {
+	t.Helper()
+	activateTestQueue(t, deps.Store)
+	queueTestWindow(t, deps.Store, "flight#1", "One call in flight")
+	f := flight{calls: make(chan context.Context, 2), finish: make(chan struct{})}
+	deps.Embedder = &contextEmbedder{call: func(ctx context.Context) ([][]float32, error) {
+		f.calls <- ctx
 		select {
-		case <-finish:
+		case <-f.finish:
 			return fakeVectors(1), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -262,18 +285,30 @@ func TestOneFailedReadOfTheGateOrTheIdentityKeepsTheHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Deps{Store: db, Embedder: model, Leases: reads})
+		Run(ctx, deps)
 	}()
-	defer func() { cancel(); testwait.ReceiveInCleanup(t, "the holder to stop", done) }()
-	call := testwait.Receive(t, "a call made under the queue hold", calls)
-	holder := func() (id uuid.UUID) {
-		t.Helper()
-		if err := db.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = $1 and expires_at > now()`, HoldName).Scan(&id); err != nil {
-			t.Fatalf("read the queue's holder: %v", err)
-		}
-		return id
+	t.Cleanup(func() { cancel(); testwait.ReceiveInCleanup(t, "the holder to stop", done) })
+	f.call = testwait.Receive(t, "a call made under the queue hold", f.calls)
+	return f
+}
+
+func queueHolder(t *testing.T, db *store.Store) (holder uuid.UUID) {
+	t.Helper()
+	err := db.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = $1 and expires_at > now()`, HoldName).Scan(&holder)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read the queue's holder: %v", err)
 	}
-	before := holder()
+	return holder
+}
+
+// The holder reads the gate and the active identity each second. One failed read says nothing of either, so it must not
+// end the hold: that would throw away the model calls in flight, which the next holder would pay for again.
+func TestOneFailedReadOfTheGateOrTheIdentityKeepsTheHold(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	reads := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}
+	flight := holdWithACallInFlight(t, Deps{Store: db, Leases: reads})
+	before := queueHolder(t, db)
 
 	reads.gates.Store(1)
 	reads.identities.Store(1)
@@ -282,16 +317,71 @@ func TestOneFailedReadOfTheGateOrTheIdentityKeepsTheHold(t *testing.T) {
 	})
 	passed := reads.passed.Load()
 	testwait.Eventually(t, "a later identity read to pass", func() bool { return reads.passed.Load() > passed })
-	if err := context.Cause(call); err != nil {
+	if err := context.Cause(flight.call); err != nil {
 		t.Fatalf("the call in flight ended after one failed read of the gate and one of the identity: %v", err)
 	}
-	if after := holder(); after != before {
+	if after := queueHolder(t, db); after != before || before == uuid.Nil {
 		t.Fatalf("the queue's holder is %v after the failed reads, want %v still", after, before)
 	}
-	close(finish)
+	close(flight.finish)
 	testwait.Eventually(t, "the call's vector to be stored", func() bool { return pendingCount(t, db) == 0 })
-	if len(calls) != 0 {
+	if len(flight.calls) != 0 {
 		t.Fatal("the text went to the model again")
+	}
+}
+
+func TestAHolderThatMayNotEmbedFreesTheHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(*testing.T, *store.Store, *failingReads, *clocktest.Fake, context.Context)
+		want error
+	}{
+		{"no read has passed for as long as a hold lives", func(t *testing.T, _ *store.Store, reads *failingReads, c *clocktest.Fake, call context.Context) {
+			reads.broken.Store(true)
+			testwait.Eventually(t, "two reads to fail", func() bool { return reads.failed.Load() >= 2 })
+			if err := context.Cause(call); err != nil {
+				t.Fatalf("the hold ended before its time was over: %v", err)
+			}
+			c.Advance(holdTTL)
+		}, errTestRead},
+		{"the gate is off", func(t *testing.T, db *store.Store, _ *failingReads, _ *clocktest.Fake, _ context.Context) {
+			mustExec(t, db.Pool, `update search_upkeep_state set marking = false, activated_at = null where id`)
+		}, errQueueGateOff},
+		{"another embedder is active", func(t *testing.T, db *store.Store, _ *failingReads, _ *clocktest.Fake, _ context.Context) {
+			liveProcess(t, db, "another embedder", 0)
+			mustExec(t, db.Pool, `update embedder_active set identity = 'another embedder'`)
+		}, errIdentityInactive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			reads, c := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}, newQueueClock(t, db)
+			flight := holdWithACallInFlight(t, Deps{Store: db, Leases: reads, Clock: c})
+			tc.end(t, db, reads, c, flight.call)
+			testwait.Receive(t, "the call in flight to end with its hold", flight.call.Done())
+			if err := context.Cause(flight.call); !errors.Is(err, tc.want) {
+				t.Errorf("the hold ended with %v, want %v", err, tc.want)
+			}
+			testwait.Eventually(t, "the hold to be free", func() bool { return queueHolder(t, db) == uuid.Nil })
+		})
+	}
+}
+
+func TestAHangingGateReadDoesNotHideALostHold(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	activateTestQueue(t, db)
+	reads := &failingReads{Leases: storetest.RawLeases(t, db.Pool), hanging: make(chan struct{})}
+	deps, hold := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}, Leases: reads})
+	ended := make(chan error, 1)
+	go func() { ended <- runHeld(t.Context(), deps, hold) }()
+	testwait.Receive(t, "a read of the gate to hang", reads.hanging)
+	if err := hold.Lapse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the holder to stop", ended); !errors.Is(err, duty.ErrHoldLost) {
+		t.Fatalf("the holder stopped with %v, want %v", err, duty.ErrHoldLost)
 	}
 }
 
@@ -327,7 +417,8 @@ func TestAFailureOfAHeldItemIsRecordedBeforeItsNextModelCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
 			activateTestQueue(t, db)
-			seedIssue(t, db, "KEEP", "KEEP-1", "A title that another write holds")
+			const title = "A title that another write holds"
+			seedIssue(t, db, "KEEP", "KEEP-1", title)
 			enqueueLegacyFixtures(t, db)
 			writer, err := db.Pool.Begin(t.Context())
 			if err != nil {
@@ -347,7 +438,7 @@ func TestAFailureOfAHeldItemIsRecordedBeforeItsNextModelCall(t *testing.T) {
 				return vectors, tc.err
 			}}
 			queueClock := newQueueClock(t, db)
-			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model, Clock: queueClock}.forHold())
+			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model, Clock: queueClock})
 			pass := func(what string, wantCalls, wantAttempts, wantConfirmed int) (due time.Time) {
 				t.Helper()
 				if _, _, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || blocked {
@@ -369,13 +460,101 @@ func TestAFailureOfAHeldItemIsRecordedBeforeItsNextModelCall(t *testing.T) {
 			if err := writer.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if due, want := pass("the first pass after the writer", 1, 1, tc.confirmed), queueClock.Now().Add(retry.Delay(1)); !due.Equal(want) {
+			retitle := func(to string) {
+				t.Helper()
+				mustExec(t, db.Pool, `update issues set title = $1 where key = 'KEEP-1'`, to)
+			}
+			retitle("A newer title, not queued yet")
+			pass("a pass whose issue has a newer text", 1, 0, 0)
+			retitle(title)
+			if due, want := pass("the first pass that can record it", 1, 1, tc.confirmed), queueClock.Now().Add(retry.Delay(1)); !due.Equal(want) {
 				t.Fatalf("the recorded failure falls due at %v, want %v", due, want)
 			}
 			forceEligible(t, db, "issue", "KEEP-1")
 			if succeeded, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil || succeeded != 1 || calls != 2 {
 				t.Fatalf("the pass once the retry is due stored %d texts with %d model calls, %v; want 1 and 2", succeeded, calls, err)
 			}
+		})
+	}
+}
+
+type commitAnswerLoser struct {
+	net.Conn
+	armed *atomic.Bool
+	lost  atomic.Bool
+}
+
+func (c *commitAnswerLoser) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("Q\x00\x00\x00\x0bcommit\x00")) && c.armed.CompareAndSwap(true, false) {
+		c.lost.Store(true)
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *commitAnswerLoser) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.lost.Load() {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// An error of the write that records a failure does not say whether the write stands. Without its record the text goes to
+// the model again at once. With a second record it would wait longer, and reach the dead letter sooner, than it should.
+func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
+	t.Parallel()
+	for _, stands := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the write stands=%t", stands), func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			activateTestQueue(t, db)
+			queueTestWindow(t, db, "failed#1", "A text whose call fails")
+			var loseAnswer atomic.Bool
+			lossy := storetest.Reopened(t, db, func(config *pgxpool.Config) {
+				dial := config.ConnConfig.DialFunc
+				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+					conn, err := dial(ctx, network, address)
+					return &commitAnswerLoser{Conn: conn, armed: &loseAnswer}, err
+				}
+			})
+			if !stands {
+				mustExec(t, db.Pool, `alter table embedding_queue add constraint test_no_retry check (attempt_count = 0)`)
+			}
+			calls := 0
+			model := &contextEmbedder{call: func(context.Context) ([][]float32, error) {
+				if calls++; calls > 1 {
+					return fakeVectors(1), nil
+				}
+				loseAnswer.Store(stands)
+				return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
+			}}
+			deps, _ := takeTestQueue(t, Deps{Store: lossy, Embedder: model, Leases: storetest.RawLeases(t, db.Pool), Clock: newQueueClock(t, db)})
+			type state struct{ Calls, Queued, Attempts int }
+			pass := func(what string, wantBlocked bool, want state) {
+				t.Helper()
+				forceEligible(t, db, "document_block", "failed#1")
+				if _, _, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || blocked != wantBlocked {
+					t.Fatalf("%s: blocked %t, %v; want %t", what, blocked, err, wantBlocked)
+				}
+				got := state{Calls: calls, Queued: pendingCount(t, db)}
+				if err := db.Pool.QueryRow(t.Context(), `select coalesce(sum(attempt_count), 0) from embedding_queue`).Scan(&got.Attempts); err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Fatalf("%s left %+v, want %+v", what, got, want)
+				}
+			}
+			if stands {
+				pass("the pass that loses the write's answer", true, state{Calls: 1, Queued: 1, Attempts: 1})
+				pass("the pass after it", false, state{Calls: 2})
+				return
+			}
+			pass("the pass whose write is refused", true, state{Calls: 1, Queued: 1})
+			queueTestWindow(t, db, "other#1", "Another text")
+			pass("a pass that cannot write the failure yet", false, state{Calls: 2, Queued: 1})
+			mustExec(t, db.Pool, `alter table embedding_queue drop constraint test_no_retry`)
+			pass("the first pass that can", false, state{Calls: 2, Queued: 1, Attempts: 1})
+			pass("the retry", false, state{Calls: 3})
 		})
 	}
 }

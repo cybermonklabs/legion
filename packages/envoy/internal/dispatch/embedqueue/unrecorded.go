@@ -2,51 +2,49 @@ package embedqueue
 
 import (
 	"context"
+	"iter"
 	"sync"
 )
 
+type unrecordedFailure struct {
+	permanent      bool
+	attemptsBefore int
+}
+
 type unrecordedFailures struct {
-	mu        sync.Mutex
-	permanent map[pendingKey]bool
+	mu   sync.Mutex
+	kept map[pendingKey]unrecordedFailure
 }
 
 func newUnrecordedFailures() *unrecordedFailures {
-	return &unrecordedFailures{permanent: map[pendingKey]bool{}}
+	return &unrecordedFailures{kept: map[pendingKey]unrecordedFailure{}}
 }
 
 func (u *unrecordedFailures) keep(rows []pendingRow, permanent bool) {
-	if u == nil {
-		return
-	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		u.permanent[row.key()] = permanent
+		u.kept[row.key()] = unrecordedFailure{permanent, row.attempts}
 	}
 }
 
-func (u *unrecordedFailures) forget(rows []pendingRow) {
-	if u == nil {
-		return
-	}
+func (u *unrecordedFailures) forget(written iter.Seq[pendingKey]) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for _, row := range rows {
-		delete(u.permanent, row.key())
+	for key := range written {
+		delete(u.kept, key)
 	}
 }
 
 func (u *unrecordedFailures) split(rows []pendingRow) (permanent, transient, rest []pendingRow) {
-	if u == nil {
-		return nil, nil, rows
-	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		switch isPermanent, kept := u.permanent[row.key()]; {
-		case !kept:
+		switch failure, kept := u.kept[row.key()]; {
+		case !kept || failure.attemptsBefore != row.attempts:
+			delete(u.kept, row.key())
 			rest = append(rest, row)
-		case isPermanent:
+		case failure.permanent:
 			permanent = append(permanent, row)
 		default:
 			transient = append(transient, row)
@@ -55,17 +53,13 @@ func (u *unrecordedFailures) split(rows []pendingRow) (permanent, transient, res
 	return permanent, transient, rest
 }
 
-func recordKeptFailures(ctx context.Context, deps Deps, rows []pendingRow) (rest []pendingRow, blocked bool) {
+func recordKeptFailures(ctx context.Context, deps Deps, rows []pendingRow) (rest []pendingRow) {
 	permanent, transient, rest := deps.unrecorded.split(rows)
 	if len(permanent) != 0 {
-		if _, blocked := retryRows(ctx, deps, permanent, true); blocked {
-			return nil, true
-		}
+		retryRows(ctx, deps, permanent, true)
 	}
 	if len(transient) != 0 {
-		if _, blocked := retryRows(ctx, deps, transient, false); blocked {
-			return nil, true
-		}
+		retryRows(ctx, deps, transient, false)
 	}
-	return rest, false
+	return rest
 }

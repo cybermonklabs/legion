@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -301,16 +302,16 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 	if ctx.Err() != nil {
 		return nil, true
 	}
+	deps.unrecorded.keep(rows, permanent)
 	var dead []pendingKey
-	var taken []pendingRow
 	var written map[pendingKey]int
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		dead, taken, written = nil, nil, nil
+		dead, written = nil, nil
 		took, err := lockItems(ctx, tx, rows)
 		if err != nil || len(took) == 0 {
 			return err
 		}
-		taken = keepOnly(rows, took)
+		taken := keepOnly(rows, took)
 		kinds, ids, hashes := itemKeys(taken)
 		if permanent {
 			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
@@ -365,11 +366,9 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		if ctx.Err() == nil {
 			slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)
 		}
-		deps.unrecorded.keep(rows, permanent)
 		return nil, true
 	}
-	deps.unrecorded.keep(rows, permanent)
-	deps.unrecorded.forget(taken)
+	deps.unrecorded.forget(maps.Keys(written))
 	for _, key := range dead {
 		slog.Error("dispatch embedqueue: row reached the dead-letter threshold, no further automatic retry", "kind", key.kind, "id", key.id, "confirmedFailures", retry.DeadLetterAttempts)
 	}

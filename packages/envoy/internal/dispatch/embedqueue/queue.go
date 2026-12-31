@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -151,7 +152,6 @@ type dueBatch struct {
 	rows             []pendingRow
 	last             scanCursor
 	scanned, settled int
-	blocked          bool
 }
 
 func nextBatch(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) (dueBatch, error) {
@@ -167,10 +167,7 @@ func nextBatch(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{},
 	if batch.rows, err = withoutHeldOwners(ctx, deps, batch.rows); err != nil {
 		return batch, err
 	}
-	if batch.rows, batch.blocked = recordKeptFailures(ctx, deps, batch.rows); batch.blocked {
-		return batch, nil
-	}
-	batch.rows, batch.settled, err = settleStored(ctx, deps, batch.rows)
+	batch.rows, batch.settled, err = settleStored(ctx, deps, recordKeptFailures(ctx, deps, batch.rows))
 	return batch, err
 }
 
@@ -365,7 +362,7 @@ var scanStart = scanCursor{due: pgtype.Timestamptz{InfinityModifier: pgtype.Nega
 
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) ([]pendingRow, scanCursor, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
+	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else left(q.text_snapshot, `+strconv.Itoa(embed.MaxInputRunes)+`) end,
 		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
 		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
 			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s

@@ -443,6 +443,19 @@ func batchBytes(texts []string) int {
 	return total
 }
 
+func TestTheScanReadsOnlyWhatTheModelGetsOfAText(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	queueTestWindow(t, db, "long#1", strings.Repeat("é", 2*embed.MaxInputRunes))
+	rows, _, err := scanPending(t.Context(), Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity)}, nil, scanStart)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("scan = %d rows, %v; want 1", len(rows), err)
+	}
+	if got, want := rows[0].text, strings.Repeat("é", embed.MaxInputRunes); got != want {
+		t.Fatalf("the scan read %d bytes of the text, want its first %d characters, %d bytes", len(got), embed.MaxInputRunes, len(want))
+	}
+}
+
 func TestChunkForBudgetKeepsEachCallWithinTheByteBudget(t *testing.T) {
 	t.Parallel()
 	limits := azureLimits(t)
