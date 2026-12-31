@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,6 +37,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
+	s.env["DISPATCH_PPROF_PORT"] = "0"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
 	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, s.base); err != nil {
@@ -97,9 +99,13 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 		}
 		return n
 	}
+	reconciling := func() []string {
+		t.Helper()
+		return process.goroutinesIn(t, functionName((*startupState).runLegacyCIPolling), functionName(duty.RunLeasedFenced))
+	}
 	waitPass := func(before int) {
 		t.Helper()
-		bootReadsAwait(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
+		testwait.Until(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
 			n := passes()
 			return fmt.Sprintf("%d passes, was %d", n, before), n > before
 		})
@@ -112,7 +118,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
-		bootReadsAwait(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
+		testwait.Until(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
 			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
@@ -126,7 +132,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantWindow := func(passed bool) {
 		t.Helper()
-		bootReadsAwait(t, "the merge window to read the selected CI source", func() (string, bool) {
+		testwait.Until(t, "the merge window to read the selected CI source", func() (string, bool) {
 			snapshot, err := delivery.NewAttributor().WithMergeWindow([]string{bootReadsRepo}).LoadEveryWindowSnapshot(t.Context(), s.database.Pool, bootReadsRepo, time.Now())
 			if err != nil {
 				return err.Error(), false
@@ -148,11 +154,11 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 
 	wantResults("success")
-	if !testwait.Holds(6*time.Second, testwait.Poll, func() bool { return passes() > 0 }) {
-		t.Error("the legacy CI reconcile has not recorded a pass before activation")
-	} else {
-		wantVerify(true)
-		wantWindow(true)
+	waitPass(0)
+	wantVerify(true)
+	wantWindow(true)
+	if len(reconciling()) == 0 {
+		t.Fatalf("no goroutine of the server runs the legacy CI reconcile before activation:\n%s", strings.Join(process.goroutines(t), "\n\n"))
 	}
 	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "staged-cutover")
 	l := s.lane
@@ -175,10 +181,11 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	wantResults("failure")
 	wantWindow(false)
 	wantVerify(false)
+	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
+		running := reconciling()
+		return running, len(running) == 0
+	})
 	before := passes()
-	if testwait.Holds(6*time.Second, testwait.Poll, func() bool { return passes() > before }) {
-		t.Errorf("legacy reconcile recorded a pass in event-serving mode")
-	}
 	if out, err := lane("legacy"); err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}
@@ -237,21 +244,20 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	}
 	awaitState := func(t *testing.T, want string) {
 		t.Helper()
-		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return readState(t) == want }) {
-			t.Fatalf("published check state = %q, want %q", readState(t), want)
-		}
+		testwait.Until(t, fmt.Sprintf("the published check state to be %q", want), func() (string, bool) {
+			state := readState(t)
+			return state, state == want
+		})
 	}
 	awaitExpiry := func(t *testing.T) {
 		t.Helper()
 		if _, err := bucket.Get(key); err != nil {
 			t.Fatalf("the sole legacy record was not readable before expiry: %v", err)
 		}
-		if !testwait.Holds(ttl+5*time.Second, testwait.Poll, func() bool {
+		testwait.Until(t, "JetStream to expire the sole legacy CI record", func() (error, bool) {
 			_, err := bucket.Get(key)
-			return errors.Is(err, nats.ErrKeyNotFound)
-		}) {
-			t.Fatal("JetStream did not expire the sole legacy CI record")
-		}
+			return err, errors.Is(err, nats.ErrKeyNotFound)
+		})
 	}
 
 	t.Run("before serve", func(t *testing.T) {

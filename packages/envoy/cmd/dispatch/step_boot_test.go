@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -302,6 +303,64 @@ func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
 	})
 }
 
+func stopToReportStats(t *testing.T, db *store.Store, p *dispatchProcess) {
+	t.Helper()
+	named := func() int {
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where datname = current_database() and application_name <> ''`)
+	}
+	if named() == 0 {
+		t.Fatal("no named connection of the server, so none shows when it has reported what it read and wrote")
+	}
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+	testwait.Until(t, "each connection of the stopped server to report its statistics and go", func() (int, bool) {
+		left := named()
+		return left, left == 0
+	})
+}
+
+func releaseWork(t *testing.T, p *dispatchProcess) []string {
+	t.Helper()
+	running := p.goroutines(t)
+	return append(holding(running, functionName((*readinessGate).poll)), holding(running, functionName(releasePass.run))...)
+}
+
+func awaitNoReleaseWork(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	testwait.Until(t, "the ready server to hold no readiness poll and no release pass", func() (string, bool) {
+		running := releaseWork(t, p)
+		return strings.Join(running, "\n\n"), len(running) == 0
+	})
+}
+
+func stepProcessThatPolledUntilReady(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
+	t.Helper()
+	unlock := holdServingRegistry(t, db)
+	env["DISPATCH_PPROF_PORT"] = "0"
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	if len(releaseWork(t, p)) == 0 {
+		t.Fatal("the goroutines of a server that waits for its registration name no readiness poll, so the same read of a ready server shows nothing")
+	}
+	unlock()
+	waitReadyz(t, p)
+	awaitNoReleaseWork(t, p)
+	return p
+}
+
+func awaitReadinessChecks(t *testing.T, db *store.Store, checks int) {
+	t.Helper()
+	var last int64
+	seen := -1
+	testwait.Until(t, fmt.Sprintf("%d more readiness checks of the recorded migrations", checks), func() (string, bool) {
+		if scans := postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, []string{"schema_migrations"})["schema_migrations"]; scans != last || seen < 0 {
+			last = scans
+			seen++
+		}
+		return fmt.Sprintf("%d of them, the last at %d scans", seen, last), seen >= checks
+	})
+}
+
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
 	t.Helper()
 	for table, n := range before {
@@ -328,7 +387,7 @@ func readReleaseWrites(t *testing.T, db *store.Store, allTables bool) releaseWri
 	for _, table := range releaseWriteTables {
 		row := `to_jsonb(t)`
 		if !allTables && table == "dashboard_builds" {
-			row += ` - 'first_started_at' - 'last_started_at'`
+			row += ` - 'first_started_at' - 'last_started_at' - 'last_live_at'`
 		}
 		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(`+row+` order by to_jsonb(t))::text, '[]') from `+table+` t`)
 	}
@@ -352,7 +411,7 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
-//nolint:paralleltest // it holds a ten-second quiet window in which the waiting process must write nothing, then holds /readyz to requireReadyz's one second; load could slow its readiness polls so fewer of them fall inside the window, or break that bound.
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -362,12 +421,12 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	assertNoDDL := installDDLWitness(t, db)
 	migrateSQL(t, db, `select pg_stat_force_next_flush()`)
 	before := readReleaseWrites(t, db, true)
+	nameServerConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, missing)
-	testwait.Receive(t, "the missing migration to hold readiness for ten seconds", time.After(10*time.Second))
+	awaitReadinessChecks(t, db, 6)
 	requireReadyz(t, p.url(""), time.Second, missing)
-	p.Terminate(t)
-	releaseProcessExit(t, p.Process, 0)
+	stopToReportStats(t, db, p)
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, true))
 	assertNoDDL()
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
@@ -375,7 +434,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it holds a ten-second window in which the ready server must do no release work, then holds /readyz to requireReadyz's one second; load could slow the server's loops so fewer of them run inside the window, or break that bound.
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -392,18 +451,31 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
 	nameServerConnections(t, env)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	p := stepProcessThatPolledUntilReady(t, db, env)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second)
-	endServerConnectionsToReportStats(t, db)
-	before.tableStats["dashboard_builds"]++
-	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
-	assertNoDDL()
 	if got := migrateRead[[]string](t, db, `select array_agg(instance::text) from server_processes`); len(got) != 1 || got[0] != instance {
 		t.Errorf("server processes = %v, want only the registered instance %s", got, instance)
 	}
+	stopToReportStats(t, db, p)
+	const stampsOfItsRegistrationAndItsStop = 2
+	before.tableStats["dashboard_builds"] += stampsOfItsRegistrationAndItsStop
+	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
+	assertNoDDL()
+
+	gate, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("hold a release pass at its receipt: %v", err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+	if _, err := gate.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
+		t.Fatalf("hold a release pass at its receipt: %v", err)
+	}
+	env["DISPATCH_MIGRATE_STEP"] = "off"
+	passing := stepProcess(t, db, env)
+	testwait.Until(t, "the goroutines of a server that runs its release passes at boot to name one, as the same read of the ready server looked for", func() (fmt.Stringer, bool) {
+		return passing.Output, len(releaseWork(t, passing)) != 0
+	})
 }
 
 func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
