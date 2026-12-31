@@ -788,6 +788,65 @@ func TestTheReplayTakesEachTestsFileFromItsDeclarationInThePreviousTree(t *testi
 	}
 }
 
+// TestGapAFailureStillComparesLinesTheRuleDoesNotName runs a failure on both schemas whose output
+// differs only in a line that no exact form names: another INFO or ERROR record, an outbox notice
+// with one more field, or a last line without a newline. Each still refuses.
+func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
+	t.Parallel()
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const test = "TestOutboxProjectReadsUseTheProjectIndex"
+	event := func(pkg, name, action, output string) string {
+		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n"
+	}
+	run := func(migrated bool, outputs ...string) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if migrated {
+				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			}
+			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+		}
+		stream.WriteString(event(record, test, "output", "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18\n"))
+		stream.WriteString(event(record, test, "output", "--- FAIL: "+test+" (1.00s)\n"))
+		for _, output := range outputs {
+			stream.WriteString(event(record, test, "output", output))
+		}
+		stream.WriteString(event(record, test, "fail", ""))
+		stream.WriteString(event(store, "", "pass", ""))
+		stream.WriteString(event(record, "", "fail", ""))
+		return stream.String()
+	}
+	for _, tc := range []struct{ name, baseline, migrated string }{
+		{"another INFO record differs", "2026/12/31 01:00:44 INFO claim released token=a\n", "2026/12/31 01:00:44 INFO claim released token=b\n"},
+		{"another ERROR record differs", "2026/12/31 01:00:44 ERROR claim release failed: lock held\n", "2026/12/31 01:00:44 ERROR claim release failed: relation missing\n"},
+		{"an outbox notice with one more field differs",
+			"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 attempt=1\n",
+			"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 attempt=2\n"},
+		{"a last line without a newline differs", "    column exists", "    column missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := readReplayOutput(io.Discard, strings.NewReader(run(false, tc.baseline)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := readReplayOutput(io.Discard, strings.NewReader(run(true, tc.migrated)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = compareReplay(io.Discard, "v41.29.0", old, next, nil)
+			if want := record + "/" + test + " failure changed after the candidate migrations"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("compareReplay = %v, want it to hold %q", err, want)
+			}
+		})
+	}
+}
+
 func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
