@@ -51,7 +51,8 @@ const (
 	GapRepairGaveUp = "repair_gave_up"
 	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
 	// context known before the greatest gap_to of the recorded lane gaps that no covered loss
-	// range holds. A newer status may have been lost in the gap.
+	// range holds, its GitHub creation time counted mergewindow.GitHubClockSkew early
+	// (statusRow.knownAt). A newer status may have been lost in the gap.
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
 	// GapLaneNotActive: no activation of the lane is recorded yet (ci_lane_controls), so the
 	// record reads no head whole. It touches every name of the head.

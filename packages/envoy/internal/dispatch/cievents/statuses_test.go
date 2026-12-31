@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -159,6 +160,64 @@ func TestOnlyAStatusCreatedOrReadAfterAGapClearsIt(t *testing.T) {
 	}
 	if marked(read) {
 		t.Errorf("a successful read of the context begun after the gap left the mark")
+	}
+}
+
+// The lane gap's end is on Dispatch's clock, and GitHub's clock can run ahead of it. So a status
+// GitHub created less than mergewindow.GitHubClockSkew after the gap's end, by GitHub's clock, may
+// have been made before the end, while a newer status was lost in the gap: it keeps the mark. The
+// window validator's ci_status_known_at counts the same creation time as early. A read's time is on
+// Dispatch's clock and counts as it is, so a read begun a second after the gap's end clears the mark.
+// Mutants: no margin in statusRow.knownAt (the status created 4 seconds after the end clears the
+// mark; fails); no margin in ci_status_known_at (it answers the creation time; fails); the margin
+// applied to a read's time too (the read a second after the end leaves the mark; fails).
+func TestAStatusGitHubCreatedWithinTheClockSkewAfterAGapKeepsTheMark(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha, read := strings.Repeat("d", 40), strings.Repeat("f", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	insertPullRequest(t, pool, 2, read, "open")
+	readHeld := testStatus{read, "ci/x", "success", 202, stamp(20), botA}
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 102, stamp(20), botA}.delivery(t, seq.take()), readHeld.delivery(t, seq.take()))
+	end := 200
+	insertLaneGap(t, pool, at(uint64(end)))
+	marked := func(sha string) bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x")
+		return ok && gap.Reason == GapStatusBeforeLaneGap
+	}
+	knownInSQL := func() time.Time {
+		t.Helper()
+		var known time.Time
+		if err := pool.QueryRow(ctx, `select ci_status_known_at(s) from ci_commit_statuses s where head_sha = $1 and context = 'ci/x'`, sha).Scan(&known); err != nil {
+			t.Fatal(err)
+		}
+		return known.UTC()
+	}
+	if !marked(sha) || !marked(read) {
+		t.Fatalf("control: a status stored before the gap is not marked")
+	}
+	skew := int(mergewindow.GitHubClockSkew / time.Second)
+	seq.next = 300
+	applyEach(t, pool, testStatus{sha, "ci/x", "failure", 103, stamp(end + skew - 1), botA}.delivery(t, seq.take()))
+	if !marked(sha) {
+		t.Errorf("a newer status GitHub created %ds after the gap's end, by its clock, cleared the mark; GitHubClockSkew is %s",
+			skew-1, mergewindow.GitHubClockSkew)
+	}
+	if got, want := knownInSQL(), stamp(end-1).UTC(); !got.Equal(want) {
+		t.Errorf("ci_status_known_at of the status GitHub created at %s = %s, want %s", stamp(end+skew-1).UTC(), got, want)
+	}
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 104, stamp(end + skew + 1), botA}.delivery(t, seq.take()))
+	if marked(sha) {
+		t.Errorf("control: a newer status GitHub created %ds after the gap's end left the mark", skew+1)
+	}
+	if got, want := knownInSQL(), stamp(end+1).UTC(); !got.Equal(want) {
+		t.Errorf("control: ci_status_known_at of the status GitHub created at %s = %s, want %s", stamp(end+skew+1).UTC(), got, want)
+	}
+	applyEach(t, pool, statusAnswer(t, read, "ci/x", []testStatus{readHeld}, 300, at(uint64(end+1)), seq.take()))
+	if marked(read) {
+		t.Errorf("a successful read begun a second after the gap's end, on Dispatch's clock, left the mark")
 	}
 }
 
