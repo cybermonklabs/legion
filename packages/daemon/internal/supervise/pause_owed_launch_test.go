@@ -225,14 +225,17 @@ func TestAPausesEndThatIsNotMadeOwesThatPauseNoLaunchAtALaterEnd(t *testing.T) {
 func TestThePauseGateKeepsAnEarlierStopsOwedWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("the store still saw the pause", func(t *testing.T) {
-		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, nil)
+		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, nil, false)
 	})
 	t.Run("the store saw the pause end", func(t *testing.T) {
-		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, ErrPauseEnded)
+		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, ErrPauseEnded, false)
+	})
+	t.Run("the next stop fails before its retry", func(t *testing.T) {
+		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, ErrPauseEnded, true)
 	})
 }
 
-func checkPauseGateKeepsAnEarlierStopsOwedWrite(t *testing.T, readErr error) {
+func checkPauseGateKeepsAnEarlierStopsOwedWrite(t *testing.T, readErr error, failStop bool) {
 	t.Helper()
 	const pause = int64(7)
 	owed := &owedLaunches{}
@@ -272,7 +275,17 @@ func checkPauseGateKeepsAnEarlierStopsOwedWrite(t *testing.T, readErr error) {
 	h.wantStarts(h.token, 2)
 	owed.refuseWith(nil)
 	writeBlocked.Store(false)
-	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
+	end := RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"}
+	if failStop {
+		refused := errors.New("planted: the runtime refused the next stop")
+		h.rt.FailStop(refused)
+		if err := h.handle(end); !errors.Is(err, refused) {
+			t.Fatalf("the later end returned %v, want the runtime's error %v", err, refused)
+		}
+		owed.want(t, pause, false)
+		h.rt.FailStop(nil)
+	}
+	h.must(end)
 
 	owed.want(t, pause, true)
 	if got := owed.stoppedProcesses(); !slices.Equal(got, []bool{true}) {
