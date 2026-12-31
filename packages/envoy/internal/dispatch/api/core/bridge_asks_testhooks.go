@@ -17,8 +17,6 @@ func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPoint
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}
 }
 
-type PlanTaskCancellationForTest = PlanTaskCancellation
-
 type ReasoningAuthorForTest = ReasoningAuthor
 
 func ReasoningNodeAttributesForTest(v *ReasoningNode) *graphstore.Attributes { return &v.Attributes }
