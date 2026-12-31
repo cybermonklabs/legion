@@ -235,7 +235,13 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 				continue
 			}
 			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
-				slot.TakeRepository = w.TaskSourceRepository(*w.generatedPlanTask(slot.ID))
+				task := w.Plan.TaskByKey(slot.Key)
+				if task == nil {
+					task = w.generatedPlanTask(slot.ID)
+				}
+				if task != nil {
+					slot.TakeRepository = w.TaskSourceRepository(*task)
+				}
 			}
 		}
 		slots = append(slots, slot)

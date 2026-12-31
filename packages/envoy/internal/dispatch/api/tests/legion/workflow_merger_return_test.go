@@ -5,6 +5,7 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -48,9 +49,26 @@ func newBoundMergerFixtureAt(t *testing.T, launchHead, base string) boundMergerF
 
 func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerFixture {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "work", "role": "implementer", "merges": true},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	return takeUnconfirmedMergerForPlanAt(t, launchHead, base, false)
+}
+
+func takeUnconfirmedMergerForPlanAt(t *testing.T, launchHead, base string, named bool) boundMergerFixture {
+	t.Helper()
+	workTask := map[string]any{"id": "work", "role": "implementer", "merges": true}
+	reviewTask := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
+	var f testserver.TaskSettlementFixture
+	if named {
+		f = testserver.NewTaskSettlementFixture(t)
+		delete(workTask, "merges")
+		apitest.WantStatus(t, "select a default plan with a named merge task",
+			f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+				"source": "default", "generation": 1, "merge_mode": "explicit",
+				"tasks": []map[string]any{workTask, reviewTask,
+					{"id": "merge", "role": "merger", "merge_of": "work", "needs": []string{"review"}}},
+			}), http.StatusOK)
+	} else {
+		f = testserver.NewTaskSettlementFixture(t, workTask, reviewTask)
+	}
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
@@ -102,7 +120,15 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	if at < 0 {
 		t.Fatalf("the passing, reviewed head produced no ready merger: %+v", ready)
 	}
-	m.merger = testserver.TakeGeneratedRolesTask(t, f, ready[at])
+	if named {
+		slot := ready[at]
+		m.merger = apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take "+slot.Key,
+			f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", f.Daemon, report.TaskTake{
+				TeamRun: f.Team, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision, DependencyInputs: slot.DependencyInputs,
+			}), http.StatusOK)).Attempt
+	} else {
+		m.merger = testserver.TakeGeneratedRolesTask(t, f, ready[at])
+	}
 	m.mergerWorker = f.Worker(t, "session-return-merger")
 	return m
 }
@@ -774,6 +800,22 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
 	t.Parallel()
 	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	checkMergerRelaunchedAtAMovedHead(t, m)
+}
+
+func TestANamedMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
+	m := takeUnconfirmedMergerForPlanAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true)
+	first := m.ConfirmAt(t, m.merger, m.mergerWorker, apitest.LifecycleNextHead)
+	initial := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger)
+	if initial.Definition.ID != "merge" || initial.Definition.PullRequest != 0 ||
+		len(initial.Launches) != 1 || first == "" {
+		t.Fatalf("the first launch belongs to an authored merge task without an assigned pull: %+v", initial)
+	}
+	checkMergerRelaunchedAtAMovedHead(t, m)
+}
+
+func checkMergerRelaunchedAtAMovedHead(t *testing.T, m boundMergerFixture) {
+	t.Helper()
 	m.observeHead(t, apitest.TaskWorkflowHead)
 	m.publish("yes", "", "success")
 	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,

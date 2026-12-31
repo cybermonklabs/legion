@@ -456,9 +456,11 @@ Use the work's report.
 		}
 		reviewReceipt = f.ReportReview(t, review.Attempt, f.ConfirmAt(t, review.Attempt, reviewer, head), reviewer, "pass")
 	}
-	after := f.Workflow(t)
-	if got := apitest.TaskSlotIn(t, after, "deliver").Key; got != "generated/merger/1/"+work.Task {
-		t.Fatalf("conversion moved the selected delivery to %s", got)
+	after := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the converted workflow as its daemon",
+		f.Call(t, http.MethodGet, "/workflow", daemon, nil), http.StatusOK))
+	deliver := apitest.TaskSlotIn(t, after, "deliver")
+	if key := "generated/merger/1/" + work.Task; deliver.Key != key || !deliver.Ready || deliver.TakeRepository != repo {
+		t.Fatalf("the daemon's delivery task did not keep its key %s, readiness and take repository %s: %+v", key, repo, deliver)
 	}
 	kept := apitest.TaskAttemptIn(t, after, review.Attempt)
 	if !kept.PassStands || kept.Report == nil || kept.Report.ID != reviewReceipt.ID || kept.Report.Commit != head ||

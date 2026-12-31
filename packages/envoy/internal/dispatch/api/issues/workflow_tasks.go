@@ -158,7 +158,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 			attempt.LatestLaunch() == nil && number != 1 {
 			return nil
 		}
-		latest, err := retainedTaskLaunch(ctx, tx, write.Issue, attempt, number)
+		latest, err := retainedTaskLaunch(ctx, tx, workflow, attempt, number)
 		if err != nil || latest != nil {
 			return err
 		}
@@ -234,21 +234,27 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 	return nil
 }
 
-func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
+func mayTakeNewTaskPlace(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, number int64) bool {
 	latest := a.LatestLaunch()
-	return latest == nil || latest.Retired && number == latest.Number+1 &&
-		(latest.EndResult == report.CheckoutMismatch || a.Definition.PullRequest > 0 && workflowstore.GeneratedMerger(a.TaskKey))
+	if latest == nil {
+		return true
+	}
+	if !latest.Retired || number != latest.Number+1 {
+		return false
+	}
+	source := workflow.MergerSource(a)
+	return latest.EndResult == report.CheckoutMismatch || source != nil && workflowstore.ResultPullRequest(source) != nil
 }
 
-func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
+func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, number) {
+	if !mayTakeNewTaskPlace(workflow, a, number) {
 		return latest, nil
 	}
 	if latest == nil {
 		return nil, nil
 	}
-	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
+	imported, err := importedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
 	if err != nil || !imported {
 		return nil, err
 	}
@@ -378,7 +384,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if workflow.MergerSource(a) != nil && mayTakeNewTaskPlace(a, number) {
+	if workflow.MergerSource(a) != nil && mayTakeNewTaskPlace(workflow, a, number) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
 			return nil, core.ErrReportStale
@@ -554,7 +560,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
 		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests })
-	latest, err := retainedTaskLaunch(ctx, tx, workflow.Issue, a, number)
+	latest, err := retainedTaskLaunch(ctx, tx, workflow, a, number)
 	if err != nil {
 		return nil, err
 	}
@@ -571,7 +577,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
-		if mayTakeNewTaskPlace(a, number) && assigned == nil && p.PullRequest > 0 {
+		if mayTakeNewTaskPlace(workflow, a, number) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
 				return nil, core.ErrReportStale
 			}
