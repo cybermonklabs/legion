@@ -314,12 +314,12 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	missed, needed, err := trees.Missing(ctx, write)
+	missed, _, err := trees.Missing(ctx, write)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(missed) != 0 {
-		return nil, nil, &issueStateTreesMissedError{missed, needed}
+		return nil, nil, core.ErrIssueStatePlanMoved
 	}
 	keys, chains, err := issueStateLockKeys(ctx, tx, again.Steps(change))
 	if err != nil {
