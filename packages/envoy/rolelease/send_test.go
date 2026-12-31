@@ -27,13 +27,13 @@ func knowsStored(in *rolelease.SendInput) { in.KnowsStored = true }
 func alreadyThere(in *rolelease.SendInput) { in.Found = true }
 
 func TestSendDecisions(t *testing.T) {
-	columns := []string{"a session", "a session, connected_only", "a daemon that knows stored", "an older daemon", "an operator without a session"}
-	delivered := []string{"delivered", "delivered", "delivered", "delivered", "delivered"}
-	nobody := []string{"stored", "session_stopped", "unclaimed", "unclaimed", "no_source_session"}
-	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "holder_lapsed", "no_source_session"}
-	asleep := []string{"stored", "session_stopped", "stored", "holder_lapsed", "no_source_session"}
-	unseen := []string{"stored", "wait", "wait", "wait", "wait"}
-	unsure := []string{"stored", "session_stopped", "wait", "wait", "no_source_session"}
+	columns := []string{"a session", "a session, connected_only", "a daemon that knows stored", "an older daemon", "an operator without a session", "an unnamed sender"}
+	delivered := []string{"delivered", "delivered", "delivered", "delivered", "delivered", "delivered"}
+	nobody := []string{"stored", "session_stopped", "unclaimed", "unclaimed", "no_source_session", "no_source_session"}
+	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "holder_lapsed", "no_source_session", "no_source_session"}
+	asleep := []string{"stored", "session_stopped", "stored", "holder_lapsed", "no_source_session", "no_source_session"}
+	unseen := []string{"stored", "wait", "wait", "wait", "wait", "wait"}
+	unsure := []string{"stored", "session_stopped", "wait", "wait", "no_source_session", "no_source_session"}
 	lines := map[string][]string{
 		"no lease":                            nobody,
 		"a lease that only notes a gap":       nobody,
@@ -54,7 +54,7 @@ func TestSendDecisions(t *testing.T) {
 		"suspended, handed back 1 h ago":      asleep,
 		"mark ended just now":                 lapsed,
 		"mark unknown, live":                  delivered,
-		"mark unknown, no presence":           {"stored", "session_stopped", "wait", "holder_lapsed", "no_source_session"},
+		"mark unknown, no presence":           {"stored", "session_stopped", "wait", "holder_lapsed", "no_source_session", "no_source_session"},
 		"mark unknown, handed back 1 h, live": unsure,
 		"key, suspended":                      asleep,
 		"key over a gap, suspended":           asleep,
@@ -73,6 +73,7 @@ func TestSendDecisions(t *testing.T) {
 			"a daemon that knows stored":    sending(t, f, fromDaemon, knowsStored),
 			"an older daemon":               sending(t, f, fromDaemon),
 			"an operator without a session": sending(t, f, fromOperator),
+			"an unnamed sender":             sending(t, f, fromUnnamed),
 		}[column]
 		d := rolelease.Send(in)
 		check := func(d rolelease.SendDecision, result, reason string, store, record bool) {
@@ -170,6 +171,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 	named := &rolelease.AnswerHolder{Session: "s1", Process: "p1", State: native.HolderUnresponsive, Epoch: oldEpoch}
 	elsewhere := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE") })
+	namesNoProject := func(in *rolelease.SendInput) { in.By.Projects, in.Public = nil, everyoneSees }
 	for _, row := range []struct {
 		what string
 		in   rolelease.SendInput
@@ -179,6 +181,7 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 		{"stopped", sending(t, facts(heldBy(), seen(time.Hour)), fromSession, connectedOnly), named},
 		{"lapsed, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromDaemon), named},
 		{"stopped, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromSession, connectedOnly), nil},
+		{"delivered, for an unnamed sender of every public project", sending(t, facts(heldBy(), seen(0)), fromUnnamed, namesNoProject), nil},
 		{"stored", sending(t, facts(heldBy(), seen(time.Hour)), fromSession), nil},
 		{"unclaimed", sending(t, facts(leaseless()), fromDaemon), nil},
 		{"lapsed, and stored before", sending(t, facts(heldBy(), seen(time.Hour)), fromDaemon, alreadyThere), nil},
