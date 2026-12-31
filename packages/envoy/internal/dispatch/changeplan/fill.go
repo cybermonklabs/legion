@@ -530,14 +530,10 @@ func (f *filler) knownOf(s slot) map[string]string {
 func (f *filler) named(s *slot) ([]string, error) {
 	switch s.noun {
 	case "issue":
-		return issueKeys(f.said), nil
+		return f.ofKnownProjects(issueKeys(f.said))
 	case "project":
-		if f.projects == nil {
-			projects, err := f.source.Projects(f.ctx)
-			if err != nil {
-				return nil, err
-			}
-			f.projects = append([]string{}, projects...)
+		if err := f.loadProjects(); err != nil {
+			return nil, err
 		}
 		var named []string
 		for _, project := range f.projects {
@@ -557,6 +553,18 @@ func (f *filler) named(s *slot) ([]string, error) {
 		}
 	}
 	return named, nil
+}
+
+func (f *filler) loadProjects() error {
+	if f.projects != nil {
+		return nil
+	}
+	projects, err := f.source.Projects(f.ctx)
+	if err != nil {
+		return err
+	}
+	f.projects = append([]string{}, projects...)
+	return nil
 }
 
 func (f *filler) partsNamed(name string) []string {

@@ -167,3 +167,27 @@ func TestADocumentQuestionWithNoHitListsTheProjectsDocumentsAndReadsTheOneItName
 		}
 	}
 }
+
+func TestADocumentQuestionAboutAFileOfItsIssueListsNoDocumentsOfTheProject(t *testing.T) {
+	const projectList = "/api/v2/projects/FERRY/artifacts?limit=100"
+	for name, c := range map[string]struct {
+		file   string
+		listed bool
+	}{
+		"a file of the issue that the question names":                  {file: "crossing.log"},
+		"control: a file of the issue that the question does not name": {file: "manifest.csv", listed: true},
+	} {
+		run := ferryRun("It says the crossing was late.")
+		run.yes = map[string]bool{aspectDocument: true}
+		run.reads["/api/v2/issues/FERRY-7/artifacts"] = fmt.Sprintf(`{"items":[{"id":"f1","issue_key":"FERRY-7","project":"FERRY","slug":"f1","name":%q,"kind":"file","latest_version":1,"latest_version_size":30}],"total":1}`, c.file)
+		run.reads["/api/v2/artifacts/f1/versions/1"] = "09:00 crossing 40 minutes late"
+		run.reads[projectList] = `{"items":[{"id":"d3","issue_key":null,"project":"FERRY","slug":"harbour-map","name":"Harbour map","kind":"doc","latest_version":1}],"total":1}`
+		askOn(t, run, Request{Words: "what does the log on FERRY-7 say", Issue: "FERRY-7", Path: "/issues/FERRY-7"})
+		if got := slices.Contains(readPaths(run), projectList); got != c.listed {
+			t.Errorf("%s: the documents of the project are listed %t, want %t: %v", name, got, c.listed, readPaths(run))
+		}
+		if !strings.Contains(factsOf(run), "40 minutes late") {
+			t.Errorf("%s: the file of FERRY-7 is not read:\n%.2000s", name, factsOf(run))
+		}
+	}
+}
