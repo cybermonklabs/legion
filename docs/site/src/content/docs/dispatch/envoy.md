@@ -1250,6 +1250,10 @@ and the header `Envoy-Total`: how many sessions those kept. An answer holds ever
 selectors keep when it has no `limit`, or when its `Envoy-Total` equals its row count. No answer
 continues another: there is no next link and no token. An empty, malformed or out-of-range `limit`
 is `400` naming `limit`.
+While a listener that is not an edge cannot read which projects are private, a request from any
+caller but Dispatch gets `503` with `Retry-After: 1` and no rows, its body's `code` and `reason`
+both `private_projects_unknown`, once a session that `ids`, `dir` and `title` keep needs that list
+to be judged, whatever `limit`, `machine`, `subagents`, `untitled` or `exclude_ids` it sends.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
