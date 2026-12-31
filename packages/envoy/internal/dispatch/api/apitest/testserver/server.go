@@ -280,9 +280,8 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.Lifetime)
 	options.Lifetime = lifetime
 	var steps []func()
-	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	var once sync.Once
-	return handler, deps, served, func() {
+	stop = func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -290,6 +289,15 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 			}
 		})
 	}
+	built := false
+	defer func() {
+		if !built {
+			stop()
+		}
+	}()
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	built = true
+	return handler, deps, served, stop
 }
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
