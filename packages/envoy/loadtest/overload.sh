@@ -222,7 +222,9 @@ migrate() {
 }
 
 count_rows() {
-  pg dispatch_seed -At -F $'\t' -c "select relname, n_live_tup from pg_stat_user_tables where n_live_tup > 0 order by 2 desc" >"$OV/rows.tsv"
+  pg dispatch_seed -c analyze
+  # reltuples, since production's side of the record is read the same way: an estimate of the last ANALYZE, -1 before the first.
+  pg dispatch_seed -At -F $'\t' -c "select relname, reltuples::bigint, relkind, relispartition from pg_class where relkind in ('r','p') and relnamespace = 'public'::regnamespace order by 2 desc" >"$OV/rows.tsv"
   local bare
   bare=$(pg dispatch_seed -At -c "select count(*) from artifacts a where kind = 'doc' and not exists (select 1 from doc_updates u where u.artifact_id = a.id)
     and not exists (select 1 from doc_snapshots s where s.artifact_id = a.id)")
