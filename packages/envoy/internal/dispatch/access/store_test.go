@@ -5,6 +5,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +70,13 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
+		{"PUB is made private again, which takes it from nobody", func(tx pgx.Tx) ([]model.Event, error) {
+			access, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
+			if err == nil && (event.ID != 0 || access.Visibility != model.ProjectPrivate) {
+				err = fmt.Errorf("the write answered %+v and appended event %d, want the project as it is and no event", access, event.ID)
+			}
+			return nil, err
+		}, func(*testing.T, []model.Event) {}},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
