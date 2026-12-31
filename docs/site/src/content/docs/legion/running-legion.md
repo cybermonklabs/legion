@@ -1103,7 +1103,7 @@ What each part is for:
   implementer, the tester and the reviewer. `hooks: []` runs none.
 - **`provider_keys`** (optional) maps a variable Oh My Pi reads to a key of the providers Secret
   ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
-- **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles, and for a Codex implementer that `acp_roles` names.
+- **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles, and for a Codex implementer that `acp_roles` names. An Oh My Pi role does not use it.
   Give it a command such as `cat /path/to/key`.
   The program runs the helper when it needs to refresh the credential.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds

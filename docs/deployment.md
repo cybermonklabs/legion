@@ -1595,6 +1595,17 @@ When you take the implementer out of `acp_roles` again, an implementer whose con
 The launcher installs the skills of the role into Codex's home before each start.
 Codex runs with full access inside the role's own namespaces, asks for no approval, and has the Envoy tool server and no `legion` tool.
 
+## Implementer on Oh My Pi, run by the pod's launcher
+
+With `acp_roles: [implementer]` and an implementer on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the implementer reads its task with `dispatch start-task`.
+The deployment must run under Kubernetes, and `codex_issues` must be empty.
+The model, the overlays, the provider keys and both extensions are those of any other Oh My Pi role.
+Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does an implementer whose conversation began before you changed `acp_roles`.
+Where the database does not have the conversation, the implementer does not start, and Legion never replaces the conversation on its own.
+The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
+Envoy's program beside the agent receives its messages, so its Envoy extension receives none (`ENVOY_INBOUND=off`).
+The extension claims the role once that program has registered the session. When it has not done so in 310 seconds, the agent ends and the daemon starts it again.
+
 ## No limit on a session's GitHub REST calls
 
 `legion gh` keeps no REST budget for an agent session ([What a pane's `gh`, `git` and `jj` are](#what-a-panes-gh-git-and-jj-are) says why), so `github_session_rest_budget` in `legion.yaml` changes nothing: the loader accepts it with any value and adds one warning, which the daemon logs at boot and `legion config check` prints after its OK line.
