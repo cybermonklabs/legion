@@ -235,7 +235,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering); err != nil {
 		return err
 	}
-	s.logDroppedImageLinks(artifactID, made.rendered.droppedLinks)
+	s.logDroppedImageLinks(artifactID, made.rendered)
 	s.logExcusedBlocks(artifactID, made.excused)
 	if contentChanged && !isLifecycleWrite(ctx) {
 		s.creditLiveWrite(op.write, actor)
@@ -365,7 +365,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	previous := renderedTree{tree: weighedFrom, markdown: start.markdown}
 	written := renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}
 	if opts.rendered != nil {
-		written.droppedLinks = opts.rendered.droppedLinks
+		written.droppedLinks, written.stagedLinks = opts.rendered.droppedLinks, opts.rendered.stagedLinks
 	}
 	excused, err := judge(previous, written)
 	if err != nil {
@@ -392,7 +392,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree)
 	}
-	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
+	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks, stagedLinks: written.stagedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -744,6 +744,7 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
+	seeded.stagedLinks = read.DroppedImageLinks
 	if seeded.droppedLinks > 0 {
 		read = pmdoc.WrittenReadBack{}
 	}
@@ -830,7 +831,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
 	seeded := made.rendered
-	s.logDroppedImageLinks(artifactID, seeded.droppedLinks)
+	s.logDroppedImageLinks(artifactID, seeded)
 	ledgerFrom(ctx).seeded(artifactID, seeded, made.askBlocks, actor, made.owes)
 	ledgerFrom(ctx).wroteReadBack(artifactID, made.read)
 	ledgerFrom(ctx).wroteWholeText(artifactID, made.whole)
@@ -2162,7 +2163,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
 	outcome.Written = batch.readBack(written.Node(), markdown, offsets)
-	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
+	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, stagedLinks: batch.stagedLinks}, nil
 }
 
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
@@ -2723,6 +2724,7 @@ type renderedTree struct {
 	head     *int64
 
 	droppedLinks int
+	stagedLinks  int
 	overtaken    bool
 }
 
@@ -3017,7 +3019,7 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if err != nil {
 		return "", "", "", err
 	}
-	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement), pmdoc.NewWriteBudget())
 	if err != nil {
 		return "", "", "", err
 	}
