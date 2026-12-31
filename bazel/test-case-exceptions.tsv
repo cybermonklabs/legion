@@ -16530,8 +16530,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]]
+//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadHasAllOfWhatTheFirstReadLeft"]	300	["//packages/envoy/internal/dispatch/api/tests/search:search_test","go",["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]]
+//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadPastItsBoundFailsTheSearch"]	300	["//packages/envoy/internal/dispatch/api/tests/search:search_test","go",["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAClientBuiltBeforeTheRecordReadsTheAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAClientBuiltBeforeTheRecordReadsTheAnswer"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget"]]
@@ -19161,7 +19161,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEverySendIsMadeOnDispatchsIdentityAlone"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEverySessionReadAsksForTheUnresponsiveSessionsToo"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestInterestReportsNotFoundForAnUnknownSession"]	300	-
-//packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestInterestReturnsOneSessionsTopics"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestListInterestsMapsListenerRowsAndDefaultsMissingTopics"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestListInterestsReportsUnavailableListener"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestListReadsTellARefillingListenerFromAnUnavailableOne"]	300	-
