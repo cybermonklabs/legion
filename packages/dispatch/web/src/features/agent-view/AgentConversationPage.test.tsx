@@ -7558,7 +7558,10 @@ const NO_ANSWER_TO_TAKE_BACK = (cause: string) => async () => {
 for (const [name, answer, words] of [
   [
     "the agent refuses",
-    async () => ({ outcome: "refused", reason: "Somebody else wrote to the agent after that." }),
+    async () => ({
+      outcome: "refused" as const,
+      reason: "Somebody else wrote to the agent after that.",
+    }),
     "Somebody else wrote to the agent after that.",
   ],
   [
