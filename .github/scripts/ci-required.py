@@ -208,8 +208,28 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
+ENVOY = 'packages/envoy'
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+
+
+def within(package, tree):
+    return package == tree or package.startswith(tree + '/')
+
+
+def changes_envoy_module(changed):
+    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
+def dead_code_targets(changed):
+    if not changes_envoy_module(changed):
+        return {}
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    return {DEAD_CODE: {'deadcode_test', 'unused_test'} if server else {'deadcode_test'}}
+
+
 def related_targets(changed, definitions, script_tests):
-    targets = {}
+    targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
@@ -219,7 +239,7 @@ def related_targets(changed, definitions, script_tests):
     if 'packages/envoy/natsgrant' in changed:
         targets['packages/envoy/infra/core'] = {'core_test'}
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
-    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
+    if 'tests/models' in changed or any(within(name, OUTBOX) for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets[BROKER_PACKAGE] = BROKER_CHECKS
@@ -423,6 +443,7 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
+    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
@@ -430,10 +451,11 @@ def select(base, head, mode='required'):
             extra_tests.add(NOTE_CHECK)
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), extra_tests)
+        previous = base_tests(base, before | (order & old_tree.keys()),
+                              related_targets(changed, old_tree, script_tests), extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
