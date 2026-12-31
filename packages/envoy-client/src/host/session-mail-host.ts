@@ -212,7 +212,7 @@ export interface OpenSessionMail {
   close(): Promise<void>;
 }
 
-type SilentSide = "path" | "presence" | "mail" | "refusal";
+type SilentSide = "path" | "presence" | "mail";
 
 interface RoleSilence {
   readonly role: string;
@@ -315,6 +315,8 @@ const CLOSED = "the session's mail host is closed";
 const STOPPED = "a person stopped the session before the agent had this message";
 const WITHDRAWN: ConfirmedOutcome = { kind: "withdrawn", shown: false, reason: STOPPED };
 const BEFORE_START = "before this start";
+const REFUSED = "refused";
+const REFUSED_OVER = "refused-over";
 const LINE_DIGEST = digestOfWords("a line of the host");
 const NOT_SENT: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, command_outcome: "not_sent" };
 const NOT_IN_TIME: DeliveryReplyArgs = { body: COMMAND_LATE_REPLY, command_outcome: "not_sent" };
@@ -619,6 +621,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await append({ kind: "native-session", payload });
     showOwed();
   };
+  const saveLine = async (id: string, text: string): Promise<void> => {
+    await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
+    await drain();
+  };
   const oweLine = (id: string, text: string): void => {
     owe({ notices: [{ id, text }] }).catch((error: unknown) => {
       failed("a line that the agent is owed was not saved", error);
@@ -675,8 +681,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           pause,
           post: (client) => harness.post(delivery, result, client),
           async tell({ id, text }) {
-            await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
-            await drain();
+            await saveLine(id, text);
             await showing.get(id)?.shown;
           },
         });
@@ -1388,10 +1393,27 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const silent = new Set<SilentSide>();
+  const refusals = new Set<string>();
+  let openRefusal: string | undefined;
+  const isSilent = (): boolean => silent.size > 0 || refusals.size > 0;
+  let refusalShown: Promise<void> = Promise.resolve();
+  const oweRefusal = (id: string, text: string): void => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    refusalShown = promise;
+    afterOwed.set(id, resolve);
+    const saved = inOrder(() => saveLine(id, text)).catch((error: unknown) => {
+      failed("a line on a refusal was not saved", error);
+      noLongerOwed(id);
+    });
+    lane = lane.then(() => saved);
+  };
+  const noteSilence = (text: string): void => {
+    void refusalShown.then(() => note(text));
+  };
   const silentRoles = new Map<string, RoleSilence>();
   const givenUpRoles = new Map<string, "released" | "claimed" | "answered">();
   const awaitRole = (key: string, waiting: RoleSilence): void => {
-    if (waiting.isTold || silent.size > 0 || givenUpRoles.get(key) === "released") return;
+    if (waiting.isTold || isSilent() || givenUpRoles.get(key) === "released") return;
     waiting.cancel = clock.setTimer(ROLE_SILENCE_WAIT_MS, () => {
       waiting.isTold = true;
       note(silentWords(waiting.since, waiting.role));
@@ -1412,27 +1434,34 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return claim === "answered";
   };
   const silence = (side: SilentSide, text: string): void => {
-    if (silent.size === 0) {
-      note(text);
+    if (!isSilent()) {
+      noteSilence(text);
       cancelRoleWaits();
     }
     silent.add(side);
   };
-  const move = (side: SilentSide): void => {
-    if (!silent.delete(side) || silent.size > 0) return;
-    note(movingWords());
+  const endSilence = (): void => {
+    if (isSilent()) return;
+    if (openRefusal === undefined) noteSilence(movingWords());
+    else oweRefusal(`${REFUSED_OVER}:${openRefusal}`, movingWords());
+    openRefusal = undefined;
     for (const [key, waiting] of silentRoles) awaitRole(key, waiting);
   };
-  const refusals = new Set<string>();
+  const move = (side: SilentSide): void => {
+    if (silent.delete(side)) endSilence();
+  };
   const refuse = (text: string): void => {
-    const isFurther = silent.size > 0 && !refusals.has(text);
-    refusals.add(text);
-    silence("refusal", text);
-    if (isFurther) note(text);
+    const words = digestOfWords(text);
+    if (refusals.has(words)) return;
+    refusals.add(words);
+    openRefusal = newId();
+    cancelRoleWaits();
+    oweRefusal(`${REFUSED}:${openRefusal}:${words}`, text);
   };
   const mailFlows = (): void => {
+    if (refusals.size === 0) return;
     refusals.clear();
-    move("refusal");
+    endSilence();
   };
   const openClaims = new Map<string, "unanswered" | "pending">();
   const losses = new Map<string, Promise<void>>();
@@ -1604,6 +1633,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   slept = listGivenBack(opened);
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
   const firstAt = recordLostAt ?? (typeof connectedAt === "number" ? connectedAt : openedAt);
+  for (const id of native.noticeIds) {
+    const [kind, name, words] = id.split(":");
+    if (kind === REFUSED && words !== undefined) {
+      openRefusal = name;
+      refusals.add(words);
+    } else if (kind === REFUSED_OVER) {
+      openRefusal = undefined;
+      refusals.clear();
+    }
+  }
   replacedSessions = native.replaced.map(({ session }) => session);
   if (native.oldestOpenStoredAt !== undefined)
     unhandled.set(BEFORE_START, { storedAt: native.oldestOpenStoredAt });
@@ -1652,7 +1691,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           silence("path", notice.text);
           silent.delete("presence");
           silent.delete("mail");
-          silent.delete("refusal");
+          refusals.clear();
           return;
         case "recovered":
           return move("path");

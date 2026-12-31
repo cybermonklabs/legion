@@ -546,6 +546,119 @@ describe("what the agent reads on native", () => {
     }
   );
 
+  test.each([
+    { kind: "sign-in-refused" },
+    { kind: "no-rights" },
+    { kind: "presence-refused", code: "too_old" },
+  ] as const satisfies readonly SessionMailNotice[])(
+    "the end of %o is told once also after a restart",
+    async (notice) => {
+      const world = new World();
+      (await world.start()).mail.host.tellSession(notice);
+      await world.settle();
+      expect(world.read).toHaveLength(1);
+      const next = await world.start();
+      await next.handle(message("m-1", "hello"));
+      await next.handle(message("m-2", "and again"));
+      expect(world.read.slice(1)).toEqual([movingWords(), "hello", "and again"]);
+    }
+  );
+
+  describe("a refusal that the agent is told of", () => {
+    const REFUSAL = { kind: "presence-refused", code: "too_old" } as const;
+    const refusal = expect.stringContaining("Envoy refused this session (too_old).");
+
+    test("is told once, and its end once, whichever write ends the program", async () => {
+      const run = async (world: World, process: Process) => {
+        process.mail.host.tellSession(REFUSAL);
+        await world.settle();
+        await process.handle(message("m-1", "hello"));
+      };
+      const clean = new World();
+      const whole = await clean.start();
+      const opened = clean.writes;
+      await run(clean, whole);
+      expect(clean.read).toEqual([refusal, movingWords(), "hello"]);
+      const writes = clean.writes - opened;
+      expect(writes).toBeGreaterThan(2);
+      for (let at = 1; at <= writes; at += 1) {
+        for (const when of ["before", "after"] as const) {
+          const world = new World();
+          const process = await world.start();
+          world.kill = { at: world.writes + at, when };
+          await run(world, process);
+          expect(process.isAlive).toBe(false);
+          await (await world.start()).handle(message("m-1", "hello"));
+          await (await world.start()).handle(message("m-2", "and again"));
+          const isSaved = at > 1 || when === "after";
+          expect({ at, when, read: world.read }).toEqual({
+            at,
+            when,
+            read: [...(isSaved ? [refusal, movingWords()] : []), "hello", "and again"],
+          });
+        }
+      }
+    });
+
+    test("is not told again by the next program before its end", async () => {
+      const world = new World();
+      (await world.start()).mail.host.tellSession(REFUSAL);
+      await world.settle();
+      const next = await world.start();
+      next.mail.host.tellSession(REFUSAL);
+      await world.settle();
+      expect(world.read).toEqual([refusal]);
+      await next.handle(message("m-1", "hello"));
+      expect(world.read).toEqual([refusal, movingWords(), "hello"]);
+    });
+
+    test("is told again where it comes after a silence that the controller told, and both have one end", async () => {
+      const world = new World();
+      const process = await world.start();
+      const { host, tellPath } = process.mail;
+      host.tellSession(REFUSAL);
+      tellPath({ kind: "silent", text: "not read" });
+      host.tellSession(REFUSAL);
+      tellPath({ kind: "recovered", text: "Messages arrive again." });
+      await world.settle();
+      expect(world.read).toEqual([refusal, refusal]);
+      await process.handle(message("m-1", "hello"));
+      await (await world.start()).handle(message("m-2", "and again"));
+      expect(world.read).toEqual([refusal, refusal, movingWords(), "hello", "and again"]);
+    });
+
+    test("ends before the mail that ends it, also where the save of its end takes long", async () => {
+      const world = new World();
+      const process = await world.start();
+      process.mail.host.tellSession(REFUSAL);
+      await world.settle();
+      const free = Promise.withResolvers<void>();
+      world.holdWrite = () => free.promise;
+      process.give(message("m-1", "hello"));
+      await world.settle();
+      expect(world.read).toEqual([refusal]);
+      free.resolve();
+      await world.settle();
+      expect(world.read).toEqual([refusal, movingWords(), "hello"]);
+    });
+
+    test("ends before the next silence is told, also where the save of its end takes long", async () => {
+      const world = new World();
+      const { host, tellPath } = (await world.start()).mail;
+      host.tellSession(REFUSAL);
+      await world.settle();
+      const free = Promise.withResolvers<void>();
+      world.holdWrite = () => free.promise;
+      host.tellSession({ kind: "mail-answers" });
+      tellPath({ kind: "silent", text: "The next outage." });
+      await world.settle();
+      expect(world.read).toEqual([refusal]);
+      free.resolve();
+      await world.settle();
+      expect(world.read).toEqual([refusal, movingWords(), "The next outage."]);
+    });
+  });
+
   test("mail that stands still, and its end, are told once each, whatever stood still", async () => {
     const world = new World();
     const { mail } = await world.start();
@@ -2390,7 +2503,7 @@ describe("the end of the host", () => {
 });
 
 describe("a second host in one program", () => {
-  const refusedPresence = { kind: "presence-refused", code: "too_old" } as const;
+  const unsavedLine = { kind: "call-unfit", call: "receipt" } as const;
 
   test("shows what the first one had queued once, and no line of the first", async () => {
     const world = new World();
@@ -2398,10 +2511,10 @@ describe("a second host in one program", () => {
     world.isBusy = true;
     const command = personsMessage("m-2", "!deploy");
     const waiting = [first.give(message("m-1")), first.give(command)];
-    first.mail.host.tellSession(refusedPresence);
+    first.mail.host.tellSession(unsavedLine);
     await world.settle();
     await first.mail.close();
-    first.mail.host.tellSession(refusedPresence);
+    first.mail.host.tellSession(unsavedLine);
     await world.settle();
     expect(waiting.map((key) => first.answerTo(key))).toEqual(["not-now", "not-now"]);
     const second = await world.openBeside();
@@ -2411,6 +2524,23 @@ describe("a second host in one program", () => {
     expect(world.read).toEqual(["m-1"]);
     expect(world.commands).toEqual(["!deploy"]);
     expect(world.posts).toHaveLength(1);
+  });
+
+  test("shows the refusal that the first one had queued once, and then its end", async () => {
+    const world = new World();
+    const first = await world.start();
+    world.isBusy = true;
+    first.mail.host.tellSession({ kind: "presence-refused", code: "too_old" });
+    await world.settle();
+    await first.mail.close();
+    const second = await world.openBeside();
+    second.give(message("m-1"));
+    await world.becomeFree();
+    expect(world.read).toEqual([
+      expect.stringContaining("Envoy refused this session (too_old)."),
+      movingWords(),
+      "m-1",
+    ]);
   });
 
   test("finds no answer that the first one saved after its end", async () => {

@@ -66,7 +66,11 @@ This package has no `AGENTS.md`.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   A refusal of the path, of the sign-in or of the session is told once, also during a silence, and has the same one end.
   Mail or news from Envoy ends a refusal, since the host sees no connection.
+  A refusal and its end are saved before they show, as two owed lines (`refused:` and `refused-over:`, with one name in both ids).
+  A start that finds a refusal without its end counts it as standing: it is not told again, and the next mail or news ends it.
+  Mail waits until that end is saved, and the line on the next silence until the end has shown.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
+  A refusal that comes after such a silence is told again.
   One outage silences the roles too, and their own requests go out again up to 60 seconds after the connection is back.
   So a role's silence is told only after 90 seconds without an answer in which no silence of the session stood, and those begin again in full once the session's last one has ended.
   A claim that Envoy answered while it does not count the role as free yet is no silence: the agent reads once that it is pending, and then that the session holds the role.
