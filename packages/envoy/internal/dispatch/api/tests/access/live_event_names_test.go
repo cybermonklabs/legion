@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -29,8 +28,8 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
-		header := reader.request(core.LiveSocketPatternForTest).Header
-		client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+core.LiveSocketPatternForTest, header).
+		header := reader.request("/ws/live").Header
+		client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=dev", header).
 			ServedBy(f.Rig.Database).Read()
 		testserver.SubscribeEvents(t, client, "events", &after)
 		for _, event := range planted {

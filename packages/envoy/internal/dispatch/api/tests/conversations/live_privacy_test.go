@@ -462,10 +462,12 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	const title = "quarry survey"
 	comment := func(rig *privacyRig) model.Event {
 		payload := commentPayload("The quay is dry.")
-		payload.Comment.Author = model.Actor{Kind: "session", ID: vaultAgent}
+		payload.Comment.Author = model.Actor{Kind: "session", ID: vaultAgent, Origin: &model.ActorOrigin{SessionTitle: "lighthouse repair"}}
 		return model.Event{IssueKey: &rig.public, Type: "comment.created", Payload: payload}
 	}
-	delivery := map[string]any{"target": "session:" + vaultAgent, "session_id": vaultAgent, "title": title, "state": "delivered"}
+	delivery := model.MessageDeliveryEventPayload{
+		MessageID: "2b1f6f0e-4d0c-4b7e-9a55-0c9b7d6e5f4a", Attempt: 1, Delivery: "steer", SessionID: vaultAgent, Target: "session:" + vaultAgent, Title: title, State: "delivered",
+	}
 	for name, row := range map[string]struct {
 		open       func(*testing.T, pgx.QueryTracer, bool) *privacyRig
 		deliveries int
