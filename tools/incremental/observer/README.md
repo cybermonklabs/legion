@@ -92,9 +92,8 @@ directory, or has one open, that another one took away or replaced.
 
 The recorder hears of no call that something outside the work makes. So it looks whether a directory on the way is still the same
 one: by its device, its inode and the time at which it was made. If it is another one, and no call of the work was to change that,
-all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
-work that can move or replace the directory, and else where a unit asks for something below it that it had not asked for, once in
-each tick of the kernel's clock (1 to 10 ms).
+all below it counts as changed by what belongs to no unit. It looks where a unit first asks for something below it, unless it did so
+since that unit began, once more when that unit ends, and before a call of the work that can move or replace the directory.
 
 A directory that was moved away and is back by then is the same one, and its two times say so. A move changes the time of its last
 change and leaves that of its last write, while a name that comes there or goes changes both to the same time. So each directory on
@@ -332,8 +331,8 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     stranger only gave it other rights or another time (`chmod`, `touch -r`, `rsync -a`), and the unit runs again without need.
     Three cases say nothing by the times: a stranger makes or removes a name in the directory once it is back, and the recorder looks
     only after that; the work itself gave the directory other rights or another time; and the file system does not say when a
-    directory last changed. Then it is seen only where a unit asked in between for something below it that it had not asked for, in a
-    later tick of the clock than the change.
+    directory last changed. Then it is seen only where the unit came to that directory for the first time in between, or asked in between
+    for the names in it.
   - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
     new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while

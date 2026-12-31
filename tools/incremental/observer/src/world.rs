@@ -515,21 +515,35 @@ impl State {
 
     /// Where the path of an open version leads. Nobody of the work changed that since the version was opened. `there` gets what is at the
     /// path itself, where that took a look.
-    fn leads(&mut self, known: Option<usize>, path: &[u8], kind: u8, there: &mut Option<There>) -> Arc<Place> {
+    fn leads(
+        &mut self,
+        known: Option<usize>,
+        path: &[u8],
+        kind: u8,
+        began: usize,
+        there: &mut Option<There>,
+    ) -> Arc<Place> {
         let follow = kind != LINK;
         let had = known.and_then(|place| self.answers[place].leads[usize::from(follow)].clone());
         had.unwrap_or_else(|| {
-            let (place, found) = self.owned.place_with(path, follow);
+            let (place, found) = self.owned.place_asked(path, follow, began);
             *there = found;
             Arc::new(place)
         })
     }
 
     /// Whether the path leads to another place now, or by another way, than as this version was asked.
-    fn leads_elsewhere(&mut self, place: usize, path: &[u8], kind: u8, there: &mut Option<There>) -> bool {
+    fn leads_elsewhere(
+        &mut self,
+        place: usize,
+        path: &[u8],
+        kind: u8,
+        began: usize,
+        there: &mut Option<There>,
+    ) -> bool {
         let follow = kind != LINK;
         let Some(had) = self.answers[place].leads[usize::from(follow)].clone() else { return false };
-        let (now, found) = self.owned.place_with(path, follow);
+        let (now, found) = self.owned.place_asked(path, follow, began);
         *there = found;
         *had != now
     }
@@ -697,27 +711,28 @@ impl World {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
-        let State { owned, spans, .. } = &mut *state;
-        owned.asks_since(spans.began(target));
+        let began = state.spans.began(target);
         let mut waited_for = None;
         let (known, to, there) = loop {
             let mut known = state.places.get(&*key(path, kind)).copied();
             let mut there = None;
             // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such
-            // as nothing. A turn while this span runs is a gap at the link itself.
+            // as nothing. A turn while this span runs is a gap at the link itself, so where this one has the answer nobody looks.
+            let has = known.is_some_and(|place| state.spans.has_with(target, &Item::Path(place, kind), who.program));
+            // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
+            let is_given = state.spans.is_given(target);
             if let Some(place) = known
                 && state.answers[place].by != target
-                && state.leads_elsewhere(place, path, kind, &mut there)
+                && (is_given || !has)
+                && state.leads_elsewhere(place, path, kind, began, &mut there)
             {
                 self.close_one(&mut state, place);
                 known = None;
             }
-            let to = state.leads(known, path, kind, &mut there);
+            let to = state.leads(known, path, kind, began, &mut there);
             order::comes_to(&to);
-            if let Some(place) = known
-                && state.spans.has_with(target, &Item::Path(place, kind), who.program)
-                // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
-                && !(state.spans.is_given(target) && self.is_another_now(&mut state, place, there))
+            if let Some(place) = known.filter(|_| has)
+                && !(is_given && self.is_another_now(&mut state, place, there))
             {
                 return false;
             }
