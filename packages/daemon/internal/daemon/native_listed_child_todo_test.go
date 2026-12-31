@@ -678,3 +678,99 @@ func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestListedTodoReplayKeepsAnEarlierRestart(t *testing.T) {
+	t.Parallel()
+	for _, listingFirst := range []bool{false, true} {
+		name := "notifications first"
+		if listingFirst {
+			name = "listing first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			parent := writeRoot
+			child := record.Issue{Key: writeChild, Parent: &parent, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+				Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
+				LastDispatchSeq: 4, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(5, daemon, "in_progress", false),
+				listedProofMove(6, listedProofPerson, "todo", false),
+				listedProofNotice(7, 9),
+			}, child, liveProofRoot())
+			if listingFirst {
+				r.snaps.at(7, false)
+				listAndWaitForReplay(t, listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 7}, 3)
+			} else {
+				r.snaps.at(5, false)
+				r.snaps.snapshot.Status = "in_progress"
+				echo := intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1005, Revision: 5}
+				if err := r.queue.reconcile(t.Context(), echo); err != nil {
+					t.Fatalf("apply the daemon's in_progress at 5: %v", err)
+				}
+				r.snaps.at(6, false)
+				r.snaps.snapshot.Status = "todo"
+				if err := r.queue.reconcile(t.Context(), nativeLifecycleHint(writeChild, 6)); err != nil {
+					t.Fatalf("apply the person's todo at 6: %v", err)
+				}
+				r.notice(7)
+			}
+			if got := r.child(); got.Generation != 2 || got.ReadmittedSeq != 6 || got.StoppedBy != listedProofSource || got.StopSeq != 7 {
+				t.Fatalf("the child after todo 6 and stop 7 has generation %d, readmitted at %d, stopped by %q at %d; want generation 2 from 6 held by %s at 7",
+					got.Generation, got.ReadmittedSeq, got.StoppedBy, got.StopSeq, listedProofSource)
+			}
+		})
+	}
+}
+
+func TestListedTodoReplayRetriesBeforeALaterNotification(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	agent := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: 5, by: person, status: "todo"},
+		{seq: 6, by: agent, status: "in_progress"},
+		{seq: 7, by: agent, status: "todo"},
+	}, nil)
+	gate := &listedProofGate{Client: r.w.dispatch, event: 1005, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
+	r.w.dispatch = gate
+	listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 7}.listed()
+	testwait.Receive(t, "the listing starts reading the person's todo at 5", gate.reached)
+	close(gate.release)
+	testwait.Eventually(t, "the failed todo read defers its replay", func() bool {
+		events, _ := owedListedReplay(r.queue, writeChild)
+		return len(events) > 0 && events[0] == 1005
+	})
+
+	later := nativeLifecycleHint(writeChild, 7)
+	delivered := make(chan error, 1)
+	if r.queue.offer(t.Context(), later, func(err error) { delivered <- err }) {
+		if err := testwait.Receive(t, "the worker decides whether to apply the later todo", delivered); err == nil {
+			if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
+				t.Errorf("the worker applied todo 7 before retrying todo 5: generation %d, readmitted at %d, cursor %d",
+					got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+			}
+		}
+	}
+
+	r.queue.retry(t.Context())
+	testwait.Eventually(t, "the ordered replay is no longer pending", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+	})
+	if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
+		t.Fatalf("after retrying todo 5, the child has generation %d, readmitted at %d, cursor %d; want generation 2 from 5",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+	}
+	if !r.queue.offer(t.Context(), later, func(err error) { delivered <- err }) {
+		t.Fatal("the worker refused the later notification when the replay was done")
+	}
+	if err := testwait.Receive(t, "the worker applies the later notification after retry", delivered); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
+		t.Fatalf("after redelivery of todo 7, the child has generation %d, readmitted at %d; want the one restart from 5",
+			got.Generation, got.ReadmittedSeq)
+	}
+}
