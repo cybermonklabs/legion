@@ -19,8 +19,10 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
-`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `recordable()`
-keeps every GET and refuses a write under `/api/v2`. A request the replay takes and the recording
+`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `capturable()`
+keeps every request but the writes that carry a secret, in the body or in the answer, because a
+recording is committed to a public repository. A row that sends such a write stays on the real
+stack. A request the replay takes and the recording
 does not answer is aborted, and the row fails at teardown in every stub project, naming each such
 request in `requestKey`'s form (`e2e/stub/known-misses.ts`): the method, the path, the query with
 its names sorted and each repeated name in the order the page sent it, and, for a write, `body:`
@@ -30,8 +32,8 @@ row that mints an id each run may write `{uuid}` in that one place, which stands
 and matches nothing else.
 A request outside that set reaches the static file server instead, which
 answers any path under `/api` or `/auth` with a 404 that names itself
-(`e2e/stub/static-server.ts`); a non-GET request under `/api/v2` is one of those, so it is never
-counted as an unanswered request and never fails a row here.
+(`e2e/stub/static-server.ts`), so it is never counted as an unanswered request and never fails a
+row here.
 An issue's page left open for a second marks the issue as read. A row that checks only how such a
 page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last
 write that adds an event: the server then holds the mark already, and the page sends none. A row

@@ -28,6 +28,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { apiPath } from "./api-path";
 import { threadCard } from "./editor";
 import {
   control,
@@ -2103,7 +2104,7 @@ test("a thread the reader took no part in shows the issue's mark, opening it wri
     const writes: string[] = [];
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
-      if (request.method() !== "GET" && pathname.startsWith("/api/v1/me/")) {
+      if (request.method() !== "GET" && apiPath(pathname)?.startsWith("me/")) {
         writes.push(`${request.method()} ${pathname}`);
       }
     });
