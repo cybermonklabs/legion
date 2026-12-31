@@ -1822,7 +1822,10 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
-	tx, err := s.store.Pool.Begin(storeCtx)
+	tx, err := s.store.Pool.BeginInTurn(storeCtx, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := lockArtifactOwner(ctx, tx, artifactID)
+		return err
+	})
 	if err != nil {
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -1842,10 +1845,22 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, renamed, carried); err != nil {
 		return abandon(err)
 	}
+	stamped, err := s.committedTree(storeCtx, tx, artifactID, nil)
+	if err != nil {
+		return abandon(err)
+	}
+	ledger.openQueue(tx)
+	if err := s.refreshSettledAnchors(storeCtx, tx, artifactID, stamped, SettlementActor); err != nil {
+		return abandon(err)
+	}
+	if err := ledger.writes.Send(storeCtx); err != nil {
+		return abandon(err)
+	}
 	if _, err := s.commitSettlement(storeCtx, tx, ledger, artifactID, authorCapture{}, nil); err != nil {
 		return abandon(fmt.Errorf("commit identity update: %w", err))
 	}
 	s.finishSuppressedPersistence(slot, update)
+	ledger.publishEvents()
 	return report
 }
 
