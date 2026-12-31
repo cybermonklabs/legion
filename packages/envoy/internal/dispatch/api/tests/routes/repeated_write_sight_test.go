@@ -79,6 +79,7 @@ var stepsSentByAToken = []string{
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/gone-step",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
@@ -110,12 +111,11 @@ var stepsSentByAToken = []string{
 }
 
 var stepsStillTaken = []string{
-	"DELETE /api/v2/projects/{key}/access/persons/{email}",
 	"PUT /api/v2/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"}
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites", "/api/v2/no-such-route"}
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
