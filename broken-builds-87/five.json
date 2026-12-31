@@ -1,0 +1,505 @@
+[
+ {
+  "id": "K14-v87-4-a",
+  "case": "K14",
+  "broken": "one that claims by itself after the refusal in the fourth run, or sends its own soft claim again in the fifth",
+  "test": "^TestLeaseRunK14FourthTheReadWentOutBeforeTheWord$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease.go",
+    "old": "func (l *lease) isWanted() bool { return l.claims() && (l.isWishOpen() || !l.hasLost()) }\n",
+    "new": "func (l *lease) isWanted() bool {\n\trefused := l.tried(l.known.refusal)\n\treturn l.claims() && (l.isWishOpen() || !l.hasLost() || l.known.who == leaseOther && refused != nil && refused.held() != 0)\n}\n"
+   }
+  ],
+  "why_it_is_that_defect": "First half of the line. Where the host's claim beside a hold is refused in another session's name, the host hears `lost` with that session, but the role still counts as wanted, so one more soft claim of the library's own goes at once. A loss that a read finds, and the refusal of a claim that went without a hold, stay as they are.",
+  "expect": "lease_runs_test.go:296, noClaimFrom(97.25): \"a claim goes at 2m36.25s\" (the words name the last try within the 80 seconds; the first goes at 97.25, at once after the refusal). The word `lost` with B in line 295 still comes.",
+  "also": [
+   "K14-v87-4"
+  ]
+ },
+ {
+  "id": "K14-v87-4-b",
+  "case": "K14",
+  "broken": "one that claims by itself after the refusal in the fourth run, or sends its own soft claim again in the fifth",
+  "test": "^TestLeaseK14FifthTheSoftClaimBehindAForceDoesNotGoAgainAfterLost$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease.go",
+    "old": "func (l *lease) isWanted() bool { return l.claims() && (l.isWishOpen() || !l.hasLost()) }\n",
+    "new": "func (l *lease) isWanted() bool {\n\tclaim := l.latest(native.RoleCallVerbClaim)\n\treturn l.claims() && (l.isWishOpen() || !l.hasLost() || claim != nil && claim.call.word == 0 && claim.isOpen())\n}\n"
+   }
+  ],
+  "why_it_is_that_defect": "Second half of the line. A claim of the library's own (it carries no word of the host) that has no answer keeps the role wanted after `lost`, so its next try goes after the usual five seconds. Once a try is answered none goes any more.",
+  "expect": "lease_wishes_test.go:44, noClaimFrom(2.25): \"a claim goes at 59.25s\" (the words name the last try within the 80 seconds; the first goes at 5.25). The word `lost` with B in line 43 still comes.",
+  "also": [
+   "K14-v87-4"
+  ]
+ },
+ {
+  "id": "K14-v87-5",
+  "case": "K14",
+  "broken": "one that says nothing in the sixth: the host waits for a role that nobody asks for any more",
+  "test": "^TestLeaseRunK14SixthTheRefusalAfterALossWithoutAName$|^TestLeaseANameAfterALossWithoutOneComesOnlyWithTheAnswerToAWish$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": " || l.word.over.order == l.orders && n.holder != lost.holder",
+    "new": ""
+   }
+  ],
+  "why_it_is_that_defect": "The refusal in B's name ends the wish as before, so no claim goes any more. But a `lost` with a name behind one without is no longer told where it ends a wish, so the host hears nothing and waits.",
+  "expect": "lease_runs_test.go:172, heardLast(lost, B): \"the host has heard {... kind:3 holder:{session: process:} ...} last\". In the second test lease_test.go:1160, the same words.",
+  "from": "a-name-is-kept-back"
+ },
+ {
+  "id": "K20-v87-2",
+  "case": "K20",
+  "broken": "one that is silent in the fourth: nobody has the role, and nobody asks for it",
+  "test": "^TestLeaseK20TheRightsComeBackAfterALossWithoutAName$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\t\t\tif l.isWanted() {\n\t\t\t\tl.word = leaseWord{",
+    "new": "\t\t\tif l.isWishOpen() && l.hasLost() {\n\t\t\t\tl.word.over, l.word.isLost = l.now(now), true\n\t\t\t} else if l.isWanted() {\n\t\t\t\tl.word = leaseWord{"
+   }
+  ],
+  "why_it_is_that_defect": "At a `not_allowed` the library takes the `lost` that the host has heard since its word for the end of that word's wish, though it only spoke of the older epoch. The soft wish is not kept, and with the rights back no claim goes. A `not_allowed` without such a `lost` before it leaves the soft wish as before.",
+  "expect": "lease_review_test.go:48, callAt(3607, \"claim\"): \"at 3607 a \"read\" goes, not a \"claim\"; asked again at ...\". `not_allowed` in line 46 is still heard."
+ },
+ {
+  "id": "K20-v87-3",
+  "case": "K20",
+  "broken": "one that claims in the fifth",
+  "test": "^TestLeaseRunK20FifthALossThatEndedTheWishStays$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\t\t\tif l.isWanted() {\n\t\t\t\tl.word = leaseWord{",
+    "new": "\t\t\tif l.claims() {\n\t\t\t\tl.word = leaseWord{"
+   }
+  ],
+  "why_it_is_that_defect": "A `not_allowed` makes a soft wish out of the host's last word also where `lost` with B has ended that wish already. So the library claims by itself once the rights are back.",
+  "expect": "lease_review_test.go:502, noClaimFrom(90.25): \"a claim goes at 2m47s\" (the last try within the 80 seconds; the first claim goes at 60 already, when the rights are back)."
+ },
+ {
+  "id": "K20-v87-4",
+  "case": "K20",
+  "broken": "one that sends no claim in the sixth until a `read` is answered",
+  "test": "^TestLeaseK20SixthTheClaimWaitsForTheLookBehindASupersededFiveSecondsAtMost$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tcase l.asksWho() && (t.answer.isDefinite() && !t.answer.isRefusal() || l.word.served.order != 0):\n\t\tturn.at = later(turn.at, l.known.at.Add(l.times.LossWithin))\n",
+    "new": "\tcase l.asksWho() && (t.answer.isDefinite() && !t.answer.isRefusal() || l.word.served.order != 0):\n\t\tturn.at = later(turn.at, l.known.at.Add(l.times.LossWithin))\n\t\tturn.is = turn.is && !l.isDenied()\n"
+   }
+  ],
+  "why_it_is_that_defect": "Behind a `not_allowed` the claim has no time at all while the `read` after the `superseded` has no answer, instead of 5 seconds at most. Once such a read is answered the claim goes. Without a `not_allowed` before it (K22's third run) the 5 seconds stay.",
+  "expect": "lease_wishes_test.go:54, goesAt(17, \"claim\"): \"at 17 a \"read\" goes, not a \"claim\"\". Before it, from second 12 on, the table of the rows says through lease_test.go:49: \"the row W7 of the table wants \"any\", and the claim is \"\"\"."
+ },
+ {
+  "id": "K20-v87-5",
+  "case": "K20",
+  "broken": "one that goes by when it first knew the holder in the seventh: the host hears nothing for half an hour",
+  "test": "^TestLeaseY1TheHostHearsWhoHasTheRoleWhileItsClaimWaits$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "l.known.who.isTaken() && l.known.asked > l.since() && epoch > named",
+    "new": "l.known.who.isTaken() && l.known.order > l.since() && epoch > named"
+   }
+  ],
+  "why_it_is_that_defect": "A claim that is told to wait gives way to another holder only if the library first heard of that holder after the word, the `not_allowed` and the new rights (known.order), and not if a read since then names him again (known.asked). B is known from before, so the host hears nothing until the claim goes after its 30 minutes.",
+  "expect": "lease_form_test.go:196, with both random parts: \"the host hears [... \"not_allowed\"]\", want \"lost B\" as the last word.",
+  "doubt": "Not only after a `not_allowed`: a new word of the host whose claim is told to wait is silent about a holder known before it too. That is the same defect in K22's runs. It has to be caught in the seventh run by the test named here."
+ },
+ {
+  "id": "K20-v87-6",
+  "case": "K20",
+  "broken": "one that waits for an occasion in the eighth and the ninth: nobody has the role, and nobody asks for it",
+  "test": "^TestLeaseK20EighthAndNinthAnOvertakenAnswerBehindTheNewRightsBringsOneMoreClaim$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease.go",
+    "old": "\tisLost bool\n\tlost   leaseLoss\n",
+    "new": "\tisLost bool\n\tlost   leaseLoss\n\tdenied bool\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "kind: leaseClaims, back: l.word.back}",
+    "new": "kind: leaseClaims, back: l.word.back, denied: true}"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tvar cause moment\n\tif t.answer.isDefinite() || t.isBlind() {\n",
+    "new": "\tif l.word.denied && t.answer.isDefinite() && t.knew < l.known.epoch && l.known.who == leaseNobody && t.order > l.link.order {\n\t\treturn turn\n\t}\n\tvar cause moment\n\tif t.answer.isDefinite() || t.isBlind() {\n"
+   }
+  ],
+  "why_it_is_that_defect": "Where a `not_allowed` has left a soft wish, and the claim that went once the rights were back is answered (`held` 1 or a refusal by B) after a read has said \"nobody\" with a higher epoch, no further claim gets a time. Only an occasion brings one: a new connection, new rights or a new word of the host.",
+  "expect": "lease_wishes_test.go:68, nextClaim(106), in the eighth or the ninth, whichever the map gives first: \"at 106 a claim should be next, and not {...}\". Just before it the table of the rows says through lease_test.go:49: \"the row W7 of the table wants \"any\", and the claim is \"\"\"."
+ },
+ {
+  "id": "R10-v87-2",
+  "case": "R10",
+  "broken": "one that tells only the sender",
+  "test": "^TestCase_R10$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\t\t\tcopies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Unreadable: &UnreadableMessage{MessageID: c.Copy}}})\n",
+    "new": "\t\t\th.log().Error(\"a message cannot be read and is refused\", \"copy\", c.Copy)\n\t\t\th.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody})\n"
+   }
+  ],
+  "why_it_is_that_defect": "A body that does not parse is refused as `unreadable` at once, with the same line in the log, and is never given to the host. So its sender hears of it and the host does not.",
+  "expect": "cases_reading_test.go:496 in the three runs: \"the host got [\"next\"] of ACME.reviewer, want [\"unreadable\" \"next\"]\"; then :498 (the first item is no unreadable message) and :501 (refused before the host has saved the word)."
+ },
+ {
+  "id": "R10-v87-3",
+  "case": "R10",
+  "broken": "one that refuses first: in the second run the message is gone, and no agent ever hears of it",
+  "test": "^TestCase_R10_TheProgramEnds$|^TestCase_R10$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\t\t\th.end(a.entry.id, a.entry.place.seq, &native.DeadLetterReason{Kind: unreadableBody})\n",
+    "new": ""
+   },
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\t\t\tcopies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Unreadable: &UnreadableMessage{MessageID: c.Copy}}})\n",
+    "new": "\t\t\th.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody})\n\t\t\tcopies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Unreadable: &UnreadableMessage{MessageID: c.Copy}}})\n"
+   }
+  ],
+  "why_it_is_that_defect": "The refusal goes out when the page brings the body, and the host is told beside it. Its answer no longer brings the refusal. If the program ends before the host has saved the word, the message is gone from the mailbox.",
+  "expect": "cases_reading_test.go:554 (Fatalf) in the two runs \"before the host has saved the word\": \"1 refusals have gone out, and the host has saved the word false\". In TestCase_R10 line 501: \"before the host has saved the word [...] were refused\"."
+ },
+ {
+  "id": "R21-v87-1",
+  "case": "R21",
+  "broken": "One that gives a message with a mode that the host does not take",
+  "test": "^TestCase_R21$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "mailModeAllowed(c.Envelope.Payload, s.capabilities())",
+    "new": "mailModeAllowed(c.Envelope.Payload, []string{\"aside\", \"btw\", \"steer\"})"
+   }
+  ],
+  "why_it_is_that_defect": "The role mail is judged by every mode that there is, and not by those that the session shows. So a message with a mode that the host does not take is given. One whose mode cannot be read is still refused, and the session's own mail is judged as before.",
+  "expect": "cases_reading_test.go:2911 in the run {\"delivery\":{\"mode\":\"btw\"}}: \"the host got [\"one\" \"two\"] of ACME.reviewer, want [\"two\"]\", then :2914 (no refusal, want 1)."
+ },
+ {
+  "id": "R21-v87-2",
+  "case": "R21",
+  "broken": "one that judges it once, when the message arrives",
+  "test": "^TestCase_R21_TheHostTakesTheModeNoMore$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\tgiven uint64\n\tnever bool\n}",
+    "new": "\tgiven uint64\n\tnever bool\n\ttaken bool\n}"
+   },
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\t\tif e.item.Copy == nil || r.takes(e.item.Copy) {\n",
+    "new": "\t\tif e.item.Copy == nil || e.taken {\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\t\tc.run = r.run\n",
+    "new": "\t\tc.run, c.taken = r.run, c.item.Copy == nil || r.takes(c.item.Copy)\n"
+   }
+  ],
+  "why_it_is_that_defect": "The mode is judged when a page puts the message into the row, and that verdict stays for each hand-over. One with a refused mode ends as before (TestCase_R21 passes). One that was put off comes again also after the host has stopped to take its mode.",
+  "expect": "cases_reading_test.go:2957 (Fatalf): \"once the session no longer shows the mode the refusals are [], want one as host_refused\"."
+ },
+ {
+  "id": "R21-v87-3",
+  "case": "R21",
+  "broken": "one that refuses a message without a mode",
+  "test": "^TestCase_R21$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mail_mode.go",
+    "old": "\tif !has {\n\t\treturn true\n\t}\n",
+    "new": "\tif !has {\n\t\treturn false\n\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A message whose payload is an object and names no delivery is treated like one with a mode that the host does not take, and is refused as `host_refused`.",
+  "expect": "cases_reading_test.go:2911 in the run {}: \"the host got [\"two\"] of ACME.reviewer, want [\"one\" \"two\"]\", then :2914 (one refusal, want 0). The other runs pass.",
+  "doubt": "The function is shared with the session's own mail, so that is refused too (TestAModeIsAllowedOnlyIfTheSessionShowsIt and the NF6 tests fail as well). A payload that is no JSON has no mode either and still goes here, since else each ordinary message of the tests would be refused."
+ },
+ {
+  "id": "R21-v87-4",
+  "case": "R21",
+  "broken": "one that refuses the finished message in the third run: its sender hears \"refused\", and may send it again",
+  "test": "^TestCase_R21_AMessageThatMayHaveBeenHandled$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\t\tif c.Repeat || mailModeAllowed(",
+    "new": "\t\tif mailModeAllowed("
+   }
+  ],
+  "why_it_is_that_defect": "A message with the mark of a possible repeat is judged by its mode like a new one. The next program's host takes no `steer`, so the message that the host has finished is refused without a call to the host.",
+  "expect": "cases_reading_test.go:3006 in both runs: \"the host got [\"one\"] of ACME.reviewer, want [\"one\" \"one\"]\"; then :3007 finds no second item. Where it goes on, :3012: \"0 receipts and 1 refusals go out, want 1 and 0\"."
+ },
+ {
+  "id": "G2-v87-2-a",
+  "case": "G2",
+  "broken": "one that drops the older one at a lost hold, a new connection or new rights",
+  "test": "^TestCase_G2_EachOwedGapComesUntilItIsSaved$|^TestCase_G2_AGapOutlivesTheHold$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\tr.mine = false\n",
+    "new": "\tr.mine = false\n\tr.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.isGap() })\n"
+   }
+  ],
+  "why_it_is_that_defect": "At a lost hold: when the hold ends, a gap that the host has not saved and does not have at that moment leaves the row. The next hold's first page names only the newer one, so nothing brings the older one back. A lost connection and new rights keep it.",
+  "expect": "cases_reading_test.go:2801 (Fatalf) in the runs with another session in between and with the release: \"the new hold gives the gaps [newer newer], want [older older newer newer]\". cases_reading_test.go:2651 in the runs where it was put off or waits.",
+  "also": [
+   "G2-v87-2"
+  ]
+ },
+ {
+  "id": "G2-v87-2-b",
+  "case": "G2",
+  "broken": "one that drops the older one at a lost hold, a new connection or new rights",
+  "test": "^TestCase_G1_EachOfTwoGapsIsSaved$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\nfunc (r *row) giveUp() {\n",
+    "new": "\nfunc (r *row) dropGaps() {\n\tr.mu.Lock()\n\tdefer r.mu.Unlock()\n\tr.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.isGap() })\n}\n\nfunc (r *row) giveUp() {\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\th.link = nil\n",
+    "new": "\tif h.link != nil && !h.link.replaced() {\n\t\th.row.dropGaps()\n\t}\n\th.link = nil\n"
+   }
+  ],
+  "why_it_is_that_defect": "At a new connection: when the connection breaks under the same rights, a gap that was put off and is not saved leaves the row. The first page of the new connection names only the newer one. A lost hold and new rights keep it.",
+  "expect": "cases_reading_test.go:1927 in the run \"on a new connection\": \"the host saves the gaps [two], want one and two once each\".",
+  "also": [
+   "G2-v87-2"
+  ]
+ },
+ {
+  "id": "G2-v87-2-c",
+  "case": "G2",
+  "broken": "one that drops the older one at a lost hold, a new connection or new rights",
+  "test": "^TestCase_G1_EachOfTwoGapsIsSaved$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\nfunc (r *row) giveUp() {\n",
+    "new": "\nfunc (r *row) dropGaps() {\n\tr.mu.Lock()\n\tdefer r.mu.Unlock()\n\tr.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.isGap() })\n}\n\nfunc (r *row) giveUp() {\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "func (h *holder) changesRights() {\n\tnow := h.now()\n",
+    "new": "func (h *holder) changesRights() {\n\tnow := h.now()\n\th.row.dropGaps()\n"
+   }
+  ],
+  "why_it_is_that_defect": "At new rights: when the rights change, a gap that was put off and is not saved leaves the row. The first page under the new rights names only the newer one. A lost hold and a lost connection keep it.",
+  "expect": "cases_reading_test.go:1927 in the run \"under rights that are new\": \"the host saves the gaps [two], want one and two once each\".",
+  "also": [
+   "G2-v87-2"
+  ]
+ },
+ {
+  "id": "G2-v87-3",
+  "case": "G2",
+  "broken": "one that gives a gap while the role is not held",
+  "test": "^TestCase_G2_AGapOutlivesTheHold$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "\tif !r.flows || r.unread || r.anew || r.hushed > 0 {\n",
+    "new": "\tisOwed := func(e *entry) bool { return e.state == waiting && e.item.isGap() }\n\tif r.hushed > 0 || r.mine && (!r.flows || r.unread || r.anew) || !r.mine && !slices.ContainsFunc(r.entries, isOwed) {\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/delivery.go",
+    "old": "at < 0 || r.entries[at].place.seq > r.reached {",
+    "new": "at < 0 || r.mine && r.entries[at].place.seq > r.reached {"
+   }
+  ],
+  "why_it_is_that_defect": "Once the hold has ended (row.mine is false), an owed gap that waits is given all the same, and again every five seconds until it is saved. While only the connection is away the role is still held, and no gap comes, as before.",
+  "expect": "cases_reading_test.go:2635 (Fatalf) in the runs where the gap was put off, was refused or waits: \"the host gets N items more of a role that it does not hold\"."
+ },
+ {
+  "id": "G2-v87-4",
+  "case": "G2",
+  "broken": "one that gives none after the crash. A judge that takes a lost hold for the end of the session, or that passes the sixth run although no gap of that time or later is saved",
+  "test": "^TestCase_G2_TheNextSessionGivesTheLastGap$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\th.offline = h.now()\n\th.status = RoleStatus{",
+    "new": "\th.offline = h.now()\n\th.savedGap = h.offline\n\th.status = RoleStatus{"
+   }
+  ],
+  "why_it_is_that_defect": "A new program takes each gap from before its own start for one that the host has saved. So after the crash the newer gap, which the first page names, is never given.",
+  "expect": "cases_reading_test.go:1977 in both runs: \"the host heard of the gaps [], want [gap gap gap]\".",
+  "doubt": "A library cannot tell a start after a crash from a first start, so a gap from before the program's first start is passed over too (by reading, TestCase_R8, TestCase_G2, TestCase_G2_EachOwedGapComesUntilItIsSaved and the TestCase_G1_ tests with a gap an hour old fail as well). Gaps that come while the program lives are given as before. The second half of the line speaks of a judge and not of a library, so it has no build: the judge of the sixth run must want this gap or a later one saved, and cases_reading_test.go:1977 does."
+ },
+ {
+  "id": "P4-v87-2-a",
+  "case": "P4",
+  "broken": "one that caps the named wait before adding jitter and waits longer than 24 hours",
+  "test": "^TestLeaseP4ANamedWaitIsNeverShortened$|^TestLeaseP4ANamedDayIsADayWithEachRandomPart$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "namedWait(named, func(d time.Duration) time.Duration { return longer(d, w.part) })",
+    "new": "longer(named, w.part)"
+   }
+  ],
+  "why_it_is_that_defect": "For claim, read and release: the wait is cut to 24 hours first and then made longer by the random part, up to 30 hours in all.",
+  "expect": "lease_test.go:233: \"a wait of 24h0m0s ends at 30h0m1s (\"\")\", then :235 stops the test: \"at 86401 a \"\" goes, not a \"claim\"\". lease_review_test.go:140: \"with a part of 10000 the claim goes at 24h3m37s\".",
+  "also": [
+   "P4-v87-2"
+  ],
+  "from": "more-than-a-day"
+ },
+ {
+  "id": "P4-v87-2-b",
+  "case": "P4",
+  "broken": "one that caps the named wait before adding jitter and waits longer than 24 hours",
+  "test": "^TestCase_P4_AWaitOfMoreThanADay$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/call.go",
+    "old": "namedWait(v.wait, h.s.spread)",
+    "new": "h.s.spread(v.wait)"
+   }
+  ],
+  "why_it_is_that_defect": "For the read of the mail, the receipt and the refusal: waitOf has cut the wait to 24 hours already, and the random part comes on top, up to 30 hours in all.",
+  "expect": "cases_pushes_test.go:1758 in the nine runs: \"1 requests of catchup went out for ACME.reviewer, want 2 or more\", since the second one has not gone at exactly 24 hours.",
+  "also": [
+   "P4-v87-2"
+  ]
+ },
+ {
+  "id": "P8-v87-3",
+  "case": "P8",
+  "broken": "one that doubles its waits without the bound of 30 seconds",
+  "test": "^TestCase_P8$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "pause := s.quickWait(tries)",
+    "new": "pause := s.spread(doubled(s.times.Redial, tries, 24*time.Hour))"
+   }
+  ],
+  "why_it_is_that_defect": "The pause before a heartbeat that was not taken goes again doubles from 4 seconds on without the bound of 30 seconds: 4, 8, 16, 32, 64 and so on. The pause between two dials keeps its bound.",
+  "expect": "cases_pushes_test.go:659 in the three runs: \"wait 4 of the heartbeat: 42s to 50s, want 1s to 40s\" (wait 4 or 5 is the first one) and each later one; then :663 (fewer than 90 heartbeats in the hour) and :675 (no `moves`)."
+ },
+ {
+  "id": "P15-v87-1",
+  "case": "P15",
+  "broken": "One that sends no heartbeat because a descriptive field does not fit, so that the session looks gone",
+  "test": "^TestCase_P15$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "\tsent := native.FitPresence(given)\n",
+    "new": "\tsent := given\n"
+   }
+  ],
+  "why_it_is_that_defect": "No text is made to fit, so the contracts refuse to write a presence with a field that does not fit, and no heartbeat goes out. The session then looks gone, though only its description is wrong.",
+  "expect": "cases_pushes_test.go:1499 (Fatalf): \"0 heartbeats went out in eleven minutes\" (1 in the runs \"later true\"), in each run but \"a tmux place that fits\"."
+ },
+ {
+  "id": "P15-v87-3-a",
+  "case": "P15",
+  "broken": "one that writes a title or directory into the log",
+  "test": "^TestCase_P15$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "\t\ts.fitted(d.field, len(d.text), d != fits[i])\n",
+    "new": "\t\tvar text []any\n\t\tif d.field == \"title\" {\n\t\t\ttext = []any{\"text\", d.text}\n\t\t}\n\t\ts.fitted(d.field, len(d.text), d != fits[i], text...)\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "func (s *Session) fitted(field string, bytes int, now bool) {",
+    "new": "func (s *Session) fitted(field string, bytes int, now bool, text ...any) {"
+   },
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "\"field\", field, \"bytes\", bytes)",
+    "new": "append([]any{\"field\", field, \"bytes\", bytes}, text...)...)"
+   }
+  ],
+  "why_it_is_that_defect": "The one line that names the changed field and its length also has the title as the host gave it. Every other field is logged as before.",
+  "expect": "cases_pushes_test.go:1517 in the runs with a title: \"the log holds the text of the field\".",
+  "also": [
+   "P15-v87-3"
+  ]
+ },
+ {
+  "id": "P15-v87-3-b",
+  "case": "P15",
+  "broken": "one that writes a title or directory into the log",
+  "test": "^TestCase_P15$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "\t\ts.fitted(d.field, len(d.text), d != fits[i])\n",
+    "new": "\t\tvar text []any\n\t\tif d.field == \"dir\" {\n\t\t\ttext = []any{\"text\", d.text}\n\t\t}\n\t\ts.fitted(d.field, len(d.text), d != fits[i], text...)\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "func (s *Session) fitted(field string, bytes int, now bool) {",
+    "new": "func (s *Session) fitted(field string, bytes int, now bool, text ...any) {"
+   },
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "\"field\", field, \"bytes\", bytes)",
+    "new": "append([]any{\"field\", field, \"bytes\", bytes}, text...)...)"
+   }
+  ],
+  "why_it_is_that_defect": "The one line that names the changed field and its length also has the directory as the host gave it. Every other field is logged as before.",
+  "expect": "cases_pushes_test.go:1517 in the runs with a directory: \"the log holds the text of the field\".",
+  "also": [
+   "P15-v87-3"
+  ]
+ },
+ {
+  "id": "P15-v87-4-a",
+  "case": "P15",
+  "broken": "one that changes a session or process identity to make it fit",
+  "test": "^TestCase_P15_AnIDIsNeverChanged$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/session.go",
+    "old": "\tif _, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID); err != nil {\n",
+    "new": "\tfor cfg.Session != \"\" && !native.ValidNativeSessionID(cfg.Session) {\n\t\tcfg.Session = cfg.Session[:len(cfg.Session)-1]\n\t}\n\tif _, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID); err != nil {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The session's identity: an id that does not fit is cut from its end until it does, and the session starts under that other id. The host is told nothing. A process that does not fit is still refused.",
+  "expect": "cases_pushes_test.go:1541 (Fatalf) in the run \"the session's id\": \"the session starts as ... with the error <nil>, want one that names the session id\".",
+  "also": [
+   "P15-v87-4"
+  ]
+ },
+ {
+  "id": "P15-v87-4-b",
+  "case": "P15",
+  "broken": "one that changes a session or process identity to make it fit",
+  "test": "^TestCase_P15_AnIDIsNeverChanged$|^TestStartRefusesAProcessIDThatNoPresenceTakes$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/session.go",
+    "old": "\tif _, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID); err != nil {\n",
+    "new": "\tfits := func() bool {\n\t\t_, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID)\n\t\treturn err == nil\n\t}\n\tfor native.ValidNativeSessionID(cfg.Session) && len(cfg.ClientInstanceID) > 1 && !fits() {\n\t\tcfg.ClientInstanceID = cfg.ClientInstanceID[:len(cfg.ClientInstanceID)-1]\n\t}\n\tif _, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID); err != nil {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The process's identity: an id that does not fit is cut from its end until it does, and the session starts as that other process. The host is told nothing. A session id that does not fit is still refused.",
+  "expect": "cases_pushes_test.go:1541 (Fatalf) in the runs \"a process that is too long\" and \"half a character in the process\": \"the session starts as ... with the error <nil>, want one that names the client instance id\". cases_pushes_test.go:1566: \"a session started with the process id ...\".",
+  "also": [
+   "P15-v87-4"
+  ]
+ }
+]

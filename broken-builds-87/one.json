@@ -1,0 +1,443 @@
+[
+ {
+  "id": "E1-v87-9",
+  "case": "E1",
+  "broken": "one that counts a role without a hold as ended although a receipt is owed: after a release another session does the work a second time",
+  "test": "^TestCase_E1_TheLeaseIsNotKnownYet$|^TestCase_E1_TheEndLooksForALeaseOnlyWhereOneCanBe$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "return h.isEnding() && !h.row.busy() && (len(h.ends) == 0 || h.lease.epoch() == 0) && !h.isBusy(now)",
+    "new": "return h.isEnding() && !h.row.busy() && (len(h.ends) > 0 && h.lease.epoch() == 0 || len(h.ends) == 0 && !h.isBusy(now))"
+   }
+  ],
+  "why_it_is_that_defect": "While a receipt is owed, a role without a known epoch counts as ended at once, even while the ending's read is still out or due. So `end` goes, and after it neither the receipt nor the release can go. With nothing owed the end waits as before.",
+  "expect": "cases_ending_test.go:2016 'the next holder gets 2 messages that the host has handled' in the plays by force whose message is handled 1 s before the end, and :2019 'the lease is ..., want a new one, and it is free true' where the host had released; :2853 '1 messages are left, want 0' in 'the host has little time, and the answer to the claim is lost'."
+ },
+ {
+  "id": "E1-v87-10",
+  "case": "E1",
+  "broken": "one that takes a role by force while it ends: nobody gives it up",
+  "test": "^TestCase_E1_AReceiptIsOwedForALostRoleAndTheHostClaimsByForceAtTheEnd$|^TestCase_E1_AClaimByForceAfterTheEndHasBegun$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/session.go",
+    "old": "\th := s.holder(role)\n\tif h == nil {\n\t\treturn errEnded\n",
+    "new": "\th := s.holder(role)\n\tif h == nil && byForce {\n\t\ts.mu.Lock()\n\t\th = s.roles[role]\n\t\ts.mu.Unlock()\n\t}\n\tif h == nil {\n\t\treturn errEnded\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/session.go",
+    "old": "\tl.s.sending.Lock()\n\tdefer l.s.sending.Unlock()\n\tl.s.mu.Lock()\n\tover := l.s.saidEnd || l.change != l.s.changes || l.s.ending && verb == native.RoleCallVerbClaim\n",
+    "new": "\tclaim, _ := native.DecodeRoleClaimRequest(body)\n\tl.s.sending.Lock()\n\tdefer l.s.sending.Unlock()\n\tl.s.mu.Lock()\n\tover := l.s.saidEnd || l.change != l.s.changes || l.s.ending && verb == native.RoleCallVerbClaim && claim.Mode != native.RoleClaimModeHard\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "if !l.isWanted() || l.isBarred() || l.ending.order != 0 || l.isGivingUp(now) || l.isUnsure(now) {",
+    "new": "if !l.isWanted() || l.isBarred() || l.ending.order != 0 && !(l.isForcing() && l.word.order > l.ending.order) || l.isGivingUp(now) || l.isUnsure(now) {"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\t\treturn turn\n\t}\n\tif force, turn.isForForce = l.forceLook(now); turn.isForForce {\n",
+    "new": "\t\tif q, is := l.forceLook(now); is && l.word.order > l.ending.order {\n\t\t\tasks(q)\n\t\t}\n\t\treturn turn\n\t}\n\tif force, turn.isForForce = l.forceLook(now); turn.isForForce {\n"
+   }
+  ],
+  "why_it_is_that_defect": "A claim by force that the host asks for after the end has begun is taken in, gets its own read, and goes out. The present library stops it at three places (Session.Claim, the lease's turns, the link), so the edit opens all three, and only for a claim by force from after the beginning of the end. A soft claim is still refused.",
+  "expect": "cases_ending_test.go:2971 'a claim by force is taken while the session ends', :2975 the count of claims (2, want 1), :2978 'the lease is ..., want the other session's'; and :2931, :2937 and :2940 in the second test."
+ },
+ {
+  "id": "E1-v87-11",
+  "case": "E1",
+  "broken": "one whose release keeps its own ten seconds: it never goes out, and the role stays with a session that has ended",
+  "test": "^TestCase_E1_ARoleIsGivenUpAndTheOpenCallDoesNotEnd$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\th.releaseBy = h.within(h.releaseBy, now)\n",
+    "new": ""
+   }
+  ],
+  "why_it_is_that_defect": "When the end begins, the time that the host's release has for the open call is no longer cut to the share of the roles. It stays at ten seconds from the release, which is after `end` in each end with 1, 5 or 10 seconds.",
+  "expect": "cases_ending_test.go:2897 'the releases are [], want one by release' (or by hand_back) with 1, 5 and 10 seconds for the end."
+ },
+ {
+  "id": "E1-v87-12",
+  "case": "E1",
+  "broken": "one whose second end cuts the first one off with its `end`: the session looks alive for 300 seconds",
+  "test": "^TestASecondEndWaitsForTheFirst$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/session.go",
+    "old": "shorter := !first && named && by.Before(s.endsBy)",
+    "new": "shorter := false"
+   },
+   {
+    "file": "packages/envoy/nativeclient/heartbeat.go",
+    "old": "\t\tif !shown {\n",
+    "new": "\t\tif !shown || s.ctx.Err() != nil {\n"
+   }
+  ],
+  "why_it_is_that_defect": "A second end with a sooner deadline no longer shortens the first one. It only waits for its own deadline and then closes the session, while the first end still waits for the roles, so no `end` ever goes out. The second edit keeps the first end from sending an `end` in the very moment in which it is cut off; in a run without a Close it changes nothing.",
+  "expect": "cases_ending_test.go:234 'no goodbye goes out' in 'with a shorter deadline' (first end 20 s, second 1 s, nothing answered) and in 'with a shorter deadline than the library's own'."
+ },
+ {
+  "id": "E3-v87-5",
+  "case": "E3",
+  "broken": "one that takes the `superseded` for the end of the earlier message: the next holder handles it a second time",
+  "test": "^TestCase_E3_EachWayToAnEpochThatTheHostLetsGo$|^TestCase_E3_TheLookAfterALossFindsTheOwnClaim$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/call.go",
+    "old": "\t\tif result != native.RoleEndResultDone {\n",
+    "new": "\t\tif result != native.RoleEndResultDone {\n\t\t\tif result == native.RoleEndResultSuperseded {\n\t\t\t\tdelete(h.ends, id)\n\t\t\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A receipt or a refusal that is answered `superseded` is dropped from what is owed, so it does not go again under epoch 2.",
+  "expect": "cases_ending_test.go:3442 'the next holder gets 1 messages that the host is done with' in the plays 'the receipt of an earlier message is superseded after ...'; :1848 '1 handled messages are left'."
+ },
+ {
+  "id": "E3-v87-6",
+  "case": "E3",
+  "broken": "one that releases epoch 2 as soon as it hears of it, with a receipt still owed",
+  "test": "^TestLeaseE3AnEpochThatIsLearnedLateHasItsOwnTenSeconds$|^TestCase_E3_ALateEpochIsReleasedThoughAReceiptIsOwed$|^TestCase_E3_EachWayToAnEpochThatTheHostLetsGo$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "if mail.owed || mail.open || isEnding && l.canStillWin() {",
+    "new": "if mail.owed && l.known.order <= l.word.order || mail.open || isEnding && l.canStillWin() {"
+   }
+  ],
+  "why_it_is_that_defect": "Where the library has learned of the epoch only after the host's last word, an owed receipt no longer holds its release back. The release of an epoch that was known at the word still waits, and an open call holds back both.",
+  "expect": "lease_form_test.go:38 'with a receipt owed at 20 ... is due' (the release is due at once); holder_test.go:920 'the release goes beside the receipt'; cases_ending_test.go:3442 'the next holder gets 1 messages' in those plays where the service takes the release before the receipt, since both go in one moment."
+ },
+ {
+  "id": "E3-v87-7",
+  "case": "E3",
+  "broken": "one that forgets at the end of the 5 seconds what is owed",
+  "test": "^TestCase_E3_EachWayToAnEpochThatTheHostLetsGo$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\tfor _, n := range out.words {\n\t\th.tell(n)\n",
+    "new": "\tfor _, n := range out.words {\n\t\tif n.kind == heardLost && h.lease.known.who == leaseUnknown {\n\t\t\tfor _, c := range h.ends {\n\t\t\t\tc.stop()\n\t\t\t\tdelete(h.silences, c.key)\n\t\t\t}\n\t\t\tclear(h.ends)\n\t\t\th.owes = false\n\t\t}\n\t\th.tell(n)\n"
+   }
+  ],
+  "why_it_is_that_defect": "When the host hears `lost` without a name because the 5 seconds are over and nobody knows the holder, the receipts and refusals that are owed are dropped, and so is what the host answers until a new epoch is known. In the correct library the 5 seconds end only what the host is shown.",
+  "expect": "cases_ending_test.go:3442 'the next holder gets 1 messages that the host is done with' in the plays 'no look is answered within the five seconds, ..., after the release false'."
+ },
+ {
+  "id": "E3-v87-8",
+  "case": "E3",
+  "broken": "one that takes the first release for a try of the second, and lets the role go past an open message",
+  "test": "^TestLeaseE3ASecondReleaseWaitsForTheOpenMessage$|^TestCase_E3_ASecondReleaseWaitsForTheOpenCall$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "since, isAtOnce := l.word.order, l.isRefused()",
+    "new": "since, isAtOnce := uint64(0), l.isRefused()"
+   }
+  ],
+  "why_it_is_that_defect": "Any earlier release of the same epoch counts as a try of the present one, also when it went for an older word of the host. A repeat does not look at the open calls, so the second release goes past the open message.",
+  "expect": "lease_review_test.go:126 'beside the open message ...' (a release is due at 5); holder_test.go:890 'the second release goes past the message that the host has open'.",
+  "from": "a-release-of-an-older-word-counts"
+ },
+ {
+  "id": "E3-v87-9",
+  "case": "E3",
+  "broken": "one that holds the late epoch for as long as the receipt has no answer",
+  "test": "^TestCase_E3_ALateEpochIsReleasedThoughAReceiptIsOwed$|^TestLeaseAReleaseThatNobodyAskedForHasItsTime$|^TestLeaseE3AnEpochThatIsLearnedLateHasItsOwnTenSeconds$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "if by.IsZero() && l.known.order > l.word.order {",
+    "new": "if false {"
+   }
+  ],
+  "why_it_is_that_defect": "An epoch that the library learned after the host's last word has no latest time of its own any more, so its release waits for the answer to the receipt without a bound. While the program ends, the holder still sets a time.",
+  "expect": "holder_test.go:927 'no release goes out, only [...]' (the Fatal of goes, holder_test.go:119) in 'the receipt is answered false'; lease_review_test.go:255 'with 0 from the mail ...' (no time instead of 100.25); lease_form_test.go:38 'with a receipt owed at 20 ... is due' (no time instead of 30).",
+  "from": "a-release-of-its-own-has-no-time"
+ },
+ {
+  "id": "E3-v87-10",
+  "case": "E3",
+  "broken": "one that counts the bound of epoch 1's release for epoch 2: it releases at once, and the next holder gets the message again",
+  "test": "^TestLeaseE3AnEpochThatIsLearnedLateHasItsOwnTenSeconds$|^TestCase_E3_TheTimeOfAnOldReleaseEndsNoLaterWait$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tif mail.of == live {\n",
+    "new": "\tif true {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The time that the host's release of epoch 1 had for its receipts is used for each later epoch too. It is over when a read names epoch 2, so epoch 2 is released at once, beside its receipt.",
+  "expect": "lease_form_test.go:38 'with a receipt owed at 20 ... is due' (a release, and not a time of 30); holder_test.go:954 'the release goes less than 10s after the epoch was learned, and its receipt has no answer'.",
+  "from": "the-mails-time-outweighs-its-own"
+ },
+ {
+  "id": "K21-v87-2",
+  "case": "K21",
+  "broken": "in the seventh, one that tells the host `held` for a role that somebody else has",
+  "test": "^TestLeaseCases$|^TestCase_K21_AnAnswerForAnEpochThatIsOver$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tdefault:\n\t\tl.serves(t, now)\n\t}\n",
+    "new": "\tdefault:\n\t\tif l.epoch() == 0 {\n\t\t\tl.known = leaseKnown{epoch: epoch}\n\t\t\tl.learns(t, epoch, leaseOurs, l.me, now)\n\t\t}\n\t\tl.serves(t, now)\n\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A `held` whose claim went out before its epoch was over is taken for a hold, although the epoch has ended meanwhile and a read has named another holder. The host hears `held`, and the mail is read under the dead epoch. A `held` for an epoch that was over before the claim went (a restore) is treated as before.",
+  "expect": "lease_scripts_test.go:605 'the host hears [\"held\" \"held\" \"lost B\"], not [\"held\" \"lost B\"]' in 'K21g the slow answer names an epoch that is over'; cases_claims_test.go:4283 'a catchup goes out under the epoch that is over', and :4292 the words of the host, in 'another session takes the role, the host gives it up and claims it again true'."
+ },
+ {
+  "id": "K21-v87-3",
+  "case": "K21",
+  "broken": "in the eighth, one that ends the wish by force with the older `read`: the host hears `held` and then `lost`, and no claim by force goes",
+  "test": "^TestLeaseK21EighthALookFromBeforeTheLastWordEndsNoForce$|^TestLeaseAnOlderReadEndsNoNewerWish$|^TestCase_K21_AnOlderLookBeforeAClaimByForce$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "case isAfter && who == leaseOurs && !l.isRefused():",
+    "new": "case (isAfter || l.isForcing()) && who == leaseOurs && !l.isRefused():"
+   }
+  ],
+  "why_it_is_that_defect": "A read that went out before the host's last word and names this session ends an open wish by force, so neither the second read nor the claim by force goes. A soft wish is still ended only by a read from after the word. The author's build an-older-read-ends-a-newer-wish does it for the soft wish too, so this one is narrower.",
+  "expect": "lease_wishes_test.go:85 'a look from before the word ends the wish'; cases_claims_test.go:3783 'the host has asked by force for a role that another session took, and does not get it'."
+ },
+ {
+  "id": "K21-v87-4-a",
+  "case": "K21",
+  "broken": "in the ninth, one that says `lost` although the claim goes at once, and one that lets the host believe in its hold for half an hour",
+  "test": "^TestLeaseK21NinthTheRoleWasAwayForASecond$|^TestLeaseRule8NobodyIsNoLossWhileAClaimIsOpen$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": " && !l.known.isFreed && !isFollowed,",
+    "new": " && !l.known.isFreed && (isFollowed || !isFollowed),"
+   }
+  ],
+  "why_it_is_that_defect": "First half of the sentence. A read that says 'nobody' with a higher epoch ends what the host is shown at once, although the claim of an open wish goes at once and its answer would tell the host.",
+  "expect": "lease_wishes_test.go:106 or :123 'the host has heard {... kind:lost ...} last' (from lease_test.go:83) in 'softly, at once' and 'by force, at once'; lease_form_test.go:205 the same.",
+  "from": "nobody-is-lost-beside-an-open-claim",
+  "also": [
+   "K21-v87-4"
+  ]
+ },
+ {
+  "id": "K21-v87-4-b",
+  "case": "K21",
+  "broken": "in the ninth, one that says `lost` although the claim goes at once, and one that lets the host believe in its hold for half an hour",
+  "test": "^TestLeaseK21NinthTheRoleWasAwayForASecond$|^TestLeaseRule8NobodyIsLostOnceTheClaimHasToWait$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "isFollowed := l.isWishOpen() && l.ousted.order == 0 && !l.waitUntil(native.RoleCallVerbClaim).After(now)",
+    "new": "isFollowed := l.isWishOpen() && l.ousted.order == 0"
+   }
+  ],
+  "why_it_is_that_defect": "Second half of the sentence. An open wish keeps the word `lost` back also while its claim has to wait for a time that the service named, so for 30 minutes the host goes on showing a hold that is over.",
+  "expect": "lease_wishes_test.go:145 '...: the host has heard {... kind:held ...}' in the four plays that are told to wait; lease_form_test.go:279 the same.",
+  "from": "a-host-believes-in-a-hold-while-its-claim-waits",
+  "also": [
+   "K21-v87-4"
+  ]
+ },
+ {
+  "id": "E5-v87-1-a",
+  "case": "E5",
+  "broken": "One that asks only where a receipt is owed, or only where a claim is open",
+  "test": "^TestCase_E5_TheAnswerToTheClaimIsLost$|^TestCase_E5_AnyLookAnsweredWithinTheBoundCounts$|^TestAShortEndAsksEachQuarterOfItsBound$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "isUnsure && (mail.owed || !l.isWanted()), true; turn.is {",
+    "new": "isUnsure && mail.owed, true; turn.is {"
+   }
+  ],
+  "why_it_is_that_defect": "First half of the sentence. During the end the library asks `read` only while a receipt or a refusal is owed, and no longer where the host has only let the role go.",
+  "expect": "cases_ending_test.go:2095 'the host has given the role up, and the session that has ended keeps it' in the plays where the answer is lost and the end begins 0s after the release; :3292 'a look answered within the bound leaves unwanted epoch ... held'; :3068 '0 looks go out in the end'.",
+  "also": [
+   "E5-v87-1"
+  ]
+ },
+ {
+  "id": "E5-v87-1-b",
+  "case": "E5",
+  "broken": "One that asks only where a receipt is owed, or only where a claim is open",
+  "test": "^TestLeaseEveryOrderOfAFewEvents$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "isUnsure := l.known.who == leaseUnknown || l.canStillWin()",
+    "new": "isUnsure := l.canStillWin()"
+   }
+  ],
+  "why_it_is_that_defect": "Second half of the sentence. During the end the library asks only while a claim can still win. That it does not know the present lease, as after a `superseded`, is no reason any more.",
+  "expect": "lease_orders_test.go:113 '13: the program ends, the host has let the role go, and no read has a time' (words from lease_checks_test.go:485), for example in 'a hold, and a claim beside it' with: the oldest claim wins, a page says superseded, lets the role go, the program ends.",
+  "also": [
+   "E5-v87-1"
+  ],
+  "doubt": "Only the search over the lease's events can see it. In E5's second run the present library still counts the slow first claim as one that can win, so it asks there with this edit too, and I expect no TestCase_E5 test to fail. Where no claim can win any more, an unknown lease is not this session's (but for a restored one), so nothing is left behind either."
+ },
+ {
+  "id": "E5-v87-2-a",
+  "case": "E5",
+  "broken": "one that takes `no_lease`, or the name of another session, for the end of the search",
+  "test": "^TestCase_E5_TheReadPassesTheClaim$|^TestCase_E5_NobodyHasTheRoleWhateverTheBound$|^TestLeaseRule16TheReadsOfAShortEnd$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\t\t\t\tturn.at = r.at.Add(l.endPause())\n",
+    "new": "\t\t\t\tturn.at, turn.is = r.at.Add(l.endPause()), r.answer.result != string(native.LeaseResultNoLease)\n"
+   }
+  ],
+  "why_it_is_that_defect": "First half of the sentence. Once a read of the ending is answered `no_lease`, no further read goes, although a claim can still win.",
+  "expect": "cases_ending_test.go:2155 'the lease is ..., want the claim's, and it is free true' and :2158 'the next holder gets 1 messages that the host has handled'; :3527; lease_runs_test.go:235 'the reads go at [1], not at [1 1.5 2 2.5]' (from :227).",
+  "also": [
+   "E5-v87-2"
+  ]
+ },
+ {
+  "id": "E5-v87-2-b",
+  "case": "E5",
+  "broken": "one that takes `no_lease`, or the name of another session, for the end of the search",
+  "test": "^TestLeaseEveryOrderOfAFewEvents$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\t\t\t\tturn.at = r.at.Add(l.endPause())\n",
+    "new": "\t\t\t\tturn.at, turn.is = r.at.Add(l.endPause()), l.whoIs(r.answer.holder) != leaseOther\n"
+   }
+  ],
+  "why_it_is_that_defect": "Second half of the sentence. Once a read of the ending names another session, no further read goes, although a claim can still win when that session has gone or lets the role go.",
+  "expect": "lease_orders_test.go:113 '13: the program ends, the host has let the role go, and no read has a time' (words from lease_checks_test.go:485), for example in 'nothing' with: claims, lets the role go, the program ends, the look names B, who has handed back.",
+  "also": [
+   "E5-v87-2"
+  ],
+  "doubt": "Only the search over the lease's events can see it. No TestCase_E5 test has a read of the ending that names another session while a claim wins later with a lost answer: in TestCase_E5_AnEarlierTryWinsAfterTheHostHasHeardLost the look names C, but the message is still open, so the role is not done, and the claim's own `held` arrives."
+ },
+ {
+  "id": "E5-v87-3",
+  "case": "E5",
+  "broken": "one that releases the old epoch and lets the slow claim take the role back",
+  "test": "^TestCase_E5_ARenewalLandsAfterTheRelease$|^TestCase_E5_ASlowRenewalWhateverTheBound$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "if mail.owed || mail.open || isEnding && l.canStillWin() {",
+    "new": "if mail.owed || mail.open {"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\t\tisUnsure := l.known.who == leaseUnknown || l.canStillWin()\n",
+    "new": "\t\tt := l.latest(native.RoleCallVerbRelease)\n\t\tisUnsure := l.known.who == leaseUnknown || l.canStillWin() && (t == nil || t.order < l.word.order)\n"
+   }
+  ],
+  "why_it_is_that_defect": "During the end the release of the known epoch no longer waits for a claim that can still win, and once a release has gone since the host's last word, such a claim is no reason to ask any more. So the slow claim wins the free role after the search is over.",
+  "expect": "cases_ending_test.go:2307 and :2352 'the host has given the role up, and the session that has ended has it'."
+ },
+ {
+  "id": "E5-v87-4",
+  "case": "E5",
+  "broken": "one that uses its whole bound though nothing is left to do",
+  "test": "^TestCase_E5_TheClaimNeverWentOut$|^TestCase_E5_NoClaimWentOutUnderTheNewRights$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "return h.isEnding() && !h.row.busy() &&",
+    "new": "return h.isEnding() && !now.Before(h.endUntil) && !h.row.busy() &&"
+   }
+  ],
+  "why_it_is_that_defect": "A role counts as ended only when the roles' share of the bound is over, so each end takes that whole share, also where nothing is owed, open or asked.",
+  "expect": "cases_ending_test.go:2551 and :2574 'the end takes' (10 s instead of 1 s at most)."
+ },
+ {
+  "id": "E5-v87-5",
+  "case": "E5",
+  "broken": "one that sends the release beside the receipt",
+  "test": "^TestCase_E5_TheConnectionComesBackInTheShareOfTheEnd$|^TestCase_E5_ASlowReceiptKeepsAReleaseBeforeTheGoodbye$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "if mail.owed || mail.open || isEnding && l.canStillWin() {",
+    "new": "if mail.owed && !isEnding || mail.open || isEnding && l.canStillWin() {"
+   }
+  ],
+  "why_it_is_that_defect": "During the end an owed receipt no longer holds the release back, so both go in one moment, the release first. Outside the end the release waits as before.",
+  "expect": "cases_ending_test.go:3022 'the receipts are ... and the releases ..., want one release after the answer to one receipt'; :3185 'the release goes at 0s after the receipt' ; :3015 '1 messages that the host has handled' where the service takes the release first."
+ },
+ {
+  "id": "E5-v87-6",
+  "case": "E5",
+  "broken": "one that counts the claims that are out when the answer to a `read` comes, and not those that could still win when it went out",
+  "test": "^TestLeaseRule15AReadSettlesTheOnlyClaimThatCanHaveWonItsEpoch$|^TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut$|^TestNoOrderSettlesAClaimThatCanStillWin$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "\t\t\tl.finds = append(l.finds, leaseFind{epoch: a.epoch, could: slices.Clone(t.could)})\n",
+    "new": "\t\t\tvar could []uint64\n\t\t\tfor i := range l.tries {\n\t\t\t\tif l.canWin(&l.tries[i]) {\n\t\t\t\t\tcould = append(could, l.tries[i].number)\n\t\t\t\t}\n\t\t\t}\n\t\t\tl.finds = append(l.finds, leaseFind{epoch: a.epoch, could: could})\n"
+   }
+  ],
+  "why_it_is_that_defect": "The claims that can have won the epoch of a read are counted when its answer comes. In the eighth run the newer answer to read A has settled claim 1 by then, so the epoch of read B, which is claim 1's, settles claim 2.",
+  "expect": "lease_test.go:331 'E5h, an overtaken read settles it by age: a claim can still win: false'; cases_ending_test.go:3683 'the second claim has reached the service false' with a minute and :3678 'the unresolved second claim keeps the roles' share' with 1 s and 5 s, both in 'a newer look overtakes the first true'."
+ },
+ {
+  "id": "E5-v87-7",
+  "case": "E5",
+  "broken": "one that first settles a claim by the age that an answer shows and then gives the epoch of that same answer to the claim that is left",
+  "test": "^TestLeaseRule15AReadSettlesTheOnlyClaimThatCanHaveWonItsEpoch$|^TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut$|^TestNoOrderSettlesAClaimThatCanStillWin$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "\t\t\tl.finds = append(l.finds, leaseFind{epoch: a.epoch, could: slices.Clone(t.could)})\n",
+    "new": "\t\t\tcould := slices.DeleteFunc(slices.Clone(t.could), func(number uint64) bool {\n\t\t\t\tclaim := l.tried(number)\n\t\t\t\treturn claim != nil && !t.at.Before(claim.at.Add(leaseMargin))\n\t\t\t})\n\t\t\tl.finds = append(l.finds, leaseFind{epoch: a.epoch, could: could})\n"
+   }
+  ],
+  "why_it_is_that_defect": "The count starts from the claims that could win when the read went out, but those that this same read settles by its age are taken out first. In the ninth run that takes out claim 1, whose epoch the read names, and gives the epoch to claim 2.",
+  "expect": "lease_test.go:331 'E5i, one read names the epoch and is late: a claim can still win: false' (E5h too); cases_ending_test.go:3683 and :3678 in 'a newer look overtakes the first false'."
+ },
+ {
+  "id": "E5-v87-8",
+  "case": "E5",
+  "broken": "one that takes a claim out of (c)'s count after 5 seconds",
+  "test": "^TestLeaseRule15AReadSettlesTheOnlyClaimThatCanHaveWonItsEpoch$|^TestCase_E5_ABeforeEndLookCountsClaimsForTenSeconds$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "if l.canWin(&l.tries[i]) {",
+    "new": "if l.canWin(&l.tries[i]) && l.looked.at.Before(l.tries[i].at.Add(leaseMargin/2)) {"
+   }
+  ],
+  "why_it_is_that_defect": "Only for the count of (c), a claim is out once a read that went 5 seconds after it has been answered. A claim is still settled by age alone after 10 seconds, so (b) is unchanged. The author's build a-margin-of-five-seconds changes both, so it is another defect.",
+  "expect": "lease_test.go:331 'E5j, an earlier read after five seconds: a claim can still win: false'; cases_ending_test.go:3771 'the end is over after 1 of two claims' with a minute and :3780 'the unresolved second claim keeps the roles' share' with 1 s and 5 s."
+ },
+ {
+  "id": "E5-v87-9",
+  "case": "E5",
+  "broken": "in the eleventh, one that keeps the role for a host that has heard `lost`",
+  "test": "^TestLeaseE5EleventhAClaimThatWinsBehindALossIsReleased$|^TestCase_E5_AnEarlierTryWinsAfterTheHostHasHeardLost$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease.go",
+    "old": "return lost != 0 && (l.word.isLost",
+    "new": "return lost != 0 && (l.ending.order == 0 || lost < l.ending.order) && (l.word.isLost"
+   }
+  ],
+  "why_it_is_that_defect": "A `lost` that the host hears after the end has begun does not end its wish, so what the earlier try wins later counts as wanted and is not released.",
+  "expect": "lease_wishes_test.go:200 'within 5s, lost before false: map[] go, and the host has heard ...'; cases_ending_test.go:2414 'the lease is ..., want this session's with an epoch above ..., given up'.",
+  "from": "a-loss-at-the-end-ends-no-wish"
+ },
+ {
+  "id": "E5-v87-10",
+  "case": "E5",
+  "broken": "in the twelfth, one that uses the whole bound though nothing is left to do",
+  "test": "^TestCase_E5_TheEndWaitsForNoClaimOfARoleThatTheHostWants$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "isUnsure && (mail.owed || !l.isWanted()), true; turn.is {",
+    "new": "isUnsure && (mail.owed || !l.isWanted() || l.canStillWin()), true; turn.is {"
+   }
+  ],
+  "why_it_is_that_defect": "During the end the library asks also for a role that the host still wants and for which nothing is owed, as long as a claim is out. So the end waits for the open claim in the twelfth run.",
+  "expect": "cases_ending_test.go:2450 'the end takes' (2.5 s of 5 s and about 10 s of a minute, want 1 s at most)."
+ }
+]

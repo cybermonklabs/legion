@@ -1,0 +1,461 @@
+[
+ {
+  "id": "A1-v87-3",
+  "case": "A1",
+  "broken": "one that drops a word of the host because the role is not allowed",
+  "test": "^TestCase_A1_ALateEpochGoesAsTheHostSaidAfterNotAllowed$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "func (l *lease) letsGo(back bool, now time.Time) leaseOut {\n\tl.begins(now)\n",
+    "new": "func (l *lease) letsGo(back bool, now time.Time) leaseOut {\n\tl.begins(now)\n\tif l.isBarred() {\n\t\treturn l.concludes(now)\n\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "While the role counts as not allowed, a release and a hand-back of the host are dropped: the library keeps the word from before. So an epoch that a late claim wins goes as if the host had said nothing, by `release`.",
+  "expect": "cases_rights_test.go:1671 in the run \"hands back true\": \"the releases are [... release ...], want one by hand_back\". The run \"hands back false\" passes, since the epoch goes by `release` with or without the host's word."
+ },
+ {
+  "id": "A1-v87-4-a",
+  "case": "A1",
+  "broken": "one that tells `held` or `pending` from what it knew before the word",
+  "test": "^TestLeaseA1TheRightsAreBackAndTheHostClaimsInThatMoment$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "\tcase l.epoch() != 0:\n\t\tif l.holds() {\n",
+    "new": "\tcase l.isDenied() && l.epoch() != 0:\n\t\treturn heardHeld, leaseHolder{}\n\tcase l.epoch() != 0:\n\t\tif l.holds() {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The half `held`: once the rights have changed, the host hears `held` for the epoch that the library knew before the not_allowed, with no answer under the new rights. Only the word is wrong: the mail stays off as before.",
+  "expect": "lease_wishes_test.go:158 `h.heardLast(heardNotAllowed, leaseHolder{})` (Fatalf \"the host has heard {... kind:1 ...} last\", 1 is held)"
+ },
+ {
+  "id": "A1-v87-4-b",
+  "case": "A1",
+  "broken": "one that tells `held` or `pending` from what it knew before the word",
+  "test": "^TestLeaseA1AnotherProcessFromBeforeTheWordIsNotPending$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "\tcase l.epoch() != 0:\n\t\tif l.holds() {\n",
+    "new": "\tcase l.isDenied() && l.known.who.isPending():\n\t\treturn heardPending, l.known.holder\n\tcase l.epoch() != 0:\n\t\tif l.holds() {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The half `pending`: once the rights have changed, the host hears `pending` for the process that an answer from before the not_allowed had named, with no answer under the new rights.",
+  "expect": "lease_wishes_test.go:175 `h.heardLast(heardNotAllowed, leaseHolder{})` (Fatalf \"the host has heard {... kind:2 ...} last\", 2 is pending)"
+ },
+ {
+  "id": "A1-v87-5",
+  "case": "A1",
+  "broken": "one that sends the release only once: if that one is lost, the role stays with a session that may not have it",
+  "test": "^TestLeaseRule11AReadThatIsNotAllowedEndsTheEpoch$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tt := l.latest(native.RoleCallVerbRelease)\n\tif t != nil && l.isPresent(t) && t.call.epoch == turn.call.epoch",
+    "new": "\tt := l.latest(native.RoleCallVerbRelease)\n\tif t != nil && l.isRefused() && t.call.epoch == turn.call.epoch && t.order > l.barred.order {\n\t\tturn.is = false\n\t\treturn turn\n\t}\n\tif t != nil && l.isPresent(t) && t.call.epoch == turn.call.epoch"
+   }
+  ],
+  "why_it_is_that_defect": "The release that follows a not_allowed goes one time and is never repeated under those rights, with or without an answer. A release from before the not_allowed is repeated as before.",
+  "expect": "lease_form_test.go:179 `h.callAt(15, \"release\")` (Fatalf \"at 15 a \"\" goes, not a \"release\"\")",
+  "doubt": "Only the lease alone plays this. No run of the whole library loses the release after a not_allowed and waits for the next one: TestCase_A1_TheLookGoesBesideTheRelease loses it, but ends after 3 seconds."
+ },
+ {
+  "id": "A2-v87-2-a",
+  "case": "A2",
+  "broken": "one that takes a `held` or a `claim_again` for a step of the mail, and is silent for as long as that lasts",
+  "test": "^TestCase_A2_NoPageComesWhateverTheClaimsBring$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "\tif answer.result == native.RoleClaimResultRefused && h.lease.epoch() == 0 {\n",
+    "new": "\tif answer.result == native.RoleClaimResultHeld || answer.result == native.RoleClaimResultRefused && h.lease.epoch() == 0 {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The half `held`: each claim that is answered `held` ends the time without a page, so the two minutes begin anew with each claim, and claims come at most 75 seconds apart.",
+  "expect": "cases_rights_test.go:1874 (Fatalf) in both runs: \"in ten minutes without a page the host heard [], want once that the role stands still since ...\""
+ },
+ {
+  "id": "A2-v87-2-b",
+  "case": "A2",
+  "broken": "one that takes a `held` or a `claim_again` for a step of the mail, and is silent for as long as that lasts",
+  "test": "^TestCase_A2_NoPageComesWhateverTheClaimsBring$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/status.go",
+    "old": "\tif key == native.RoleCallVerbCatchup && result != native.RoleCatchupResultPage {\n",
+    "new": "\tif key == native.RoleCallVerbCatchup && result != native.RoleCatchupResultPage && result != native.RoleCatchupResultClaimAgain {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The half `claim_again`: a read of the mail that is answered `claim_again` counts as answered with a page, so the time without a page ends with it.",
+  "expect": "cases_rights_test.go:1874 (Fatalf) in both runs: \"in ten minutes without a page the host heard [], want once that the role stands still since ...\""
+ },
+ {
+  "id": "A2-v87-3",
+  "case": "A2",
+  "broken": "in the third, one that says when the named wait is over, up to a day after `lost`, that the role moves again",
+  "test": "^TestCase_A2_AStandingStillEndsWithTheWish$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/status.go",
+    "old": "\t\tif isLost || !isWanted {\n\t\t\th.still.key, h.still.service = \"\", h.still.service && h.movedAt.After(h.still.at)\n\t\t}\n",
+    "new": ""
+   }
+  ],
+  "why_it_is_that_defect": "`lost`, `not_allowed` and the host's own letting go no longer end the standing still. It ends at the first event after the wait that the service named for the claim, and then the host hears `moves`.",
+  "expect": "cases_rights_test.go:1730 in each run: the host heard [still lost] (or [still not_allowed], or [still]), want `moves` behind it, and :1732 \"the host hears that the role moves again in [], want it once at ...\". The test's wait is an hour, so the late word itself comes after these lines."
+ },
+ {
+  "id": "K2-v87-2",
+  "case": "K2",
+  "broken": "one that never claims again after that refusal, so that the role stays free and the host shows `pending` for good",
+  "test": "^TestLeaseKnownOrders$/^D6_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease.go",
+    "old": "\ttold  uint64\n\tuntil moment\n}\n",
+    "new": "\ttold  uint64\n\tuntil moment\n\tstuck uint64\n}\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tif t.call.verb == native.RoleCallVerbClaim && isLast && l.known.who.isPending() && l.countsForPending(t) {\n\t\tl.waitsLonger(now)\n",
+    "new": "\tif t.call.verb == native.RoleCallVerbClaim && isLast && l.known.who.isPending() && l.countsForPending(t) {\n\t\tif a.isRefusal() && t.knew < l.known.epoch {\n\t\t\tl.pending.stuck = t.number\n\t\t}\n\t\tl.waitsLonger(now)\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tif t != nil {\n\t\tif t.order > last.order && !t.answer.isDefinite() {\n",
+    "new": "\tif t != nil {\n\t\tif t.number == l.pending.stuck {\n\t\t\treturn turn\n\t\t}\n\t\tif t.order > last.order && !t.answer.isDefinite() {\n"
+   }
+  ],
+  "why_it_is_that_defect": "A claim of a pending role that is refused after a `read` has named that process with a newer epoch than the claim knew is taken for the last word: no claim follows it. Every other refusal of a pending role brings the next claim as before. That is the second run and nothing else.",
+  "expect": "lease_scripts_test.go:731 in \"D6 a pending role that nobody claims\": \"the host hears [\"pending\"], not [\"pending\" \"held\"]; \"\" has the role in the end, not \"me\"\". The play's own check says it too, at lease_checks_test.go:79: \"1: the role is wanted, allowed and free, and no claim has a time\""
+ },
+ {
+  "id": "K2-v87-3",
+  "case": "K2",
+  "broken": "one whose waits begin at 5 seconds each time in the third run: it claims eleven times a minute for as long as that lasts",
+  "test": "^TestLeaseK2TheWaitsGoOnIfTheRoleIsPendingAgain$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "l.pending.until.order == 0 || now.Sub(l.pending.until.at) >= l.times.ClaimQuiet",
+    "new": "true"
+   }
+  ],
+  "why_it_is_that_defect": "A role that is pending again after `held` or `lost` starts its waits anew, also within the minute. So each claim of the third run goes after 5 seconds.",
+  "expect": "lease_test.go:2061 \"the claims go at [15 20 25 30 35 40], not at [15 25 45 85 145 205]\"",
+  "from": "pending-again-begins-anew"
+ },
+ {
+  "id": "K2-v87-4",
+  "case": "K2",
+  "broken": "one that takes that \"nobody\" for the end of pending: its waits begin at 5 seconds again and again in the fourth run",
+  "test": "^TestLeaseK2NobodyBetweenTwoRefusalsEndsNoWait$|^TestLeaseK10ALateLookEndsNoPause$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "case l.heard.kind != heardPending && (",
+    "new": "case ("
+   }
+  ],
+  "why_it_is_that_defect": "Whether the role was pending is asked of what the library knows and no longer of what the host has heard. After a `read` that says \"nobody\" the next refusal counts as the first one, so the waits begin at 5 seconds again behind each heartbeat.",
+  "expect": "lease_test.go:1762 `h.nextClaimAt(145, 205)` (Fatalf, the next claim is at 150), and lease_steady_test.go:267 \"a claim goes ... s after the one before it\" with about 5 seconds, in a play with the claim \"refused twin\" and the read \"nobody\"",
+  "from": "nobody-ends-the-waits-of-a-pending-role"
+ },
+ {
+  "id": "K2-v87-5",
+  "case": "K2",
+  "broken": "one that takes the refusal in the fifth for the end of the wish: the role is free four minutes later, and nobody asks for it",
+  "test": "^TestCase_K2_AnotherSessionHasHandedTheRoleBack$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "case who == leaseOther && isSoft && isWish &&",
+    "new": "case false && isWish &&"
+   }
+  ],
+  "why_it_is_that_defect": "A soft claim that is refused in the name of a session that has handed the role back is taken for an ordinary refusal: the wish is over, the host hears `lost` with B, and no claim follows.",
+  "expect": "cases_claims_test.go:534 in each of the three runs (heard [lost], want [pending held]; heard [held lost], want [held lost pending held]; heard [lost], want [pending lost]), then :542 (Fatalf) in the first two: \"this session holds it false, want true\"",
+  "from": "a-role-that-is-being-given-up-is-lost"
+ },
+ {
+  "id": "K4-v87-4",
+  "case": "K4",
+  "broken": "one that sends the claim by force without an epoch after the wait, and takes the role from a session at work",
+  "test": "^TestLeaseKnownOrders$/^V1_|^TestLeaseCases$/^K4e_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\treturn l.isForcing() && f.order != 0 && f.epoch == 0 && l.known.who.isTaken()",
+    "new": "\treturn !l.isBlindAfterWait() && l.isForcing() && f.order != 0 && f.epoch == 0 && l.known.who.isTaken()"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tswitch {\n\tcase blind != nil:\n",
+    "new": "\tswitch {\n\tcase blind != nil && !l.isBlindAfterWait():\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "!l.isForcing() || f.epoch != 0 || l.isFoundFree();",
+    "new": "!l.isForcing() || f.epoch != 0 || l.isFoundFree() || l.isBlindAfterWait();"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tcase l.isForcing() && f.epoch == 0:\n\t\treturn turn\n",
+    "new": "\tcase l.isForcing() && f.epoch == 0 && !l.isBlindAfterWait():\n\t\treturn turn\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tif !l.isForcing() || l.isGivingUp(now) {\n",
+    "new": "\tif !l.isForcing() || l.isGivingUp(now) || l.isBlindAfterWait() {\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "func (l *lease) isFoundFree() bool {\n",
+    "new": "func (l *lease) isBlindAfterWait() bool {\n\tt, f := l.claimOfWord(), l.found()\n\tif !l.isForcing() || f.order == 0 || f.epoch != 0 || !l.waitUntil(native.RoleCallVerbClaim).After(f.at) {\n\t\treturn false\n\t}\n\treturn t == nil || t.order < f.order || !t.isOpen() && !t.answer.isDefinite()\n}\n\nfunc (l *lease) isFoundFree() bool {\n"
+   }
+  ],
+  "why_it_is_that_defect": "Where a claim by force without an epoch has to wait for a time that the service named, a `read` that names another session meanwhile changes nothing: the claim goes by force and without an epoch once the wait is over. Both forms are in it: the claim by force was told to wait (fourth run), or a soft claim before it was (fifth). Without a named wait everything is as before.",
+  "expect": "lease_scripts_test.go:731 in \"V1 a claim by force waits, and a read names a holder\": \"the host hears [\"held\"], not [\"lost B\" \"lost C\"]; \"me\" has the role in the end, not \"C\"; claims by force name \"none none\", not \"none\"\", and in \"K4e a soft claim waits, and then the host claims by force\": \"the host hears [\"held\"], not [\"lost B\"]; \"me\" has the role in the end, not \"B\"; claims by force name \"none\", not \"\"\""
+ },
+ {
+  "id": "K4-v87-5",
+  "case": "K4",
+  "broken": "one that names C's epoch at the next try, though the host's force was meant for B",
+  "test": "^TestLeaseK4SeventhAnotherSessionHasANewerEpochWhileTheForceWaits$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tcase l.found().order == 0 || l.found().epoch == 0 && !who.isTaken():\n",
+    "new": "\tcase l.found().order == 0 || l.found().epoch == 0 && !who.isTaken() || l.found().epoch != 0 && who.isTaken() && t.answer.epoch > l.found().epoch:\n"
+   }
+  ],
+  "why_it_is_that_defect": "A later `read` that names another holder with a higher epoch replaces the epoch that the claim by force names. So the wish is not over, and the next try names C's epoch and takes the role from C.",
+  "expect": "lease_wishes_test.go:32 `h.heardLast(heardLost, leaseC)` (Fatalf \"the host has heard {... kind:0 ...} last\"). Without that line :33 `noClaimFrom` would fail with the claim that names 1002."
+ },
+ {
+  "id": "K4-v87-6",
+  "case": "K4",
+  "broken": "one that sends such a claim after a wait without a new `read`",
+  "test": "^TestLeaseKnownOrders$/^V10_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": " || l.waitUntil(native.RoleCallVerbClaim).After(f.at) ||",
+    "new": " ||"
+   }
+  ],
+  "why_it_is_that_defect": "A claim by force without an epoch goes behind a wait that the service named on the answer from before the wait: no new `read` goes. Where a heartbeat's `read` has named the new holder meanwhile, the claim still stays out, and that is the difference to K4-v87-4.",
+  "expect": "lease_scripts_test.go:731 in \"V10 a claim by force waits, and no read has named the holder\": \"the host hears [\"held\"], not [\"lost B\"]; \"me\" has the role in the end, not \"B\"; claims by force name \"none\", not \"\"\"",
+  "from": "by-force-after-a-wait"
+ },
+ {
+  "id": "K4-v87-7",
+  "case": "K4",
+  "broken": "one that names no epoch in the ninth: it takes the role from C",
+  "test": "^TestLeaseAClaimByForceNamesTheEpochOfAFreeRole$/^N9_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "link: l.links, epoch: t.answer.epoch}",
+    "new": "link: l.links, epoch: map[bool]uint64{true: t.answer.epoch}[t.answer.holder.session != \"\"]}"
+   }
+  ],
+  "why_it_is_that_defect": "The claim by force names the epoch of its `read` only where that `read` names a holder. After \"nobody, epoch 1001\" it names none, so the service gives it the role whoever has it by then.",
+  "expect": "lease_scripts_test.go:731 in \"N9 the claim is held up on its way\": \"\"\" has the role in the end, not \"B\"; claims by force name \"none\", not \"1 1\"\" (B has lost the role, and the library releases it again, since the host has heard `lost` meanwhile)",
+  "from": "a-free-role-is-claimed-without-its-epoch"
+ },
+ {
+  "id": "K5-v87-2",
+  "case": "K5",
+  "broken": "one whose claim waits for a release that never goes again: the host never gets the role",
+  "test": "^TestLeaseK5AReleaseOfThePresentHoldHoldsTheClaimUntilItsAnswer$|^TestLeaseCases$/^K5_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\t\tif turn.is = l.isAdrift() && !isEnding; !turn.is {\n",
+    "new": "\t\tif turn.is = false; !turn.is {\n"
+   }
+  ],
+  "why_it_is_that_defect": "Once the host wants the role again, its release is not repeated any more, and the claim still waits for an answer to it. Where the release was lost, neither goes.",
+  "expect": "lease_test.go:908 `h.goesAt(15, \"release\")` (Fatalf \"at 15 a \"\" goes, not a \"release\"\"), and lease_scripts_test.go:731 in \"K5 a claim waits for the release\": \"the host hears [\"held\"], not [\"held\" \"held\"]; \"\" has the role in the end, not \"me\"; 1 calls of release go, not 2; 1 calls of claim go, not 2\"",
+  "doubt": "\"Never\" holds where no try of the release arrives. If the first one does arrive and only its answer is lost, the next heartbeat's `read` shows the role as free, and the library then claims it by rule 8, up to 90 seconds later. So the runs of TestCase_K5_TheReleaseArrivesLate, which look after five minutes, can pass."
+ },
+ {
+  "id": "K5-v87-3",
+  "case": "K5",
+  "broken": "one that asks nothing after the `superseded` in the sixth: a role that nobody wants stays with this process for good",
+  "test": "^TestLeaseK5SixthARestoredEpochIsFoundBehindASuperseded$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "o.epoch == l.known.epoch && l.looked.order < o.order && !l.isBarred() && !l.barred.byRead",
+    "new": "l.isWanted() && o.epoch == l.known.epoch && l.looked.order < o.order && !l.isBarred() && !l.barred.byRead"
+   }
+  ],
+  "why_it_is_that_defect": "The `read` behind a `superseded` goes only for a role that the host wants. Here the host has let it go, so nothing asks, and epoch 1 stays with this process.",
+  "expect": "lease_form_test.go:310 `h.goesAt(at, \"read\")` (Fatalf \"at 100 a \"\" goes, not a \"read\"\", or \"at 1810.5 ...\"; the runs stand in a map, so either can come first)",
+  "from": "nobody-looks-behind-the-superseded-of-a-release"
+ },
+ {
+  "id": "K5-v87-4",
+  "case": "K5",
+  "broken": "one that forgets the lost try after 12 minutes in the seventh: the host hears `held`, and its mail is never read",
+  "test": "^TestLeaseForm$/^A1_|^TestLeaseK5SeventhTheLooksGoOnWhileTheReleaseWaits$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease.go",
+    "old": "t.number == old, t.number == newest:",
+    "new": "t.number == old, false && t.number == newest:"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "\tl.forgets(now)\n\tl.decides(now)\n",
+    "new": "\tbefore := l.mail()\n\tif l.forgets(now); l.mail() != before {\n\t\tl.given = l.mail()\n\t}\n\tl.decides(now)\n"
+   }
+  ],
+  "why_it_is_that_defect": "The try of the release that had no answer is forgotten after 12 minutes. The library then counts the role as held and tells the host so, and the step that would start the mail is noted as told and never comes out, so no read of the mail goes.",
+  "expect": "lease_form_test.go:21 in \"A1 a forgotten release leaves the mail off\": \"in the end {session:me process:now} has the role, the host has heard \"held\", and the mail runs under 0\", and lease_form_test.go:343 (Fatalf \"at 810 a \"claim\" goes, not a \"read\"\")",
+  "doubt": "The author's build `a-forgotten-release-brings-the-role-back` has the first edit alone. In the present design that brings the role back WITH its mail, since the mail follows from what is known after each event, so it is not the defect of the sentence. The second edit is needed for \"its mail is never read\"."
+ },
+ {
+  "id": "K5-v87-5",
+  "case": "K5",
+  "broken": "in the eighth, one that takes that `read` for the answer to the claim: the late release frees the role, and nobody asks for it",
+  "test": "^TestLeaseK5EighthALookBesideAnOpenReleaseEndsNoWish$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "case isAfter && who == leaseOurs && !l.isRefused():\n\t\tl.word.held = l.word.held || l.holds()",
+    "new": "case isAfter && who == leaseOurs && !l.isRefused():\n\t\tl.word.held = true"
+   }
+  ],
+  "why_it_is_that_defect": "A `read` that names this process ends the wish also while a try of the release of that epoch has no answer. The late release then frees the role, and since no wish is open and the host has heard no loss, no claim follows.",
+  "expect": "lease_form_test.go:366 (Fatalf \"by force false: the host has heard {... kind:0 ...}\", since the wish is over)",
+  "from": "a-look-beside-an-open-release-ends-the-wish"
+ },
+ {
+  "id": "K7-v87-2",
+  "case": "K7",
+  "broken": "one whose claim by force names no epoch there: it takes the role from C",
+  "test": "^TestLeaseWhatNoJudgeAskedFor$/^G19b_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "link: l.links, epoch: t.answer.epoch}",
+    "new": "link: l.links, epoch: map[bool]uint64{false: t.answer.epoch}[t.answer.handedBack && l.isMe(t.answer.holder)]}"
+   }
+  ],
+  "why_it_is_that_defect": "Where the `read` before a claim by force shows this process's own lease as handed back, the claim names no epoch, so the service gives it the role although C has it by then. A role that nobody has (K4, ninth) is still named by its epoch.",
+  "expect": "lease_scripts_test.go:731 in \"G19b the claim is held up, and another session takes the role\": \"\"\" has the role in the end, not \"C\"; claims by force name \"none\", not \"1 1\"\", and \"the releases say [\"hand_back\" \"release\"], not [\"hand_back\"]\" (C has lost the role, and the library releases it again, since the host has heard `lost` meanwhile)"
+ },
+ {
+  "id": "K8-v87-2-a",
+  "case": "K8",
+  "broken": "a program that ends the old session before the new one has had its word, or whose C claims at once and names B: the other program's session gets the role",
+  "test": "^TestCase_K8$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/session.go",
+    "old": "\t<-sent\n\ts.mu.Lock()\n\ts.link = l\n",
+    "new": "\t<-sent\n\tif s.cfg.PreviousSession != \"\" {\n\t\trequest := native.HeartbeatRequest{RequestID: newRequestID(), End: s.cfg.ClientInstanceID}\n\t\tsubject, err := native.SessionServiceSubject(native.HeartbeatVerb, s.cfg.PreviousSession, l.rights.Context)\n\t\tbody, wrong := native.EncodeHeartbeatRequest(request)\n\t\tif err == nil && wrong == nil {\n\t\t\t_, _ = l.conn.Send(subject, nil, body, request.RequestID)\n\t\t}\n\t}\n\ts.mu.Lock()\n\ts.link = l\n"
+   }
+  ],
+  "why_it_is_that_defect": "The closest edit for the half \"ends the old session before the new one has had its word\": the new session itself says `end` for the session that it replaces, on its first connection and before its claims go.",
+  "expect": "service_test.go:171 \"a request goes out on ..., want ...\", since the stand-in takes no request for another session. That is no assertion of the run.",
+  "doubt": "The defect is one of the program, which starts the sessions and ends them, and not of the library: a Session knows only the one id in Config.PreviousSession. No test of this package plays two sessions of one program beside another program's session, so runs three and four have no test, and the package's text on what a host has to do (doc.go) does not name this order either. TestCase_K8 catches this edit only by the subject of the request. The stand-in does not let a soft claim win because of an `end`."
+ },
+ {
+  "id": "K8-v87-2-b",
+  "case": "K8",
+  "broken": "a program that ends the old session before the new one has had its word, or whose C claims at once and names B: the other program's session gets the role",
+  "test": "^TestCase_K8$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\tif !l.wasHeld {\n\t\tturn.call.previous = l.previous\n\t}\n",
+    "new": "\tif !l.wasHeld && l.previous != \"\" {\n\t\tturn.call.previous = l.me.session\n\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "The closest edit for the half \"whose C claims at once and names B\": the claim goes at once and names a session that does not hold the role, so it is refused in the name of the one that does.",
+  "expect": "cases_claims_test.go:591 (heard [lost], want [held]), then :596 (the lease is still the last session's) and :604 \"a claim of ... is ..., want one that names the last session and this process\"",
+  "doubt": "The defect is one of the program, which starts the sessions and ends them, and not of the library: a Session knows only the one id in Config.PreviousSession. No test of this package plays two sessions of one program beside another program's session, so runs three and four have no test, and the package's text on what a host has to do (doc.go) does not name this order either. This edit has only the effect that C's claim has in the fourth run, and it is close to K8-v87-1: it fails for the wrong name, and not because C did not wait for B's word."
+ },
+ {
+  "id": "K8-v87-3",
+  "case": "K8",
+  "broken": "one that asks again after each such refusal, without an end",
+  "test": "^TestCase_K8_TheLastSessionRunsInAnotherProcess$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "!isSoft && (who == leaseHidden || l.mayWinFrom(t.answer))",
+    "new": "!isSoft && (who == leaseHidden || l.mayWinFrom(t.answer)) || !l.wasHeld && l.previous != \"\" && t.answer.holder.session == l.previous"
+   }
+  ],
+  "why_it_is_that_defect": "A claim that is refused in the name of the session that it names does not end the wish: another one goes, and so each time, first at once and then with the pauses of rule 10, without an end. The host never hears `lost`.",
+  "expect": "cases_claims_test.go:632 `tenureLostTo(t, r, reviewer, tenureLast)` (\"the host heard nothing of ACME.reviewer\")",
+  "doubt": "By the rule the program asks again, with a new Session or a new claim, and the library must not. So this edit puts the endless asking into the library. The test plays the last step of the fifth run (A is named and refused in A's name) and does not count the claims: it sees the missing `lost`. A program that asks without an end is caught by nothing in this package."
+ },
+ {
+  "id": "K10-v87-2",
+  "case": "K10",
+  "broken": "one that asks again at once after an answer that is worth nothing",
+  "test": "^TestCase_K10_TheLooksBeforeAClaimByForceKeepNamingTheEndedEpoch$|^TestLeaseKnownOrders$/^V16_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "\t\tq.at = l.pauseAfter(r, l.looksSince(since.order))\n",
+    "new": "\t\tif q.at = l.pauseAfter(r, l.looksSince(since.order)); !r.isOpen() {\n\t\t\tq.at = r.answered.at\n\t\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A `read` whose answer said nothing new, such as the old epoch of this session, goes again at once. A `read` without an answer keeps its pauses of 5, 10 and 20 seconds.",
+  "expect": "cases_claims_test.go:5639 (Fatalf from tenurePauses, which counts the reads here: \"... claims went out, want 3\"), and lease_scripts_test.go:731 in \"V16 old answers after a claim by force\": \"... calls of read go, more than 12\""
+ },
+ {
+  "id": "K10-v87-3",
+  "case": "K10",
+  "broken": "in the fourth, one that takes the 61 seconds for a quiet minute",
+  "test": "^TestLeaseK10TheAnswerToEachFirstTryComesAfterAMinute$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "\t\t\tl.followed[n-1].went = l.now(now)\n",
+    "new": "\t\t\tl.followed[n-1].went.order = l.orders\n"
+   }
+  ],
+  "why_it_is_that_defect": "The age of the last claim is counted from its first try. The answer comes 61 seconds after that, so the minute counts as quiet, though the claim was repeated in it, and the next claim goes at once.",
+  "expect": "lease_test.go:2201 `h.nextClaimAt(at+61.25, at+61+pause)` (Fatalf \"at 71.25 a \"claim\" goes, and the next at ..., not a claim at 76\")"
+ },
+ {
+  "id": "K10-v87-4",
+  "case": "K10",
+  "broken": "in the fifth, one that claims at once for each hold in doubt: five claims a second for as long as that lasts",
+  "test": "^TestLeaseK10AHeartbeatEachSecond$|^TestLeaseK10AHoldInDoubtIsClaimedWithTheSamePauses$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_due.go",
+    "old": "isNewer && cause == l.reason() {",
+    "new": "false {"
+   }
+  ],
+  "why_it_is_that_defect": "The soft claim for a hold in doubt goes at once behind each `read` that shows the doubt, and rule 10's pauses do not hold for it.",
+  "expect": "lease_steady_test.go:284 \"me over: the claims go at ..., and pause 0 is 0.0 s, not 5.0\", and lease_test.go:2051 \"the claims go at ..., not at [10 15 25 45 85 145 205]\" (there claim and read follow each other in one moment)",
+  "from": "a-doubt-has-no-pauses"
+ },
+ {
+  "id": "K10-v87-5",
+  "case": "K10",
+  "broken": "in the third, one that is silent for as long as the refusals go on",
+  "test": "^TestCase_K10_EachClaimIsRefusedInTheOwnName$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/holder.go",
+    "old": "(answer.isDefinite() && h.lease.isStillPending() || h.unheardAt.IsZero() && len(out.words) == 0)",
+    "new": "(answer.isDefinite() || h.unheardAt.IsZero() && len(out.words) == 0)"
+   }
+  ],
+  "why_it_is_that_defect": "Each definite answer counts as a step of a role that the host wants and does not hold, so also a refusal in the name of this session and process. The two minutes begin anew with each refusal, and those come at most 75 seconds apart.",
+  "expect": "cases_claims_test.go:1020 (Fatalf) in both runs: \"in ten minutes of refusals the host heard [], want once that the role stands still\""
+ }
+]

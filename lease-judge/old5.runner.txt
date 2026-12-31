@@ -1,0 +1,18 @@
+legion-remote-test: source bundle: staged 20261230T050002Z-4bb1f62bafd8-6837 in 618 s; the pod reads in/legion-remote-test/src/history-16fd2352ac81ba426f290076beaba3250f70c896-20261230.bundle, in/legion-remote-test/src/run-20261230T050002Z-4bb1f62bafd8-6837.bundle and 1 tip pack(s) from the build I/O bucket of its region over Private Google Access
+legion-remote-test: job builds/legion-rt-f8m85: sh at 4bb1f62bafd8 on build-nosandbox-spot (native), test container 30 CPU 48Gi; run 20261230T050002Z-4bb1f62bafd8-6837
+legion-remote-test: following the log into /legion/scratch/tmp/t9024/plan360/endings/late/old5.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker theorem-us-central1
+legion-remote-test: waiting: pod lookup unavailable on theorem-us-central1
+legion-remote-test: attempt 1: pod legion-rt-f8m85-j9fq8 on node gke-theorem-us-centr-nap-andard-60-ls-6130f735-5kvt runs the test
+legion-remote-test: the follow of pod legion-rt-f8m85-j9fq8 stopped (exit 1: error: error from server (NotFound): pods "legion-rt-f8m85-j9fq8" not found in namespace "builds"): the pod is gone from the worker
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 5 lines of /legion/scratch/tmp/t9024/plan360/endings/late/old5.log ----
+legion-remote-test: usage: 57 s, mean 8.32 cores, busiest minute 0.00 cores, memory peak 0.65 GiB (the test container cgroup), anon 0.05 GiB, file 2.20 GiB at the memory peak, PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 05:13:26Z +85s disk: /work/src 766M, /work/gopath 124M, /work/gocache 217M, /work/tmp 16M, /work/home 68K, /work/cache 4.0K, 
+legion-remote-test: 05:13:28Z +87s go cache: stored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.3/sh.tar.gz, generation 1798607608730178: 1266 selected entries, 41123529 compressed bytes, in 2 s
+legion-remote-test: 05:13:28Z +87s pod legion-rt-f8m85-j9fq8 ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/t9024/plan360/endings/late/old5.log (copied from gs://theorem-build-io/out/legion/20261230T050002Z-4bb1f62bafd8-6837/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: job cleanup: deleted job builds/legion-rt-f8m85 on the manager theorem-multikueue

@@ -1,0 +1,342 @@
+package nativeclient
+
+import (
+	"context"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Part drives the lease part alone, with nothing of the old holder: one role, its calls, its timers and the first read of its mail.
+type Part struct {
+	mu      sync.Mutex
+	cfg     Config
+	role    Role
+	l       lease
+	rights  Rights
+	conn    Connection
+	link    int
+	timer   *time.Timer
+	still   *time.Timer
+	told    bool
+	mailOf  uint64
+	mailRun int
+	ended   bool
+	quiet   chan struct{}
+}
+
+func StartPart(cfg Config, role Role) (*Part, error) {
+	p := &Part{cfg: cfg, role: role, rights: cfg.Rights, quiet: make(chan struct{})}
+	p.l = newLease(cfg.Session, cfg.ClientInstanceID, cfg.PreviousSession, leaseDefaults())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(cfg.Roles) > 0 {
+		p.takes(p.l.claim(false, time.Now()))
+	}
+	go p.dial(p.link)
+	return p, nil
+}
+
+func (p *Part) with(f func() leaseOut) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
+	p.takes(f())
+}
+
+func (p *Part) Claim(_ Role, byForce bool) error {
+	p.with(func() leaseOut { return p.l.claim(byForce, time.Now()) })
+	return nil
+}
+
+func (p *Part) Release(Role) {
+	p.with(func() leaseOut { return p.l.letsGo(false, time.Now()) })
+}
+
+func (p *Part) HandBack(Role) {
+	p.with(func() leaseOut { return p.l.letsGo(true, time.Now()) })
+}
+
+func (p *Part) SetRights(r Rights) {
+	p.with(func() leaseOut {
+		p.rights = r
+		p.link++
+		if p.conn != nil {
+			p.conn.Close()
+			p.conn = nil
+		}
+		out := p.l.changesRights(time.Now())
+		p.l.disconnects(time.Now())
+		go p.dial(p.link)
+		return out
+	})
+}
+
+func (p *Part) End(ctx context.Context) {
+	deadline, _ := ctx.Deadline()
+	p.with(func() leaseOut { return p.l.finishes(time.Until(deadline), time.Now()) })
+	select {
+	case <-ctx.Done():
+	case <-p.quiet:
+	}
+	p.Close()
+}
+
+func (p *Part) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ended = true
+	p.link++
+	for _, t := range []*time.Timer{p.timer, p.still} {
+		if t != nil {
+			t.Stop()
+		}
+	}
+	if p.conn != nil {
+		p.conn.Close()
+	}
+}
+
+func (p *Part) dial(link int) {
+	if link > 0 {
+		time.Sleep(100 * time.Millisecond)
+	}
+	p.mu.Lock()
+	rights, is := p.rights, link == p.link && !p.ended
+	p.mu.Unlock()
+	if !is {
+		return
+	}
+	conn, err := p.cfg.Dial(context.Background(), rights, Events{
+		Push: func(raw []byte) {
+			push, err := native.DecodeRolePush(raw)
+			p.with(func() leaseOut {
+				if err == nil && link == p.link && push.HolderEpoch == p.l.epoch() && p.mailOf == push.HolderEpoch {
+					p.catchUp(push.HolderEpoch, 0)
+				}
+				return p.l.waited(time.Now())
+			})
+		},
+		Lost: func(error) {
+			p.with(func() leaseOut {
+				if link != p.link {
+					return leaseOut{}
+				}
+				p.link++
+				p.conn = nil
+				go p.dial(p.link)
+				return p.l.disconnects(time.Now())
+			})
+		},
+		Failed: func(error) {},
+	})
+	if err != nil {
+		return
+	}
+	p.with(func() leaseOut {
+		if link != p.link {
+			conn.Close()
+			return leaseOut{}
+		}
+		p.conn, p.mailOf = conn, 0
+		return p.l.connects(time.Now())
+	})
+	every := p.cfg.Times.Heartbeat
+	if every == 0 {
+		every = 90 * time.Second
+	}
+	var beat func()
+	beat = func() {
+		p.with(func() leaseOut {
+			if link != p.link {
+				return leaseOut{}
+			}
+			time.AfterFunc(every, beat)
+			return p.l.beats(time.Now())
+		})
+	}
+	time.AfterFunc(every, beat)
+}
+
+func (p *Part) takes(out leaseOut) {
+	kinds := map[leaseHeard]WordKind{heardHeld: WordHeld, heardPending: WordPending, heardLost: WordLost, heardNotAllowed: WordNotAllowed}
+	for _, n := range out.words {
+		w := Word{Kind: kinds[n.kind], Role: p.role}
+		if n.kind == heardLost && n.holder.session != "" {
+			w.Holder = &native.RoleLeaseHolder{Session: n.holder.session, ClientInstanceID: n.holder.process, HolderState: native.HolderLive}
+		}
+		p.cfg.Host.Tell(w)
+	}
+	switch out.mail {
+	case leaseHold:
+		if p.mailOf != out.epoch {
+			p.catchUp(out.epoch, 0)
+		}
+	case leaseSuspend, leaseLeave, leaseDrop:
+		p.mailOf = 0
+		p.mailRun++
+	}
+	p.goes()
+}
+
+func (p *Part) part() uint32 { return rand.Uint32N(leaseWhole) }
+
+func (p *Part) goes() {
+	for range 40 {
+		now := time.Now()
+		due := p.l.next(now, leaseMail{})
+		if due.call.verb == "" {
+			if p.timer != nil {
+				p.timer.Stop()
+			}
+			if !due.at.IsZero() {
+				p.timer = time.AfterFunc(due.at.Sub(now), func() { p.with(func() leaseOut { return p.l.waited(time.Now()) }) })
+			}
+			if p.l.ending.order != 0 && p.conn != nil && due.at.IsZero() && len(due.await) == 0 {
+				select {
+				case <-p.quiet:
+				default:
+					close(p.quiet)
+				}
+			}
+			break
+		}
+		p.sends(due.call)
+	}
+	_, since, _ := p.l.stillSince(time.Now(), leaseMail{})
+	if p.still != nil {
+		p.still.Stop()
+	}
+	switch left := time.Until(since.Add(2 * time.Minute)); {
+	case since.IsZero() && p.told:
+		p.told = false
+		p.cfg.Host.Tell(Word{Kind: WordMoves, Role: p.role})
+	case since.IsZero(), p.told:
+	case left <= 0:
+		p.told = true
+		p.cfg.Host.Tell(Word{Kind: WordStill, Role: p.role, Since: since})
+	default:
+		p.still = time.AfterFunc(left, func() { p.with(func() leaseOut { return p.l.waited(time.Now()) }) })
+	}
+}
+
+func (p *Part) call(verb string, body []byte, err error) (Pending, error) {
+	if err != nil {
+		panic(err)
+	}
+	subject, err := native.RoleCallSubject(verb, p.cfg.Session, p.rights.Context)
+	if err != nil {
+		panic(err)
+	}
+	if p.conn == nil {
+		return nil, ErrNoAnswer
+	}
+	return p.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {p.rights.Authority}}, body, newRequestID())
+}
+
+func (p *Part) sends(c leaseCall) {
+	var body []byte
+	var err error
+	switch c.verb {
+	case native.RoleCallVerbClaim:
+		q := native.RoleClaimRequest{Role: p.role.Name, Project: p.role.Project, ClientInstanceID: p.cfg.ClientInstanceID, Mode: c.mode, PreviousSessionID: c.previous}
+		if c.seen != 0 {
+			q.IfEpoch = &c.seen
+		}
+		body, err = native.EncodeRoleClaimRequest(q)
+	case native.RoleCallVerbRead:
+		body, err = native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: p.role.Name, Project: p.role.Project})
+	case native.RoleCallVerbRelease:
+		body, err = native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: native.HeldRole{Role: p.role.Name, Project: p.role.Project, HolderEpoch: c.epoch}, Mode: c.mode})
+	}
+	answer, err := p.call(c.verb, body, err)
+	if err != nil {
+		p.l.unsent(c, p.part(), time.Now())
+		return
+	}
+	number, link := p.l.sent(c, p.part(), time.Now()), p.link
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		raw, err := answer.Answer(ctx)
+		if err != nil {
+			return
+		}
+		var a leaseAnswer
+		switch c.verb {
+		case native.RoleCallVerbClaim:
+			x, bad := native.DecodeRoleClaimAnswer(raw)
+			a, err = claimAnswerOf(x), bad
+		case native.RoleCallVerbRead:
+			x, bad := native.DecodeRoleLeaseRead(raw)
+			a, err = readAnswerOf(x), bad
+		default:
+			x, bad := native.DecodeRoleEndAnswer(raw)
+			a, err = endAnswerOf(x), bad
+		}
+		if err != nil {
+			return
+		}
+		p.with(func() leaseOut {
+			if link != p.link {
+				return p.l.waited(time.Now())
+			}
+			return p.l.answered(number, a, time.Now())
+		})
+	}()
+}
+
+// catchUp reads the mail of a hold, again after five seconds and longer without an answer, or after a named wait.
+func (p *Part) catchUp(epoch uint64, tries int) {
+	p.mailOf = epoch
+	p.mailRun++
+	run, link, rights := p.mailRun, p.link, p.l.changes
+	body, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: p.role.Name, Project: p.role.Project, HolderEpoch: epoch}})
+	answer, err := p.call(native.RoleCallVerbCatchup, body, err)
+	again := func(wait time.Duration) {
+		time.AfterFunc(wait, func() {
+			p.with(func() leaseOut {
+				if run == p.mailRun && link == p.link {
+					p.catchUp(epoch, tries+1)
+				}
+				return p.l.waited(time.Now())
+			})
+		})
+	}
+	if err != nil {
+		again(5 * time.Second)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		raw, err := answer.Answer(ctx)
+		if err != nil {
+			again(min(5*time.Second<<min(tries, 3), 30*time.Second))
+			return
+		}
+		x, err := native.DecodeRoleCatchupAnswer(raw)
+		if err != nil {
+			return
+		}
+		if x.Result == native.RoleCatchupResultUnavailable {
+			again(waitOf(x.RetryAfterMs).wait)
+			return
+		}
+		if x.Result == native.RoleCatchupResultPage {
+			return
+		}
+		p.with(func() leaseOut {
+			if link != p.link {
+				return p.l.waited(time.Now())
+			}
+			return p.l.mailEnds(leaseMailEnd{epoch: epoch, rights: rights, result: string(x.Result), isPage: true}, time.Now())
+		})
+	}()
+}

@@ -1,0 +1,414 @@
+[
+ {
+  "id": "K13-v87-2",
+  "case": "K13",
+  "broken": "one that lets the last answer decide, whenever its question went out",
+  "test": "^TestLeaseCases$/^K13b_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tif l.known.isNewcomer {\n\t\treturn t.order > l.known.order\n\t}\n\treturn t.number >= l.known.call\n",
+    "new": "\treturn true\n"
+   }
+  ],
+  "why_it_is_that_defect": "isLater is the one place that asks which question went out later. Always true, it lets each answer under the known epoch replace the holder before it, so the slow read's B, asked at 90, comes after the refusal's C and wins.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"lost B\" \"lost C\" \"lost B\"], not [\"held\" \"lost B\" \"lost C\"] (the run at lease_cases_test.go:40)"
+ },
+ {
+  "id": "K13-v87-3",
+  "case": "K13",
+  "broken": "one that takes a refusal of an earlier try for word of the holder",
+  "test": "^TestLeaseCases$/^K13c_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tisSoft, isWish := t.call.mode != native.RoleClaimModeHard,",
+    "new": "\tisLast = true\n\tisSoft, isWish := t.call.mode != native.RoleClaimModeHard,"
+   }
+  ],
+  "why_it_is_that_defect": "Each refusal in another's name is judged as the answer to the last try: the refusal of the first try at 26 names B as the holder and answers the host's wish, though the repeat is still on its way and has won.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"lost B\" \"lost B\"], not [\"held\" \"lost B\" \"held\"], and a release goes though none may (:656 \"calls of release go, more than 0\"; the run at lease_cases_test.go:41)"
+ },
+ {
+  "id": "K13-v87-4",
+  "case": "K13",
+  "broken": "one that takes a refusal for a loss although the library has learned a higher epoch since its question went out",
+  "test": "^TestLeaseCases$/^K13d_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "if isLast && t.knew == l.known.epoch && (",
+    "new": "if isLast && ("
+   }
+  ],
+  "why_it_is_that_defect": "The refusal of the last try counts whatever the library has learned since that try went out: B's name, asked before epoch 2 was known, ends the hold of epoch 2.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"lost B\"], not [\"held\"] (the run at lease_cases_test.go:42)",
+  "from": "a-refusal-from-before-a-higher-epoch"
+ },
+ {
+  "id": "K13-v87-5",
+  "case": "K13",
+  "broken": "one whose claim ends with an earlier try's `held`, so that the refusal of the last try tells nothing",
+  "test": "^TestLeaseCases$/^K13e_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\t\tl.word.held = l.word.held || t.call.word == l.word.number && !l.isBarred()\n",
+    "new": "\t\tl.word.held = l.word.held || t.call.word == l.word.number && !l.isBarred()\n\t\tfor i := range l.tries {\n\t\t\tif x := &l.tries[i]; x.call.verb == t.call.verb && x.call.word == t.call.word && x.number > t.number && x.isOpen() {\n\t\t\t\tx.answer, x.answered = t.answer, l.now(now)\n\t\t\t}\n\t\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A held for an earlier try closes the later tries of the same claim with its own answer. The refusal of the repeat then comes to a try that is no longer open, and answered() passes over it.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"held\"], not [\"held\" \"held\" \"lost B\"] (the run at lease_cases_test.go:43)"
+ },
+ {
+  "id": "K13-v87-6",
+  "case": "K13",
+  "broken": "one that drops the higher epoch of a late `read`",
+  "test": "^TestLeaseKnownOrders$/^A2_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tcase epoch > l.known.epoch:\n\t\tcounts = true",
+    "new": "\tcase epoch > l.known.epoch:\n\t\tcounts = l.isLater(t)"
+   }
+  ],
+  "why_it_is_that_defect": "A higher epoch counts only if its question went out last. The read of the loss went out before the claim that was answered held, so its answer with C's higher epoch is dropped.",
+  "expect": "lease_scripts_test.go:731, with the words of :601: the host hears \"lost C\" at 180.10, not by 92.2 (the run at lease_scripts_test.go:669)",
+  "from": "higher-epoch-by-age",
+  "doubt": "A2 plays the sixth run with one difference: the read of the loss has had its next try, which was answered, before the first try's answer comes. So the exact run (\"before its next try went out\") isn't played. The build is caught all the same."
+ },
+ {
+  "id": "K13-v87-7-a",
+  "case": "K13",
+  "broken": "one that passes over the refusal of an earlier try although the session held an epoch when that try went out, or does so once the later try is answered, so that the host believes in its old hold until the next heartbeat",
+  "test": "^TestLeaseCases$/^K13g_|^TestLeaseKnownOrders$/^T4_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "held := t.held(); held != 0 && l.epoch() == held {",
+    "new": "held := t.held(); isLast && held != 0 && l.epoch() == held {"
+   }
+  ],
+  "why_it_is_that_defect": "A refusal ends the own epoch only if it answers the last try. The one for the first try is passed over in either order, though the session held epoch 1 when that try went out.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"held\"], not [\"held\" \"held\" \"lost B\"] (K13g, lease_cases_test.go:44) and not [\"held\" \"lost B\"] (T4, lease_scripts_test.go:719)",
+  "from": "a-loss-only-by-the-newest-try",
+  "also": [
+   "K13-v87-7"
+  ]
+ },
+ {
+  "id": "K13-v87-7-b",
+  "case": "K13",
+  "broken": "one that passes over the refusal of an earlier try although the session held an epoch when that try went out, or does so once the later try is answered, so that the host believes in its old hold until the next heartbeat",
+  "test": "^TestLeaseCases$/^K13g_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "held := t.held(); held != 0 && l.epoch() == held {",
+    "new": "held := t.held(); held != 0 && l.epoch() == held && (isLast || l.latest(native.RoleCallVerbClaim).isOpen()) {"
+   }
+  ],
+  "why_it_is_that_defect": "The refusal of an earlier try ends the own epoch only while the last claim is still open. Once the later try has been answered held, the refusal behind it is passed over and the old hold goes on until the heartbeat.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"held\"], not [\"held\" \"held\" \"lost B\"] (the run at lease_cases_test.go:44)",
+  "also": [
+   "K13-v87-7"
+  ]
+ },
+ {
+  "id": "K13-v87-8",
+  "case": "K13",
+  "broken": "one that takes such a refusal for the end of an epoch that another session holds",
+  "test": "^TestLeaseCases$/^K13c_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "held := t.held(); held != 0 && l.epoch() == held {",
+    "new": "held := t.held(); (held != 0 || !isLast && t.who.isTaken()) && l.epoch() == held {"
+   }
+  ],
+  "why_it_is_that_defect": "Where the first try went out while B held epoch 2, its refusal is judged like the end of an own hold: loses() takes epoch 2 for over and asks at once who has the role, though this session never held it.",
+  "expect": "lease_scripts_test.go:731, with the words of :660: 2 calls of read go, more than 1 (the run at lease_cases_test.go:41)",
+  "doubt": "His build an-earlier-refusal-without-a-hold-is-a-loss is close, but it also takes the last try's refusal so; that's why this one is mine. Only the count of the reads can catch it, since the read finds the hold that the repeat has won, and the host hears held in time."
+ },
+ {
+  "id": "K13-v87-9",
+  "case": "K13",
+  "broken": "one that passes over a higher epoch, since the refusal's question went out later",
+  "test": "^TestLeaseCases$/^K13h_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tcase epoch > l.known.epoch:\n\t\tcounts = true\n",
+    "new": "\tcase epoch > l.known.epoch:\n\t\tcounts = l.known.refusal <= t.number\n"
+   }
+  ],
+  "why_it_is_that_defect": "A read with a higher epoch is left out if a refusal that decided who has the role answers a claim that went out after that read. Behind a held or another read the higher epoch still counts, so this is not the defect of K13-v87-6.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"lost B\" \"lost C\"], not [\"held\" \"lost B\" \"lost C\" \"lost D\"] (the run at lease_cases_test.go:45)"
+ },
+ {
+  "id": "K13-v87-10",
+  "case": "K13",
+  "broken": "one that claims again in the ninth",
+  "test": "^TestLeaseCases$/^K13i_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tdefault:\n\t\tl.serves(t, now)\n",
+    "new": "\tdefault:\n\t\tif l.known.who != leaseOther {\n\t\t\tl.serves(t, now)\n\t\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A held that another session has overtaken does not answer the host's wish. The wish stays open, the claim goes again at 103, and the host hears of B only by its refusal.",
+  "expect": "lease_scripts_test.go:731, with the words of :601 and :660: the host hears \"lost B\" at 103.10, not by 99.1; 3 calls of claim go, more than 2 (the run at lease_cases_test.go:46)"
+ },
+ {
+  "id": "K13-v87-11",
+  "case": "K13",
+  "broken": "one that says `lost` in the tenth, so that nobody has the role",
+  "test": "^TestLeaseCases$/^K13j_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tdefault:\n\t\tl.serves(t, now)\n",
+    "new": "\tdefault:\n\t\tl.serves(t, now)\n\t\tif t.call.word == l.word.number && l.isWishOpen() && l.known.who == leaseNobody && l.known.epoch > epoch {\n\t\t\tl.word.isLost, l.word.over = true, l.now(now)\n\t\t}\n"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_events.go",
+    "old": "case who == leaseNobody && last == heardHeld && !l.known.isFreed && !isFollowed,",
+    "new": "case who == leaseNobody && (last == heardHeld && !l.known.isFreed && !isFollowed || l.word.isLost),"
+   }
+  ],
+  "why_it_is_that_defect": "Behind an overtaken held the library takes \"nobody\" under a higher epoch for the end of the wish and tells lost without a name. After that word it no longer wants the role, so no claim goes and nobody has it. Both edits are needed: without the second one the wish is over, nothing is told, and the claims go on.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"lost\"], not [\"held\"]; :612: \"\" has the role in the end, not \"me\" (the run at lease_cases_test.go:47)"
+ },
+ {
+  "id": "K13-v87-12",
+  "case": "K13",
+  "broken": "one that names B in the eleventh, since the `read` went out later",
+  "test": "^TestLeaseKnownOrders$/^X1_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "(isNew || !isFreedSince",
+    "new": "(isNew && false || !isFreedSince"
+   }
+  ],
+  "why_it_is_that_defect": "A refusal that names a new holder has no right of way any more and counts only by its question. The read at 90 went out after the claim of 87, so B stays the known holder, and the refusal in C's name ends the wish with B.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"lost B\" \"lost B\"], not [\"held\" \"lost B\" \"lost C\"] (the run at lease_scripts_test.go:696)",
+  "from": "a-refusal-only-by-its-question"
+ },
+ {
+  "id": "K13-v87-13",
+  "case": "K13",
+  "broken": "one that says `lost` in the twelfth",
+  "test": "^TestLeaseCases$/^K13l_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tdefault:\n\t\tl.serves(t, now)\n",
+    "new": "\tdefault:\n\t\tif t.call.word == l.word.number && l.isWishOpen() && l.known.who == leaseTwin {\n\t\t\tl.known.who = leaseOther\n\t\t}\n\t\tl.serves(t, now)\n"
+   }
+  ],
+  "why_it_is_that_defect": "Behind an overtaken held the other process of this session is taken for another session: the wish is over with lost, where the role should be pending. A refusal or a read that names that process still makes the role pending, so only the twelfth run changes.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"lost me\"], not [\"pending\" \"held\"]; the claims stop, so :612 names nobody in the end, not \"me\" (the run at lease_cases_test.go:48)"
+ },
+ {
+  "id": "K13-v87-14",
+  "case": "K13",
+  "broken": "one that claims again in the thirteenth",
+  "test": "^TestLeaseKnownOrders$/^V13_|^TestLeaseCases$/^K13r_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tdefault:\n\t\tl.serves(t, now)\n",
+    "new": "\tdefault:\n\t\tif l.known.who != leaseUnknown {\n\t\t\tl.serves(t, now)\n\t\t}\n"
+   }
+  ],
+  "why_it_is_that_defect": "A held for an epoch that a superseded has ended does not answer the wish while nobody knows who has the role. The wish outlives the five seconds, so a claim goes once they are over.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"lost\" \"lost B\"], not [\"held\" \"lost\"]; :660: 3 calls of claim go, more than 2 (V13, lease_scripts_test.go:704), and 4, more than 3 (K13r, lease_cases_test.go:51)"
+ },
+ {
+  "id": "K13-v87-15",
+  "case": "K13",
+  "broken": "one that says `lost` in the fourteenth, so that nobody has the role",
+  "test": "^TestLeaseK13ARefusalBehindAReadThatFoundNobodyIsNoLoss$|^TestLeaseK13TheRefusalBesideARelease$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tisLower := l.known.named != 0 && l.known.named < l.known.epoch\n\tisFreedSince := slices.ContainsFunc(l.released, func(e leaseEnd) bool { return e.epoch == t.named && t.order < e.order })\n\tif isLast && t.knew == l.known.epoch && (isNew || !isFreedSince && (isLower || l.isLater(t))) {\n",
+    "new": "\tif isLast && t.knew == l.known.epoch {\n"
+   }
+  ],
+  "why_it_is_that_defect": "The refusal of the last try always names the holder, also where a read that went out later has said that this holder let the role go. B counts as the holder again and the wish ends with B.",
+  "expect": "lease_test.go:124: the refusal ends the wish: {... words:[{... holder:{session:B process:b} ...}]}; in the second test :1321, where the goesAt(97) finds no claim: at 97 a \"\" goes, not a \"claim\"",
+  "doubt": "The first test sets what is known by hand and leaves the epoch of that knowledge (named) at 0, so the note of the release doesn't protect it; there only the question's age does. A build that drops one of the two guards is caught by one of these tests alone. This one drops both, so it has the defect in real calls too. The first test stops at the claim and doesn't play that it wins."
+ },
+ {
+  "id": "K13-v87-16",
+  "case": "K13",
+  "broken": "one that believes in its old hold after a refusal without a name",
+  "test": "^TestLeaseCases$/^K13[op]_|^TestLeaseKnownOrders$/^V18_",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tisNew := who != t.who || t.answer.holder != t.holder\n",
+    "new": "\tif who == leaseHidden && l.epoch() != 0 {\n\t\tif isLast {\n\t\t\tl.serves(t, now)\n\t\t}\n\t\treturn\n\t}\n\tisNew := who != t.who || t.answer.holder != t.holder\n"
+   }
+  ],
+  "why_it_is_that_defect": "While the library holds an epoch, a refusal without a name ends nothing, for an earlier try as for the last one. It still answers the wish, so the claims don't go round, and the host hears held again.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"held\" \"held\"], not [\"held\" \"lost\"] (K13o and K13p, lease_cases_test.go:49 and :52; V18, lease_scripts_test.go:709)"
+ },
+ {
+  "id": "K13-v87-17",
+  "case": "K13",
+  "broken": "one that believes in B for good in the sixteenth",
+  "test": "^TestLeaseRunK13SixteenthAnOlderReadSaysNobody$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tcase epoch == l.known.epoch:\n",
+    "new": "\tcase who == leaseNobody && epoch == l.known.epoch && l.known.who == leaseOther:\n\tcase epoch == l.known.epoch:\n"
+   }
+  ],
+  "why_it_is_that_defect": "A read that says \"nobody\" under the epoch of a known other session never counts, neither the older one that comes late nor any later one. So B stays the holder for good.",
+  "expect": "lease_runs_test.go:114, through knows() (lease_test.go:412): the library knows {... epoch:1 ... holder:{session:B process:b} ...}",
+  "doubt": "The test stops after the older answer and asks that this one counts at once. It doesn't play the next heartbeat's read. So it also fails a library that leaves only the older answer out, which the list allows, and it doesn't show \"for good\"."
+ },
+ {
+  "id": "K13-v87-18",
+  "case": "K13",
+  "broken": "one that names B in the seventeenth",
+  "test": "^TestLeaseRunK13SeventeenthAReadWithALowerEpochBehindARefusal$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "counts = t.knew == l.known.epoch && l.isLater(t) && t.order > l.known.refused",
+    "new": "counts = t.knew == l.known.epoch && t.number >= l.known.call"
+   }
+  ],
+  "why_it_is_that_defect": "A read with a lower epoch counts against a refusal by the order of the two questions alone, and not only if it went out after the refusal had come. The read of 5.5 went out after the claim of 5, so B with epoch 1 takes the place of C.",
+  "expect": "lease_runs_test.go:129, through heardLast() (lease_test.go:83): the host has heard {... kind:3 holder:{session:B process:b} ...} last"
+ },
+ {
+  "id": "K13-v87-19",
+  "case": "K13",
+  "broken": "one that claims in the eighteenth",
+  "test": "^TestLeaseRunK13EighteenthAnOlderNoLeaseBehindASuperseded$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tif who == leaseNobody && epoch <= l.known.epoch && (isOurs || l.known.who == leaseAgain) {",
+    "new": "\tisBefore := isNoLease && l.known.who == leaseUnknown && t.order < l.ousted.order\n\tif who == leaseNobody && epoch <= l.known.epoch && (isOurs || isBefore || l.known.who == leaseAgain) {"
+   },
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "counts = t.knew == l.known.epoch && (isOurs || l.isLater(t))",
+    "new": "counts = t.knew == l.known.epoch && (isOurs || isBefore || l.isLater(t))"
+   }
+  ],
+  "why_it_is_that_defect": "A no_lease to a read from before the superseded is taken like claim_again: the epoch is only gone, nobody else has had the role, so the host hears nothing and the library claims. A no_lease that was asked after the superseded still brings lost.",
+  "expect": "lease_runs_test.go:143, through heardLast() (lease_test.go:83): the host has heard {... kind:1 ...} last, which is held and not lost"
+ },
+ {
+  "id": "K13-v87-20",
+  "case": "K13",
+  "broken": "one that says `lost` with B in the nineteenth, so that nobody has the role",
+  "test": "^TestLeaseK13TheRefusalBesideARelease$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "!isFreedSince && (isLower",
+    "new": "(isFreedSince || !isFreedSince) && (isLower"
+   }
+  ],
+  "why_it_is_that_defect": "The release that a read has shown since the claim went out no longer protects \"nobody\" from a refusal in the released holder's name. Where the claim went out after that read, the refusal is the later question, so B counts again and the wish ends with B.",
+  "expect": "lease_test.go:1321, through callAt() (:70), in the round where the claim is later: at 97 a \"\" goes, not a \"claim\"; the host has heard lost with B",
+  "from": "a-refusal-of-the-known-holder-outweighs-nobody",
+  "doubt": "Only the half of the nineteenth run where the claim went out after the second read catches this one. In the other half the age of the question still protects \"nobody\"; K13-v87-15 is the build that fails there."
+ },
+ {
+  "id": "K13-v87-21",
+  "case": "K13",
+  "broken": "in the twentieth, one that ends the wish with C",
+  "test": "^TestLeaseK13TwentiethAnotherProcessTakesTheRoleBehindTheHolderOfALook$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\t\tl.word.unsure = l.now(now)\n",
+    "new": "\t\tl.word.unsure = moment{}\n"
+   }
+  ],
+  "why_it_is_that_defect": "The refusal in the other process's name, which nobody can place against the read's C, brings no question any more. It answers the wish with what the library knows, and that is C.",
+  "expect": "lease_form_test.go:394, through callAt() (lease_test.go:70): at 16 a \"\" goes, not a \"read\"; the host has heard lost with C",
+  "from": "a-refusal-that-cannot-be-placed-ends-the-wish"
+ },
+ {
+  "id": "K13-v87-22-a",
+  "case": "K13",
+  "broken": "in the twenty-first and the twenty-second, one that ends the wish by force with an answer from before it: nobody has the role, and nobody asks for it",
+  "test": "^TestLeaseK13TwentyFirstALookFromBeforeTheWordEndsNoWishByForce$|^TestLeaseForm$/^K13_22nd",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": " && l.known.asked > l.since() &&\n\t\t(blind",
+    "new": " &&\n\t\t(blind"
+   }
+  ],
+  "why_it_is_that_defect": "A claim by force that has to wait gives way to any holder that is learned, also from a question that went out before the host's word. The old read's B ends the wish, though B has let the role go.",
+  "expect": "lease_form_test.go:408: the look ends the wish: {... kind:3 holder:{session:B process:b} ...}; and :21: in the end {session: process:} has the role, the host has heard \"lost B\"",
+  "from": "an-older-question-ends-the-wish",
+  "also": [
+   "K13-v87-22"
+  ]
+ },
+ {
+  "id": "K13-v87-22-b",
+  "case": "K13",
+  "broken": "in the twenty-first and the twenty-second, one that ends the wish by force with an answer from before it: nobody has the role, and nobody asks for it",
+  "test": "^TestLeaseForm$/^K13_22nd",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "if t.call.word == l.word.number && l.isWishOpen() && !l.isBarred() {",
+    "new": "if l.isWishOpen() && !l.isBarred() {"
+   }
+  ],
+  "why_it_is_that_defect": "The answer to a claim counts for the wish that is open now, and not only for the word that the claim went out for. The refusal of the soft claim from before the claim by force ends the wish by force with B, and nobody has the role.",
+  "expect": "lease_form_test.go:21: in the end {session: process:} has the role, the host has heard \"lost B\", and the mail runs under 0",
+  "from": "an-older-refusal-ends-the-wish",
+  "doubt": "The twenty-first run cannot catch this one: its late answer is a read's, and that takes another way through the code. That's why the sentence has two builds.",
+  "also": [
+   "K13-v87-22"
+  ]
+ },
+ {
+  "id": "K13-v87-23",
+  "case": "K13",
+  "broken": "in the twenty-third, one that ends the wish with C: a role that nobody works in stays so until somebody asks again",
+  "test": "^TestLeaseAHolderWhoIsAway$/^K13_23rd|^TestLeaseAHolderThatIsAwayEndsNoWishBehindAnOvertakenAnswer$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "\tdefault:\n\t\tl.serves(t, now)\n",
+    "new": "\tdefault:\n\t\tif t.call.word == l.word.number && l.isWishOpen() {\n\t\t\tl.known.yields = false\n\t\t}\n\t\tl.serves(t, now)\n"
+   }
+  ],
+  "why_it_is_that_defect": "Behind an overtaken held it no longer counts that C has handed the role back or has gone: C ends the wish like a holder that keeps the role. A wish that ends by a read or a refusal still asks whether the holder gives way.",
+  "expect": "lease_scripts_test.go:731, with the words of :605: the host hears [\"lost C\"], not [\"pending\" \"held\"] and not [\"held\"] (lease_wishes_test.go:553 and :554); and :287: it has gone: the host has heard {... kind:3 ...} (lines of tree; two lines further down in tree20)",
+  "doubt": "The second play of the twenty-third run is not played as written: in the test the read already says that C has gone, while the list has it live and handed back in the read, and gone only when the held comes. The build is caught in the first play and in this near one."
+ },
+ {
+  "id": "K13-v87-24",
+  "case": "K13",
+  "broken": "in the twenty-fourth, one that tells `lost`",
+  "test": "^TestLeaseTheRefusalOfAnEarlierTryTellsTheHostNothing$",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/lease_judge.go",
+    "old": "if isLast && t.knew == l.known.epoch && (",
+    "new": "if (isLast || t.who == leaseAgain) && t.knew == l.known.epoch && ("
+   }
+  ],
+  "why_it_is_that_defect": "Where the hold had ended with claim_again when the first try went out, the refusal of that try is taken for word of a new holder. The host still believes in its hold, so it hears lost, though the second try wins.",
+  "expect": "lease_wishes_test.go:727 (line of tree; two lines further down in tree20): without a name: the host hears [{... kind:3 ...}] of an earlier try; the same for \"in another session's name\""
+ }
+]

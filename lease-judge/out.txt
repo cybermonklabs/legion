@@ -1,0 +1,874 @@
+--- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord (0.00s)
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_5_of_8 (45.61s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 2 of 2500 orders, such as:
+               0.00 claim 1 goes, its request is slow
+               1.00 6.5s pass
+               5.72 claim 2 goes
+               5.77   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               5.77   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               5.77 catchup 1 goes, its request is slow
+               5.77   the host hears held
+               7.60 the host: claim
+               7.60 claim 3 goes, its request is slow
+               7.80 6.5s pass
+              10.86 catchup 2 goes, its answer is slow
+              10.91   catchup 2 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+              13.33 claim 4 goes
+              13.38   claim 4 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+              13.38   claim 4 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.30 the host: claim
+              14.30 claim 5 goes, its answer is slow
+              14.35   claim 5 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.50 a slow call moves on
+              14.50   claim 5 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.60 a slow call moves on
+              14.60   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+              14.80 another session takes the role
+              14.90 a slow call moves on
+              14.90   claim 1 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.90   claim 1 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.00 6.5s pass
+              21.70 all calls are answered
+              21.70   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              21.70   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              21.90   catchup 2 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that its epoch is over, and the host last heard held, in 2 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the host: claim
+               1.00 claim 2 goes, its answer is slow
+               1.05   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.10 6.5s pass
+               7.22 claim 3 goes, its request is slow
+               7.60 6.5s pass
+              14.30 another session takes the role
+              14.40 all calls are answered
+              14.40   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.60   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.60   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 3 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 6.5s pass
+               6.05   the host hears lost
+               7.80 6.5s pass
+              14.40 another session takes the role
+              14.60 a slow call moves on
+              14.60   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+              14.80 another session takes the role
+              14.80 the host: claim
+              14.80 claim 2 goes, its request is slow
+              14.90 another session takes the role
+              15.10 all calls are answered
+              15.10   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+              15.30   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.30   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.30   the host hears lost
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that the session holds the role, and the host last heard lost, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the connection breaks
+               1.00 the host: claim by force
+               1.00 the host: claim
+               1.20 another session takes the role
+               1.30 a push comes
+               1.40 the rights change
+               1.40 claim 2 goes, its request is slow
+               1.40 catchup 2 goes
+               1.40 another session takes the role
+               1.45   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.45   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.45 read 1 goes, its answer is slow
+               1.50   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+               1.50 a slow call moves on
+               1.50   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+               1.50   the host hears lost
+               1.50 the host: claim
+               1.50 1s pass
+               2.60 6.5s pass
+               6.40 claim 3 goes, its answer is slow
+               6.45   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               9.30 the other session lets the role go
+               9.50 all calls are answered
+               9.50   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1004}
+               9.50   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1004}
+               9.50 catchup 3 goes
+               9.50   the host hears held
+               9.55   catchup 3 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               9.55   catchup 3 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               9.70   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               9.70   the host hears lost
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_1_of_8 (47.78s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 2 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   the host hears held
+               0.05 catchup 1 goes
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the host: claim
+               1.00 claim 2 goes, its answer is slow
+               1.05   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.20 6.5s pass
+               6.93 claim 3 goes
+               6.98   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               6.98   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               7.80 the host: claim
+               7.80 claim 4 goes, its answer is slow
+               7.85   claim 4 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               8.00 6.5s pass
+              13.69 claim 5 goes, its request is slow
+              14.50 6.5s pass
+              21.00 6.5s pass
+              25.03 claim 6 goes
+              25.08   claim 6 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+              25.08   claim 6 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              27.60 another session takes the role
+              27.80 all calls are answered
+              27.80   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              28.00   claim 4 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              28.20   claim 5 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              28.20   claim 5 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   the host hears held
+               0.05 catchup 1 goes
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 another session takes the role
+               1.40 the host: claim
+               1.60 6.5s pass
+               6.05 claim 2 goes, its answer is slow
+               6.05   the host hears lost
+               6.10   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.10 another session takes the role
+               8.30 a slow call moves on
+               8.30   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1004}
+               8.30   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1004}
+               8.30 all calls are answered
+               8.30   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.30   the host hears lost
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that its epoch is over, and the host last heard held, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes, its answer is slow
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 a slow call moves on
+               1.00   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.20 the host: claim
+               1.20 claim 2 goes, its answer is slow
+               1.25   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.40 6.5s pass
+               6.88 claim 3 goes, its answer is slow
+               6.93   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               8.10 another session takes the role
+               8.30 6.5s pass
+              15.00 6.5s pass
+              18.21 claim 4 goes, its request is slow
+              21.60 a slow call moves on
+              21.60   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              21.60 all calls are answered
+              21.60   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              21.80   claim 4 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              21.80   claim 4 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_4_of_8 (48.09s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 4 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   the host hears held
+               0.05 catchup 1 goes
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role
+               1.10 6.5s pass
+               7.80 the host: claim
+               7.80 claim 2 goes, its answer is slow
+               7.85   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.00 6.5s pass
+              12.82 claim 3 goes, and is told to wait
+              12.92   claim 3 is answered: {"protocol":1,"result":"unavailable","retry_after_ms":1800000}
+              14.60 the other session lets the role go
+              14.80 the host: claim
+              15.00 a slow call moves on
+              15.00   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.20 all calls are answered
+             127.80   the host hears still
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that its epoch is over, and the host last heard held, in 3 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   the host hears held
+               0.05 catchup 1 goes
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 6.5s pass
+               7.70 the host: claim
+               7.70 claim 2 goes, its answer is slow
+               7.75   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               7.90 6.5s pass
+              12.89 claim 3 goes, its request is slow
+              14.60 another session takes the role
+              14.80 all calls are answered
+              14.80   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              15.00   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.00   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 2 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 a slow call moves on
+               1.20   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1002}
+               1.30 another session takes the role
+               1.50 6.5s pass
+               6.05   the host hears lost
+               8.10 another session takes the role
+               8.30 the host: claim
+               8.30 claim 2 goes, its request is slow
+               8.40 a slow call moves on
+               8.40   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1002}
+               8.40 a slow call moves on
+               8.40   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.60 a slow call moves on
+               8.60   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.60   the host hears lost
+               8.80 the other session lets the role go
+               9.00 6.5s pass
+              15.60 6.5s pass
+              22.30 6.5s pass
+              29.00 all calls are answered
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_3_of_8 (51.80s)
+        late_orders_test.go:530: all calls are answered: the session does not hold the role, and the host last heard held, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 the host: claim
+               1.30 6.5s pass
+               6.05 claim 2 goes, its answer is slow
+               6.05   the host hears lost
+               6.10   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               7.80 the host: claim
+               7.90 the other session lets the role go
+               7.90 the host: claim
+               8.00 a slow call moves on
+               8.00   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.00 claim 3 goes
+               8.00   the host hears lost
+               8.05   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1003}
+               8.05   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1003}
+               8.05 catchup 3 goes
+               8.05   the host hears held
+               8.10   catchup 3 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               8.10   catchup 3 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               8.10 another session takes the role
+               8.10 the other session lets the role go
+               8.20 6.5s pass
+              14.90 a slow call moves on
+              14.90   read 1 is served: {"protocol":1,"result":"lease","holder":null,"holder_epoch":1004}
+              14.90 6.5s pass
+              21.40 a slow call moves on
+              21.40   read 1 is answered: {"protocol":1,"result":"lease","holder":null,"holder_epoch":1004}
+              21.50 all calls are answered
+        late_orders_test.go:530: all calls are answered, and the heartbeats go on: the library was told by the answer to read that the session holds the role, and the host last heard lost, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 30m0s pass
+              90.00 read 1 goes
+              90.05   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+              90.05   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             180.00 read 2 goes, its request is slow
+             185.06 read 3 goes, its answer is slow
+             185.11   read 3 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             195.51 read 4 goes
+             195.56   read 4 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             195.56   read 4 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             270.00 read 5 goes, its answer is slow
+             270.05   read 5 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             275.60 read 6 goes
+             275.65   read 6 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             275.65   read 6 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             360.00 read 7 goes
+             360.05   read 7 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             360.05   read 7 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             450.00 read 8 goes, its answer is slow
+             450.05   read 8 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             455.27 read 9 goes, its request is slow
+             467.67 read 10 goes
+             467.72   read 10 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             467.72   read 10 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             540.00 read 11 goes, its answer is slow
+             540.05   read 11 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             545.38 read 12 goes
+             545.43   read 12 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             545.43   read 12 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             630.00 read 13 goes
+             630.05   read 13 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             630.05   read 13 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             720.00 read 14 goes, its answer is slow
+             720.05   read 14 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             725.43 read 15 goes
+             725.48   read 15 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             725.48   read 15 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             810.00 read 16 goes
+             810.05   read 16 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             810.05   read 16 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             900.00 read 17 goes
+             900.05   read 17 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             900.05   read 17 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             990.00 read 18 goes, its answer is slow
+             990.05   read 18 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+             995.22 read 19 goes, its request is slow
+            1006.51 read 20 goes
+            1006.56   read 20 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1006.56   read 20 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1080.00 read 21 goes
+            1080.05   read 21 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1080.05   read 21 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1170.00 read 22 goes, its answer is slow
+            1170.05   read 22 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1175.31 read 23 goes
+            1175.36   read 23 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1175.36   read 23 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1260.00 read 24 goes, its request is slow
+            1265.95 read 25 goes, its answer is slow
+            1266.00   read 25 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1276.92 read 26 goes
+            1276.97   read 26 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1276.97   read 26 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1350.00 read 27 goes
+            1350.05   read 27 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1350.05   read 27 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1440.00 read 28 goes, its request is slow
+            1446.11 read 29 goes, its answer is slow
+            1446.16   read 29 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1457.06 read 30 goes
+            1457.11   read 30 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1457.11   read 30 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1530.00 read 31 goes, its request is slow
+            1535.07 read 32 goes
+            1535.12   read 32 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1535.12   read 32 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1620.00 read 33 goes
+            1620.05   read 33 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1620.05   read 33 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1710.00 read 34 goes
+            1710.05   read 34 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1710.05   read 34 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1800.00 read 35 goes, its answer is slow
+            1800.05   read 35 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1001}
+            1801.00 a slow call moves on
+            1801.20 a slow call moves on
+            1801.20 the rights change
+            1801.20 claim 2 goes, its request is slow
+            1801.20 catchup 2 goes, its answer is slow
+            1801.25   catchup 2 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+            1801.40 6.5s pass
+            1806.96 claim 3 goes
+            1807.01   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+            1807.01   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+            1807.17 catchup 3 goes, its request is slow
+            1808.10 another session takes the role
+            1808.30 the host: claim
+            1808.30 claim 4 goes, its answer is slow
+            1808.35   claim 4 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+            1808.50 a slow call moves on
+            1808.50   read 19 never arrives
+            1808.60 the other session lets the role go
+            1808.70 1s pass
+            1809.70 all calls are answered, and the heartbeats go on
+            1809.90   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1003}
+            1809.90   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1003}
+            1809.90 catchup 4 goes
+            1809.95   catchup 4 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+            1809.95   catchup 4 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+            1810.50   read 9 never arrives
+            1810.90   claim 4 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+            1810.90   the host hears lost
+            1811.70   read 24 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            1811.90   read 2 never arrives
+            1812.30   read 31 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            1812.50   read 28 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            1812.90   catchup 3 is served: {"protocol":1,"result":"superseded"}
+            1891.20 read 36 goes
+            1891.25   read 36 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            1891.25   read 36 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            1981.20 read 37 goes
+            1981.25   read 37 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            1981.25   read 37 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2071.20 read 38 goes
+            2071.25   read 38 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2071.25   read 38 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2161.20 read 39 goes
+            2161.25   read 39 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2161.25   read 39 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2251.20 read 40 goes
+            2251.25   read 40 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2251.25   read 40 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2341.20 read 41 goes
+            2341.25   read 41 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2341.25   read 41 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2431.20 read 42 goes
+            2431.25   read 42 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2431.25   read 42 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2521.20 read 43 goes
+            2521.25   read 43 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2521.25   read 43 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2611.20 read 44 goes
+            2611.25   read 44 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+            2611.25   read 44 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fe01","client_instance_id":"process-1","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that its epoch is over, and the host last heard held, in 4 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the host: claim
+               1.00 claim 2 goes, its request is slow
+               1.10 the host: claim
+               1.20 a slow call moves on
+               1.20   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.40 a slow call moves on
+               1.40   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.40 claim 3 goes, its answer is slow
+               1.45   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.60 another session takes the role
+               1.60 6.5s pass
+               7.52 claim 4 goes, its answer is slow
+               7.57   claim 4 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.20 a slow call moves on
+               8.20   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               8.40 all calls are answered
+               8.40   claim 4 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 6 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 6.5s pass
+               7.50 the host: claim
+               7.50 claim 2 goes, its request is slow
+               7.50 the host: claim
+               7.60 6.5s pass
+              12.50 claim 3 goes
+              12.55   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+              12.55   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.20 6.5s pass
+              20.90 another session takes the role
+              21.10 a slow call moves on
+              21.10   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              21.20 all calls are answered
+              21.20   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 3 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 the host: claim
+               1.40 6.5s pass
+               6.05 claim 2 goes, its answer is slow
+               6.05   the host hears lost
+               6.10   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.10 6.5s pass
+              11.54 claim 3 goes
+              11.59   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              11.59   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              11.59   the host hears lost
+              14.70 another session takes the role
+              14.80 a slow call moves on
+              14.80   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.80 a slow call moves on
+              14.80   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+              14.80   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+              15.00 all calls are answered
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_8_of_8 (53.14s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   the host hears held
+               0.05 catchup 1 goes
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 the host: claim
+               1.20 6.5s pass
+               6.05 claim 2 goes
+               6.05   the host hears lost
+               6.10   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               6.10   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               6.10   the host hears lost
+               7.90 the host: claim
+               7.90 claim 3 goes, its answer is slow
+               7.95   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.00 another session takes the role
+               8.00 a slow call moves on
+               8.00   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+               8.00   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1003}
+               8.20 a slow call moves on
+               8.20   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.20   the host hears lost
+               8.40 the other session lets the role go
+               8.60 another session takes the role
+               8.70 another session takes the role
+               8.90 the other session lets the role go
+               9.10 all calls are answered
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that the session holds the role, and the host last heard lost, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes, its answer is slow
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.00 the host: release
+               1.20 another session takes the role
+               1.40 6.5s pass
+               5.00 read 1 goes, its answer is slow
+               5.05   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1002}
+               8.10 the host: claim
+               8.10 6.5s pass
+              10.00 claim 2 goes, its answer is slow
+              10.05   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.80 the host: claim
+              14.90 a slow call moves on
+              14.90   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.90 claim 3 goes
+              14.90 all calls are answered
+              14.90   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.90 catchup 1 goes
+              14.90   the host hears held
+              14.95   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.95   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.95   the host hears lost
+              14.95   catchup 1 is served: {"protocol":1,"result":"superseded"}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 3 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the host: claim
+               1.00 claim 2 goes, its request is slow
+               1.20 6.5s pass
+               6.90 claim 3 goes, and is told to wait
+               7.00   claim 3 is answered: {"protocol":1,"result":"unavailable","retry_after_ms":1800000}
+               7.70 another session takes the role
+               7.90 the host: claim
+               8.00 another session takes the role
+               8.00 a slow call moves on
+               8.00   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.00 a slow call moves on
+               8.00   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.10 6.5s pass
+              14.70 all calls are answered
+             121.00   the host hears still
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_2_of_8 (54.22s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 4 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 6.5s pass
+               7.60 the host: claim
+               7.60 claim 2 goes
+               7.65   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               7.65   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               7.70 6.5s pass
+              14.40 6.5s pass
+              20.90 the host: claim
+              20.90 claim 3 goes, its request is slow
+              21.00 6.5s pass
+              26.98 claim 4 goes, its answer is slow
+              27.03   claim 4 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+              27.70 another session takes the role
+              27.70 all calls are answered
+              27.70   claim 4 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              27.90   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              27.90   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_7_of_8 (36.10s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 5 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the host: claim
+               1.00 claim 2 goes, its request is slow
+               1.10 6.5s pass
+               6.10 claim 3 goes, and is told to wait
+               6.20   claim 3 is answered: {"protocol":1,"result":"unavailable","retry_after_ms":1800000}
+               7.80 the host: claim
+               7.90 6.5s pass
+              14.50 another session takes the role
+              14.70 all calls are answered
+              14.70   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.70   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+             121.00   the host hears still
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that its epoch is over, and the host last heard held, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 the host: claim
+               1.00 claim 2 goes
+               1.05   claim 2 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.05   claim 2 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.10 the host: claim
+               1.10 claim 3 goes
+               1.10 the host: claim
+               1.15   claim 3 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.15   claim 3 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.15 claim 4 goes, its answer is slow
+               1.20   claim 4 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.20 6.5s pass
+               6.86 claim 5 goes, its request is slow
+               7.80 a slow call moves on
+               7.80   claim 4 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               8.00 another session takes the role
+               8.20 all calls are answered
+               8.20   claim 5 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.20   claim 5 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 2 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 another session takes the role
+               1.40 the host: claim
+               1.50 6.5s pass
+               6.05 claim 2 goes, its request is slow
+               6.05   the host hears lost
+               8.20 6.5s pass
+              11.37 claim 3 goes, its answer is slow
+              11.42   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.80 another session takes the role
+              15.00 all calls are answered
+              15.00   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.00   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.20   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.20   the host hears lost
+              15.40   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1004}
+              15.40   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905bbb0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1004}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that the session holds the role, and the host last heard lost, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes, its request is slow
+               1.00 a slow call moves on
+               1.00   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.10 another session takes the role
+               1.30 another session takes the role
+               1.50 6.5s pass
+               5.41 claim 2 goes
+               5.46   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               5.46   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               5.46   the host hears lost
+               8.20 the host: claim
+               8.20 claim 3 goes, its request is slow
+               8.40 a slow call moves on
+               8.40   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               8.40 catchup 1 goes
+               8.40   the host hears held
+               8.40 a slow call moves on
+               8.40   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.40 a slow call moves on
+               8.40   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.40   the host hears lost
+               8.45   catchup 1 is served: {"protocol":1,"result":"superseded"}
+               8.50 6.5s pass
+              15.10 another session takes the role
+              15.10 all calls are answered
+    --- FAIL: TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord/share_6_of_8 (33.59s)
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read of another holder than the host has heard of last, in 3 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 the other session lets the role go
+               1.40 another session takes the role
+               1.40 another session takes the role
+               1.40 the host: claim
+               1.60 a slow call moves on
+               1.60   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1004}
+               1.60 another session takes the role
+               1.80 6.5s pass
+               6.05 claim 2 goes, its answer is slow
+               6.05   the host hears lost
+               6.10   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.40 all calls are answered
+               8.40   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               8.40   the host hears lost
+               8.60   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1004}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to an earlier try of a claim that its epoch is over, and the host last heard held, in 3 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role
+               1.20 another session takes the role
+               1.30 another session takes the role
+               1.30 the host: claim
+               1.30 claim 2 goes, its answer is slow
+               1.35   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               1.40 6.5s pass
+               6.91 claim 3 goes, and is told to wait
+               7.01   claim 3 is answered: {"protocol":1,"result":"unavailable","retry_after_ms":1800000}
+               8.00 6.5s pass
+              14.70 a slow call moves on
+              14.70   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.90 all calls are answered
+             121.30   the host hears still
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to claim that the session holds the role, and the host last heard lost, in 2 of 2500 orders, such as:
+               0.00 claim 1 goes, its answer is slow
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               1.00 another session takes the role
+               1.00 6.5s pass
+               5.17 claim 2 goes, its answer is slow
+               5.22   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               7.50 a slow call moves on
+               7.50   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               7.50   the host hears lost
+               7.60 6.5s pass
+              14.10 another session takes the role
+              14.30 the host: claim
+              14.30 claim 3 goes
+              14.30 all calls are answered
+              14.30   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+              14.30 catchup 1 goes
+              14.30   the host hears held
+              14.35   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.35   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.35   the host hears lost
+              14.35   catchup 1 is served: {"protocol":1,"result":"superseded"}
+        late_orders_test.go:530: all calls are answered: the library was told by the answer to read that its epoch is over, and the host last heard held, in 1 of 2500 orders, such as:
+               0.00 claim 1 goes
+               0.05   claim 1 is served: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05   claim 1 is answered: {"protocol":1,"result":"held","holder_epoch":1001}
+               0.05 catchup 1 goes
+               0.05   the host hears held
+               0.10   catchup 1 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               0.10   catchup 1 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+               1.00 another session takes the role, and the look for it is slow
+               1.00 catchup 2 goes
+               1.05   catchup 2 is served: {"protocol":1,"result":"superseded"}
+               1.05   catchup 2 is answered: {"protocol":1,"result":"superseded"}
+               1.05 read 1 goes, its request is slow
+               1.20 6.5s pass
+               6.05   the host hears lost
+               7.70 the host: claim
+               7.70 claim 2 goes, its answer is slow
+               7.75   claim 2 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               7.80 a slow call moves on
+               7.80   claim 2 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905fdad","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+               7.80   the host hears lost
+               8.00 another session takes the role
+               8.10 the other session lets the role go
+               8.10 the host: claim
+               8.10 claim 3 goes, its request is slow
+               8.10 6.5s pass
+              13.40 claim 4 goes
+              13.45   claim 4 is served: {"protocol":1,"result":"held","holder_epoch":1004}
+              13.45   claim 4 is answered: {"protocol":1,"result":"held","holder_epoch":1004}
+              13.45 catchup 3 goes, its answer is slow
+              13.45   the host hears held
+              13.50   catchup 3 is served: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+              14.80 another session takes the role
+              14.90 a slow call moves on
+              14.90   catchup 3 is answered: {"protocol":1,"result":"page","next":0,"more":false,"gap_at":null,"copies":[]}
+              14.90 all calls are answered
+              14.90   claim 3 is served: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              14.90   claim 3 is answered: {"protocol":1,"result":"refused","reason":"held_by_other","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false}}
+              15.10   read 1 is served: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1005}
+              15.10   read 1 is answered: {"protocol":1,"result":"lease","holder":{"session":"01a2a80a-e8ad-7241-9081-1218b905ccc0","client_instance_id":"other","holder_state":"live","last_seen":null,"handed_back":false},"holder_epoch":1005}
+FAIL

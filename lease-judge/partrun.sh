@@ -1,0 +1,2 @@
+# partrun.sh COMMIT PLAYS FIRST: builds my search on the part, plays the known orders and random ones.
+D=/legion/scratch/tmp/t9024/plan360/endings/late; O=$D/../olds; bash $D/part.sh $1; cd $O/part-$1/packages/envoy/nativeclient; timeout 100 $O/part-$1.test -test.run TestTheKnownOrders > $O/part-$1.orders 2>&1; grep -a 'ORDER' $O/part-$1.orders | grep -a ' | [^ ]' | cut -c1-260; FIRST=${3:-300000} PLAYS=$2 timeout 1500 $O/part-$1.test -test.timeout 30m -test.run TestNoOrderOfLate > $O/rand-part-$1.txt 2>&1; python3 $D/show.py $O/rand-part-$1.txt 0 0 | cut -c1-200 | head -50
