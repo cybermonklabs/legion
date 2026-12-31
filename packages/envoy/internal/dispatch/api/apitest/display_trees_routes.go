@@ -469,7 +469,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
 	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
+		"artifact.created", "artifact.version", "controller.feed", "handoff.recorded", "issue.closed",
 		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",

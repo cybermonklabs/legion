@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch now writes a project's controller feeds whether or not a Legion daemon has published the project's controller record, so the feeds wait for the project's first controller as they wait for its next one.
+  A rename, move or deletion of a priority now gives a feed to each project with an issue that serves the priority, also where every such issue is closed.
+  A change of an issue's `advances` that leaves every issue serving the same priorities, such as serving a priority that the issue already serves through its parent, gives no feed.
+time: 2026-12-31T18:15:50Z
+custom:
+  Issue: INFRA-9487
