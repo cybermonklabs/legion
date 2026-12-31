@@ -53,7 +53,7 @@ func goingToolsAwaitingV2() string {
 	if len(tools) == 0 {
 		return ""
 	}
-	return ", and not " + core.JoinAnd(tools) + ", whose /api/v1 routes have no /api/v2 route yet"
+	return ", and not " + core.JoinAnd(tools) + ", which this catalogue binds to no /api/v2 route yet"
 }
 
 func goingToolsLeftOutReasons() string {
