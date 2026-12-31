@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,15 +87,28 @@ func (a *rosterAsks) count() int {
 	return len(a.claims)
 }
 
-// answer runs one roster pass for each ask it has not answered yet, and returns how many passes it ran.
+// answer runs one roster pass for each ask it has not answered yet, fails the test if a pass fails, and returns how
+// many passes it ran.
 func (a *rosterAsks) answer(rig *readyWorkerRig, stage string) int {
 	rig.t.Helper()
+	ran, errs := a.answerFailing(rig, stage)
+	if len(errs) > 0 {
+		rig.t.Fatalf("%s: the roster passes the tester's machine asked for: %v", stage, errors.Join(errs...))
+	}
+	return ran
+}
+
+// answerFailing runs one roster pass for each ask it has not answered yet, and returns how many passes it ran and
+// the error of each pass that failed.
+func (a *rosterAsks) answerFailing(rig *readyWorkerRig, stage string) (int, []error) {
+	rig.t.Helper()
 	ran := 0
+	var errs []error
 	for {
 		a.mu.Lock()
 		if a.answered >= len(a.claims) {
 			a.mu.Unlock()
-			return ran
+			return ran, errs
 		}
 		token := a.claims[a.answered]
 		a.answered++
@@ -104,7 +119,9 @@ func (a *rosterAsks) answer(rig *readyWorkerRig, stage string) int {
 		if ran++; ran > 8 {
 			rig.t.Fatalf("%s: the machine asked the roster for a start %d times and is still asking", stage, ran)
 		}
-		rig.rosterPass(fmt.Sprintf("%s: the roster pass the tester's machine asked for", stage))
+		if err := rig.passRoster(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 }
 
@@ -474,6 +491,82 @@ func restoreFailedTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks) {
 	}
 	t.Cleanup(unpin)
 	rig.machine, _ = sup.Machine(rig.token)
+}
+
+// A reported native task worker whose start row asked its machine for a start starts exactly once when the store does
+// not answer the first launch check of that start (INFRA-10393). The machine makes that start once the roster's pass
+// answers that the pass started nothing for the worker (AnswerTaskStart). A worker whose process ended gets no retry
+// of its own after a failed launch check (relaunchRefused), and the outbox has closed the row, so the start must wait
+// for the next pass over the issue, which starts the worker. The control is a launch check that answers: the first
+// pass starts the worker.
+func TestAReportedTaskWorkerStartsOnceAfterItsLaunchCheckFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refused bool
+	}{
+		{name: "the store does not answer the first launch check of the start", refused: true},
+		{name: "control: the launch check answers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checks := &unansweredLaunchCheck{}
+			rig, asks := newRosterAsksRig(t, false, func(deps *supervise.Deps) { checks.Store, deps.Store = deps.Store, checks })
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			rig.rosterPass("a roster pass after the end")
+			before, asked := rig.starts(), asks.count()
+			checks.unanswered.Store(tc.refused)
+			const row = 9400
+			task := runCheckLookStartRow(t, rig, row)
+			ran, errs := asks.answerFailing(rig, "after the start row")
+			first := rig.starts()
+			t.Logf("after the start row: %d asks of the roster, %d passes with errors %v; starts %d -> %d", asks.count()-asked, ran, errs, before, first)
+			if failed := len(errs) == 1 && strings.Contains(errs[0].Error(), errLaunchCheckUnanswered.Error()); tc.refused &&
+				(first != before || !failed || checks.unanswered.Load()) {
+				t.Fatalf("the premise: the first pass after start row %d made %d process starts with errors %v, and the unanswered "+
+					"launch check was left unused %t; want no start and the pass failed by that check\n%s",
+					row, first-before, errs, checks.unanswered.Load(), asks.log())
+			}
+			if !tc.refused && (first != before+1 || len(errs) != 0) {
+				t.Fatalf("with a launch check that answers, the first pass after start row %d made %d process starts with errors %v; "+
+					"want exactly one and no error\n%s", row, first-before, errs, asks.log())
+			}
+			rig.rosterPass("the next roster pass over the issue")
+			c := rig.claim()
+			if rig.starts() != before+1 {
+				t.Fatalf("after start row %d and two roster passes the tester made %d process starts and is %s holding %+v; want exactly one: "+
+					"the launch check that failed lost the start the row asked for\n%s", row, rig.starts()-before, c.State, c.Pending, asks.log())
+			}
+			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			rig.boot()
+			sentPrompt(t, rig, task.ID, 1)
+			rig.rosterPass("a roster pass after the started tester was sent the look's task")
+			asks.answer(rig, "after the started tester was sent the look's task")
+			if starts := rig.starts(); starts != before+1 {
+				t.Fatalf("after the started tester was sent the look's task, %d processes in all started since the start row; want exactly one\n%s",
+					starts-before, asks.log())
+			}
+		})
+	}
+}
+
+var errLaunchCheckUnanswered = errors.New("the store did not answer the launch check")
+
+// unansweredLaunchCheck is the tester's claim store, whose next launch check fails while unanswered is set, as a
+// store that does not answer fails it.
+type unansweredLaunchCheck struct {
+	supervise.Store
+	unanswered atomic.Bool
+}
+
+func (s *unansweredLaunchCheck) CheckLaunch(ctx context.Context, c supervise.Claim) error {
+	if s.unanswered.CompareAndSwap(true, false) {
+		return fmt.Errorf("check the launch of %s: %w", c.Token, errLaunchCheckUnanswered)
+	}
+	return s.Store.CheckLaunch(ctx, c)
 }
 
 // A reported native task worker whose issue's plan holds a ready slot of its role, with no attempt yet, starts exactly
