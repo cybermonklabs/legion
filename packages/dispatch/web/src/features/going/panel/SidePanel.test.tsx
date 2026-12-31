@@ -613,6 +613,24 @@ test("after a reload the panel's conversation opens in the panel, not in a bar o
   }
 });
 
+test("Continue after a Stop goes on with the question as a question, not as a change", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Stop" }));
+    await flush();
+    await give(shell, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    await shell.user.click(within(panel()).getByRole("button", { name: "Continue" }));
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+      { context: CONTEXT, continues: "run-1", level: "standard", line: "ask", words: ASKED },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("no chip shows for the run the open panel shows, and the chip comes back once the panel closes", async () => {
   const shell = openShell();
   try {

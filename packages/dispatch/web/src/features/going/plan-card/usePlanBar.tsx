@@ -246,6 +246,10 @@ function askedOf(ticket: Ticket): Asked {
   return { at: ticket.at, continues: sentBy(ticket), said: ticket.said };
 }
 
+function runLineOr(run: ChangeRun | undefined, line: LineOf): LineOf {
+  return run?.line === "ask" || run?.line === "do" ? run.line : line;
+}
+
 function freshFacts(): TurnFacts {
   return { ...NO_FACTS, since: sentCount + 1 };
 }
@@ -1481,7 +1485,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                           choices: carryable(),
                           place: shown.place,
                           continues: failure.action === "new" ? undefined : id,
-                          line: ticket.line,
+                          line: runLineOr(run, ticket.line),
                           said: failure.action === "new" ? whole : resent,
                           words:
                             failure.action === "new" ? everyTurn : (run?.words ?? ticket.words),
@@ -1546,7 +1550,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 choices: carryable(),
                 place: shown.place,
                 continues: undefined,
-                line: ticket.line,
+                line: runLineOr(run, ticket.line),
                 said: whole,
                 words: everyTurn,
               }),
