@@ -218,3 +218,45 @@ test("record subjects validate the wrapper and stored project without guessing f
     );
   }
 });
+
+test("repeated wrappers read as one, however many there are", () => {
+  const read = (wrapper: string, wraps: number, topic: string) => {
+    const lead = wrapper.repeat(wraps);
+    const { canonical, legacy } = canonicalTopic(lead + topic);
+    const twin = legacyTwin(lead + topic);
+    return {
+      project: subjectProject(lead + topic),
+      canonical: canonical.slice(lead.length),
+      legacy,
+      twin: twin?.slice(lead.length),
+    };
+  };
+  for (const wrapper of [
+    "notifications.envoy.exceptions.",
+    "private.PRIV.notifications.envoy.exceptions.",
+  ]) {
+    for (const topic of [
+      "notifications.dispatch.issue.INFRA-1.commented",
+      "notifications.dispatch.issue.INFRA.INFRA-1.commented",
+      "notifications.agent.ses_a",
+      "notifications.role.INFRA.legion-infra-reviewer",
+      "notifications.github.sjawhar.legion.pull.1",
+      "notifications.envoy.kept.role.reviewer",
+      "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "envoy.other",
+      "",
+    ]) {
+      for (const wraps of [2, 3]) {
+        expect(read(wrapper, wraps, topic), `${topic} behind ${wraps} times ${wrapper}`).toEqual(
+          read(wrapper, 1, topic)
+        );
+      }
+    }
+    for (const topic of ["notifications.agent.ses_a", "notifications.agent.INFRA.ses_a"]) {
+      expect(read(wrapper, 100_000, topic), `${topic} behind ${wrapper}`).toEqual(
+        read(wrapper, 1, topic)
+      );
+    }
+  }
+});

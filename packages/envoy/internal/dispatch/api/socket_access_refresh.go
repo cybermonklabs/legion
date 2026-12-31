@@ -18,32 +18,34 @@ func (s *server) keepSocketAccessFresh() {
 	checks := cmp.Or[clock.Clock](s.Deps.SocketAccessClock, clock.Real())
 	ticks := clock.NewTicker(checks, socketAccessRefreshInterval, false)
 	defer ticks.Stop()
+	var restricted bool
 	for {
 		select {
 		case <-s.Lifetime.Done():
 			return
 		case <-ticks.C():
 			ticks.Took()
-			s.refreshSocketAccess(checks)
+			restricted = s.refreshSocketAccess(checks, restricted)
 			ticks.Next()
 		}
 	}
 }
 
-func (s *server) refreshSocketAccess(checks clock.Clock) {
+func (s *server) refreshSocketAccess(checks clock.Clock, before bool) (restricted bool) {
 	if s.UpgradedLiveSockets.Load() == 0 {
-		return
+		return before
 	}
 	bounded, cancel := checks.WithTimeout(s.Lifetime, socketAccessRefreshInterval)
 	defer cancel()
-	restricts, err := access.Restricts(bounded, s.Deps.Store.Pool)
+	restricted, err := access.Restricts(bounded, s.Deps.Store.Pool)
 	if err != nil {
 		if s.Lifetime.Err() == nil {
-			s.Log().Warn("dispatch: could not read whether access is restricted, so open sockets keep the access they have until the next check", "error", err)
+			s.Log().Warn("dispatch: could not read whether access is restricted, so the answer of the last check stands", "restricted", before, "error", err)
 		}
-		return
+		restricted = before
 	}
-	if restricts {
+	if restricted || before {
 		s.SocketAccess.Invalidate()
 	}
+	return restricted
 }
