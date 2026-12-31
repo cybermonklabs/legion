@@ -115,6 +115,10 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 			stores.Groups = agreesWith{stores.Groups, func(time.Time) time.Time { return r.stopped }}
 			return stores
 		},
+		"a new holder that starts at the newest message": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Mail = startsAtTheNewest{stores.Mail, map[uint64]bool{}}
+			return stores
+		},
 		"a pass that never pushes and never wakes": func(r *orders, stores roleservice.Stores) roleservice.Stores {
 			stores.Notices = silent{stores.Notices}
 			return stores
@@ -196,6 +200,27 @@ func (g agreesWith) Read(ctx context.Context) (roleservice.Groups, error) {
 	return groups, err
 }
 
+type startsAtTheNewest struct {
+	rolemailbox.Store
+	began map[uint64]bool
+}
+
+func (m startsAtTheNewest) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
+	subjects, err := m.Store.Subjects(ctx, of)
+	a := ctx.Value(actKey{}).(*act)
+	if err != nil || !strings.HasPrefix(a.what, "read after") || m.began[a.client.epoch] || len(subjects) < 2 {
+		return subjects, err
+	}
+	m.began[a.client.epoch] = true
+	newest, at := "", uint64(0)
+	for _, subject := range subjects {
+		if c, err := m.Store.Read(ctx, subject); err == nil && c.Sequence > at {
+			newest, at = subject, c.Sequence
+		}
+	}
+	return []string{newest}, nil
+}
+
 type silent struct{ roleservice.Notices }
 
 func (n silent) Push(ctx context.Context, subject string, body []byte) error {
@@ -239,6 +264,7 @@ type client struct {
 	runs    bool
 	epoch   uint64
 	after   uint64
+	mailbox int
 	unread  []native.RoleMailCopy
 	busy    bool
 }
@@ -269,6 +295,8 @@ type orders struct {
 	pushed   map[string]bool
 	epochs   []answeredEpoch
 	messages []*message
+	newest   int
+	mailbox  int
 	lost     string
 }
 
@@ -280,7 +308,9 @@ type answeredEpoch struct {
 
 type message struct {
 	id                         string
+	number                     int
 	began                      time.Time
+	seen                       bool
 	accepted, refused, settled bool
 	handled, told, excused     bool
 }
@@ -545,6 +575,10 @@ func (r *orders) judge(a *client, what, result, good string, epoch uint64, start
 
 func (r *orders) read(a *client) {
 	started, ask := r.step, native.RoleCatchupRequest{HeldRole: a.role(), After: a.after}
+	newest, mailbox := r.newest, r.mailbox
+	if ask.After > 0 {
+		mailbox = a.mailbox
+	}
 	r.begin(a, fmt.Sprintf("read after %d", a.after), nil, func(ctx context.Context, e *roleservice.Engine) func() {
 		got := e.Page(ctx, a.by, ask)
 		return func() {
@@ -562,14 +596,26 @@ func (r *orders) read(a *client) {
 				if !slices.ContainsFunc(a.unread, func(known native.RoleMailCopy) bool { return known.Copy == c.Copy }) {
 					a.unread = append(a.unread, c)
 				}
-				if m := r.messageOf(c.Copy); m == nil || m.refused {
+				m := r.messageOf(c.Copy)
+				if m == nil || m.refused {
 					r.fail("a page has copy %s, which nobody sent or which was refused", c.Copy)
+					return
 				}
+				first := !m.seen
+				m.seen = true
+				if mailbox != r.mailbox {
+					continue
+				}
+				if first && m.number < newest {
+					r.fail("%s sees %s for the first time, after a holder saw a newer message", a.by.Session, m.id)
+				}
+				newest = max(newest, m.number)
+				r.newest = max(r.newest, newest)
 			}
 			if last > got.Next || got.More && got.Next <= ask.After {
 				r.fail("a page after %d ends at %d (more %t)", ask.After, got.Next, got.More)
 			}
-			a.after = got.Next
+			a.after, a.mailbox = got.Next, mailbox
 		}
 	})
 }
@@ -631,7 +677,7 @@ func (r *orders) send() {
 	i := slices.IndexFunc(r.messages, func(m *message) bool { return !m.settled })
 	if i < 0 {
 		i = len(r.messages)
-		r.messages = append(r.messages, &message{id: fmt.Sprintf("message-%03d", i), began: r.world.Now()})
+		r.messages = append(r.messages, &message{number: i, id: fmt.Sprintf("message-%03d", i), began: r.world.Now()})
 	}
 	m := r.messages[i]
 	envelope := fmt.Sprintf(`{"event_id":"e","source":"agent","source_event_id":"e","topic":"notifications.role.%s","dedupe_key":%q,"issued_at":1,"payload_summary":"s","payload":"p","trace_id":"t"}`, orderRole.Name, m.id)
@@ -677,6 +723,7 @@ func (r *orders) lose() {
 			r.messageOf(string(id)).excused = true
 		}
 		r.world.Mail.Lose()
+		r.mailbox++
 	case "the presences":
 		r.world.LosePresence()
 	}
