@@ -24,9 +24,12 @@ const Model = "claude-scripted-1"
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
+// Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
+// codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
+// is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
+// into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
-// a setting, and the question for the list of the conversations, with an error. Steering offers
-// _session/steering, which puts a message into the turn of a prompt that runs, as codex-acp 2.18.0 does.
+// a setting, and the question for the list of the conversations, with an error.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -34,11 +37,12 @@ type Agent struct {
 	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
-	Hang      func() <-chan struct{}
-	Answer    func() *acp.RequestError
 	Steering  bool
+	Steered   func(message string) (outcome string)
 	Unshown   bool
 	Commands  []string
+	Hang      func() <-chan struct{}
+	Answer    func() *acp.RequestError
 
 	mu       sync.Mutex
 	requests []Request
@@ -125,6 +129,14 @@ func (a *Agent) Send(update map[string]any) {
 	served.update(update)
 }
 
+// SendFrom sends this session/update of a subagent, which has a session of its own.
+func (a *Agent) SendFrom(subagent string, update map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.updateOf(subagent, update)
+}
+
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
 func (a *Agent) Serve(conn io.ReadWriter) error {
 	ctx, end := context.WithCancel(context.Background())
@@ -197,9 +209,11 @@ func (l *live) refuse(id json.RawMessage, refusal *acp.RequestError) {
 	l.send(map[string]any{"id": id, "error": refusal})
 }
 
-func (l *live) update(update map[string]any) {
+func (l *live) update(update map[string]any) { l.updateOf(l.store.conversation, update) }
+
+func (l *live) updateOf(session string, update map[string]any) {
 	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": map[string]any{
-		"sessionId": l.store.conversation, "update": update,
+		"sessionId": session, "update": update,
 	}})
 }
 
@@ -384,15 +398,26 @@ func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
 		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired})
 		return
 	}
-	if !l.agent.Unshown {
-		l.store.write(map[string]any{
-			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
-			"message": map[string]any{"role": "user", "content": written(prompt)},
-		})
+	outcome := legionacp.OutcomeInjected
+	if l.agent.Steered != nil {
+		outcome = l.agent.Steered(textOf(prompt))
+	} else if !l.agent.Unshown {
+		l.message(prompt)
 	}
-	l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected})
+	l.reply(id, legionacp.SteeringResult{Outcome: outcome})
 	t.steers <- textOf(prompt)
 }
+
+func (l *live) message(blocks []acp.ContentBlock) {
+	l.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+		"message": map[string]any{"role": "user", "content": written(blocks)},
+	})
+}
+
+// Write puts a message that the client put into this turn into the conversation, where Agent.Steered
+// gave its outcome.
+func (t *Turn) Write(message string) { t.live.message([]acp.ContentBlock{acp.TextBlock(message)}) }
 
 func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
 	l.mu.Lock()

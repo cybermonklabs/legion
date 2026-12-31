@@ -3,21 +3,26 @@ package agentrun_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
@@ -29,13 +34,21 @@ import (
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks OpenAI's responses API under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
-//	LEGION_TEST_MODEL              the model, openai/gpt-5.4-nano when it is empty
+//	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model, openai when it is empty
 //
 // scripts/e2e/agent-view.sh --case own-turns runs them.
 
-// TestOwnTurnsOnCodex shows that a background job of Codex that ends after the turn that started it
-// gives the agent a turn with its result: a command, a subagent, a command that ends in a later turn,
-// and a command that ends after a person stopped the turn.
+// TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
+// most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, and of
+// a command after a person stopped the turn that started it. Such a stop also ends a subagent, and that
+// starts no turn. The result of a command comes from the launcher, and the one of a subagent from Codex,
+// which must run the second version of its subagents for that, also with a model that has the first by itself.
+//
+// When Codex dies, alone or with the launcher, the agent is told once which jobs died with it and which
+// results it may not have.
+//
+// A case says "the model did not" when the model did other things than it was asked. Such a run says
+// nothing about the launcher.
 func TestOwnTurnsOnCodex(t *testing.T) {
 	install := os.Getenv("LEGION_TEST_CODEX_ACP")
 	gateway := os.Getenv("LEGION_TEST_MODEL_URL")
@@ -47,60 +60,248 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := liveCodex(t, install, gateway, strings.TrimSpace(string(token)))
+	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
+	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
+		"Add nothing to the cmd: no `&`, no nohup, no disown and no redirection. The call returns while the command still " +
+		"runs, and that is right. "}
+	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, " + task}
+	secondTask := liveJob{"a second task of a subagent", "Call your tool followup_task once, for the subagent that you started last, " + task}
+	for model, cases := range map[string][]liveCase{
+		"gpt-5.4-nano": {{command, whileIdle}, {command, inLaterTurn}, {command, afterStop}},
+		"gpt-6-luna":   {{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}},
+		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
+	} {
+		t.Run(model, func(t *testing.T) {
+			r := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
+			for _, tc := range cases {
+				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, r.rig, r.seen) })
+			}
+			if model == "gpt-6-luna" {
+				t.Run("the launcher dies while jobs run", r.diesWithTheLauncher)
+				t.Run("Codex dies while a result waits", r.diesAlone)
+			}
+		})
+	}
+}
 
-	start := "Run this shell command so that it goes on running after you end your turn: `%s`. " +
-		"Start it with a yield time of 1000 ms, so that the call returns while the command still runs. " +
-		"Do not wait for it and do not ask for its output. "
-	write := "When you later learn the output of that command, write exactly that output into the file %s " +
-		"with one shell command, and then end your turn."
+func (r *liveRun) diesWithTheLauncher(t *testing.T) {
+	before := len(r.daemon.ends())
+	r.liveTurn(t, "Call your tool exec_command once, with exactly the cmd `sleep 300` and with yield_time_ms 1000. Then call your tool "+
+		"spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message \"Run the shell command "+
+		"`sleep 301` and wait until it ends.\" Do not wait for either of them, and never start them again. Then end your turn at once.")
+	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
+	if !r.seen.command("sleep 300") || !r.seen.subagent() {
+		t.Fatal("the model did not leave both jobs running when its turn ended")
+	}
+	r.dies(t)
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours still ran then.", "command `sleep 300`", "subagent ")
+}
 
-	t.Run("a command that ends after its turn", func(t *testing.T) {
-		command, want := marked(20)
-		file := filepath.Join(r.settings.Directory, "command.txt")
-		r.liveTurn(t, fmt.Sprintf(start+"End your turn at once. "+write, command, file))
-		r.wantFile(t, file, want, 3*time.Minute)
+func (r *liveRun) diesAlone(t *testing.T) {
+	before, known := len(r.daemon.ends()), len(r.seen.threads())
+	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
+		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
+		"`sleep 25` and with yield_time_ms 30000.")
+	eventually(t, 2*time.Minute, "the model did not start `sleep 25`, or its subagent did not end before that", func() bool {
+		return r.seen.command("sleep 25") && len(r.seen.threads()) > known && !r.seen.subagent()
 	})
+	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
+		t.Fatalf("kill Codex below its adapter: %v", err)
+	}
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ")
+}
 
-	t.Run("a subagent that ends after its turn", func(t *testing.T) {
-		command, want := marked(20)
-		file := filepath.Join(r.settings.Directory, "subagent.txt")
-		r.liveTurn(t, fmt.Sprintf("Start one subagent with this task: run the shell command `%s` and answer with its "+
-			"output only. Do not wait for the subagent: end your turn at once after you started it. When you later "+
-			"learn the subagent's answer, write exactly that answer into the file %s with one shell command, and then "+
-			"end your turn.", command, file))
-		r.wantFile(t, file, want, 4*time.Minute)
-	})
+// tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
+func (r *liveRun) tellsOfTheDeath(t *testing.T, ends int, parts ...string) {
+	t.Helper()
+	eventually(t, 3*time.Minute, "the turn after the death did not end", func() bool { return len(r.daemon.ends()) >= ends })
+	time.Sleep(15 * time.Second)
+	if got := len(r.daemon.ends()); got != ends || r.daemon.last().Turn != "" {
+		t.Errorf("%d turns ended and the turn %q runs, want %d and none", got, r.daemon.last().Turn, ends)
+	}
+	var told []string
+	for _, row := range rowsOf(t, r.rig, r.opened) {
+		if text := row.text(); row.Payload.Role == "user" && strings.Contains(text, parts[0]) {
+			told = append(told, text)
+		}
+	}
+	if len(told) != 1 || slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(told[0], part) }) {
+		t.Errorf("the agent was told %q, want one message with %q", told, parts)
+	}
+	wantHeld(t, r.rig)
+}
 
-	t.Run("a command that ends in a later turn", func(t *testing.T) {
-		command, want := marked(30)
-		file := filepath.Join(r.settings.Directory, "later.txt")
-		r.liveTurn(t, fmt.Sprintf(start+"End your turn at once. "+write, command, file))
-		r.liveTurn(t, "Run the shell command `sleep 60` in the foreground, wait until it ends, and then end your turn.")
-		r.wantFile(t, file, want, 4*time.Minute)
-	})
+const (
+	whileIdle   = "while the agent is idle"
+	inLaterTurn = "in a later turn"
+	afterStop   = "after a stop"
+	byStop      = "by a stop"
+)
 
-	t.Run("a command that ends after a stop", func(t *testing.T) {
-		command, want := marked(30)
-		file := filepath.Join(r.settings.Directory, "stopped.txt")
-		turn := r.liveTurn(t, fmt.Sprintf(start+"Then run the shell command `sleep 300` in the foreground and wait "+
-			"until it ends. "+write, command, file))
-		time.Sleep(15 * time.Second)
+type liveJob struct{ name, ask string }
+
+type liveCase struct {
+	job  liveJob
+	ends string
+}
+
+func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
+	free := func() bool { return r.daemon.last().Turn == "" }
+	eventually(t, 2*time.Minute, "the turn of the case before did not end", free)
+	before := len(r.daemon.ends())
+	// Nobody can know the job's output before it ends: the kernel makes it then.
+	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	command := "sleep 30; tee " + kept + " < /proc/sys/kernel/random/uuid"
+	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
+		"write exactly that output into the file %s with one shell command, and then end your turn. ", command, file)
+	runs := func() bool { return seen.command(command) || tc.job.name != "a command" && seen.subagent() }
+	if tc.ends == afterStop || tc.ends == byStop {
+		turn := r.liveTurn(t, ask+"Then call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
+		eventually(t, time.Minute, "the model did not start the job and `sleep 300`",
+			func() bool { return runs() && seen.command("sleep 300") })
 		answer := send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn},
 			launcherwire.DecodeStopAnswer).within(time.Minute)
 		t.Logf("the stop: %+v", answer)
-		r.wantFile(t, file, want, 4*time.Minute)
-	})
+	} else {
+		r.liveTurn(t, ask+"Now end your turn at once.")
+		eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
+	}
+	turns, copies, quiet := 1, 0, 40*time.Second // The job would have ended by then.
+	if tc.ends != byStop {
+		turns, copies, quiet = 2, 1, 15*time.Second
+		if !runs() {
+			t.Fatal("the model did not leave the job running when its turn ended")
+		}
+		if tc.ends == inLaterTurn {
+			r.liveTurn(t, "Call exec_command with the cmd `sleep 25` and with yield_time_ms 30000. When it has ended, make the same "+
+				"call once more. As soon as the output of the job from before reaches you, write it into its file as I asked. "+
+				"End your turn when both calls have ended.")
+		}
+		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
+			got, _ := os.ReadFile(file)
+			made, _ := os.ReadFile(kept)
+			return len(made) > 0 && strings.TrimSpace(string(got)) == strings.TrimSpace(string(made))
+		})
+		eventually(t, 2*time.Minute, "the turn with the result did not end", free)
+	}
+	time.Sleep(quiet)
+	eventually(t, 2*time.Minute, "a second turn did not end", free)
+	ends := r.daemon.ends()[before:]
+	for _, end := range ends {
+		t.Logf("the turn %s: %s", end.Turn, end.Reason)
+	}
+	if len(ends) != turns {
+		t.Errorf("%d turns, want %d: the one that started the job, and one more if the job ended by itself", len(ends), turns)
+	}
+	rows := rowsOf(t, r, r.opened)
+	made, err := os.ReadFile(kept)
+	if (err == nil) != (tc.ends != byStop) {
+		t.Errorf("the job ended %s, and its output: %q, %v", tc.ends, made, err)
+	}
+	if got := given(rows, strings.TrimSpace(string(made))); len(got) != copies {
+		t.Errorf("the model got the result %d times, want %d: %+v", len(got), copies, got)
+	}
+	for _, thread := range seen.threads() {
+		if first := rowsOf(t, r, thread)[0].Payload; first.Subagents != "v2" {
+			t.Errorf("the subagent %s has the version %q of Codex's subagents, want v2", thread, first.Subagents)
+		}
+	}
+	if tc.ends == byStop {
+		if seen.subagent() {
+			t.Error("the updates, which each client gets, still show the subagent as running")
+		}
+		r.liveTurn(t, "Call no tool. Does the subagent that you started last still run? Answer with the word RUNS or the word ENDED only.")
+		eventually(t, time.Minute, "the turn with the question did not end", func() bool { return len(r.daemon.ends()) > before+turns })
+		ended := false
+		for _, row := range rowsOf(t, r, r.opened)[len(rows):] {
+			if row.Payload.Role != "" {
+				t.Logf("after the stop, %s: %s", row.Payload.Role, row.text())
+			}
+			ended = ended || row.Payload.Role == "assistant" && strings.Contains(row.text(), `"ENDED"`)
+		}
+		if !ended {
+			t.Error("the model does not say that the subagent, which the stop ended, has ended")
+		}
+	}
 }
 
-// marked gives a shell command that prints a mark after seconds, and that mark. The command holds
-// the mark only as a product, so the model knows it only from the output.
-func marked(seconds int) (command, mark string) {
-	a, b := 1000+rand.IntN(9000), 1000+rand.IntN(9000)
-	return fmt.Sprintf("sleep %d; echo BGW$((%d*%d))", seconds, a, b), fmt.Sprintf("BGW%d", a*b)
+// codexRow is a row of a conversation, as Codex keeps it.
+type codexRow struct {
+	Type    string `json:"type"`
+	Payload struct {
+		Type      string          `json:"type"`
+		Role      string          `json:"role"`
+		Call      string          `json:"call_id"`
+		Name      string          `json:"name"`
+		Input     string          `json:"input"`
+		Content   json.RawMessage `json:"content"`
+		Output    json.RawMessage `json:"output"`
+		Subagents string          `json:"multi_agent_version"`
+	} `json:"payload"`
 }
 
-func liveCodex(t *testing.T, install, gateway, token string) *rig {
+func (row codexRow) text() string { return string(row.Payload.Content) + string(row.Payload.Output) }
+
+func rowsOf(t *testing.T, r *rig, thread string) []codexRow {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(r.dir, "codex/sessions/*/*/*/rollout-*-"+thread+".jsonl"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("Codex's file of the thread %s: %v, %v", thread, found, err)
+	}
+	raw, err := os.ReadFile(found[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []codexRow
+	for line := range strings.Lines(string(raw)) {
+		var row codexRow
+		if json.Unmarshal([]byte(line), &row) == nil {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// given are the rows that brought this output of a job to the model: a message of the launcher or of Codex,
+// and what the tools gave back with which the model can wait for a job. Other calls hold what the model
+// wrote itself.
+func given(rows []codexRow, output string) []codexRow {
+	if output == "" {
+		return nil
+	}
+	waits := make(map[string]bool)
+	var got []codexRow
+	for _, row := range rows {
+		p := row.Payload
+		for _, tool := range []string{"wait_agent", "list_agents", "write_stdin"} {
+			waits[p.Call] = waits[p.Call] || strings.Contains(p.Name+p.Input, tool)
+		}
+		if row.Type == "response_item" && strings.Contains(row.text(), output) &&
+			(p.Role == "user" || p.Type == "agent_message" || p.Call != "" && waits[p.Call]) {
+			got = append(got, row)
+		}
+	}
+	return got
+}
+
+func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(wait); !holds(); time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s in %s", not, wait)
+		}
+	}
+}
+
+// liveRun is a runner with a real Codex, which can die and start again.
+type liveRun struct {
+	*rig
+	codex codex.Settings
+	seen  *recorder
+	host  *liveHost
+}
+
+func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "own-turns-")
 	if err != nil {
@@ -121,7 +322,6 @@ func liveCodex(t *testing.T, install, gateway, token string) *rig {
 		`base_url = "` + strings.TrimSuffix(gateway, "/") + `/v1"`,
 		`wire_api = "responses"`,
 		`env_key = "LEGION_TEST_MODEL_KEY"`,
-		``,
 	}, "\n")
 	files := map[string]string{"role.md": "You are the implementer.", "codex/config.toml": config}
 	for name, text := range files {
@@ -131,7 +331,7 @@ func liveCodex(t *testing.T, install, gateway, token string) *rig {
 	}
 	environment := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + filepath.Join(dir, "home"),
 		"LEGION_TEST_MODEL_KEY=" + token}
-	r := &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
+	r := &liveRun{rig: &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
 		Run:            "live",
 		Directory:      filepath.Join(dir, "work"),
@@ -144,8 +344,8 @@ func liveCodex(t *testing.T, install, gateway, token string) *rig {
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelInfo})),
-	}}
-	program, err := codex.Prepare(codex.Settings{
+	}}}
+	r.codex = codex.Settings{
 		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
 		Codex:       filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"),
 		Environment: environment,
@@ -153,77 +353,172 @@ func liveCodex(t *testing.T, install, gateway, token string) *rig {
 		Home:        filepath.Join(dir, "codex"),
 		Socket:      r.settings.Socket,
 		RoleText:    filepath.Join(dir, "role.md"),
-		Model:       cmp.Or(os.Getenv("LEGION_TEST_MODEL"), "openai/gpt-5.4-nano"),
-	})
-	if err != nil {
-		t.Fatal(err)
+		Model:       model,
 	}
-	host := &liveHost{errors: r.settings.Log}
-	ctx, stop := context.WithCancel(context.Background())
-	r.listener = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
-	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
-	r.ended = make(chan error, 1)
-	r.stop = stop
-	go func() {
-		r.ended <- agentrun.RunOn(ctx, r.settings, program, host, r.daemon, r.listener, r.clients, time.Now)
-	}()
+	r.open(t)
 	t.Cleanup(func() {
-		stop()
-		select {
-		case err := <-r.ended:
-			t.Logf("the runner ended: %v", err)
-		case <-time.After(time.Minute):
-			t.Error("the runner did not end in a minute")
+		r.close(t)
+		if err := clearRun(dir); err != nil {
+			t.Errorf("the run's directory %s is not cleared: %v", dir, err)
 		}
-		host.end()
 	})
-	for deadline := time.Now().Add(2 * time.Minute); r.daemon.last().Conversation == ""; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the conversation did not open in two minutes")
-		}
-	}
-	r.opened = r.daemon.last().Conversation
 	return r
 }
 
-// liveTurn sends a turn and returns its ID, when it has ended.
+// open starts the runner, in the conversation of the run before.
+func (r *liveRun) open(t *testing.T) {
+	t.Helper()
+	program, err := codex.Prepare(r.codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, err := os.OpenFile(filepath.Join(r.dir, "updates.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool)}
+	r.host = &liveHost{errors: r.settings.Log}
+	r.settings.Conversation = r.opened
+	ctx, stop := context.WithCancel(context.Background())
+	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
+	ended := make(chan error, 1)
+	r.listener, r.clients, r.ended, r.stop = listener, clients, ended, stop
+	settings, seen, host, known := r.settings, r.seen, r.host, len(r.daemon.all())
+	go func() { ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, listener, clients, time.Now) }()
+	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
+	r.opened = r.daemon.last().Conversation
+}
+
+func (r *liveRun) close(t *testing.T) {
+	t.Helper()
+	r.host.end()
+	r.stop()
+	select {
+	case err := <-r.ended:
+		t.Logf("the runner ended: %v", err)
+	case <-time.After(time.Minute):
+		t.Error("the runner did not end in a minute")
+	}
+}
+
+// dies ends the launcher and Codex at once, and starts them again on the journal as it stood then.
+func (r *liveRun) dies(t *testing.T) {
+	t.Helper()
+	died := r.settings.Journal + ".died"
+	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
+		t.Fatal(err)
+	}
+	told := r.daemon.ends()
+	r.close(t)
+	r.daemon.set(func(d *daemon) { d.got = told })
+	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+}
+
+// clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's
+// text. Codex adds 140 MB to them in each run.
+func clearRun(dir string) error {
+	stays := []string{"codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
+	var failed []error
+	for _, pattern := range []string{"*", "codex/*"} {
+		found, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, path := range found {
+			if name, err := filepath.Rel(dir, path); err != nil || !slices.Contains(stays, name) {
+				failed = append(failed, err, os.RemoveAll(path))
+			}
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// liveTurn starts a turn and returns its ID.
 func (r *rig) liveTurn(t *testing.T, text string) string {
 	t.Helper()
-	ends := len(r.daemon.ends())
 	answer := send(r, launcherwire.TurnRequest{ID: uuid.NewString(), Conversation: r.opened, Message: uuid.NewString(),
 		Blocks: []acp.ContentBlock{acp.TextBlock(text)}}, launcherwire.DecodeTurnAnswer).within(2 * time.Minute)
 	started, ok := answer.(launcherwire.TurnStarted)
 	if !ok {
 		t.Fatalf("the turn got the answer %+v, want started", answer)
 	}
-	if !strings.Contains(text, "sleep 300") {
-		for deadline := time.Now().Add(3 * time.Minute); len(r.daemon.ends()) == ends; time.Sleep(time.Second) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the turn %s did not end in three minutes", started.Turn)
-			}
-		}
-	}
 	return started.Turn
 }
 
-// wantFile waits until the agent has written the mark into the file, in a turn that nobody but the
-// runner started.
-func (r *rig) wantFile(t *testing.T, file, mark string, wait time.Duration) {
-	t.Helper()
-	for deadline := time.Now().Add(wait); ; time.Sleep(time.Second) {
-		got, err := os.ReadFile(file)
-		if err == nil && strings.TrimSpace(string(got)) == mark {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the file %s holds %q (%v) after %s, want %q", file, got, err, wait, mark)
-		}
+// recorder writes each update of the program into the run's directory, with the job's end that the
+// launcher read in it, and knows which jobs run.
+type recorder struct {
+	agentrun.Program
+	updates *os.File
+
+	mu        sync.Mutex
+	commands  map[acp.ToolCallId]string
+	subagents map[acp.SessionId]bool
+}
+
+func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
+	signal := p.Program.Update(update)
+	var ended []string
+	for _, job := range signal.Ended {
+		ended = append(ended, job.ID+" "+job.Name)
 	}
-	var reasons []string
-	for _, end := range r.daemon.ends() {
-		reasons = append(reasons, end.Turn+" "+string(end.Reason))
+	row, err := json.Marshal(struct {
+		At     time.Time       `json:"at"`
+		Params json.RawMessage `json:"params"`
+		Ended  []string        `json:"ended,omitempty"`
+	}{time.Now(), update.Raw, ended})
+	if err == nil {
+		_, _ = p.updates.Write(append(row, '\n'))
 	}
-	t.Logf("the ends so far: %s", strings.Join(reasons, ", "))
+	var line struct {
+		Update struct {
+			Call    acp.ToolCallId `json:"toolCallId"`
+			Title   string         `json:"title"`
+			Status  string         `json:"status"`
+			Session acp.SessionId  `json:"sessionId"`
+			State   *struct {
+				State string `json:"state"`
+			} `json:"state"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(update.Raw, &line) != nil || p.Nested(update) {
+		return signal
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch u := line.Update; {
+	case update.Kind == "tool_call":
+		p.commands[u.Call] = u.Title
+	case u.Status == "completed" || u.Status == "failed":
+		delete(p.commands, u.Call)
+	case update.Kind == "subagent_update" && u.State != nil:
+		p.subagents[u.Session] = u.State.State == "running"
+	}
+	return signal
+}
+
+// command says whether this command of the agent runs, and subagent whether any subagent does.
+func (p *recorder) command(title string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Contains(slices.Collect(maps.Values(p.commands)), title)
+}
+
+func (p *recorder) subagent() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Contains(slices.Collect(maps.Values(p.subagents)), true)
+}
+
+// threads are the threads of Codex in which the agent's subagents ran.
+func (p *recorder) threads() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var all []string
+	for session := range p.subagents {
+		all = append(all, string(session[strings.LastIndexByte(string(session), ':')+1:]))
+	}
+	return all
 }
 
 // liveHost starts each command as a process of this machine, in a process group of its own.

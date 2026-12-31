@@ -21,10 +21,11 @@
 // last step failed. A process that is killed during a save leaves the state before the change or the
 // state after it.
 //
-// The journal holds IDs, times, the model, the cost and the error of a turn, and the titles of the tool
-// calls that an interrupted turn left without an answer. Such a title can be a whole command line,
-// with all that it holds, as in the conversation's own file. The journal holds no text of a message,
-// a prompt or a task.
+// The journal holds IDs, times, the model, the cost and the error of a turn, the titles of the tool
+// calls that an interrupted turn left without an answer, and the names of the background jobs whose end
+// the conversation does not show yet. Such a title or name can be a whole command line, with all that it
+// holds, as in the conversation's own file. The journal holds no text of a message, a prompt or a task,
+// and no result of a job.
 package journal
 
 import (
@@ -181,12 +182,42 @@ func cut(calls []Call) []Call {
 	}
 	calls = slices.Clone(calls[max(0, len(calls)-keptCalls):])
 	for i := range calls {
-		if title := []rune(calls[i].Title); len(title) > keptTitle {
-			calls[i].Title = string(title[:keptTitle])
-		}
+		calls[i].Title = short(calls[i].Title)
 	}
 	return calls
 }
+
+func short(title string) string {
+	if title := []rune(title); len(title) > keptTitle {
+		return string(title[:keptTitle])
+	}
+	return title
+}
+
+// Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
+// result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
+// characters.
+type Held struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	State HeldState `json:"state"`
+}
+
+// HeldState is where a held job stands.
+type HeldState string
+
+const (
+	// HeldRuns is a job that runs on after its turn.
+	HeldRuns HeldState = "runs"
+	// HeldCut is a job that ran when the agent program died.
+	HeldCut HeldState = "cut"
+	// HeldEnded is a job that ended, and the launcher has its result.
+	HeldEnded HeldState = "ended"
+	// HeldUntold is a job that ended, and only the memory of the agent program has its result.
+	HeldUntold HeldState = "untold"
+	// HeldStopped is a job that a person's stop ended, so that it has no result.
+	HeldStopped HeldState = "stopped"
+)
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
@@ -268,6 +299,7 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
+	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -337,28 +369,52 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 	})
 }
 
-// Hold records that the launcher holds the result of the agent's background job with this ID, which is in
-// the conversation not yet. The journal keeps no text of it: after a restart, the launcher can only say
-// that the result may be lost. Release drops the record.
-func (j *Journal) Hold(id string) error {
+// Hold records these jobs, each in the place of one with the same ID.
+func (j *Journal) Hold(jobs ...Held) error {
 	return j.change(func(s *state, _ time.Time) error {
-		if !slices.Contains(s.Held, id) {
-			s.Held = append(s.Held, id)
+		s.hold(jobs)
+		return nil
+	})
+}
+
+// Runs records that these jobs run on, and that no other one does. A job whose end Hold recorded does not
+// run, also when the caller's list is older than that end.
+func (j *Journal) Runs(jobs []Held) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			return held.State == HeldRuns && !slices.ContainsFunc(jobs, held.is)
+		})
+		s.hold(slices.DeleteFunc(slices.Clone(jobs), func(job Held) bool {
+			i := slices.IndexFunc(s.Held, job.is)
+			return i >= 0 && s.Held[i].State != HeldRuns
+		}))
+		return nil
+	})
+}
+
+func (h Held) is(other Held) bool { return h.ID == other.ID }
+
+func (s *state) hold(jobs []Held) {
+	for _, job := range jobs {
+		job.Name = short(job.Name)
+		if i := slices.IndexFunc(s.Held, job.is); i >= 0 {
+			s.Held[i] = job
+		} else {
+			s.Held = append(s.Held, job)
 		}
-		return nil
-	})
+	}
 }
 
-// Release drops what Hold recorded for this ID.
-func (j *Journal) Release(id string) error {
+// Release drops the jobs with these IDs.
+func (j *Journal) Release(ids ...string) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Held = slices.DeleteFunc(s.Held, func(held string) bool { return held == id })
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.Contains(ids, held.ID) })
 		return nil
 	})
 }
 
-// Held gives the IDs that Hold recorded and Release did not drop, the oldest first.
-func (j *Journal) Held() []string {
+// Held gives the jobs that Hold and Runs recorded and Release did not drop, the oldest first.
+func (j *Journal) Held() []Held {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return slices.Clone(j.state.Held)
@@ -371,17 +427,44 @@ func (j *Journal) Launch() (Launch, bool) {
 	return j.state.Launch, j.state.Launch != Launch{}
 }
 
-// SetLaunch records the launch of the agent's last may-start.
+// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
 func (j *Journal) SetLaunch(launch Launch) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Launch = launch
+		s.Launch, s.WantsTask = launch, false
 		return nil
 	})
 }
 
+// WantsTask says whether the agent's last question that went to the daemon has no may-start.
+func (j *Journal) WantsTask() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.WantsTask
+}
+
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
+// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
+// so no end of a turn is recorded without the question that the agent asked before it.
+func (j *Journal) SetWantsTask() error {
+	return j.change(func(s *state, _ time.Time) error {
+		j.asked, s.WantsTask = true, true
+		return nil
+	})
+}
+
+// Save writes what the disk did not take yet. It does nothing when the last save succeeded.
+func (j *Journal) Save() error {
+	return j.change(func(*state, time.Time) error { return nil })
+}
+
 // ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
 // whether the program starts again for the launch that the agent has.
-func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
+func (j *Journal) ClearLaunch() error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Launch = Launch{}
+		return nil
+	})
+}
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier

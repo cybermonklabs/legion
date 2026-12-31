@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
@@ -56,9 +58,7 @@ func update(t *testing.T, params string) acpclient.Update {
 func ended(program *codex.Codex, updates []acpclient.Update) []agentrun.Job {
 	var jobs []agentrun.Job
 	for _, u := range updates {
-		if signal := program.Update(u); signal.Ended != nil {
-			jobs = append(jobs, *signal.Ended)
-		}
+		jobs = append(jobs, program.Update(u).Ended...)
 	}
 	return jobs
 }
@@ -78,24 +78,30 @@ type want struct {
 	holds []string
 }
 
+// check compares the jobs, and what the runner says of each when the program did not tell the model. An ID
+// that ends with # can go on.
 func check(t *testing.T, got []agentrun.Job, wanted []want, never ...string) {
 	t.Helper()
 	if len(got) != len(wanted) {
 		t.Fatalf("got %d results %+v, want %d", len(got), got, len(wanted))
 	}
 	for i, w := range wanted {
-		said := text(got[i].Blocks)
-		if got[i].ID != w.id {
+		blocks := got[i].Blocks
+		if got[i].Untold != nil {
+			blocks = got[i].Untold()
+		}
+		said := text(blocks)
+		if got[i].ID != w.id && !(strings.HasSuffix(w.id, "#") && strings.HasPrefix(got[i].ID, w.id)) {
 			t.Errorf("result %d has the ID %q, want %q", i, got[i].ID, w.id)
 		}
-		for _, part := range w.holds {
+		for _, part := range append([]string{"Your background " + got[i].Name + " ended"}, w.holds...) {
 			if !strings.Contains(said, part) {
 				t.Errorf("result %d lacks %q: %s", i, part, said)
 			}
 		}
 		for _, part := range never {
 			if strings.Contains(said, part) {
-				t.Errorf("result %d holds %q, from a job that ended in its own turn: %s", i, part, said)
+				t.Errorf("result %d holds %q: %s", i, part, said)
 			}
 		}
 	}
@@ -118,9 +124,9 @@ func TestEachJobThatEndsAfterItsTurnGivesItsResultOnce(t *testing.T) {
 			want: []want{
 				{"job:call_2en8YsIKLoej2RkwwOebGxLT", []string{"sleep 20; echo BGW357A1A", "exit code 0", "ok"}},
 				{"job:call_6ZQ30L475xtU8zYebb6hnHk0", []string{"sleep 20; echo BGW314850", "exit code 0", "STARTED"}},
-				{"job:01a2c51f-3226-7030-9e94-c5110ce5f317:subagent:01a2c522-9efe-7e81-8f0a-0ab990339c84", []string{"BGW4AEA23"}},
+				{"job:01a2c51f-3226-7030-9e94-c5110ce5f317:subagent:01a2c522-9efe-7e81-8f0a-0ab990339c84#", []string{"subagent 01a2c522-9efe-7e81-8f0a-0ab990339c84 ended (end_turn)"}},
 			},
-			never: []string{"TOOL199C85", "Waiting for the command"},
+			never: []string{"TOOL199C85", "Waiting for the command", "BGW4AEA23"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -175,14 +181,92 @@ func updates(t *testing.T, params ...string) []acpclient.Update {
 	return all
 }
 
+// codex-acp forgets a command's terminal and how much of its output it sent when the next turn starts. The
+// end then has no terminal_exit, and has the whole output again if codex-acp sent none or only a part of it
+// in that turn. The first of these ends is one that codex-acp 2.18.0 sent on 2026-12-30.
 func TestACommandThatEndsInALaterTurnGivesItsResult(t *testing.T) {
 	t.Parallel()
-	program, _ := prepare(t)
-	got := ended(program, updates(t,
-		status("active"), command("call_1", "make test"), status("idle"),
-		status("active"), output("call_1", "PASS LATER7\n"), exit("call_1", "0", "null"), status("idle"),
-	))
-	check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0", "PASS LATER7"}}})
+	completed := func(id, more string) string {
+		return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","name":"exec_command","status":"completed","rawOutput":{"exit_code":0}` + more + `}}`
+	}
+	for name, tc := range map[string]struct{ earlier, later []string }{
+		"all its output in that turn": {nil, []string{output("call_1", "PASS LATER7\n"), completed("call_1", "")}},
+		"all its output before that turn": {[]string{output("call_1", "PASS LATER7\n")},
+			[]string{completed("call_1", `,"_meta":{"terminal_output_delta":{"data":"PASS LATER7\n","terminal_id":"call_1"}}`)}},
+		"output before and in that turn": {[]string{output("call_1", "PASS LAT")},
+			[]string{output("call_1", "ER7\n"), completed("call_1", `,"content":[{"type":"content","content":{"type":"text","text":"PASS LATER7\n"}}]`)}},
+		"output that comes only with the end": {nil,
+			[]string{completed("call_1", `,"_meta":{"terminal_output_delta":{"data":"PASS LATER7\n","terminal_id":"call_1"}}`)}},
+		"a terminal that codex-acp still knows": {nil, []string{output("call_1", "PASS LATER7\n"), exit("call_1", "0", "null")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			got := ended(program, updates(t, slices.Concat(
+				[]string{status("active"), command("call_1", "make test")}, tc.earlier, []string{status("idle"), status("active")}, tc.later, []string{status("idle")},
+			)...))
+			check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0"}}})
+			if said := text(got[0].Blocks); !strings.HasSuffix(said, "Its output:\n\nPASS LATER7\n") {
+				t.Errorf("the result does not hold the output once: %q", said)
+			}
+		})
+	}
+}
+
+// codex-acp shows a command that searches, reads or lists files without a terminal and without its command
+// line. The end of a search or a list has the output in the place of the exit code.
+func TestACommandThatSearchesReadsOrListsGivesItsResult(t *testing.T) {
+	t.Parallel()
+	started := func(kind, title string) string {
+		return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"exec_command","kind":"` + kind + `","title":"` + title + `","status":"in_progress"}}`
+	}
+	ended1 := func(status, raw string) string {
+		return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"exec_command","status":"` + status + `","rawOutput":` + raw + `}}`
+	}
+	for name, tc := range map[string]struct {
+		start string
+		ends  []string
+		holds []string
+	}{
+		"a search":                    {started("search", "Search for 'LATER' in tree"), []string{output("call_1", "tree/a: LATER7\n"), ended1("completed", `"tree/a: LATER7\n"`)}, []string{"Search for 'LATER' in tree", "ended.", "Its output:\n\ntree/a: LATER7\n"}},
+		"a search that found nothing": {started("search", "Search for 'LATER' in tree"), []string{ended1("failed", `{"exit_code":1}`)}, []string{"exit code 1", "It wrote no output."}},
+		"a search that failed":        {started("search", "Search for 'LATER' in tree"), []string{ended1("failed", `"tree/b: denied\n"`)}, []string{"ended, and failed.", "Its output:\n\ntree/b: denied\n"}},
+		"a file that was read":        {started("read", "Read file 'pipe'"), []string{output("call_1", "LATER7\n"), ended1("completed", `{"exit_code":0}`)}, []string{"Read file 'pipe'", "exit code 0", "Its output:\n\nLATER7\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for when, between := range map[string][]string{"while the agent is idle": {status("idle")}, "in a later turn": {status("idle"), status("active")}} {
+				program, _ := prepare(t)
+				got := ended(program, updates(t, slices.Concat([]string{status("active"), tc.start}, between, tc.ends)...))
+				t.Log(when)
+				check(t, got, []want{{"job:call_1", tc.holds}})
+			}
+			program, _ := prepare(t)
+			if got := ended(program, updates(t, slices.Concat([]string{status("active"), tc.start}, tc.ends, []string{status("idle")})...)); len(got) != 0 {
+				t.Errorf("got %+v from a command that ended in its own turn", got)
+			}
+		})
+	}
+}
+
+// Codex ends the command that the model waits for when a person stops the turn, and does not wait for its end.
+func TestACommandThatAStopEndsGivesNoResult(t *testing.T) {
+	t.Parallel()
+	ends := strings.Replace(exit("call_1", "-1", "null"), "completed", "failed", 1)
+	for name, lines := range map[string][]string{
+		"before the end of the turn": {ends, status("idle")},
+		"after the end of the turn":  {status("idle"), ends},
+		"in the next turn":           {status("idle"), status("active"), ends},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			got := ended(program, updates(t, append([]string{status("active"), command("call_1", "sleep 300")}, lines...)...))
+			if len(got) != 0 {
+				t.Errorf("got %+v from a command that the stop ended", got)
+			}
+		})
+	}
 }
 
 func TestTheResultSaysHowACommandEndedWithoutACode(t *testing.T) {
@@ -210,6 +294,153 @@ func TestTheResultKeepsTheEndOfALongOutput(t *testing.T) {
 	}
 }
 
+const helper = root + ":subagent:01a2c651-0368-7912-9598-5511a953b97f"
+
+func subagent(id, state string) string {
+	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"subagent_update","sessionId":"` + id + `","state":` + state + `}}`
+}
+
+const (
+	runs      = `{"state":"running"}`
+	done      = `{"state":"idle","stopReason":"end_turn"}`
+	cancelled = `{"state":"idle","stopReason":"cancelled"}`
+)
+
+// kept are the rows that Codex 0.180.0 writes about a subagent, with this time: the first row of the
+// subagent's own file, the row with a result of it for the agent, and what comes after each answer of the model.
+func kept(at time.Time) (child, result, answered, aborted string) {
+	row := func(kind, payload string) string {
+		return `{"timestamp":"` + at.UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"` + kind + `","payload":` + payload + `}`
+	}
+	return row("session_meta", `{"id":"01a2c651-0368-7912-9598-5511a953b97f","source":{"subagent":{"thread_spawn":{"depth":1}}},"agent_path":"/root/look","multi_agent_version":"v2"}`),
+		row("response_item", `{"type":"agent_message","id":"amsg_1","author":"/root/look","recipient":"/root","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/look\nPayload:\nHELPER7"}]}`),
+		row("token_usage_record", `{"thread_id":"`+root+`","usage":{}}`),
+		row("event_msg", `{"type":"turn_aborted","reason":"interrupted"}`)
+}
+
+// Codex itself puts the result of a subagent into the conversation, before a request to the model. The agent
+// has the result when an answer, or a person's stop, came after it. Until then the launcher says that the
+// subagent ended, and the result comes from Codex alone.
+func TestTheEndOfASubagentIsSaidUntilTheModelHasItsResult(t *testing.T) {
+	t.Parallel()
+	child, result, answered, aborted := kept(time.Now().Add(time.Minute))
+	_, earlier, _, _ := kept(time.Now().Add(-time.Minute))
+	again := strings.Replace(result, "amsg_1", "amsg_2", 1)
+	for name, tc := range map[string]struct {
+		ends int
+		rows []string
+		said bool
+	}{
+		"no result yet":                               {1, []string{answered}, true},
+		"a result, and no request after it":           {1, []string{answered, result}, true},
+		"a result that the model has":                 {1, []string{result, answered}, false},
+		"a result in a turn that a person stopped":    {1, []string{result, aborted}, false},
+		"the result of another subagent":              {1, []string{strings.ReplaceAll(result, "/root/look", "/root/look_again"), answered}, true},
+		"a message of the subagent that is no result": {1, []string{strings.Replace(result, "FINAL_ANSWER", "MESSAGE", 1), answered}, true},
+		"a result from before this run":               {1, []string{earlier, answered}, true},
+		"the second end, with one result":             {2, []string{result, answered}, true},
+		"the second end, with the same row twice":     {2, []string{result, result, answered}, true},
+		"the second end, with two results":            {2, []string{result, answered, again, answered}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			var got []agentrun.Job
+			for range tc.ends {
+				got = ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), subagent(helper, done)))
+			}
+			if len(got) != 1 || got[0].Quiet {
+				t.Fatalf("got %+v, want one end that is not quiet", got)
+			}
+			keep(t, settings, "rollout-2026-12-30T05-40-06-01a2c651-0368-7912-9598-5511a953b97f.jsonl", child)
+			keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", tc.rows...)
+			said := text(got[0].Untold())
+			if (said != "") != tc.said {
+				t.Errorf("the launcher says %q, want something: %t", said, tc.said)
+			}
+			if strings.Contains(said, "HELPER7") {
+				t.Errorf("the launcher says the result, which Codex brings itself: %q", said)
+			}
+		})
+	}
+}
+
+func TestTheSecondTaskOfASubagentHasAnEndOfItsOwn(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	task := func() (end agentrun.Job, child, result, answered string) {
+		got := ended(program, updates(t, status("active"), subagent(helper, runs), subagent(helper, done), status("idle")))
+		if len(got) != 1 {
+			t.Fatalf("got %+v, want one end", got)
+		}
+		time.Sleep(2 * time.Millisecond)
+		child, result, answered, _ = kept(time.Now())
+		time.Sleep(2 * time.Millisecond)
+		return got[0], child, result, answered
+	}
+	first, child, result, answered := task()
+	second, _, again, _ := task()
+	if first.ID == second.ID {
+		t.Errorf("both ends have the ID %q", first.ID)
+	}
+	keep(t, settings, "rollout-2026-12-30T05-40-06-01a2c651-0368-7912-9598-5511a953b97f.jsonl", child)
+	keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", result, answered)
+	if said := text(second.Untold()); said == "" {
+		t.Error("the launcher takes the result of the first task for the one of the second")
+	}
+	keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", result, answered, strings.Replace(again, "amsg_1", "amsg_2", 1), answered)
+	if said := text(second.Untold()); said != "" {
+		t.Errorf("the launcher says %q, and the model has both results", said)
+	}
+}
+
+// codex-acp cancels each subagent when a person stops the turn, and does not wait for it. Codex tells the
+// model nothing of that. What comes before the end of the turn does not say that the model knows it.
+func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
+	t.Parallel()
+	answered := `{"sessionId":"` + root + `","update":{"sessionUpdate":"usage_update","used":11894,"size":258400}}`
+	says := `{"sessionId":"` + root + `","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_2","content":{"type":"text","text":"I look."}}}`
+	named := `{"sessionId":"` + root + `","update":{"sessionUpdate":"subagent_update","sessionId":"` + helper + `","title":"Bgw subagent 3"}}`
+	const name = `subagent "Bgw subagent 3" (01a2c651-0368-7912-9598-5511a953b97f)`
+	for when, lines := range map[string][]string{
+		"before the end of the turn":        {subagent(helper, cancelled), status("idle")},
+		"after the end of the turn":         {status("idle"), subagent(helper, cancelled)},
+		"before the last words of the turn": {subagent(helper, cancelled), answered, says, command("call_2", "ls"), answered, answered, status("idle")},
+	} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			got := ended(program, updates(t, append([]string{status("active"), subagent(helper, runs), named}, lines...)...))
+			if len(got) != 1 || !got[0].Quiet || got[0].Name != name {
+				t.Fatalf("got %+v, want one quiet end of the %s", got, name)
+			}
+			got = ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), subagent(helper, done)))
+			check(t, got, []want{{"job:" + helper + "#", []string{name}}})
+			if got[0].Quiet {
+				t.Error("the subagent ended by itself, and its end is quiet")
+			}
+		})
+	}
+}
+
+// codex-acp sends the state of a subagent's own subagent on the session of the first one.
+func TestTheSubagentOfASubagentIsNestedAndGivesTheAgentNoResult(t *testing.T) {
+	t.Parallel()
+	program, _ := prepare(t)
+	inner := root + ":subagent:01a2c651-0368-7912-9598-000000000003"
+	state := func(state string) string {
+		return strings.Replace(subagent(inner, state), `{"sessionId":"`+root, `{"sessionId":"`+helper, 1)
+	}
+	got := ended(program, updates(t, status("active"), subagent(helper, `{"state":"running"}`), state(`{"state":"running"}`),
+		status("idle"), state(done)))
+	if len(got) != 0 {
+		t.Errorf("got %+v from the subagent of a subagent", got)
+	}
+	if !program.Nested(update(t, `{"sessionId":"`+inner+`","update":{"sessionUpdate":"usage_update"}}`)) {
+		t.Error("an update of the subagent of a subagent counts as one of the agent")
+	}
+}
+
 func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	t.Parallel()
 	program, _ := prepare(t)
@@ -232,10 +463,119 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	}
 }
 
-func TestCodexIsAskedForTheSessionsOfItsSubagents(t *testing.T) {
+func ids(jobs []agentrun.Job) []string {
+	var all []string
+	for _, job := range jobs {
+		all = append(all, job.ID)
+	}
+	return all
+}
+
+// The ID and the name of a job that runs are those of its end, so that the runner can put one in the place of
+// the other.
+func TestTheJobsThatRunOnAreThoseWhoseEndsCome(t *testing.T) {
 	t.Parallel()
 	program, _ := prepare(t)
-	if program.Capabilities().Subagents == nil {
-		t.Error("the launcher does not ask Codex for the sessions of its subagents, so their ends do not come")
+	hear := func(lines ...string) []agentrun.Job { return ended(program, updates(t, lines...)) }
+	hear(status("active"), command("call_1", "make"), command("call_2", "ls"), exit("call_2", "0", "null"))
+	if got := ids(program.Background()); len(got) != 0 {
+		t.Errorf("%q run on, and their turn is not over", got)
 	}
+	hear(subagent(helper, runs), status("idle"))
+	on := program.Background()
+	hear(status("active"), command("call_3", "sleep 300"))
+	if got := ids(program.Background()); !slices.Equal(got, ids(on)) {
+		t.Errorf("in the next turn %q run on, want %q", got, ids(on))
+	}
+	got := hear(exit("call_1", "0", "null"), subagent(helper, done))
+	slices.SortFunc(got, func(a, b agentrun.Job) int { return strings.Compare(a.ID, b.ID) })
+	if len(on) != 2 || !slices.EqualFunc(on, got, func(a, b agentrun.Job) bool { return a.ID == b.ID && a.Name == b.Name }) {
+		t.Errorf("%+v ran on, and the ends of %+v came", on, got)
+	}
+	if left := ids(program.Background()); len(left) != 0 {
+		t.Errorf("%q still run on", left)
+	}
+}
+
+// codex-acp ends the turn that runs with an error of its own when Codex dies, and says unknown of each
+// subagent, also of one that ended before. That one alone can also have left Codex's memory.
+func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
+	t.Parallel()
+	const unknown = `{"state":"unknown"}`
+	fails := func(code int) func(*codex.Codex) {
+		return func(program *codex.Codex) {
+			program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: code, Message: "error"})
+		}
+	}
+	for name, tc := range map[string]struct {
+		before []string
+		fails  func(*codex.Codex)
+		after  []string
+		died   bool
+		lost   int
+	}{
+		"in a turn": {[]string{status("active"), command("call_2", "sleep 300")}, fails(1001), []string{status("active")}, true, 3},
+		"in a turn, and Codex does not start again": {[]string{status("active"), command("call_2", "sleep 300")}, func(program *codex.Codex) {
+			fails(1001)(program)
+			fails(1001)(program)
+		}, []string{status("active")}, true, 3},
+		"while a subagent runs":                   {nil, fails(0), []string{subagent(helper, unknown)}, true, 2},
+		"another error of a turn":                 {[]string{status("active")}, fails(-32603), []string{status("active")}, false, 0},
+		"a subagent that ended leaves the memory": {[]string{subagent(helper, done)}, fails(0), []string{subagent(helper, unknown)}, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			ended(program, updates(t, slices.Concat([]string{status("active"), command("call_1", "make"), subagent(helper, runs), status("idle")}, tc.before)...))
+			tc.fails(program)
+			if len(program.Background()) == 0 {
+				t.Error("no job runs any more, and nobody was told of the death")
+			}
+			var died []bool
+			var lost []agentrun.Job
+			for _, u := range updates(t, append(tc.after, status("idle"))...) {
+				signal := program.Update(u)
+				died, lost = append(died, signal.Died), append(lost, signal.Lost...)
+			}
+			if want := []bool{tc.died, false}; !slices.Equal(died, want) {
+				t.Fatalf("the updates say %v that Codex died, want %v", died, want)
+			}
+			if len(lost) != tc.lost {
+				t.Errorf("the jobs that Codex took with it are %+v, want %d", lost, tc.lost)
+			}
+			if runs := len(program.Background()) > 0; runs == tc.died {
+				t.Errorf("a job runs on: %t, and Codex died: %t", runs, tc.died)
+			}
+			if got := ended(program, updates(t, exit("call_1", "0", "null"))); len(got) > 0 == tc.died {
+				t.Errorf("the end of the command gives %+v, and Codex died: %t", got, tc.died)
+			}
+		})
+	}
+}
+
+// The results that came before the death of Codex do not count for a subagent that works again after it.
+func TestAfterTheDeathOfCodexASubagentCountsFromAnew(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), subagent(helper, done)))
+	program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: 1001})
+	time.Sleep(2 * time.Millisecond)
+	got := ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), subagent(helper, done)))
+	child, result, answered, _ := kept(time.Now().Add(time.Minute))
+	keep(t, settings, "rollout-2026-12-30T05-40-06-01a2c651-0368-7912-9598-5511a953b97f.jsonl", child)
+	keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", result, answered)
+	if len(got) != 1 {
+		t.Fatalf("got %+v, want one end", got)
+	}
+	if said := text(got[0].Untold()); said != "" {
+		t.Errorf("the launcher says %q, and the model has the only result that can come", said)
+	}
+}
+
+func TestTheEndOfAFailedSubagentNamesItsError(t *testing.T) {
+	t.Parallel()
+	program, _ := prepare(t)
+	got := ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"),
+		subagent(helper, `{"state":"idle","stopReason":"refusal","error":{"message":"no credits"}}`)))
+	check(t, got, []want{{"job:" + helper + "#", []string{"(refusal: no credits)"}}})
 }

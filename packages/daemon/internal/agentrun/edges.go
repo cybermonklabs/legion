@@ -112,9 +112,12 @@ type StartAnswer struct {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs.
+// WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
+// it waits for the message that a task is there.
 type State struct {
 	Conversation string
 	Turn         string
+	WantsTask    bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -155,7 +158,7 @@ type Daemon interface {
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this
 // package knows a program. One value serves one run of the program, because it can remember what the
-// program said earlier. The runner calls Update, Nested, Extension and Ending one at a time.
+// program said earlier. The runner calls Update, Nested, Extension, Ending and Background one at a time.
 //
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
@@ -184,7 +187,12 @@ type Daemon interface {
 //
 // Nested says whether an update belongs to a subagent, and not to the conversation itself.
 //
-// Capabilities are what the runner tells the program it can do, when it connects.
+// Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
+// it reads compactions.
+//
+// Background gives the ID and the Name of each background job that runs, always in the same order. When the
+// program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
+// be missing until that turn ends. A program that tells the agent itself gives none.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
@@ -199,6 +207,7 @@ type Program interface {
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
+	Background() []Job
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) (bool, error)
@@ -216,24 +225,49 @@ type Program interface {
 // turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
-// Ended is a background job of the agent that ended after the turn that started it, where the program
-// starts no turn for it itself. A Signal with Ended says nothing else.
+// Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
+// says that the program behind the adapter died and starts again, without the results that only it had and
+// the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
 type Signal struct {
 	Running bool
 	Idle    bool
 	Working bool
 	Took    string
 	Result  bool
-	Ended   *Job
+	Ended   []Job
+	Died    bool
+	Lost    []Job
 }
 
-// Job is the end of a background job: an ID that no other end in the conversation has, and its
-// result, which the runner gives to the model like a message. A turn that runs takes it, and else it
-// starts one.
+func (s Signal) says() bool {
+	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || s.ofJobs()
+}
+
+func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
+
+// Job is the end of a background job. ID is one that no other end in the conversation has, and Name says
+// which job it is, such as "command `make`". Blocks are its result, which the runner gives to the model like
+// a message: a turn that runs takes it, and else it starts one.
+//
+// Untold stands in the place of Blocks where the program itself brings the result to the model. It gives what
+// the model must hear all the same, and nothing when the model has the result. The runner calls it when no
+// turn runs, and one can start meanwhile, and when the program died. It says the text once, and asks again
+// after each later turn.
+//
+// A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
+// prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
+// puts before it is one text that begins with StoppedNote. When no person stopped the turn, the model
+// itself ended the job, and hears nothing.
 type Job struct {
 	ID     string
+	Name   string
 	Blocks []acp.ContentBlock
+	Untold func() []acp.ContentBlock
+	Quiet  bool
 }
+
+// StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
+const StoppedNote = "The stop ended your background "
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
 // took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this

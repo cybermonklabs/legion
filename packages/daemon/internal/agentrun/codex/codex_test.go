@@ -53,7 +53,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CODEX_HOME=" + settings.Home, "CODEX_PATH=/opt/codex/bin/codex", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
-		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}}}`,
+		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}},"features":{"multi_agent_v2":true}}`,
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment %q lacks %s", command.Environment, want)
@@ -213,6 +213,7 @@ const (
 	steered      = `{"timestamp":"2026-12-30T05:37:05.810Z","ordinal":38,"type":"response_item","payload":{"type":"message","id":"msg_3","role":"user","content":[{"type":"input_text","text":"Say also the word STEER."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}`
 	shown        = `{"timestamp":"2026-12-30T05:36:54.205Z","ordinal":8,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_1","content":[{"type":"text","text":"What is the role word?","text_elements":[]}]}}}`
 	shownSteered = `{"timestamp":"2026-12-30T05:37:05.811Z","ordinal":39,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_3","client_id":"7a123c87","content":[{"type":"text","text":"Say also the word STEER.","text_elements":[]}]}}}`
+	noted        = `{"timestamp":"2026-12-30T05:37:06.810Z","ordinal":39,"type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
 )
 
@@ -224,14 +225,14 @@ func TestConversationShowsAMessage(t *testing.T) {
 		t.Fatalf("a conversation without a file: %t, %v", found, err)
 	}
 	keep(t, settings, first, surroundings, question, everything, compacted)
-	keep(t, settings, second, steered, shownSteered)
+	keep(t, settings, second, steered, shownSteered, noted)
 	all := []acp.ContentBlock{
 		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
 		acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/note.md", Text: "The note."}}),
 		acp.TextBlock("  Second text.\n"),
 	}
 	at := time.Date(2026, 12, 30, 5, 36, 54, 204_000_000, time.UTC)
-	none, last := agentrun.Place{}, agentrun.Place{Row: "msg_3", Message: "item_3"}
+	none, last := agentrun.Place{}, agentrun.Place{Row: "msg_3", Later: 1, Message: "item_3"}
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
 		want   bool
@@ -246,7 +247,10 @@ func TestConversationShowsAMessage(t *testing.T) {
 		"what Codex itself wrote for the model":  {agentrun.Sought{Blocks: text("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>")}, false, none},
 		"a message during a turn, in a new file": {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, last},
 		"the ID of its row":                      {agentrun.Sought{ID: "msg_3"}, true, last},
-		"nothing to look for":                    {agentrun.Sought{}, false, none},
+		"a message after the launcher's note":    {agentrun.Sought{Blocks: text("Does it run?")}, true, agentrun.Place{Row: "msg_4", Block: 1, Blocks: 1}},
+		"the launcher's note itself": {agentrun.Sought{Blocks: text("The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."),
+			More: true}, true, agentrun.Place{Row: "msg_4", Blocks: 1}},
+		"nothing to look for": {agentrun.Sought{}, false, none},
 	} {
 		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
 			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)

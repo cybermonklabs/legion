@@ -82,16 +82,19 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
-// Capabilities ask the adapter for the sessions of subagents, for updates of a compaction, and for the
-// output of a command while it runs. They do not name JetBrains AIR, for which the adapter sends its
-// updates in another form and leaves out the text of a file that Claude Code read.
+// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
+// text of a file that Claude Code read.
 func (c *Claude) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{
 		Subagents: &acp.SubagentCapabilities{},
-		Session:   &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}},
 		Meta:      acp.Meta{"terminal_output_delta": json.RawMessage("true")},
 	}
 }
+
+// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
+// its background jobs did not end.
+func (c *Claude) Background() []agentrun.Job { return nil }
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
