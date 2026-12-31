@@ -365,6 +365,79 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 	}
 }
 
+// TestAnImportThatHoldsNoAttemptsLeavesItsPlanAsOnMain imports a plan with "attempts": null, as the
+// import route allows, and drives its merger on acme/widgets#73 in a worktree, as
+// TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain drives a plan that was not imported:
+// launch 1 ends with checkout_mismatch, the head moves, and launch 2 at the present head takes a new
+// place there. The daemon then reports launch 2's work on acme/widgets#77, a side review that no
+// import holds. Each step answers as for the same plan set without an import: an import that holds
+// no attempts makes no attempt imported, and no read of the import's attempts fails on its null.
+func TestAnImportThatHoldsNoAttemptsLeavesItsPlanAsOnMain(t *testing.T) {
+	t.Parallel()
+	drive := func(t *testing.T, imported bool) (status int, code string) {
+		t.Helper()
+		rig := testserver.NewTaskWorkflowRig(t)
+		issue := rig.Issue.Key
+		const repo, pull = "acme/widgets", 73
+		rig.ServeTaskPullIdentity(repo, pull)
+		testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
+		see := func(head string) {
+			t.Helper()
+			apitest.WriteHead(t, rig.Database, repo, pull, head, "open", issue)
+			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+		}
+		see(apitest.HeadCommit)
+		task := map[string]any{"id": "merge", "role": "merger", "merges": false, "repository": repo, "pull_request": pull,
+			"workspace": "worktree"}
+		if imported {
+			importID, planID := uuid.NewString(), uuid.NewString()
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+				"import_id": importID,
+				"plan":      map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{task}},
+				"attempts":  nil,
+			}), importID, planID, 1)
+		} else {
+			rig.SetPlan(t, task)
+		}
+		team := uuid.NewString()
+		attempt := rig.Take(t, "merge", team)
+		launch := func(number, session, head string) (*httptest.ResponseRecorder, string) {
+			t.Helper()
+			binding := uuid.NewString()
+			return rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/"+number+apitest.DurableReportBind, rig.Daemon, report.Binding{
+				TeamRun: team, Session: session, BindingID: binding, Repository: repo, PullRequest: pull,
+				Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt),
+			}), binding
+		}
+		first, binding := launch("1", "", apitest.HeadCommit)
+		apitest.WantStatus(t, "launch 1 at the pull request's head", first, http.StatusOK)
+		end := rig.RequestFor(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?result="+report.CheckoutMismatch, rig.Daemon, nil)
+		end.Header.Set("X-Dispatch-Task-Binding", binding)
+		apitest.WantStatus(t, "the daemon ends launch 1 with checkout_mismatch", rig.Serve(end), http.StatusOK)
+
+		see(apitest.LifecycleNextHead)
+		worker := rig.Worker(t, "session-merger-of-an-import-without-attempts")
+		second, binding := launch("2", worker.Token, apitest.LifecycleNextHead)
+		placed := apitest.WantStatus(t, "launch 2 at the pull request's present head", second, http.StatusOK)
+		if p := apitest.DecodeBody[report.Confirmation](t, placed).Placement; p == nil || p.Revision != apitest.LifecycleNextHead ||
+			p.PullRequest != pull || p.Repository != repo || p.Workspace != "worktree" {
+			t.Fatalf("launch 2 is placed at %+v, want a worktree place on %s#%d at %s", p, repo, pull, apitest.LifecycleNextHead)
+		}
+		rig.Snapshot(t)
+		side := rig.Serve(rig.ReportRequest(t, attempt, rig.Daemon, report.Submission{Launch: 2, BindingID: binding, Session: worker.Token,
+			Facts: report.Facts{Summary: "Reviewed the assigned pull.", Verdict: "pass", Commit: apitest.LifecycleNextHead,
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: 77}}}, uuid.NewString()))
+		code, _ = testserver.RefusalOf(t, side)
+		return side.Code, code
+	}
+	wantStatus, wantCode := drive(t, false)
+	status, code := drive(t, true)
+	if wantStatus >= http.StatusInternalServerError || status != wantStatus || code != wantCode {
+		t.Fatalf("after an import that holds no attempts, the daemon's report of launch 2 on #77 answers %d %q; want %d %q, as with no import",
+			status, code, wantStatus, wantCode)
+	}
+}
+
 // TestAConvertedMergerWaitsWhileItsProducersPassIsStale imports a converted plan on
 // acme/widgets#73: an implementer whose pass at LifecycleNextHead binds the pull request, and a
 // converted merger with launch 1, which the daemon ends at a handoff. Launch 1 was at HeadCommit,
