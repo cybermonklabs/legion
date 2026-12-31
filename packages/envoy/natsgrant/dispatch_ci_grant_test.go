@@ -176,7 +176,7 @@ refused:
 func TestDispatchsGrantReadsTheHostedCIDurableAndReachesNoOtherConsumerOfTheCIEventsStream(t *testing.T) {
 	t.Parallel()
 	const stream, durable = "ENVOY_CI_EVENTS", "dispatch-hosted-ci"
-	publish := natsgrant.Dispatch("example-dispatch").Publish
+	publish := natsgrant.Dispatch("example-dispatch", storeWords).Publish
 	var named []string
 	for _, entry := range publish {
 		if strings.Contains(entry, stream) {
@@ -235,7 +235,7 @@ func TestDispatchsUserPullsTheHostedCIDurableAndCannotDeleteItOrMakeAnother(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	issued := protected.Deny(natsgrant.Dispatch("example-dispatch"), natsgrant.DispatchOwner("example-dispatch"))
+	issued := protected.Deny(natsgrant.Dispatch("example-dispatch", storeWords), natsgrant.DispatchOwner("example-dispatch"))
 	dispatchSeed, dispatchPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: dispatchPublic, Grant: streamNamesServerGrant(issued)},

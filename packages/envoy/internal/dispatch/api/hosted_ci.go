@@ -46,12 +46,14 @@ func (s *server) decideHostedCIToken(handler http.HandlerFunc) http.HandlerFunc 
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, _ := auth.BearerToken(r)
 		if !oidc.LooksLikeJWT(token) {
+			NameCredential(&s.Deps, r)
 			s.WriteHandlerError(w, r, core.Errorf(apicode.Unauthorized,
 				"this route takes a GitHub-hosted job's Actions OIDC token as an Authorization: Bearer token, and the request presents none"))
 			return
 		}
 		admission := s.Deps.HostedCI
 		if !admission.Configured() {
+			NameCredential(&s.Deps, r)
 			s.WriteHandlerError(w, r, hostedCIRuleRefusal(hostedci.RuleConfigured, (&hostedci.RuleRefusal{Rule: hostedci.RuleConfigured}).Error()))
 			return
 		}
