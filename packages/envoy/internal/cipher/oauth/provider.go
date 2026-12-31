@@ -19,6 +19,7 @@ import (
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/compose"
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	"authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -34,6 +35,9 @@ type Config struct {
 
 	AccessLifetime time.Duration
 
+	// AccessTokenNow selects access-token issuance and validation time; nil keeps library time.
+	AccessTokenNow func() time.Time
+
 	IntrospectionNow func() time.Time
 
 	VerificationURL string
@@ -44,7 +48,6 @@ type Config struct {
 	DispatchSignIn  bool
 
 	Paths PathSettings
-	Uses  *UseSettings
 }
 
 type Provider struct {
@@ -65,7 +68,6 @@ type Provider struct {
 	dispatchSignIn bool
 
 	paths PathSettings
-	uses  *useSender
 
 	grantTypes        []string
 	subjectTokenTypes []string
@@ -180,15 +182,15 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		DefaultRequestedTokenType:   tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
-	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(&issuerConfig{cfg}), store: store}
+	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(&issuerConfig{cfg}), store: store, accessTokenNow: c.AccessTokenNow}
 	var factories []compose.Factory
 	grantTypes := []string{string(oauth2.GrantTypeRefreshToken), string(oauth2.GrantTypeTokenExchange)}
 	if deviceGrant {
 		factories = append(factories, compose.RFC8628DeviceAuthorizeFactory, compose.RFC8628UserAuthorizeFactory,
-			compose.RFC8628DeviceAuthorizeTokenFactory)
+			accessTokenGrantFactory(compose.RFC8628DeviceAuthorizeTokenFactory, oauth2.GrantTypeDeviceCode, c.AccessTokenNow))
 		grantTypes = append([]string{string(oauth2.GrantTypeDeviceCode)}, grantTypes...)
 	}
-	factories = append(factories, compose.OAuth2RefreshTokenGrantFactory,
+	factories = append(factories, accessTokenGrantFactory(compose.OAuth2RefreshTokenGrantFactory, oauth2.GrantTypeRefreshToken, c.AccessTokenNow),
 		compose.OAuth2TokenRevocationFactory, compose.OAuth2TokenIntrospectionFactory)
 	if deviceGrant {
 		factories = append(factories, compose.DPoPDeviceAuthorizeFactory)
@@ -213,7 +215,6 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 		paths:             c.Paths,
-		uses:              newUseSender(c.Uses, store, c.Exchange.Registry.Policy()),
 	}
 	if store != nil {
 		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
@@ -223,6 +224,65 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		store.Reserved = reservations
 	}
 	return p, nil
+}
+
+type accessTokenGrantHandler struct {
+	oauth2.TokenEndpointHandler
+	config oauth2.Configurator
+	grant  oauth2.GrantType
+	now    func() time.Time
+}
+
+type accessTokenDeviceGrantHandler struct {
+	accessTokenGrantHandler
+}
+
+type accessTokenRefreshGrantHandler struct {
+	accessTokenGrantHandler
+}
+
+func accessTokenGrantFactory(factory compose.Factory, grant oauth2.GrantType, now func() time.Time) compose.Factory {
+	if now == nil {
+		return factory
+	}
+	return func(config oauth2.Configurator, storage, strategy any) any {
+		handler := accessTokenGrantHandler{
+			TokenEndpointHandler: factory(config, storage, strategy).(oauth2.TokenEndpointHandler),
+			config:               config, grant: grant, now: now,
+		}
+		if grant == oauth2.GrantTypeDeviceCode {
+			return &accessTokenDeviceGrantHandler{accessTokenGrantHandler: handler}
+		}
+		return &accessTokenRefreshGrantHandler{accessTokenGrantHandler: handler}
+	}
+}
+
+func (h *accessTokenGrantHandler) HandleTokenEndpointRequest(ctx context.Context, request oauth2.AccessRequester) error {
+	if err := h.TokenEndpointHandler.HandleTokenEndpointRequest(ctx, request); err != nil {
+		return err
+	}
+	if request.GetGrantTypes().ExactOne(string(h.grant)) {
+		lifespan := oauth2.GetEffectiveLifespan(request.GetClient(), h.grant, oauth2.AccessToken, h.config.GetAccessTokenLifespan(ctx))
+		request.GetSession().SetExpiresAt(oauth2.AccessToken, h.now().UTC().Add(lifespan).Truncate(jwt.TimePrecision))
+	}
+	return nil
+}
+
+func (h *accessTokenGrantHandler) PopulateTokenEndpointResponse(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder) error {
+	return h.TokenEndpointHandler.PopulateTokenEndpointResponse(ctx, request, accessTokenResponder{AccessResponder: response, request: request, now: h.now})
+}
+
+type accessTokenResponder struct {
+	oauth2.AccessResponder
+	request oauth2.AccessRequester
+	now     func() time.Time
+}
+
+func (r accessTokenResponder) SetExpiresIn(lifespan time.Duration) {
+	if expires := r.request.GetSession().GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
+		lifespan = time.Duration(expires.UnixNano() - r.now().UTC().UnixNano())
+	}
+	r.AccessResponder.SetExpiresIn(lifespan)
 }
 
 func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verificationURI string, onRequest func(ctx context.Context, form url.Values, userCode string) error) {

@@ -30,7 +30,7 @@ import (
 
 func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table position",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n")
 	comment := apitest.DecodeBody[struct {
@@ -50,7 +50,7 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatal("the comment anchor records no block")
 	}
 
-	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
+	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
 	if routed.Code != http.StatusOK {
 		t.Fatalf("block path: status=%d body=%s", routed.Code, routed.Body.String())
 	}
@@ -91,8 +91,8 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	if list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice"); strings.Contains(list.Body.String(), "anchor_block") {
 		t.Fatalf("the comment list carries anchor_block: %s", list.Body.String())
 	}
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
-	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"BLOCK_NOT_FOUND"`) {
 		t.Fatalf("unknown block: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	floating := apitest.DecodeBody[struct {
@@ -119,8 +119,9 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	if resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "delete_row", "block": table.ID, "index": 2}},
+	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]any{{"op": "delete_row", "block": table.ID, "index": 2}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice"); edited.Code != http.StatusOK {
 		t.Fatalf("delete row: status=%d body=%s", edited.Code, edited.Body.String())
 	}
@@ -130,8 +131,17 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 	if staleRead := apitest.DecodeBody[struct {
 		Comment model.Comment `json:"comment"`
-	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID == nil || *staleRead.Comment.Anchor.BlockID != *comment.Anchor.BlockID {
-		t.Fatalf("the deleted row's comment anchor = %#v, want it to keep block_id %q", staleRead.Comment.Anchor, *comment.Anchor.BlockID)
+	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID != nil {
+		t.Fatalf("the deleted row's comment anchor = %#v, want it to name no block", staleRead.Comment.Anchor)
+	}
+	var cleared *string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select anchor->>'cleared_block_id' from comments where id = $1`, comment.ID).Scan(&cleared); err != nil {
+		t.Fatalf("read the cleared block id of the comment: %v", err)
+	}
+	if cleared == nil || *cleared != *comment.Anchor.BlockID {
+		t.Fatalf("the deleted row's comment records cleared_block_id %v, want %q, the cell it named",
+			cleared, *comment.Anchor.BlockID)
 	}
 }
 

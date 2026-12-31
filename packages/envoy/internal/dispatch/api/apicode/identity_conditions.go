@@ -41,7 +41,7 @@ var (
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
-	// ServiceAccount token, which it cannot read.
+	// ServiceAccount token, which it cannot read or which is at its expiry.
 	ServiceAccountTokenUnreadable = Condition{"service account token unreadable"}
 	// BrokerRefusalUndeclared is a credential route's call the secrets broker refused under a
 	// code, or at a status, that the call does not declare (brokerCall in the api package).
@@ -107,6 +107,12 @@ var (
 	BrokerServiceLogsInWithToken   = Condition{"SERVICE_LOGS_IN_WITH_TOKEN relayed from the secrets broker"}
 	BrokerSigninIDInput            = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
+)
+
+var (
+	// ScopesWithoutApproval is a write of a credential request's state that names scopes and does
+	// not approve the request.
+	ScopesWithoutApproval = Condition{"scopes named by a state other than approved"}
 )
 
 var (

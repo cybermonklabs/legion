@@ -1,0 +1,14 @@
+# nats-move-record-replies-in-listener-grant: the listeners subscribe to the reply prefix of the records of moves through listenerGrant, which Host is built on, so a host hears each record that a listener or Dispatch reads.
+# package: ./infra/core/
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/accounts-of-today/host-reads-refused
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/accounts-of-today/host-hears-no-read
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -65,6 +65,7 @@
+ 			inboxes,
+ 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
+ 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
++			bus.TransferReplyPrefix + ">",
+ 		},
+ 		PublishDeny:   []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
+ 		SubscribeDeny: []string{ciLane},

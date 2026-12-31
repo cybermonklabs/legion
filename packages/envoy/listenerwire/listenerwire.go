@@ -10,17 +10,19 @@
 // Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
 // the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
 // and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
-// (cmd/listener) writes and reads these types, and so does each of its Go clients: the broker's
-// wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test harness's
-// listener client (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), the
-// delivery probe (cmd/envoy-probe/probe), and the Legion daemon's publisher, controller probe and
-// agent registry writer, which are another module and so need this package public. LegionHandoff
-// and DeliveryReady are not HTTP bodies: the listener publishes LegionHandoff on the bus for a
-// prospective daemon hand-off reader, and DeliveryReady is a wake report on the wake subject of the
-// session's project (ProjectWakeSubject); no daemon acts on either yet.
+// (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
+// the listener through Client: Dispatch (internal/dispatch/envoy) and the load-test harness
+// (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
+// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
+// Legion daemon's publisher, controller probe and agent registry writer, which are another module
+// and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
+// listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
+// DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
+// no daemon acts on either yet. The bodies of the listener's endpoints for Dispatch
+// (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
-// standard library alone, so a client links nothing of the server by reading its bodies. No test
+// standard library alone, so a client links nothing of the server by calling it here. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //
@@ -40,9 +42,13 @@
 //
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
-// ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
-// as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
-// stops at a block's first empty line, past which nats-server appends a direct get's headers.
+// ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
+// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// first empty line, past which nats-server appends a direct get's headers.
+//
+// It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
+// SessionsQuery.Values and the listener reads with ParseSessionsRawQuery, and reads the total of an
+// answer to a request with a limit from its header (SessionsTotal).
 package listenerwire
 
 import (
@@ -221,6 +227,13 @@ const (
 	// nothing, and the client sends it again; a relay socket it refused the client opens on another
 	// replica.
 	CodeListenerStopping = "listener_stopping"
+	// CodeRolePassBusy: the listener serves as many role sends that the role service handed over as
+	// it takes at once, so it sent nothing of this one.
+	CodeRolePassBusy = "role_pass_busy"
+	// CodeRolePassUnavailable: the listener takes no role send that the role service hands over now,
+	// because the NATS connection that it took this one on has ended or because the NATS server asks
+	// its clients for no credential, so it sent nothing of this one.
+	CodeRolePassUnavailable = "role_pass_unavailable"
 	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
 	// socket on another replica.
 	CodeRelaySocketsFull = "relay_sockets_full"
@@ -271,6 +284,8 @@ var codes = map[string]struct{}{
 	CodeEdgeReleaseFailed:         {},
 	CodeLegionRegistryUnavailable: {},
 	CodeListenerStopping:          {},
+	CodeRolePassBusy:              {},
+	CodeRolePassUnavailable:       {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
 }
@@ -719,6 +734,7 @@ type Health struct {
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
 	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
 	Cutover              *string  `json:"cutover,omitempty"`
+	DispatchEndpoints    *bool    `json:"dispatch_endpoints,omitempty"`
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`

@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"crypto/cipher"
 
 	"net/http"
 
@@ -17,6 +18,8 @@ import (
 // names has a package of its own.
 
 var AnswerNotModifiedForTest = AnswerNotModified
+
+var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
 
@@ -129,6 +132,8 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
+type DocumentTestHooksForTest = DocumentTestHooks
+
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -164,11 +169,11 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+const KindStreamForTest = KindStreamForAPI
+
 var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs
-
-const ModuleAPIForTest = ModuleAPI
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
@@ -188,10 +193,6 @@ func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
 }
 
-func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
-	return &RouteRef{Module: f.Module, Row: f.Row}
-}
-
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
@@ -204,7 +205,17 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
+
+const QuestionMapETagPrefixForTest = QuestionMapETagPrefix
+
+func QuestionMapETagSealAeadsForTest(v *QuestionMapETagSeal) []cipher.AEAD { return v.Aeads }
+
+var QuestionMapETagSealOpenOpaqueForTest = QuestionMapETagSeal.OpenOpaque
+
+var QuestionMapETagSealSealForTest = QuestionMapETagSeal.Seal
+
+type QuestionMapTagStateForTest = QuestionMapTagState
 
 type ReceivingBodiesForTest = ReceivingBodies
 
@@ -224,11 +235,6 @@ const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
 
-type RouteRefFieldsForTest struct {
-	Module string
-	Row    bool
-}
-
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
 func RouteRefModuleForTest(v *RouteRef) string { return v.Module }
@@ -247,13 +253,21 @@ type CommentRecoveryForTest = commentRecovery
 
 type UploadRecoveryForTest = uploadRecovery
 
-type SeenDocumentKeyForTest = seenDocumentKey
-
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
+type ServerQuestionsStateFieldsForTest struct {
+	QuestionMapSeal QuestionMapETagSeal
+}
+
+var ServerOwedBlockTextForTest = (*Server).owedBlockText
+
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
+
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
+var ServerRunTestHookForTest = (*Server).runTestHook
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 
@@ -264,6 +278,12 @@ var SocketMountsForTest = SocketMounts
 const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
+
+var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
+
+const TestHookLockNamespaceForTest = testHookLockNamespace
+
+const TestHookPollForTest = testHookPoll
 
 var V2AsOfForTest = v2AsOf
 
@@ -284,3 +304,10 @@ func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
 
 type ActorInputForTest = ActorInput
+
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const MaintenanceSweepBatchForTest = MaintenanceSweepBatch
+
+var RequestKeyLoginForTest = RequestKeyLogin

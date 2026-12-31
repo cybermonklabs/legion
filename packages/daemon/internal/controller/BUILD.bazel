@@ -25,7 +25,9 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/rolestandin",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/testport",
+        "//packages/envoy/listenerwire/native",
     ],
 )

@@ -463,8 +463,8 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 		t.Fatalf("query as no caller: status %d, %v", status, err)
 	}
 	var warning struct {
-		Level        string   `json:"level"`
-		Message      string   `json:"msg"`
+		Severity     string   `json:"severity"`
+		Message      string   `json:"message"`
 		Method       string   `json:"method"`
 		Path         string   `json:"path"`
 		Installation string   `json:"installation"`
@@ -477,7 +477,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the fake GitHub's URL: %v", err)
 	}
-	if warning.Level != "WARN" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
+	if warning.Severity != "WARNING" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
 		warning.Path != fake.Path+"/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
 		t.Fatalf("untagged GitHub warning did not identify the query at %s/graphql: %+v", fake.Path, warning)
 	}
@@ -1432,7 +1432,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
-	process.call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
+	process.call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
 		"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 		"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)

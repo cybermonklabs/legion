@@ -25,7 +25,8 @@ The command receives the paths `ATEFAKE_SHARE`, `ATEFAKE_VOLUME` and `ATEFAKE_ME
 The last path stands in for the guest's SystemInfo mount, with `actor-name`, `atespace`, `actor-uid` and `activation-uid` files.
 
 On Linux the server uses a delegated cgroup v2 directory when available; set `cgroup_root` in the configuration to require one.
-Without it, suspend stops the process group, so it cannot freeze children that leave the group.
+The fake stops a cgroup through its `cgroup.kill` file, which Linux added in 5.14: on an older kernel a found cgroup is not used, and a required one makes each resume fail.
+Without a cgroup, suspend stops the process group, so it cannot freeze children that leave the group.
 A freeze or thaw that takes longer than `serve --process-timeout` (default one minute) fails with `atefake.ErrFreezeTimeout` and leaves the actor suspending or resuming, so the caller can retry.
 A warm resume keeps memory while that local process is alive.
 Once the process dies, the fake can start a new process with the same volume, but it cannot restore a dead process's memory.

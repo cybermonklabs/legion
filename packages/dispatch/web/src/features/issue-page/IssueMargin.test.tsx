@@ -22,6 +22,7 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -41,7 +42,6 @@ import type {
   Issue,
   IssueDetails,
   MessageWithTrees,
-  Priorities,
   ReferenceTargets,
   UserState,
 } from "../../api/types";
@@ -2924,16 +2924,12 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
   }
 });
 
-const noLivePriorities = {
+const noLivePriorities = prioritiesAnswer([], {
   empty: "No priority is live now, so the list is empty.",
-  priorities: [],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+});
 
-const oneLivePriority: Priorities = {
-  empty: "",
-  priorities: [
+const oneLivePriority = prioritiesAnswer(
+  [
     {
       description: "",
       id: "evals-now",
@@ -2952,9 +2948,8 @@ const oneLivePriority: Priorities = {
       },
     },
   ],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+  { empty: "" }
+);
 
 test("the add control is not drawn on a closed issue, nor when every property has a value", async () => {
   const { getIssue, restore } = stubIssueApi();
@@ -4027,7 +4022,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
   }
 });
 
-test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box", async () => {
+test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box, and reaches the open box again with a refused name in it", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
@@ -4071,6 +4066,15 @@ test("Add lists Repository on a row that inherits its repository and presses its
       text,
       "the menu's Repository left the inherited repository drawn beside the box"
     ).not.toBeInTheDocument();
+
+    await user.paste("acme");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
+    expect(box, "the box holds no refused name").toHaveAttribute("aria-invalid", "true");
+    await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.repository }));
+    await waitFor(() =>
+      expect(box, "the menu's Repository put no focus in the box that was open").toHaveFocus()
+    );
+    expect(box, "the menu's Repository took the refused name out of the box").toHaveValue("acme");
   } finally {
     unmount();
     getReferences.mockRestore();

@@ -2,9 +2,13 @@ package core
 
 import (
 	"context"
+	"time"
+
+	"github.com/google/uuid"
 
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 var (
@@ -36,8 +40,18 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 			return nil, err
 		}
 	}
+	under, err := askroutes.UnderOf(asking.Owner{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID}, input)
+	if err != nil {
+		return nil, err
+	}
 	if err := OpenOwnerRefusal(ctx, q, own, RefusedWhenClosed); err != nil {
 		return nil, err
+	}
+	if under != nil {
+		under.Reader = caller.Reader(ctx)
+		if _, err := placeAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
+			return nil, err
+		}
 	}
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, own, input.Anchor, false)

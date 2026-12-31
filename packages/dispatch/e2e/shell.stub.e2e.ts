@@ -27,7 +27,9 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openView } from "./issue-views";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -36,6 +38,12 @@ declare global {
     __dispatchNavigationBegun?: boolean;
   }
 }
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request: "GET //stub/api/v1/issues/CORE-3/subscribers",
+  row: "a page whose main stylesheet fails once reloads and renders styled",
+});
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -73,6 +81,8 @@ const test = stubbed(async () => {
     withMargin: withMargin.key,
   };
 });
+
+test.use({ abortsUnanswered });
 
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED", async ({
   page,
@@ -374,7 +384,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   });
 
   await test.step("on the Architecture view of a component the engine is requested before the architecture read", async () => {
-    await expectEngineBefore(page, `/api/v1/projects/${scene.project}/architecture`, () =>
+    await expectEngineBefore(page, `/api/v2/projects/${scene.project}/architecture`, () =>
       page.goto(`/projects/${scene.project}/architecture?component=platform`)
     );
   });
@@ -382,7 +392,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   await test.step("the margin draws on an issue opened after the Inbox", async () => {
     await page.goto("/");
     await page.locator(`a[href^="/issues/${scene.markdown}"]`).first().click();
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expect.soft(page.getByTestId("desktop-margin-shell")).toBeVisible();
   });
 

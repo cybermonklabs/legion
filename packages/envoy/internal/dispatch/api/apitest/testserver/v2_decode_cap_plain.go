@@ -48,21 +48,12 @@ func (tour *RouteTour) AtTheDecodeCap(t *testing.T, artifactID string) {
 	}
 }
 
-func (tour *RouteTour) AskBlockAtTheDecodeCap(t *testing.T, issueKey string) string {
-	t.Helper()
-	document := tour.IssueDocument(t, issueKey, "decode-cap.md", apitest.TourDecodeCapAsk)
-	apitest.SettleIssue(t, RoutedDocuments(t, tour.Served), issueKey)
-	ask := apitest.BlockAskID(t, tour.Handler, issueKey, "tour-cap")
-	tour.AtTheDecodeCap(t, document.ID)
-	return ask
-}
-
 func (tour *RouteTour) HoldRoomOpen(t *testing.T, artifactID string) {
 	t.Helper()
 	documents := RoutedDocuments(t, tour.Served)
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.Serve(func(w http.ResponseWriter, r *http.Request) {
-		documents.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller("alice"))))
+		documents.ServeHTTP(w, r.WithContext(docs.WithDecidedSocketCaller(r.Context(), docs.PersonCaller("alice"), nil)))
 	}))
 	testcleanup.Add(t, server.Close)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())

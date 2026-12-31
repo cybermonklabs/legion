@@ -15,6 +15,7 @@ import {
   type CodexSubagentItem,
   type CodexTranscriptEvent,
   codexAgentStatus,
+  codexPathName,
   UNDATED_LINE_AT,
 } from "./codex-transcript"
 
@@ -66,15 +67,6 @@ export function planOf(argumentsText: string): AgentStreamPlanEntry[] | undefine
     entries.push({ content, status })
   }
   return entries
-}
-
-function pathName(path: string | undefined): string | undefined {
-  return text(
-    path
-      ?.split("/")
-      .filter((part) => part !== "")
-      .at(-1),
-  )
 }
 
 function dated(at: number): number | undefined {
@@ -205,7 +197,7 @@ export class CodexWork {
     if (item.tool === "spawn_agent" && !item.failed) {
       for (const agent of item.receivers) {
         const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
-        const launch = { agent: text(agent.role), at: started, title }
+        const launch = { agent: text(agent.role), at: started, title, toolCallId: item.call }
         this.#mark(this.#subagents.start(agent.id, launch, record))
       }
     }
@@ -226,9 +218,12 @@ export class CodexWork {
     const { id, path } = item
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
     if (item.activity === "started" || this.#followedUp(item.activity, item.call)) {
-      const title = pathName(path) ?? id
+      const title = codexPathName(path) ?? id
+      const fresh = item.activity === "started"
+      const toolCallId = fresh ? item.call : undefined
       this.#mark(
-        this.#subagents.start(id, { at: started, title }, record) ||
+        (!fresh && this.#subagents.back(id, started, record)) ||
+          this.#subagents.start(id, { at: started, title, toolCallId }, record) ||
           this.#subagents.run(id, started, record),
       )
       return

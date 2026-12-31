@@ -129,9 +129,7 @@ func projectAgentMailThroughTheSharedRelay(t *testing.T) {
 			t.Fatalf("the relay's next message is %s, want the marker %s", got, marker)
 		}
 	}
-	if count := route.withheld(withheldPrivateProject); count != 1 {
-		t.Errorf("the relay counts %v frames withheld for %s, want 1", count, withheldPrivateProject)
-	}
+	route.awaitWithheld(t, withheldPrivateProject)
 }
 
 func projectAgentMailThroughTheEdge(t *testing.T) {
@@ -213,12 +211,12 @@ func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 	const role = relaySocketProject + ".project-agent"
 	forward := func(t *testing.T, project string) contracts.Envelope {
-		return formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")), contracts.RoleTopicPrefix+role, ""))
+		return formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.RoleTopicPrefix+role, ""))
 	}
 	send := func(t *testing.T, project, topic string) contracts.Envelope {
-		event := apiEvent(project+"-1", "comment.created", comment(project+"-1", "Please look."))
-		mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "role:" + role}
-		return formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, projectAgentPrevious, event, mention, id.New(), role), topic))
+		item := formsEnvelope(t, sentComment(t, projectAgentPrevious, project+"-1", "Please look.", "role:"+role, id.New()))
+		item.Role, item.Topic = role, topic
+		return item
 	}
 	own := func(project string) string { return contracts.AgentSubject(project, projectAgentPrevious) }
 	form := func(t *testing.T, project string) string { return formSubject(t, project, projectAgentPrevious) }

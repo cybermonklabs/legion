@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -261,4 +262,28 @@ test("every watch on the page shares one observer, and one ending leaves the res
     screen.restore();
   }
   expect(screen.observed().length).toBe(0);
+});
+
+test("an element that is out of the page as its watch begins again dwells once it is back", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const frame = document.body.appendChild(document.createElement("div"));
+  const dwelled: Element[] = [];
+  function Moved({ resetKey }: { resetKey: string }): ReactNode {
+    const ref = useDwell({ enabled: true, onDwell: (element) => dwelled.push(element), resetKey });
+    return createPortal(<p ref={ref}>Watched</p>, frame);
+  }
+  const view = render(<Moved resetKey="one" />);
+  try {
+    const element = frame.firstElementChild as Element;
+    frame.remove();
+    view.rerender(<Moved resetKey="two" />);
+    document.body.append(frame);
+    await dwellOn(screen, element);
+    expectSameElements(dwelled, [element]);
+  } finally {
+    view.unmount();
+    frame.remove();
+    screen.restore();
+  }
 });

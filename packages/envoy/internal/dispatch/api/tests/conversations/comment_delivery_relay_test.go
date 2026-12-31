@@ -249,7 +249,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 		t.Fatal("the attempt waiting behind the stalled send is not held by the claim its write committed")
 	}
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+retried+"/deliveries",
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+retried+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())

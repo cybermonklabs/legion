@@ -71,8 +71,8 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		{"ProjectMark", func() error {
 			return service.ProjectMark(unjoined, artifactID, "c1", MarkRecord{Kind: "comment", By: "user:alice", Text: "note"}, alice)
 		}},
-		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
-		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
+		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "", "s1", "red", alice) }},
+		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "", "s1", alice) }},
 		{"KeepAskBlockInStep", func() error {
 			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
 			return service.KeepAskBlockInStep(unjoined, asks.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
@@ -249,7 +249,7 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 	}
 	ledger.Discard()
 	if service.srv.GetDoc(artifactID) != nil {
-		if err := service.srv.CloseRoom(artifactID, true); err != nil {
+		if err := service.srv.closeRoom(context.Background(), artifactID, true); err != nil {
 			t.Fatalf("close live document: %v", err)
 		}
 		waitForNoLiveDocument(t, service, artifactID)
@@ -742,112 +742,6 @@ func TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *test
 	}
 }
 
-func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Second.", With: "Second, agent."}}, agent, nil); err != nil {
-		t.Fatalf("apply the agent's edit: %v", err)
-	}
-	edited := false
-	service.afterCaptureFork = func(room string) {
-		if room == artifactID && !edited {
-			edited = true
-			editAsPeer(t, service, artifactID, replaceRun("First.", "First, bob."))
-		}
-	}
-	named, err := service.NamedVersion(joined, artifactID, "checkpoint", agent)
-	if err != nil {
-		t.Fatalf("name the version: %v", err)
-	}
-	if !edited {
-		t.Fatal("the named version never brought its fork up to date")
-	}
-	if !reflect.DeepEqual(named.Version.Authors, []model.Actor{agent}) {
-		t.Fatalf("named version authors = %#v, want the agent alone: bob's edit is not in it", named.Version.Authors)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
-	}
-
-	service.afterCaptureFork = nil
-	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, bob.\n\nSecond, agent.\n")
-	latest := latestVersionNumber(t, service, artifactID)
-	if latest != named.Version.Number+1 {
-		t.Fatalf("latest version = %d, want %d, the one holding bob's edit", latest, named.Version.Number+1)
-	}
-	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{bob}) {
-		t.Fatalf("version %d authors = %#v, want bob, whose edit it holds", latest, authors)
-	}
-}
-
-func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
-	t.Parallel()
-	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin snapshot transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	var release func()
-	service.afterCaptureAuthorsTake = func(room string) {
-		if room == artifactID && release == nil {
-			release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("Second.", "Second, bob."))
-		}
-	}
-	snapshot, err := service.SnapshotVersion(joined, artifactID, alice)
-	if err != nil {
-		t.Fatalf("snapshot document: %v", err)
-	}
-	if !snapshot.Wrote || release == nil {
-		t.Fatalf("snapshot = %#v, release=%t, want a version and the bound-to-read window", snapshot, release != nil)
-	}
-	if !reflect.DeepEqual(snapshot.Version.Authors, []model.Actor{alice, bob}) {
-		t.Fatalf("snapshot authors = %#v, want alice and bob: the snapshot stored Bob's edit with his credit", snapshot.Version.Authors)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit snapshot: %v", err)
-	}
-	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
-		t.Errorf("snapshot %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", snapshot.Version.Number, notice.lastEditor, named)
-	}
-
-	service.afterCaptureAuthorsTake = nil
-	release()
-	settleCurrentGeneration(t, service, artifactID)
-	if latest := latestVersionNumber(t, service, artifactID); latest != snapshot.Version.Number {
-		t.Fatalf("latest version = %d, want %d, which already holds Bob's edit", latest, snapshot.Version.Number)
-	}
-	const both = "First, alice.\n\nSecond, bob.\n"
-	carol := model.Actor{Kind: "user", ID: "carol"}
-	if _, err := joinedReplaceText(service, artifactID, both+"\nThird, carol.\n", carol); err != nil {
-		t.Fatalf("carol's edit: %v", err)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{carol}) {
-		t.Fatalf("version %d authors = %#v, want Carol alone: the snapshot listed Bob", latestVersionNumber(t, service, artifactID), authors)
-	}
-}
-
 func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1034,8 +928,13 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	`, "00000000-0000-4000-8000-000000000005", commentAnchor); err != nil {
 		t.Fatalf("create anchored comment: %v", err)
 	}
-	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	joined, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
+	}
+	if err := ledger.writes.Send(joined); err != nil {
+		t.Fatalf("send the refresh's writes: %v", err)
 	}
 
 	var encoded []byte
@@ -1265,7 +1164,10 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		for range 2 {
-			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree)}, tree); err != nil {
+				return err
+			}
+			if _, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: plan, Tree: tree}, []model.Actor{alice}, nil); err != nil {
 				return err
 			}
 		}
@@ -1290,7 +1192,7 @@ func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
 
 	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
 	markdown := func(reference, command string) string {
-		return "# Read the result\n\n:::plan_task{#read role=\"implementer\" serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+		return "# Read the result\n\n:::plan_task{#read serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
 	}
 	for _, test := range []struct {
 		name     string

@@ -1,0 +1,11 @@
+# nats-mailrules-sending-ignores-new-log-identity: a pending renewal sends across a restore before recovery notes its gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARenewalReadsTheLogIdentityBeforeSending
+# must fail: TestAnInflightListAnswerKeepsItsSendingIdentity
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -83,3 +83,3 @@
+-	if write.LogID != f.LogID || (f.Finished != nil && f.Finished.WriteID != "" && f.Finished.LogID != f.LogID && !f.Lost) {
++	if false {
+ 		return ListSendDecision{Write: write, Recover: true}
+ 	}

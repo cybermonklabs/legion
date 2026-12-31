@@ -38,6 +38,29 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	incoming := f.team(f.other, "Outside team delivering the source task")
 	contender := f.team(f.home, "Second team contesting the source task")
 	source := composedOutsideRaceSource(t, f, incoming, contender)
+	parent := f.issue(f.home, "Parent waiting for the original issue", "backlog", "")
+	parentTeam := composedTeam{rig: f.home, issue: parent.Key}
+	hasOpenChild := func(blocker composedCloseBlocker) bool { return blocker.Rule == "CLOSE_CHILD_OPEN" }
+	if before := f.readClose("parent-before-binding", parent.Key); before.State != "open" || slices.ContainsFunc(before.Blockers, hasOpenChild) {
+		t.Fatalf("the unbound parent already has an open child: %+v", before)
+	}
+	status, response := dispatchAnswerAs(t, f.board.base, http.MethodPatch, "/api/v2/issues/"+source.Key,
+		map[string]any{"parent": parent.Key}, asPerson)
+	if status != http.StatusOK {
+		t.Fatalf("attach the original issue to the parent: HTTP %d %s", status, response)
+	}
+	source = f.home.issue(source.Key)
+	if source.Parent == nil || *source.Parent != parent.Key || source.Status != "backlog" {
+		t.Fatalf("the parent link must precede the Take on the unchanged backlogged issue: %+v", source)
+	}
+	parentPlan := uuid.NewString()
+	boundChild := map[string]any{"id": "delegated", "role": "implementer", "child_issue": source.Key, "merges": false}
+	f.selectAs("parent-plan-with-original-child", parentTeam, parent.Key, parentPlan,
+		composedPlanBody("default", "", 0, boundChild), http.StatusOK)
+	if view := f.workflow("parent-delegates-original-issue", parent.Key); view.Plan == nil || view.Plan.ID != parentPlan ||
+		len(view.Plan.Tasks) != 1 || view.Plan.Tasks[0].ChildIssue != source.Key {
+		t.Fatalf("parent did not select the original child: %+v", view.Plan)
+	}
 	f.home.approve(source.PrimaryArtifactID)
 	const check = "delivery-proof"
 	verification := f.home.uploadDocument(source.Key, "verification.md",
@@ -77,6 +100,10 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	f.sourceUnchanged(source)
 	if state := f.readClose("before-external-merge", source.Key); state.State != "open" || state.Disposition != nil {
 		t.Fatalf("reporting the source pull closed the issue before its merge: %+v", state)
+	}
+	f.refuseOpenChild(parentTeam, source.Key)
+	if held := f.workflow("parent-after-original-report", parent.Key).slot(t, "delegated"); held.Attempt != "" {
+		t.Fatalf("parent replaced its delegated child with a new attempt after the report: %+v", held)
 	}
 
 	landed := f.landDeliveryPull(listener, "outside-protected-merge", pull, true)
@@ -173,13 +200,16 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	if closed := f.home.issue(source.Key); closed.Status != "done" || !sameComposedParent(closed.Parent, source.Parent) {
 		t.Fatalf("verified close changed the wrong issue or reparented it: %+v", closed)
 	}
+	if after := f.readClose("parent-after-verified-child-close", parent.Key); slices.ContainsFunc(after.Blockers, hasOpenChild) {
+		t.Fatalf("the verified original child still blocks the parent's close: %+v", after)
+	}
 	for _, team := range []composedTeam{incoming, contender} {
 		if current := f.readClose("team-remains-open-"+team.issue, team.issue); current.State != "open" || current.Disposition != nil {
 			t.Fatalf("closing the source also closed team %s: %+v", team.issue, current)
 		}
 	}
 	composedCapture(t, f.name+"-source-delivery.json", map[string]any{
-		"source": source.Key, "worker_team": incoming.issue, "plan": planID, "attempt": grant.Attempt,
+		"parent": parent.Key, "source": source.Key, "worker_team": incoming.issue, "plan": planID, "attempt": grant.Attempt,
 		"receipt": receipt.ID, "repository": composedSourceRepo, "pull_request": pull.number, "head": pull.head,
 		"merge": landed.Merge, "finalization_event": landed.Evidence, "verified_close_event": evidence,
 	})
