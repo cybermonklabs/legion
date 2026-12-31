@@ -52,7 +52,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	apitest.CreateTestProject(t, rig.Handler, "HIDE")
 	hidden := apitest.CreatedIssue(t, "file the hidden child", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "HIDE", "title": "A child in a hidden project", "parent": rig.Issue, "force": true}, "alice")).Key
-	recorded := apitest.WantStatus(t, "record the hidden issue's result", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+hidden+"/results",
+	recorded := apitest.WantStatus(t, "record the hidden issue's result", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+hidden+"/results",
 		map[string]any{"check": "k1", "verdict": "pass", "commit": strings.Repeat("a", 40), "negative_control": "Broke the write and the run failed."}, "alice"),
 		http.StatusCreated)
 	result := apitest.DecodeBody[struct {
