@@ -14,8 +14,6 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
-The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
-
 Every package calls all_files() (bazel/go/all_files.bzl), through these rules or in its BUILD
 file. A consumer that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
@@ -49,8 +47,6 @@ inner under bazel/tools/race_memory.py, through bazel/tools/with-tools.sh after 
 resolved, and fails when the largest process of the inner's tree passes the cap, also when every
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
-
-go_analysis_test runs the tests of one analyzer package.
 
 Each public go_test runs its `<name>_inner` through wrapper.sh. The inner is an
 executable, not a Bazel test target.
@@ -248,12 +244,6 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shard_check_tags = shard_check_tags,
         shards = shards,
     )
-
-def go_analysis_test(name, tools = [], **kwargs):
-    """Use the declared Go SDK for analyzer tests with fixture packages."""
-    if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
-        tools = tools + ["go"]
-    go_test(name = name, tools = tools, **kwargs)
 
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
 _SHARED_ATTRS = ["env", "visibility"]

@@ -380,7 +380,6 @@ tree_files(
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/fault:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/envoy/infra:__pkg__",
     ],
 )
