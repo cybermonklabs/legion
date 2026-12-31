@@ -18,22 +18,58 @@ import (
 )
 
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
-	s.changeThreadFollower(w, r, true)
+	s.changeThreadFollowerV1(w, r, true)
 }
 
 func (s *server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
-	s.changeThreadFollower(w, r, false)
+	s.changeThreadFollowerV1(w, r, false)
 }
 
-func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, follow bool) {
+func (s *server) changeThreadFollowerV1(w http.ResponseWriter, r *http.Request, follow bool) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	sessionID, actor, ok := s.askRoutes().Follower(w, r, follow)
-	if !ok {
-		return
+	if ok && s.changeThreadFollower(w, r, sessionID, actor, follow, nil) {
+		w.WriteHeader(http.StatusNoContent)
 	}
+}
 
+func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
+	var following commentThreadFollower
+	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID string) error {
+		followers, err := readCommentThreadFollowers(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		index := slices.IndexFunc(followers, func(follower commentThreadFollower) bool { return follower.SessionID == sessionID })
+		if index < 0 {
+			return fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", sessionID, root)
+		}
+		following = followers[index]
+		return nil
+	}) {
+		core.WriteJSON(w, http.StatusOK, following)
+	}
+}
+
+func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request) {
+	if s.changeThreadFollowerV2(w, r, false, nil) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read threadFollowRead) bool {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+		return false
+	}
+	sessionID, actor, ok := s.askRoutes().FollowerV2(w, r, follow, core.V2Body[core.ActorInput](r).Actor)
+	return ok && s.changeThreadFollower(w, r, sessionID, actor, follow, read)
+}
+
+type threadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID string) error
+
+func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, sessionID string, actor model.Actor, follow bool, read threadFollowRead) bool {
 	ctx := r.Context()
 	var comment model.Comment
 	var own core.Owner
@@ -46,36 +82,27 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return false
 	}
 	defer tx.Rollback(ctx)
-	root, askID, err := threadRootOf(ctx, tx, comment.ID)
+	root, err := followableThread(ctx, tx, core.RequestAPIVersion(r), comment.ID, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if askID != "" {
-		verb := "unfollow"
-		if follow {
-			verb = "follow"
-		}
-		core.WriteError(w, r, apicode.AskThread, fmt.Sprintf(
-			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s /api/v1/asks/%s/followers/%s)",
-			comment.ID, askID, verb, askID, r.Method, askID, sessionID))
-		return
-	}
-	if root == "" {
-		writeThreadRootless(w, r, comment.ID)
-		return
+		return false
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return false
 	}
 	if !changed {
-		w.WriteHeader(http.StatusNoContent)
-		return
+		if read != nil {
+			if err := read(ctx, tx, root, sessionID); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return false
+			}
+		}
+		return true
 	}
 	kind := model.ThreadFollowerRemoved
 	if follow {
@@ -84,16 +111,38 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event("", actor, nil), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
+	if err == nil && read != nil {
+		err = read(ctx, tx, root, sessionID)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return false
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return false
 	}
 	s.Publish(ctx, event)
-	w.WriteHeader(http.StatusNoContent)
+	return true
+}
+
+func followableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {
+	root, askID, err := threadRootOf(ctx, q, commentID)
+	switch {
+	case err != nil:
+		return "", err
+	case askID != "":
+		verb, method := "unfollow", http.MethodDelete
+		if follow {
+			verb, method = "follow", http.MethodPut
+		}
+		return "", core.Errorf(apicode.AskThread,
+			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s %s/asks/%s/followers/%s)",
+			commentID, askID, verb, askID, method, core.VersionPrefix(version), askID, sessionID)
+	case root == "":
+		return "", threadRootless(commentID)
+	}
+	return root, nil
 }
 
 func threadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
@@ -121,9 +170,9 @@ func threadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, 
 	return *rootID, "", nil
 }
 
-func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID string) {
-	core.WriteError(w, r, apicode.ThreadRootless, fmt.Sprintf(
-		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
+func threadRootless(commentID string) error {
+	return core.Errorf(apicode.ThreadRootless,
+		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth)
 }
 
 func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
@@ -147,7 +196,7 @@ func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 type commentThreadFollower struct {
 	SessionID string `json:"session_id"`
 	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`
-	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
+	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v2/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
 }
 
 type commentThreadFollowers struct {
@@ -176,7 +225,7 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if root == "" {
-		writeThreadRootless(w, r, id)
+		s.WriteHandlerError(w, r, threadRootless(id))
 		return
 	}
 	followers, err := readCommentThreadFollowers(ctx, pool, root)
