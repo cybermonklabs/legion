@@ -813,31 +813,26 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		}
 		return corpus.windowRow(random, of.kind, window, identity, vector), nil
 	})
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the load of the windows: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var before int
-	if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
-		t.Fatalf("count the rows of embeddings before the load of the windows: %v", err)
-	}
-	if before != 0 {
-		t.Fatalf("embeddings holds %d rows before the load of the windows, want none, so that truncating it drops nothing", before)
-	}
-	if !compact {
-		if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
-			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var before int
+		if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
+			return fmt.Errorf("count the rows of embeddings before it: %w", err)
 		}
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
+		if before != 0 {
+			return fmt.Errorf("embeddings holds %d rows before it, want none, so that truncating it drops nothing", before)
+		}
+		if !compact {
+			if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
+				return fmt.Errorf("truncate embeddings before it: %w", err)
+			}
+		}
+		_, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
+		return err
+	}); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the load of the windows: %v", err)
-	}
 	if !compact {
-		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum full public.embeddings`); err != nil {
 			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 		}
 	}
