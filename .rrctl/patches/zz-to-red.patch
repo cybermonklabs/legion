@@ -1,0 +1,315 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 29c4f600bec..fa9a25870b9 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3423,13 +3423,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 			return err
+ 		}
+ 		if found && machine.Claim().Tree != issue.Tree {
+-			// The issue may have moved since the start read it: the claim goes into the tree the start read only
+-			// while the issue is still placed there, and otherwise the start's next try reads the issue again.
+-			err := machine.Retree(supervise.Standing(ctx, r.placedIn(issue.Key, issue.Tree)), issue.Tree)
+-			if errors.Is(err, supervise.ErrStepLeft) {
+-				return wait.Errorf("start of %s in tree %s waits to read the issue again: %w", issue.Key, issue.Tree, err)
+-			}
+-			if err != nil {
++			if err := machine.Retree(ctx, issue.Tree); err != nil {
+ 				return err
+ 			}
+ 		}
+@@ -3869,16 +3863,6 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
+ 	return payload.Task == ""
+ }
+ 
+-// placedIn reads whether issue is still placed in tree.
+-func (r *outbox) placedIn(issue, tree string) func(context.Context) (bool, error) {
+-	return func(ctx context.Context) (bool, error) {
+-		return store.ReadOnly(ctx, r.pool, "read the tree the issue is placed in", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+-			current, err := r.records.Issue(ctx, tx, issue)
+-			return err == nil && current != nil && current.Tree == tree, err
+-		})
+-	}
+-}
+-
+ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+ 	return r.stopElsewhereWhile(ctx, issue, nil)
+ }
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 1aaca7ab16f..4f955a40c99 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -794,15 +794,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		}
+ 	}
+ 	if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
+-		// The issue may have moved since the launch read its tree: the worker goes into that tree only while the
+-		// issue is still placed there, and otherwise the next pass reads the issue again.
+-		err := m.Retree(supervise.Standing(ctx, w.placedIn(issue, tree)), tree)
+-		if errors.Is(err, supervise.ErrStepLeft) {
+-			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue moved after the launch read the issue's tree",
+-				fmt.Errorf("%s is no longer placed in tree %s that the launch read: %w", issue, tree, err))
+-			return nil
+-		}
+-		if err != nil {
++		if err := m.Retree(ctx, tree); err != nil {
+ 			return err
+ 		}
+ 	}
+diff --git a/packages/daemon/internal/runtime/sandbox/cleanup.go b/packages/daemon/internal/runtime/sandbox/cleanup.go
+index c79221b7273..4affbd67eb4 100644
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -62,20 +62,13 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
+ 	if !provisioned {
+ 		issue = s.Labels[labelIssue]
+ 	}
+-	home, held, waits, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
++	home, held, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
+ 	if err != nil {
+ 		return false, err
+ 	}
+ 	switch {
+-	case home == "" || labelValue(home) == s.Labels[labelTree] && !waits:
++	case home == "" || labelValue(home) == s.Labels[labelTree]:
+ 		return false, r.deleteSandbox(ctx, object)
+-	case labelValue(home) == s.Labels[labelTree]:
+-		// The tree's root was moved back to todo after its cleanup was reserved: it waits for its slot to open
+-		// the tree again, and the tree's Sandboxes stay for it, as the orphan sweep keeps them once the cleanup
+-		// is confirmed.
+-		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while the tree's root waits for its slot",
+-			"sandbox", s.Name, "uid", s.UID, "tree", tree)
+-		return true, nil
+ 	case held != "":
+ 		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
+ 			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
+@@ -84,23 +77,20 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
+ 	return true, r.relabelForHome(ctx, s, home)
+ }
+ 
+-// sandboxHome reads the tree whose Sandboxes the Sandbox of issue, labelled with tree label, belongs to (home,
+-// "" for none), a role of the issue that still runs outside that tree (held), and whether that tree's root waits
+-// for its slot to open the tree again (waits), in one snapshot of the store (ReadIssueHome).
+-func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, waits bool, err error) {
++func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
+ 	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
+ 	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
+-		return read.Tree, "", read.TreeWaits, err
++		return read.Tree, "", err
+ 	}
+ 	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
+ 	// and the Sandboxes of its issues stay for it.
+ 	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
+-		return "", "", false, nil
++		return "", "", nil
+ 	}
+ 	if label == labelValue(issue) && !read.OwnTreeLive {
+-		return read.Tree, "", read.TreeWaits, nil
++		return read.Tree, "", nil
+ 	}
+-	return read.Tree, read.RunsElsewhere, read.TreeWaits, nil
++	return read.Tree, read.RunsElsewhere, nil
+ }
+ 
+ func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index b92d5367db5..325e366b0d0 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1263,31 +1263,15 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
+ 				return s, nil
+ 			}
+ 			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
+-			// patch of the tree label alone that ends no pod: no tree's role ran there before. A
+-			// warm pod that refuses that label holds no data of the issue, so it is deleted rather
+-			// than tried again by each launch.
++			// patch of the tree label alone that ends no pod: no tree's role ran there before.
+ 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
+-				labelled, err := r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
+-				if err == nil {
+-					return labelled, nil
+-				}
+-				if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() {
+-					return nil, fmt.Errorf("label the warm pod %s the issue adopted for tree %s: %w", l.name, tree, err)
+-				}
+-				refusal := fmt.Errorf("the warm pod %s the issue adopted refused its label for tree %s: %w", l.name, tree, err)
+-				if err := r.deleteSandbox(ctx, u); err != nil {
+-					return nil, fmt.Errorf("%w; deleting it failed: %w", refusal, err)
+-				}
+-				r.forgetAdoption(labelValue(l.spec.Issue), s.UID)
+-				r.log.Info("sandbox runtime: deleted a warm pod its issue adopted that refused its tree label",
+-					"sandbox", l.name, "uid", s.UID, "issue", l.spec.Issue, "tree", tree, "err", err)
+-				return nil, fmt.Errorf("%w; it is deleted, and the next try takes another warm pod or makes the issue's own Sandbox", refusal)
++				return r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
+ 			}
+ 			if refused != nil && s.ResourceVersion == refusedAt {
+ 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
+ 			}
+ 			ops := treeLabelOps(s, l.spec.Tree)
+-			home, held, _, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
++			home, held, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
+ 			if err != nil {
+ 				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
+ 			}
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index 563e2b59260..16512d70f9e 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -1304,14 +1304,8 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
+ 		}
+ 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
+ 		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
+-		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
+-		// launch neither labelled nor settled it is settled here (settleStrandedGuest).
++		// issue's tree (ensureSandbox), which it carries from then on.
+ 		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+-			if u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
+-				if err := r.settleStrandedGuest(ctx, u); err != nil {
+-					errs = append(errs, err)
+-				}
+-			}
+ 			continue
+ 		}
+ 		r.warnPodDrift(u)
+@@ -1422,7 +1416,7 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
+ 	if live {
+ 		return nil
+ 	}
+-	home, held, _, err := r.sandboxHome(ctx, issue, tree)
++	home, held, err := r.sandboxHome(ctx, issue, tree)
+ 	if err != nil {
+ 		return fmt.Errorf("reconcile orphans: %w", err)
+ 	}
+diff --git a/packages/daemon/internal/runtime/sandbox/warmpool.go b/packages/daemon/internal/runtime/sandbox/warmpool.go
+index 4cdb5cbe0b5..aa47f00e445 100644
+--- a/packages/daemon/internal/runtime/sandbox/warmpool.go
++++ b/packages/daemon/internal/runtime/sandbox/warmpool.go
+@@ -553,7 +553,7 @@ func (p *warmPool) unreserve(name string) {
+ 
+ func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused error) {
+ 	ctx = context.WithoutCancel(ctx)
+-	u, err := r.strandedGuest(ctx, l.name, labelValue(l.spec.Issue), "")
++	u, err := r.strandedGuest(ctx, l, "")
+ 	if err != nil {
+ 		r.log.Warn("sandbox runtime: could not read a warm pod whose adopting launch was refused; the issue's next launch takes it",
+ 			"sandbox", l.name, "issue", l.spec.Issue, "refused", refused, "err", err)
+@@ -578,7 +578,7 @@ func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused e
+ 			return
+ 		}
+ 		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
+-		if u, err = r.strandedGuest(ctx, l.name, labelValue(l.spec.Issue), guest.UID); err != nil || u == nil {
++		if u, err = r.strandedGuest(ctx, l, guest.UID); err != nil || u == nil {
+ 			if err != nil {
+ 				r.log.Warn("sandbox runtime: could not read again a warm pod whose label for its issue's tree was refused",
+ 					"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "err", err)
+@@ -593,17 +593,19 @@ func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused e
+ 			"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "why", why, "err", err)
+ 		return
+ 	}
+-	r.forgetAdoption(labelValue(l.spec.Issue), guest.UID)
++	r.pool.mu.Lock()
++	if r.pool.adopted[labelValue(l.spec.Issue)].uid == guest.UID {
++		delete(r.pool.adopted, labelValue(l.spec.Issue))
++	}
++	r.pool.mu.Unlock()
+ 	r.log.Info("sandbox runtime: deleted a warm pod whose adopting launch was refused",
+ 		"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "why", why, "refused", refused)
+ }
+ 
+-// strandedGuest reads again the warm pod named name that the issue whose label is issueLabel adopted, and answers
+-// it while it is still that warm pod with no tree's label (and of uid, where uid is set), and nil otherwise.
+-func (r *Runtime) strandedGuest(ctx context.Context, name, issueLabel string, uid types.UID) (*unstructured.Unstructured, error) {
++func (r *Runtime) strandedGuest(ctx context.Context, l launch, uid types.UID) (*unstructured.Unstructured, error) {
+ 	reading, cancel := call(ctx)
+ 	defer cancel()
+-	u, err := r.sandboxClient().Get(reading, name, metav1.GetOptions{})
++	u, err := r.sandboxClient().Get(reading, l.name, metav1.GetOptions{})
+ 	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+ 		return nil, nil
+ 	}
+@@ -612,85 +614,12 @@ func (r *Runtime) strandedGuest(ctx context.Context, name, issueLabel string, ui
+ 	}
+ 	labels := u.GetLabels()
+ 	if uid != "" && u.GetUID() != uid || u.GetDeletionTimestamp() != nil ||
+-		labels[labelPool] != poolGuest || labels[labelIssue] != issueLabel || labels[labelTree] != "" {
++		labels[labelPool] != poolGuest || labels[labelIssue] != labelValue(l.spec.Issue) || labels[labelTree] != "" {
+ 		return nil, nil
+ 	}
+ 	return u, nil
+ }
+ 
+-// forgetAdoption drops the pool's record that the issue whose label is issueLabel adopted the warm pod of uid.
+-func (r *Runtime) forgetAdoption(issueLabel string, uid types.UID) {
+-	if r.pool == nil {
+-		return
+-	}
+-	r.pool.mu.Lock()
+-	if r.pool.adopted[issueLabel].uid == uid {
+-		delete(r.pool.adopted, issueLabel)
+-	}
+-	r.pool.mu.Unlock()
+-}
+-
+-// settleStrandedGuest settles warm pod u, which an issue adopted and whose launch neither labelled it with a tree
+-// (ensureSandbox) nor settled it (settleRefusedAdoption): that launch's read or delete of it failed, or the daemon
+-// ended first. A launch that holds the warm pod's turn settles it itself, so it is left to that launch. Otherwise it
+-// is labelled for the tree the issue is in, by the rule that keeps an issue's Sandbox (sandboxHome), or deleted where
+-// the issue is in no tree or the label is refused. It holds no data of the issue: no role ran in it before a launch
+-// labels it with a tree.
+-func (r *Runtime) settleStrandedGuest(ctx context.Context, u *unstructured.Unstructured) error {
+-	name, issue := u.GetName(), u.GetLabels()[labelIssue]
+-	if !claim.IsIssueKey(issue) {
+-		return fmt.Errorf("reconcile orphans: warm pod %s names no issue (label %s=%q); kept", name, labelIssue, issue)
+-	}
+-	release, taken := r.tryLockPod(name)
+-	if !taken {
+-		return nil
+-	}
+-	defer release()
+-	current, err := r.strandedGuest(ctx, name, issue, u.GetUID())
+-	if err != nil || current == nil {
+-		if err != nil {
+-			return fmt.Errorf("reconcile orphans: read the warm pod %s that issue %s adopted: %w", name, issue, err)
+-		}
+-		return nil
+-	}
+-	guest, err := decodeSandbox(current)
+-	if err != nil {
+-		return fmt.Errorf("reconcile orphans: decode the warm pod %s: %w", name, err)
+-	}
+-	home, _, _, err := r.sandboxHome(ctx, issue, "")
+-	if err != nil {
+-		return fmt.Errorf("reconcile orphans: %w", err)
+-	}
+-	why := "its issue is in no tree"
+-	if home != "" {
+-		patching, cancel := call(ctx)
+-		_, err := r.patch(patching, guest, treeLabelOps(guest, home)...)
+-		cancel()
+-		switch {
+-		case err == nil:
+-			r.log.Info("sandbox runtime: labelled a warm pod its issue adopted, which no launch labelled, for the tree its issue is in",
+-				"sandbox", name, "uid", guest.UID, "issue", issue, "tree", home)
+-			return nil
+-		case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
+-			return fmt.Errorf("reconcile orphans: label the warm pod %s for tree %s: %w", name, home, err)
+-		}
+-		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
+-		if current, err = r.strandedGuest(ctx, name, issue, guest.UID); err != nil || current == nil {
+-			if err != nil {
+-				return fmt.Errorf("reconcile orphans: read again the warm pod %s whose tree label was refused: %w", name, err)
+-			}
+-			return nil
+-		}
+-	}
+-	if err := r.deleteSandbox(ctx, current); err != nil {
+-		return fmt.Errorf("reconcile orphans: delete the warm pod %s that issue %s adopted (%s): %w", name, issue, why, err)
+-	}
+-	r.forgetAdoption(issue, guest.UID)
+-	r.log.Info("sandbox runtime: deleted a warm pod its issue adopted, which no launch labelled", "sandbox", name, "uid", guest.UID,
+-		"issue", issue, "why", why)
+-	return nil
+-}
+-
+ // adoptionLabelOps are the operations of the one JSON patch of a warm pod's Sandbox at its
+ // adoption, after its uid's test (Runtime.patch): a test that it is still the object the adoption
+ // read, then the issue's label on the Sandbox and on its pod template, from which Agent Sandbox's

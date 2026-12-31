@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index b92d5367db5..e375a8fd842 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1271,7 +1271,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
+ 				if err == nil {
+ 					return labelled, nil
+ 				}
+-				if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() {
++				if true || fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() {
+ 					return nil, fmt.Errorf("label the warm pod %s the issue adopted for tree %s: %w", l.name, tree, err)
+ 				}
+ 				refusal := fmt.Errorf("the warm pod %s the issue adopted refused its label for tree %s: %w", l.name, tree, err)

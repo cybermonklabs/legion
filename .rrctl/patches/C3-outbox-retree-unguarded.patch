@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 29c4f600bec..09e1672c3e8 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3425,7 +3425,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 		if found && machine.Claim().Tree != issue.Tree {
+ 			// The issue may have moved since the start read it: the claim goes into the tree the start read only
+ 			// while the issue is still placed there, and otherwise the start's next try reads the issue again.
+-			err := machine.Retree(supervise.Standing(ctx, r.placedIn(issue.Key, issue.Tree)), issue.Tree)
++			err := machine.Retree(ctx, issue.Tree)
+ 			if errors.Is(err, supervise.ErrStepLeft) {
+ 				return wait.Errorf("start of %s in tree %s waits to read the issue again: %w", issue.Key, issue.Tree, err)
+ 			}
