@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -13,12 +14,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -177,9 +185,7 @@ func unionOwed(t *testing.T, ctx context.Context, pool *store.Pool, issue string
 	return owed
 }
 
-// unionRepairPublisher is the repair's publisher for the dedicated copy stream (RawStream unset), with a
-// bus client of the test's own NATS account, which holds no copy stream: a pass that reaches the
-// stream's state ends there with an error, after its database steps.
+// unionRepairPublisher connects the repair to the test's own NATS account.
 func unionRepairPublisher(t *testing.T) *lanerepair.Publisher {
 	t.Helper()
 	client, err := bus.Connect([]string{testnats.URL(t)})
@@ -190,31 +196,78 @@ func unionRepairPublisher(t *testing.T) *lanerepair.Publisher {
 	return &lanerepair.Publisher{Bus: client}
 }
 
+func unionCopyEpoch(t *testing.T, publisher *lanerepair.Publisher) int64 {
+	t.Helper()
+	js, err := publisher.Bus.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := publisher.Bus.CIStreamInfo(t.Context(), cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream.Epoch
+}
+
+func unionCountRequests(t *testing.T, publisher *lanerepair.Publisher) *githubtest.Counter {
+	t.Helper()
+	wire := githubtest.NewCounter(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/repos/acme/wire-counter-control/installation" {
+			t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
+		}
+		http.NotFound(w, r)
+	}})
+	_, key := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.union-rearm", PEM: key}, wire.URL(),
+		githubapp.WithHTTPClient(wire.HTTPClient(githubrate.CallerOf)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher.GitHub = client
+	publisher.Readers = cievents.Readers()
+	_, _ = client.RepositoryToken(t.Context(), "acme", "wire-counter-control")
+	if requests := wire.Requests(); len(requests) != 1 {
+		t.Fatalf("control: credential lookup sent %d HTTP requests, want one", len(requests))
+	}
+	return wire
+}
+
 // unionLane is the copy lane of design r8 4.9 on the event window rig (newEventWindowTest): the open
-// head #7 holds a status S known one minute before the rig's time; the lane is bound on epoch 1 at
-// copy 5; before is the view of #7 read then; and a replacement durable that delivers from the
-// stream's first copy, read at copy 30, wrote the guarded replacement 6..30 of epoch 1, whose span
-// ends at g, ten minutes after the rig's time.
+// head #7 holds a status S known one minute before the rig's time; the copy lane is bound at copy 5;
+// before is the view of #7 read then; and a replacement durable that delivers from the stream's
+// first copy, read at copy 30, wrote the guarded replacement 6..30, whose span ends at g.
 type unionLane struct {
 	*eventWindowTest
 	g      time.Time
 	before cievents.WindowChecks
 }
 
-func newUnionLane(t *testing.T) *unionLane {
+func newUnionLane(t *testing.T, copyEpoch int64) *unionLane {
 	t.Helper()
 	u := &unionLane{eventWindowTest: newEventWindowTest(t)}
 	u.g = u.at.Add(10 * time.Minute)
-	u.status(u.sha, 100, "success", u.at.Add(-time.Minute))
-	unionWatch(u.eventWindowTest, ciStreamReading{epoch: 1, consumerCreated: 7, metadataOnly: true, quiet: true, firstSeq: 1,
+	u.epoch = copyEpoch
+	status := windowStatusBody(u.sha, "success", 1100, u.at.Add(-time.Minute))
+	payload, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubStatusKind,
+		Delivery: "union-lane-first-status", Body: status}, payload)
+	event.Topic = contracts.GithubCICopySubject("acme", "widgets", contracts.GithubStatusKind, "success")
+	u.apply(event, 100, u.at.Add(160*time.Second))
+	unionWatch(u.eventWindowTest, ciStreamReading{epoch: copyEpoch, consumerCreated: 7, metadataOnly: true, quiet: true, firstSeq: 1,
 		lastSeq: 5, ackFloor: 5, now: u.at})
 	u.before = u.view()
 	if !unionCurrent(u.eventWindowTest, u.before) {
 		t.Fatal("control: the view of #7 read before any gap row is not current")
 	}
-	unionWatch(u.eventWindowTest, ciStreamReading{epoch: 1, consumerCreated: 8, startsAtFirst: true, metadataOnly: true, firstSeq: 1,
+	unionWatch(u.eventWindowTest, ciStreamReading{epoch: copyEpoch, consumerCreated: 8, startsAtFirst: true, metadataOnly: true, firstSeq: 1,
 		lastSeq: 30, ackFloor: 5, now: u.at.Add(5 * time.Minute), ruleNow: u.g})
-	want := []string{unionGapRow(1, 6, 30, cievents.CIGapConsumerRecreated, true, u.g)}
+	want := []string{unionGapRow(copyEpoch, 6, 30, cievents.CIGapConsumerRecreated, true, u.g)}
 	if got := unionGapRows(u.eventWindowTest); !slices.Equal(got, want) {
 		t.Fatalf("control: the lane's gap rows are %q, want only the guarded replacement %q", got, want)
 	}
@@ -273,7 +326,7 @@ func TestTheUnionOfCoveredWorkRangesReleasesAGuardedReplacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			u := newUnionLane(t)
+			u := newUnionLane(t, 1)
 			for _, cover := range tc.covers {
 				unionCover(u.eventWindowTest, cover[0], cover[1], cover[2], "ready")
 			}
@@ -282,34 +335,71 @@ func TestTheUnionOfCoveredWorkRangesReleasesAGuardedReplacement(t *testing.T) {
 	}
 }
 
-// Design r8 4.9 U-4, a coverage reversal: from U-1's coverage, an operator row 9..30 of epoch 1 whose
-// gap_from F is later than the bound and the coverage time the covered work row 9..30 was judged
-// under leads this release's repair pass (cievents.RepairStep, its re-arm rearmLossBounds) to move
-// that row back to waiting from F, its coverage cleared, and to mark the open heads owed. The
-// replacement holds again: hold G, S marked again, the stamp holds G, the view read before the
+// Design r8 4.9 U-4, a coverage reversal: from U-1's coverage, an operator row 9..30 whose gap_from F
+// is later than the bound and the coverage time the covered work row 9..30 was judged under leads the
+// repair pass (cievents.RepairStep, its re-arm rearmLossBounds) to move that row back to waiting from F,
+// its coverage cleared, and to mark the open heads owed, once the copy stream can be read.
+// The replacement holds again: hold G, S marked again, the stamp holds G, the view read before the
 // replacement no longer current, and the issue of the open head #42 is owed a settle. The operator
 // row alone releases nothing (precondition: no hold), as the coverage still holds its copies.
 // Mutant R32 fails the precondition (U-1's coverage holds at G).
 func TestACoverageReversalHoldsTheGuardedReplacementAgain(t *testing.T) {
 	t.Parallel()
-	u := newUnionLane(t)
-	unionCover(u.eventWindowTest, 1, 6, 8, "ready")
-	unionCover(u.eventWindowTest, 1, 9, 30, "ready")
+	t.Run("copy stream missing", func(t *testing.T) { checkUnionRearm(t, false) })
+	t.Run("copy stream present", func(t *testing.T) { checkUnionRearm(t, true) })
+}
+
+func checkUnionRearm(t *testing.T, withCopies bool) {
+	t.Helper()
+	publisher := unionRepairPublisher(t)
+	copyEpoch := int64(1)
+	if withCopies {
+		copyEpoch = unionCopyEpoch(t, publisher)
+	}
+	u := newUnionLane(t, copyEpoch)
+	unionCover(u.eventWindowTest, copyEpoch, 6, 8, "ready")
+	unionCover(u.eventWindowTest, copyEpoch, 9, 30, "ready")
 	issue := unionOpenHeadWithIssue(t, u.ctx, u.pool)
 	f := u.at.Add(time.Minute)
-	unionOperatorRow(t, u.ctx, u.pool, 1, 9, 30, f, u.at.Add(2*time.Minute))
+	unionOperatorRow(t, u.ctx, u.pool, copyEpoch, 9, 30, f, u.at.Add(2*time.Minute))
 	u.exec(`delete from check_states_owed`)
 	if end := unionHold(u.eventWindowTest); end != nil {
 		t.Fatalf("precondition: U-1's coverage beside the operator row 9..30 holds the lane at %s, want no hold", unionTime(end))
 	}
+	var wire *githubtest.Counter
+	if !withCopies {
+		wire = unionCountRequests(t, publisher)
+		u.exec(`insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+			 stream_epoch, raw_seq, received_at, raw_stream)
+			values ($1, $2, $3, 'check_run', 99, '', 0, 'union-missing-copy', $4, 10, $5, $6)`,
+			repairRepo, repairRepoID, strings.Repeat("a2", 20), copyEpoch, u.at, cievidence.CopiesStream)
+	}
 	logs := &lockedBuffer{}
-	cievents.NewRepairStep(u.pool, unionRepairPublisher(t), slog.New(slog.NewJSONHandler(logs, nil))).Run(u.ctx, time.Now().Add(30*time.Second))
+	cievents.NewRepairStep(u.pool, publisher, slog.New(slog.NewJSONHandler(logs, nil))).Run(u.ctx, time.Now().Add(30*time.Second))
 	var phase string
 	var earliest time.Time
 	var coveredAt *time.Time
 	if err := u.pool.QueryRow(u.ctx, `select phase, earliest_at, receipt_covered_at from ci_loss_recovery
-		where stream_epoch = 1 and first_seq = 9 and last_seq = 30`).Scan(&phase, &earliest, &coveredAt); err != nil {
+		where stream_epoch = $1 and first_seq = 9 and last_seq = 30`, copyEpoch).Scan(&phase, &earliest, &coveredAt); err != nil {
 		t.Fatal(err)
+	}
+	if !withCopies {
+		if !strings.Contains(logs.String(), "ENVOY_CI_COPIES is missing") {
+			t.Errorf("repair did not report the missing copy stream:\n%s", logs.String())
+		}
+		if phase != "ready" || !earliest.Equal(u.at.Add(-2*time.Hour)) || coveredAt == nil || !coveredAt.Equal(u.at.Add(-30*time.Minute)) {
+			t.Errorf("with the copy stream missing, the work row is %s from %s, covered at %s; want its previous bound and coverage",
+				phase, earliest, unionTime(coveredAt))
+		}
+		u.check(false)
+		if owed := unionOwed(t, u.ctx, u.pool, issue); owed != 0 {
+			t.Errorf("with the copy stream missing, %d settles are owed for %s, want none", owed, issue)
+		}
+		if got := len(wire.Requests()) - 1; got != 0 {
+			t.Errorf("with the copy stream missing, repair sent %d GitHub requests, want none", got)
+		}
+		return
 	}
 	if phase != "waiting" || !earliest.Equal(f) || coveredAt != nil {
 		t.Errorf("after the repair pass the work row 9..30 is %s from %s, covered at %s; want waiting from F %s, coverage cleared; the pass logged:\n%s",
@@ -546,11 +636,13 @@ func (g *unionRearmGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data p
 // at the insert, holding no advisory lock, and R holds one; fails).
 func TestAWatchWaitsOnACoveredRangesReArmAndNoCycleForms(t *testing.T) {
 	t.Parallel()
+	publisher := unionRepairPublisher(t)
+	copyEpoch := unionCopyEpoch(t, publisher)
 	pool, ctx := deliveryTestPool(t)
 	cieventstest.ActivateLongAgo(t, pool)
 	issue := unionOpenHeadWithIssue(t, ctx, pool)
 	now := time.Now().UTC().Truncate(time.Second)
-	bind := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 9, ackFloor: 9,
+	bind := ciStreamReading{epoch: copyEpoch, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 9, ackFloor: 9,
 		now: now.Add(-3 * time.Hour)}
 	if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return bind, nil
@@ -560,17 +652,16 @@ func TestAWatchWaitsOnACoveredRangesReArmAndNoCycleForms(t *testing.T) {
 	bound := now.Add(-10 * time.Minute)
 	unionExec(t, ctx, pool, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
 			receipt_covered_at, receipt_covered_epoch)
-		values (101, 10, 14, 14, $1, $2, 'ready', $3, 2)`, now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(-30*time.Minute))
+		values ($1, 10, 14, 14, $2, $3, 'ready', $4, 2)`, copyEpoch, now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(-30*time.Minute))
 	var covered bool
 	if err := pool.QueryRow(ctx, `select ci_loss_range_covered(l) from ci_loss_recovery l
-		where l.stream_epoch = 101 and l.first_seq = 10 and l.last_seq = 14`).Scan(&covered); err != nil || !covered {
+		where l.stream_epoch = $1 and l.first_seq = 10 and l.last_seq = 14`, copyEpoch).Scan(&covered); err != nil || !covered {
 		t.Fatalf("control: the work row 10..14 does not read as covered (%v)", err)
 	}
-	unionOperatorRow(t, ctx, pool, 101, 10, 14, bound, now.Add(-5*time.Minute))
+	unionOperatorRow(t, ctx, pool, copyEpoch, 10, 14, bound, now.Add(-5*time.Minute))
 	unionExec(t, ctx, pool, `delete from check_states_owed`)
 
 	logs := &lockedBuffer{}
-	publisher := unionRepairPublisher(t)
 	gate := newUnionRearmGate()
 	repairPool, _ := windowChecksConnection(t, pool, gate)
 	watchPool, watchPID := windowChecksConnection(t, pool, nil)
@@ -598,7 +689,7 @@ func TestAWatchWaitsOnACoveredRangesReArmAndNoCycleForms(t *testing.T) {
 
 	watchDone := make(chan struct{})
 	var watchErr error
-	later := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, firstSeq: 15, lastSeq: 20, ackFloor: 9, now: now}
+	later := ciStreamReading{epoch: copyEpoch, consumerCreated: 101, metadataOnly: true, firstSeq: 15, lastSeq: 20, ackFloor: 9, now: now}
 	running.Add(1)
 	go func() {
 		defer running.Done()
@@ -669,7 +760,7 @@ func TestAWatchWaitsOnACoveredRangesReArmAndNoCycleForms(t *testing.T) {
 	testwait.Receive(t, "the end of the repair pass", repairDone)
 	var phase string
 	var earliest time.Time
-	if err := pool.QueryRow(ctx, `select phase, earliest_at from ci_loss_recovery where stream_epoch = 101 and first_seq = 10 and last_seq = 14`).
+	if err := pool.QueryRow(ctx, `select phase, earliest_at from ci_loss_recovery where stream_epoch = $1 and first_seq = 10 and last_seq = 14`, copyEpoch).
 		Scan(&phase, &earliest); err != nil {
 		t.Fatal(err)
 	}

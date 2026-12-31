@@ -167,7 +167,8 @@ Duplicate receipts do not repeat a read that may have reached GitHub.
 A read the request budget refuses before it is sent is tried again in a later pass.
 A sent read that leaves the receipt unsettled keeps its claim.
 A GraphQL status query asks for its own cost (`rateLimit` `cost`) so the repair charges the points from that answer to its own request budget.
-Each HTTP redirect spends from the same pass request budget. If the budget refuses a redirect after the first request was sent, that read keeps its claim.
+Each HTTP redirect spends from the same pass request budget.
+If the budget refuses a redirect after the first request was sent, that read keeps its claim.
 A receipt stays for as long as nothing covers it.
 Once its own message is applied, the next delivery reconcile pass deletes it, with three exceptions.
 A receipt whose message is still held in part stays until the rest is applied.
