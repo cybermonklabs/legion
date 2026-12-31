@@ -384,9 +384,11 @@ func TestTheFirstLineFollowsWhatTheWordsAskAndIsAskWithoutTheAnswerItNeeds(t *te
 	}{
 		{Reading{Writes: &Writes{Change: true}}, LineDo, true},
 		{Reading{Writes: &Writes{Change: true, Create: true}, Asks: &yes}, LineDo, true},
-		{Reading{Writes: &Writes{Create: true}, Asks: &yes}, LineDo, true},
-		{Reading{Writes: &Writes{Create: true}, Asks: &no}, LineFile, true},
-		{Reading{Writes: &Writes{Create: true}}, LineFile, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &yes, Alone: &yes}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &no, Alone: &yes}, LineFile, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &no, Alone: &no}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &no}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}}, LineDo, true},
 		{Reading{Writes: &Writes{}, Asks: &yes}, LineAsk, true},
 		{Reading{Writes: &Writes{}, Asks: &no}, LineSearch, true},
 		{Reading{Writes: &Writes{}}, LineAsk, false},
@@ -1116,5 +1118,34 @@ func TestAFollowUpToAGeneralAnswerIsReadWithTheEarlierTurns(t *testing.T) {
 		return strings.Contains(state, earlier.Words) && strings.Contains(state, "give me two examples")
 	}) {
 		t.Errorf("no typed judgment read the follow-up with its earlier turn: %q", run.states)
+	}
+}
+
+func TestANewIssueIsAloneOnlyWhenEveryQuestionOfMoreSaysNo(t *testing.T) {
+	t.Parallel()
+	more := []string{"several", "from", "also", "other"}
+	answers := func() map[string]agentloop.Decision {
+		found := map[string]agentloop.Decision{}
+		for id := range AsksQuestions() {
+			found[id] = agentloop.Decision{Noul: 0.05}
+		}
+		return found
+	}
+	if !Alone(answers()) {
+		t.Error("a new issue is not alone though each question of more says no")
+	}
+	for _, id := range more {
+		if _, asked := AsksQuestions()[id]; !asked {
+			t.Errorf("AsksQuestions does not ask %q", id)
+		}
+		doubtful, unread := answers(), answers()
+		doubtful[id] = agentloop.Decision{Noul: 0.45}
+		delete(unread, id)
+		if Alone(doubtful) {
+			t.Errorf("a new issue is alone though %q says 0.45", id)
+		}
+		if Alone(unread) {
+			t.Errorf("a new issue is alone though %q has no answer", id)
+		}
 	}
 }

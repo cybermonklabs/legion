@@ -18,7 +18,8 @@ func ReadLine(ctx context.Context, decide changeplan.Decide, request changeplan.
 }
 
 func (s *server) readLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) question.Reading {
-	writes, asks := make(chan *question.Writes, 1), make(chan *bool, 1)
+	type asked struct{ asks, alone *bool }
+	writes, asks := make(chan *question.Writes, 1), make(chan asked, 1)
 	go func() {
 		defer s.SurviveChange("read what a first line changes", "", func() { writes <- nil })
 		wants, err := changeplan.ReadWants(ctx, decide, request)
@@ -29,15 +30,15 @@ func (s *server) readLine(ctx context.Context, decide changeplan.Decide, request
 		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
 	}()
 	go func() {
-		defer s.SurviveChange("read whether a first line asks", "", func() { asks <- nil })
+		defer s.SurviveChange("read whether a first line asks", "", func() { asks <- asked{} })
 		state, _ := json.Marshal(map[string]string{"request": request.Words})
 		found, err := decide(ctx, state, question.AsksQuestions())
 		if err != nil {
-			asks <- nil
+			asks <- asked{}
 			return
 		}
-		asked := question.Asks(found)
-		asks <- &asked
+		asks <- asked{asks: new(question.Asks(found)), alone: new(question.Alone(found))}
 	}()
-	return question.Reading{Writes: <-writes, Asks: <-asks}
+	read := <-asks
+	return question.Reading{Writes: <-writes, Asks: read.asks, Alone: read.alone}
 }
