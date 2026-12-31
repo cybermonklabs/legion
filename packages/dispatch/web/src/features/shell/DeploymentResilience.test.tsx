@@ -23,6 +23,7 @@ import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { InboxDrawer } from "../inbox/InboxDrawer";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
@@ -705,7 +706,9 @@ const DIALOGS: readonly DialogUnderNotice[] = [
     reads: () => [
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
       mockAskReads(DECLINABLE),
+      mockIssueReads(),
     ],
   },
 ];

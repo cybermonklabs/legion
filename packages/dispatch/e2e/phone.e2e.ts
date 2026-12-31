@@ -849,14 +849,12 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     const inboxOwner = inboxList(page).locator("[data-inbox-owner]", { hasText: longName });
     await expectEllipsis(inboxOwner);
     await expect.soft(inboxOwner.locator("[title]")).toHaveCount(0);
-    const authorChip = (await askCard(page, documentAsk.id)).getByRole("button", {
-      exact: true,
-      name: longTitle,
-    });
+    const authorName = (await askCard(page, documentAsk.id)).locator(
+      "[data-ask-byline] [data-byline-name]"
+    );
+    const authorChip = authorName.getByRole("link", { exact: true, name: longTitle });
     await expectEllipsis(authorChip);
-    await expect
-      .soft(authorChip.getByText(longTitle, { exact: true }))
-      .toHaveAttribute("title", `${longTitle} · e2e-long-title`);
+    await expect.soft(authorName).toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
     await navigateInApp(page, `/issues/${issue.key}`);
     await openIssueDetails(page);
