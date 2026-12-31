@@ -1080,16 +1080,11 @@ const wrongLastSequenceZero = "wrong last sequence: 0"
 // empty subject: it takes a write that expects one (nats-io/nats-server#9072), or refuses it at 0
 // (WrongLastSequenceAtZero).
 func NamedLastSequence(err error) (named uint64) {
-	var description string
-	var legacy *nats.APIError
-	var current *jetstream.APIError
-	switch {
-	case errors.As(err, &legacy) && legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence:
-		description = legacy.Description
-	case errors.As(err, &current) && current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence:
-		description = current.Description
+	refused, ok := errors.AsType[*nats.APIError](err)
+	if !ok || refused.ErrorCode != nats.JSErrCodeStreamWrongLastSequence {
+		return 0
 	}
-	if sequence, ok := strings.CutPrefix(description, "wrong last sequence: "); ok {
+	if sequence, ok := strings.CutPrefix(refused.Description, "wrong last sequence: "); ok {
 		named, _ = strconv.ParseUint(sequence, 10, 64)
 	}
 	return named

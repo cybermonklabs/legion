@@ -1473,6 +1473,7 @@ go_test(
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
         "role_keep_unread_cluster_test.go",
+        "role_keep_unread_lane_test.go",
         "role_keep_unread_test.go",
         "role_keep_walks_test.go",
         "role_kept_refused_test.go",

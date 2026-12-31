@@ -40,16 +40,17 @@ const (
 )
 
 type blockedLanes struct {
-	reads  *bustest.UnreadableReads
-	direct *bus.Client
-	met    *metrics.Registry
-	lane   *keptLaneUnderClaim
-	cfg    listenerDeliveryHandlerConfig
-	block  bus.KeptGap
-	before map[string]string
-	inside map[string]string
-	behind map[string][]string
-	onInfo atomic.Pointer[func(filter string)]
+	reads      *bustest.UnreadableReads
+	direct     *bus.Client
+	met        *metrics.Registry
+	lane       *keptLaneUnderClaim
+	cfg        listenerDeliveryHandlerConfig
+	block      bus.KeptGap
+	before     map[string]string
+	inside     map[string]string
+	behind     map[string][]string
+	onInfo     atomic.Pointer[func(filter string)]
+	countFails atomic.Int32
 }
 
 func newBlockedLanes(t *testing.T, forward func(attempt int, holder string, item contracts.Envelope) error) *blockedLanes {
@@ -60,8 +61,14 @@ func newBlockedLanes(t *testing.T, forward func(attempt int, holder string, item
 			Filter string `json:"subjects_filter"`
 			Offset int    `json:"offset"`
 		}
-		if hook := b.onInfo.Load(); hook != nil && json.Unmarshal(request, &asked) == nil && asked.Offset == 0 {
+		if err := json.Unmarshal(request, &asked); err != nil || asked.Offset != 0 {
+			return request, err
+		}
+		if hook := b.onInfo.Load(); hook != nil {
 			(*hook)(asked.Filter)
+		}
+		if asked.Filter == bus.KeptFilter() && b.countFails.Add(-1) >= 0 {
+			return []byte("{"), nil
 		}
 		return request, nil
 	})
