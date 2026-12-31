@@ -289,6 +289,32 @@ test("a click beside the first of a double click on a row does not send the ques
   expect(sent).toEqual([]);
 });
 
+test("a click after a slow answer lands does not send the question that was below it all along", async () => {
+  const box = outbox();
+  let leave = () => {};
+  function List(): ReactNode {
+    const [gone, setGone] = useState(false);
+    leave = () => setGone(true);
+    return (
+      <>
+        {gone ? null : <Card askId="first" {...box} />}
+        <Card askId="second" {...box} />
+      </>
+    );
+  }
+  renderIn(<List />);
+  await tick(3_000);
+  await press("Answer first");
+  await tick(1_500);
+  await press("Answer first");
+  await tick(100);
+  act(() => box.landing.get("first")?.());
+  act(() => leave());
+  await tick(100);
+  await press("Answer second");
+  expect(box.sent).toEqual(["first"]);
+});
+
 test("slow clicks while the next question loads do not let one beside the click that sent through", async () => {
   const { sent, show } = onePlace();
   await press("Answer first", { ...SPOT, clientX: 309 });
