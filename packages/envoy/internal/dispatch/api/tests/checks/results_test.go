@@ -369,7 +369,7 @@ func requireV2ReadsTheSameResults(t *testing.T, handler http.Handler, issue, che
 func TestAReadOfSomeResultsFetchesTheObservedTextOfThoseAlone(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: trace})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: trace})
 	issue := apitest.CreateInteractionIssue(t, handler, "STANDR", "What a standing read fetches", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	observed := map[string]string{}

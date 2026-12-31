@@ -50,7 +50,7 @@ func (c *branchCommitConfirmations) take() []string {
 }
 
 type mergedFamily struct {
-	handler   http.Handler
+	handler   *testserver.DaemonStepHandler
 	database  *store.Store
 	served    *api.ServerForTest
 	confirms  *branchCommitConfirmations
@@ -79,7 +79,7 @@ func newMergedFamily(t *testing.T) *mergedFamily {
 		family.passes = append(family.passes, pass)
 	}
 	options.Tracer = family.confirms
-	family.handler, family.database, _, family.served = testserver.NewRegisteredTestServer(t, options)
+	family.handler, family.database, _, family.served = testserver.NewStepTestServer(t, options)
 
 	parent := testserver.IssueInRepository(t, family.handler, "CLOSE", apitest.CloseCheckRepo, "The parent of two merged children").Key
 	family.issues = []string{parent}
