@@ -4,10 +4,12 @@ package documents_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -122,6 +125,54 @@ func (s *editServer) replayed(t *testing.T, input replayInput) editedDocument {
 	return document
 }
 
+// grownASCIIState is grownState over the texts of ASCII alone: grownState counts a text in bytes, so it can split a character of another text.
+func grownASCIIState(t *testing.T, state []byte, size int) []byte {
+	t.Helper()
+	const wordsOfAClient = 3600
+	const clientsBetweenSizes = 8
+	const word = "a-word-that-does-not-stay "
+	base, all := decodedState(t, state), decodedState(t, state)
+	want := markdownOf(t, treeOf(t, base))
+	var gaps []wordGap
+	for number, text := range textsOf(base.GetXmlFragment("prosemirror")) {
+		content := text.ToString()
+		if strings.IndexFunc(content, func(char rune) bool { return char > 126 }) >= 0 {
+			continue
+		}
+		for index := range len(content) {
+			if content[index] == ' ' {
+				gaps = append(gaps, wordGap{text: number, index: index + 1})
+			}
+		}
+	}
+	shuffle := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: the same history in each run, and no secret.
+	shuffle.Shuffle(len(gaps), func(i, j int) { gaps[i], gaps[j] = gaps[j], gaps[i] })
+	grown, held, next := state, len(state), 0
+	for client := crdt.ClientID(1_000_001); held < size; client++ {
+		writer := base.Clone(crdt.WithClientID(client), crdt.WithFormatCleanup(false))
+		texts := textsOf(writer.GetXmlFragment("prosemirror"))
+		words := min(wordsOfAClient, max(100, (size-held)/16))
+		writer.Transact(func(transaction *crdt.Transaction) {
+			for range words {
+				gap := gaps[next%len(gaps)]
+				next++
+				texts[gap.text].Insert(transaction, gap.index, word, nil)
+				texts[gap.text].Delete(transaction, gap.index, len(word))
+			}
+		})
+		update := crdt.EncodeStateAsUpdateV1(writer, base.StateVector())
+		applyState(t, all, update)
+		if held += len(update); held >= size || client%clientsBetweenSizes == 0 {
+			grown = crdt.EncodeStateAsUpdateV1(all, nil)
+			held = len(grown)
+		}
+	}
+	if got := markdownOf(t, treeOf(t, decodedState(t, grown))); got != want {
+		t.Fatalf("the document reads otherwise after its history grew: %d bytes of Markdown, want the same %d", len(got), len(want))
+	}
+	return grown
+}
+
 func replayShape(t *testing.T, input replayInput, grown bool) storetest.Filled {
 	t.Helper()
 	name := "batch replay: short history"
@@ -135,7 +186,7 @@ func replayShape(t *testing.T, input replayInput, grown bool) storetest.Filled {
 		document := server.replayed(t, input)
 		server.index(t)
 		if grown {
-			server.replaceStored(t, document, grownState(t, server.stored(t, document), grownStateBytes))
+			server.replaceStored(t, document, grownASCIIState(t, server.stored(t, document), grownStateBytes))
 		}
 		doc := decodedState(t, server.stored(t, document))
 		kinds := map[string]int{}
@@ -321,11 +372,11 @@ func replayOnce(t *testing.T, input replayInput, c replayCase, run int) time.Dur
 		split = fmt.Sprintf("before_lock=%.3f under_lock=%.3f after_commit=%.3f", trace.granted.Sub(start).Seconds(),
 			trace.committed.Sub(trace.granted).Seconds(), took.Seconds()-trace.committed.Sub(start).Seconds())
 	}
-	fmt.Printf("REPLAY commit=%s case=%s run=%d ops=%d request=%.3f %s db_before=%.3f db_under=%.3f db_after=%.3f statements=%d stored=%d decoded_before=%d decoded_under=%d rendered=%d blocks=%d read_back=%d alloc_mb=%d gcs=%d applied=%d version=%d as_production=%t line:%s %s\n",
+	fmt.Printf("REPLAY commit=%s case=%s run=%d ops=%d request=%.3f %s db_before=%.3f db_under=%.3f db_after=%.3f statements=%d stored=%d decoded_before=%d decoded_under=%d rendered=%d blocks=%d read_back=%d alloc_mb=%d gcs=%d applied=%d version=%d as_production=%t text=%x line:%s %s\n",
 		os.Getenv("REPLAY_COMMIT"), c.name, run, len(ops), took.Seconds(), split,
 		database_[beforeTheLock].Seconds(), database_[underTheLock].Seconds(), database_[afterTheCommit].Seconds(), calls, stored,
 		edit.bytes(workDecode, beforeTheLock), edit.bytes(workDecode, underTheLock, afterTheCommit), edit.allBytes(workRender), edit.allBytes(workBlock), edit.allBytes(workReadBack),
-		(after.TotalAlloc-before.TotalAlloc)>>20, after.NumGC-before.NumGC, answer.Applied, answer.Version.Number, text == input.After, line, strings.Join(said, " "))
+		(after.TotalAlloc-before.TotalAlloc)>>20, after.NumGC-before.NumGC, answer.Applied, answer.Version.Number, text == input.After, sha256.Sum256([]byte(text)), line, strings.Join(said, " "))
 	return took
 }
 
