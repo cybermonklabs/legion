@@ -137,10 +137,10 @@ func projectsWithoutTheirMark(t *testing.T, r *rig) {
 	if slices.Sort(named); err != nil || !slices.Equal(named, []string{"ACME", "CORE"}) {
 		t.Fatalf("the private projects are read as %v (%v)", named, err)
 	}
-	for what, key := range map[string]string{"a list with a project alone": "ACME", "a list with nothing": "NOBODY"} {
+	for what, key := range map[string]string{"a list with a project alone": "ACME", "a list with nothing": "NOBODY", "a list with its mark alone": bus.PrivateProjectsSyncedKey} {
 		only.Store(&key)
 		if named, err := projects.Named(t.Context()); err == nil {
-			t.Errorf("%s, while the mark stands, is given as %v", what, named)
+			t.Errorf("%s, while the stream holds two projects and the mark, is given as %v", what, named)
 		}
 	}
 	only.Store(nil)

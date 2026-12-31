@@ -178,10 +178,19 @@ func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	}
 	reads := map[string]func(ctx context.Context) error{
 		"the lease": func(ctx context.Context) error { return isHeld(ctx, stores, "ACME.reviewer") },
-		"the keys":  func(ctx context.Context) error { _, err := stores.Leases.Keys(ctx, ">"); return err },
+		"the keys": func(ctx context.Context) error {
+			keys, err := stores.Leases.Keys(ctx, ">")
+			if err == nil && !slices.Equal(keys, []string{"ACME.reviewer"}) {
+				err = fmt.Errorf("they are read as %q", keys)
+			}
+			return err
+		},
 		"the copy": func(ctx context.Context) error {
 			return testwait.Until(t, "the first copy of the leases, which the stores make beside their opening", func() (error, bool) {
-				_, err := stores.Held.All(ctx)
+				leases, err := stores.Held.All(ctx)
+				if err == nil && !maps.EqualFunc(leases, map[string][]byte{"ACME.reviewer": storetest.Record("held")}, bytes.Equal) {
+					return fmt.Errorf("it is read as %q", leases), true
+				}
 				return err, err == nil || errors.Is(err, bus.ErrNotFromLeader)
 			})
 		},

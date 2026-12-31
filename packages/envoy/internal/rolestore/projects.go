@@ -5,7 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
-	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,18 +71,25 @@ func (p *projects) Named(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys, err := p.list.Keys(ctx, ">")
+	prefix := "$KV." + p.list.kv.Bucket() + "."
+	list, err := streamInfo(ctx, p.list.conn, p.list.stream(), prefix+">")
 	if err == nil {
 		err = p.still(ctx, whole)
 	}
 	if err != nil {
 		return nil, err
 	}
-	synced := slices.Index(keys, bus.PrivateProjectsSyncedKey)
-	if synced < 0 {
+	listed := list.State.Subjects
+	if _, marked := listed[prefix+bus.PrivateProjectsSyncedKey]; !marked || uint64(len(listed)) < list.State.NumSubjects {
 		return nil, errListNotWhole
 	}
-	return slices.Delete(keys, synced, synced+1), nil
+	named := make([]string, 0, len(listed))
+	for subject := range listed {
+		if key := strings.TrimPrefix(subject, prefix); key != bus.PrivateProjectsSyncedKey {
+			named = append(named, key)
+		}
+	}
+	return named, nil
 }
 
 func (p *projects) whole(ctx context.Context) (bus.SubjectRead, error) {
