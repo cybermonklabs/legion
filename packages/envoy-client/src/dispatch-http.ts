@@ -164,6 +164,8 @@ import {
 } from "@legion/contracts";
 import {
   type ArtifactV2,
+  type IssueListItemV2,
+  type IssueListPageV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -587,35 +589,55 @@ export class DispatchUnreachableError extends Error {
   }
 }
 
-const PROJECT_DOCUMENT_PAGE = 200;
+const LIST_PAGE = 200;
 
-const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+const LIST_PAGES_AT_ONCE = 4;
 
-const PROJECT_DOCUMENT_READINGS = 3;
+const LIST_READINGS = 3;
 
-export class ProjectDocumentsMovedError extends Error {
-  override readonly name = "ProjectDocumentsMovedError";
+export class ListMovedError extends Error {
+  override readonly name = "ListMovedError";
 
-  constructor(project: string) {
+  constructor(list: string) {
     super(
-      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+      `The list of ${list} changed during each of ${LIST_READINGS} readings, ` +
         "so this command did not read all of it. Run the command again."
     );
   }
 }
 
-async function readProjectDocumentPages(
-  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
-): Promise<ArtifactV2[] | undefined> {
+interface ListPage<Item> {
+  readonly items: readonly Item[] | null;
+  readonly total: number | null;
+}
+
+type ReadListPage<Item> = (offset: number, signal: AbortSignal) => Promise<ListPage<Item>>;
+
+async function readWholeList<Item>(
+  list: string,
+  idOf: (item: Item) => string,
+  readPage: ReadListPage<Item>
+): Promise<readonly Item[]> {
+  for (let reading = 1; reading <= LIST_READINGS; reading++) {
+    const items = await readListPages(idOf, readPage);
+    if (items !== undefined) return items;
+  }
+  throw new ListMovedError(list);
+}
+
+async function readListPages<Item>(
+  idOf: (item: Item) => string,
+  readPage: ReadListPage<Item>
+): Promise<Item[] | undefined> {
   const others = new AbortController();
   const first = await readPage(0, others.signal);
-  const step = PROJECT_DOCUMENT_PAGE - 1;
-  const planned = Math.ceil(first.total / step);
+  const step = LIST_PAGE - 1;
+  const planned = Math.ceil((first.total ?? 0) / step);
   const pages = [first];
-  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
+  while (pages.length < planned || pages.at(-1)?.items?.length === LIST_PAGE) {
     const left = Math.max(planned - pages.length, 1);
     const offsets = Array.from(
-      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
+      { length: Math.min(left, LIST_PAGES_AT_ONCE) },
       (_, ahead) => (pages.length + ahead) * step
     );
     try {
@@ -625,15 +647,18 @@ async function readProjectDocumentPages(
       throw error;
     }
   }
-  const documents: ArtifactV2[] = [];
+  const read: Item[] = [];
   for (const [index, page] of pages.entries()) {
     const items = page.items ?? [];
-    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
-    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
+    const short = index < pages.length - 1 && items.length < LIST_PAGE;
+    const [head] = items;
+    const last = read.at(-1);
+    const apart =
+      index > 0 && (head === undefined || last === undefined || idOf(head) !== idOf(last));
     if (short || apart || page.total !== first.total) return undefined;
-    documents.push(...(index === 0 ? items : items.slice(1)));
+    read.push(...(index === 0 ? items : items.slice(1)));
   }
-  return documents;
+  return read;
 }
 
 export interface AsOfRead {
@@ -1760,24 +1785,37 @@ export class DispatchClient {
     includeDeleted: boolean,
     reference?: string
   ): Promise<readonly ArtifactV2[]> {
-    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
-      const documents = await readProjectDocumentPages((offset, signal) =>
+    return readWholeList<ArtifactV2>(
+      `project ${project}'s documents`,
+      ({ id }) => id,
+      (offset, signal) =>
         this.#read<PageOfArtifactV2>(
           ["api", "v2", "projects", project, "artifacts"],
           {
             issue: "none",
             ...(reference === undefined ? {} : { reference }),
             ...(includeDeleted ? { include_deleted: "true" } : {}),
-            limit: PROJECT_DOCUMENT_PAGE,
+            limit: LIST_PAGE,
             offset,
           },
           {},
           signal
         )
-      );
-      if (documents !== undefined) return documents;
-    }
-    throw new ProjectDocumentsMovedError(project);
+    );
+  }
+
+  async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
+    return readWholeList<IssueListItemV2>(
+      `project ${project}'s ${status} issues`,
+      ({ key }) => key,
+      (offset, signal) =>
+        this.#read<IssueListPageV2>(
+          ["api", "v2", "projects", project, "issues"],
+          { status, limit: LIST_PAGE, offset },
+          {},
+          signal
+        )
+    );
   }
 
   async projectArtifact(
