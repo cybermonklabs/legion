@@ -1921,7 +1921,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement/latest",
+          "path": "/api/v2/issues/DSP-1/handoffs?include=body&limit=1&phase=implement&sort=-version",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
