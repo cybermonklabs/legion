@@ -177,14 +177,14 @@ func (m *farmMeasurement) catchUp(t *testing.T) {
 func (m *farmMeasurement) observe(t *testing.T, issue, field string, value []byte) {
 	t.Helper()
 	var id int64
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	legion.QueueLockObservations(batch)
 	batch.Queue(`
 		insert into legion_observations (project, issue_key, field, value, observed_at)
 		values ($1, $2, $3, $4::jsonb, $5) returning id`, m.run.fixture.Project, issue, field, string(value), m.run.at).
 		QueryRow(func(row pgx.Row) error { return row.Scan(&id) })
 	if err := pgx.BeginFunc(t.Context(), m.run.database.Pool, func(tx pgx.Tx) error {
-		return tx.SendBatch(t.Context(), batch).Close()
+		return store.SendBatch(t.Context(), tx, batch)
 	}); err != nil {
 		t.Fatalf("append the %s observation: %v", field, err)
 	}

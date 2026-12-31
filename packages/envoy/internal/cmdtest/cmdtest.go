@@ -323,6 +323,10 @@ func sharedPath(c Command, overlay string) (string, error) {
 }
 
 func runBuild(c Command, overlay string, niced bool) (string, string) {
+	var err error
+	if c.Flags, err = stampedFlags(c.Flags); err != nil {
+		return "", err.Error()
+	}
 	if path, err := sharedPath(c, overlay); err != nil {
 		return "", err.Error()
 	} else if path != "" {
@@ -336,15 +340,11 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	flags, err := stampedFlags(c.Flags)
-	if err != nil {
-		return "", err.Error()
-	}
 	args := []string{"build", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
-	args = append(args, flags...)
+	args = append(args, c.Flags...)
 	target := c.Target
 	if target == "" {
 		target = "."

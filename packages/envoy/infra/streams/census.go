@@ -105,9 +105,10 @@ type ConsumerSet struct {
 // stream stores, acknowledged one at a time, delivering under nats.go's _INBOX or, for
 // an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix), and the same durable
 // over subjects of bus.StreamSubjects alone, which a listener that runs an earlier build reads,
-// some with fewer subjects than this build's; Dispatch's three
-// durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
-// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer), and the delivery durable also in the
+// some with fewer subjects than this build's; Dispatch's delivery
+// and Legion state durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
+// bus.DispatchLegionStateConsumer), the job durable that its older builds made
+// (bus.DispatchJobConsumer), and the delivery durable also in the
 // fallback form its intake creates while its grant refuses the shape's filters, one push consumer
 // over bus.DispatchDeliveryFallbackFilter; Dispatch's CI intake's durable (bus.DispatchCIDurable),
 // in the shape the intake creates it (bus.DispatchCIDurableConfig), a pull consumer with explicit

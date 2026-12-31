@@ -22,7 +22,7 @@ import (
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
-// listings tell the intake's connection from the delivery intakes' and from Dispatch's publisher.
+// listings tell the intake's connection from the delivery intake's and from Dispatch's publisher.
 const intakeConnectionName = "dispatch-legion-intake"
 
 // The durable's flow control. A message is applied in one short transaction, and a message whose

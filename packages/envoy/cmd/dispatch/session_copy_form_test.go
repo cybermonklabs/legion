@@ -112,7 +112,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			written := make([]model.Event, 2)
 			for index, key := range []string{"T-1", "T-2"} {
 				written[index] = model.Event{IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}
+					Payload: model.MessageEventPayload{Message: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}}
 			}
 			appendEvents(t, database, startup.broker, written)
 			testwait.Until(t, "both events published", func() ([]int64, bool) {

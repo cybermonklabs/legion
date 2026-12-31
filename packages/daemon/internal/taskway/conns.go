@@ -26,9 +26,11 @@ type Runs interface {
 // Launcher is what a pod's launcher answers for such a run. The sandbox runtime holds it.
 type Launcher interface {
 	AgentConnection(token claim.Token, podUID string, generation uint64) (sequence uint64, connected bool)
-	AgentTurn(token claim.Token, podUID string, generation uint64) (open bool, connected bool)
+	AgentTurn(token claim.Token, podUID string, generation uint64) (turn string, connected bool)
 	AgentEnrollment(ctx context.Context, token claim.Token, podUID string, generation uint64, enrollmentID string) error
 	AgentPodToken(ctx context.Context, token claim.Token, podUID string, generation uint64) (string, error)
+	AgentCancelTurn(ctx context.Context, token claim.Token, podUID string, generation uint64, turn string) (cancelled bool, err error)
+	AgentCompact(ctx context.Context, token claim.Token, podUID string, generation uint64, instructions string) (compacted bool, reason string, err error)
 }
 
 // Conns answers for a claim whose present run was ordered with an agent program, and leaves every
@@ -80,11 +82,11 @@ func (c agentConn) Compact(context.Context, string, time.Duration) error {
 func (c agentConn) Shutdown(context.Context) error { return c.refusal("shut down the agent") }
 
 func (c agentConn) GetState(context.Context) (runtime.ConnState, error) {
-	open, connected := c.launcher.AgentTurn(c.token, c.run.PodUID, c.run.Generation)
+	turn, connected := c.launcher.AgentTurn(c.token, c.run.PodUID, c.run.Generation)
 	if !connected {
 		return runtime.ConnState{}, fmt.Errorf("read whether %s is in a turn: %w", c.token, stream.ErrClosed)
 	}
-	return runtime.ConnState{IsStreaming: open}, nil
+	return runtime.ConnState{IsStreaming: turn != ""}, nil
 }
 
 // ErrLauncherReadsWorkspace marks a read this layer leaves to the launcher of the pod. A caller that

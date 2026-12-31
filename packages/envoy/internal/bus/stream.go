@@ -407,9 +407,10 @@ func IsLegionReportSubject(topic string) bool {
 // (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
-// DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
-// run's job events (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
+// DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
+// deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
+// no process holds it. It is the family table's (consumernames.DispatchJobDurable), the other key
+// of Dispatch's selection store.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchDeliveryFilters are the subjects Dispatch's delivery intake consumes: every kind of
@@ -428,7 +429,8 @@ func DispatchDeliveryFilters() []string {
 // census keeps the durable in either form.
 const DispatchDeliveryFallbackFilter = contracts.GithubTopicPrefix + ">"
 
-// DispatchJobFilter is the subject Dispatch's job intake consumes: a deploy run's job events.
+// DispatchJobFilter is the subject of the job durable that older builds of Dispatch made: a deploy
+// run's job events.
 const DispatchJobFilter = NotificationTopicPrefix + "github.*.*.job.>"
 
 // DispatchDeliveryConsumer is the shape of Dispatch's delivery intake's durable: its name, one
@@ -446,9 +448,9 @@ func DispatchDeliveryConsumer() nats.ConsumerConfig {
 	}
 }
 
-// DispatchJobConsumer is the shape of Dispatch's job intake's durable, as DispatchDeliveryConsumer
-// is the delivery intake's: one push consumer over a deploy run's job events, starting at new
-// messages.
+// DispatchJobConsumer is the shape of the job durable that older builds of Dispatch made: one push
+// consumer over a deploy run's job events, starting at new messages. Dispatch deletes it once no
+// process holds it (internal/dispatch/delivery), and until then the operator's census keeps it.
 func DispatchJobConsumer() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:       DispatchJobDurable,

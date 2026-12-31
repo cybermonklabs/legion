@@ -46,8 +46,10 @@ def resolve(root, steps):
         for spec in step["packages"]:
             key = (module, spec)
             if key not in resolved:
+                # An import path does not say whose package it is, so each lookup gives the tag that a package
+                # of Envoy's tests can need. The lookup reads only where the package is.
                 result = subprocess.run(
-                    ["go", "-C", str(module), "list", "-find", "-json=Dir,ImportPath", spec],
+                    ["go", "-C", str(module), "list", "-find", "-tags=testhooks", "-json=Dir,ImportPath", spec],
                     env=go_env, text=True, stdout=subprocess.PIPE, check=False,
                 )
                 if result.returncode:

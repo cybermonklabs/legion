@@ -130,10 +130,10 @@ func TestOnlyTheLauncherThatRunsTheRecordedRunAnswersForItsAgent(t *testing.T) {
 		pod        string
 		generation uint64
 		connected  bool
-		inTurn     bool
+		turn       string
 	}{
 		{name: "the run the launcher has now, in a turn", programs: []string{"claude-code"}, state: agentLoginState(7, open),
-			pod: loginPod, generation: 7, connected: true, inTurn: true},
+			pod: loginPod, generation: 7, connected: true, turn: "turn-1"},
 		{name: "the same run between turns", programs: []string{"claude-code"},
 			state: agentLoginState(7, &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1"}),
 			pod:   loginPod, generation: 7, connected: true},
@@ -152,9 +152,9 @@ func TestOnlyTheLauncherThatRunsTheRecordedRunAnswersForItsAgent(t *testing.T) {
 			if connected != tc.connected || (connected && sequence == 0) {
 				t.Fatalf("AgentConnection = %d, %v; want connected %v with a number of its own", sequence, connected, tc.connected)
 			}
-			inTurn, known := r.AgentTurn(workerToken, tc.pod, tc.generation)
-			if known != tc.connected || inTurn != tc.inTurn {
-				t.Fatalf("AgentTurn = %v, %v; want %v, %v", inTurn, known, tc.inTurn, tc.connected)
+			turn, known := r.AgentTurn(workerToken, tc.pod, tc.generation)
+			if known != tc.connected || turn != tc.turn {
+				t.Fatalf("AgentTurn = %q, %v; want %q, %v", turn, known, tc.turn, tc.connected)
 			}
 		})
 	}

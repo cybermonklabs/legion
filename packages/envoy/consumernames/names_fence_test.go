@@ -60,7 +60,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				creates := len(h.server.creates)
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				_, err = names.Select(ctx, key, h.server.create(key))
+				_, err = names.SelectCreating(ctx, key, h.server.create(key))
 				if tc.served {
 					if err != nil {
 						t.Fatalf("Select of %+v = %v, want it served", record, err)
@@ -151,7 +151,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 }
 
 func selectCall(ctx context.Context, names *Names, h *harness) error {
-	_, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
+	_, err := names.SelectCreating(ctx, "ses-1", h.server.create("ses-1"))
 	return err
 }
 
@@ -182,7 +182,7 @@ func TestStep0AdoptsOnlyACandidateAsItsOperationReservedIt(t *testing.T) {
 				names.cfg.Adopt = func(context.Context, string, *jetstream.ConsumerInfo) error { return tc.family }
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				sel, err := names.Select(ctx, key, h.server.create(key))
+				sel, err := names.SelectCreating(ctx, key, h.server.create(key))
 				switch {
 				case tc.adopted:
 					if err != nil || sel.Record.Current != "session~N" {

@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  A GitHub push that deletes a branch and is too large to carry its body names no head for a
+  SHA-256 repository, as for a SHA-1 one, and the merge window marks that branch as a moved base
+  for both.
+  A session's merge train acceptance record that names a 64-digit head is left out of
+  `session_writes_since_human`, as one that names a 40-digit head is.
+  A new merge window conflict worker whose first request deletes staging branches of a SHA-256
+  repository now deletes them: it reads the branches before it makes its clone, and makes the clone in
+  the object format that their commit ids have.
+  The conflict worker refuses to start with a `MERGE_WINDOW_GIT_DIR` whose absolute path holds a colon,
+  which git reads as two directories.
+  When an issue's history opens at a place down the page, its first read of handoff texts asks for the
+  handoffs near that place. A handoff that was near only before the page scrolled there no longer starts
+  that read.
+  `event-jobs merge-proofs-job` reads a SHA-256 repository: it makes its clone in the object format of
+  the commit that its walk starts after, and replaces a kept clone of the other format.
+  `event-jobs merge-proofs` refuses a commit id that holds a capital letter, in a typed pair and in the
+  `start_commit` and package pins of the Lean registry. Its log names each registry entry whose
+  `start_commit` it refuses or cannot find in the clone.
+time: 2026-12-29T14:40:57Z
+custom:
+  Issue: INFRA-9239

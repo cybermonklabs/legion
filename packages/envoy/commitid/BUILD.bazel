@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "commitid.go",
         "format.go",
+        "pattern.go",
     ],
     importpath = "github.com/sjawhar/envoy/commitid",
     visibility = ["//visibility:public"],
@@ -16,6 +17,7 @@ go_test(
     srcs = [
         "commitid_test.go",
         "format_test.go",
+        "pattern_test.go",
         "zero_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/commitid/commitid_test.tsv",

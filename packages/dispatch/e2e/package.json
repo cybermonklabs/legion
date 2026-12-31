@@ -15,6 +15,11 @@
       "bun": "./api.ts",
       "default": "./api.ts"
     },
+    "./conversation-option": {
+      "types": "./conversation-option.ts",
+      "bun": "./conversation-option.ts",
+      "default": "./conversation-option.ts"
+    },
     "./delivery-seed": {
       "types": "./delivery-seed.ts",
       "bun": "./delivery-seed.ts",

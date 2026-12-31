@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // Every grant the auth service answers names a durable of the notification stream only by a
@@ -32,8 +33,8 @@ func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	grants["host"] = []natsgrant.Permissions{natsgrant.Host("example-machine")}
-	grants["listener host"] = []natsgrant.Permissions{natsgrant.ListenerHost("example-machine")}
-	grants["webhook listener host"] = []natsgrant.Permissions{natsgrant.WebhookListenerHost("example-machine")}
+	grants["listener host"] = []natsgrant.Permissions{natsgrant.ListenerHost("example-machine", natslayout.StoreAccountWords())}
+	grants["webhook listener host"] = []natsgrant.Permissions{natsgrant.WebhookListenerHost("example-machine", natslayout.StoreAccountWords())}
 	grants["session"] = []natsgrant.Permissions{session, natsgrant.SessionPattern()}
 
 	listed := func(durable string) bool {

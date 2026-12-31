@@ -123,6 +123,53 @@ test("Escape pressed outside an open dialog still closes it", async () => {
   }
 });
 
+function Notice(): ReactNode {
+  return (
+    <section className="z-(--layer-notice)">
+      <button type="button">Reload</button>
+      <button type="button">Dismiss</button>
+    </section>
+  );
+}
+
+const focusedName = () => document.activeElement?.textContent;
+
+for (const nested of [false, true]) {
+  test(`Tab leads from ${nested ? "a dialog inside another" : "an open dialog"} through each control of the notice above it and back`, async () => {
+    const user = userEvent.setup();
+    const rename = (
+      <Dialog label="Rename" onClose={() => undefined} open>
+        <button type="button">Save</button>
+      </Dialog>
+    );
+    const view = render(
+      <KeymapProvider>
+        <button type="button">Behind</button>
+        {nested ? (
+          <Dialog label="Move" onClose={() => undefined} open>
+            {rename}
+          </Dialog>
+        ) : (
+          rename
+        )}
+        <Notice />
+      </KeymapProvider>
+    );
+    try {
+      act(() => view.getByRole("button", { name: "Save" }).focus());
+      const walked: unknown[] = [];
+      for (const shift of [false, false, false, true, true, true]) {
+        await user.tab({ shift });
+        walked.push(focusedName());
+      }
+      const first = "First control of Rename";
+      expect(walked).toEqual(["Reload", "Dismiss", first, "Dismiss", "Reload", "Save"]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("Escape closes only the innermost of two nested open dialogs", async () => {
   const user = userEvent.setup();
   const closed = { picker: 0, sheet: 0 };
