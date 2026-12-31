@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -95,6 +96,8 @@ type dispatchRelaunchRig struct {
 	machine *supervise.Machine
 	check   record.ProductionCheck
 	errs    []error
+	// queue is the daemon's issue worker, which reconciles the issue on each Dispatch event of it.
+	queue *taskIssueQueue
 }
 
 // newDispatchRelaunchRig builds, on a scratch Dispatch, an issue whose input task merged and whose tester's
@@ -131,6 +134,13 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	rig := &dispatchRelaunchRig{t: t, ctx: ctx, board: board, client: client, issue: created.Key, st: st, r: r, logs: logs}
 	rig.w = &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION",
 		projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: jsonLogger(logs)}
+	queue, err := newTaskIssueQueue(rig.w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return rig.w.applyTaskSnapshot(ctx, snapshot, nil, nil)
+	})
+	if err != nil {
+		t.Fatalf("setup: the daemon's issue worker: %v", err)
+	}
+	rig.queue = queue
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the daemon's log:\n%s", logs.String())
@@ -201,8 +211,25 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	if !slot.LaunchReady {
 		t.Fatalf("setup: Dispatch does not ready the taken production check's launch:\n%s", relaunchShow(snapshot))
 	}
-	if err := rig.w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-		t.Fatalf("setup: the daemon's launch of the production check: %v", err)
+	// The rig sends the production check's first launch itself, with the daemon's launch call, and not through a
+	// reconcile of the open issue. So when Dispatch moved the production slot after this read and refused the
+	// confirm (movedSlotEvents), the rig makes its own launch call again on a new read, as take and confirm do,
+	// for at most relaunchSettle.
+	deadline := time.Now().Add(testwait.Bounded(t, relaunchSettle, testwait.Margin()))
+	for {
+		if err := rig.w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("setup: the daemon's launch of the production check: %v", err)
+		}
+		launched, found, err := st.LatestTaskLaunch(ctx, rig.issue, rig.key, rig.attempt)
+		if err != nil || !found || launched.ProcessGeneration != 0 || time.Now().After(deadline) {
+			break
+		}
+		now := rig.snapshot()
+		if _, moved := rig.movedSlotEvents("setup: the daemon's launch of the production check", snapshot, now); !moved {
+			break
+		}
+		snapshot = now
+		slot, _ = relaunchSlot(now, rig.key)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, rig.issue, rig.key, rig.attempt)
 	worker, tokenErr := claim.AgentToken(r.project, rig.issue, relaunchTester)
@@ -504,6 +531,74 @@ func (rig *dispatchRelaunchRig) reconcile(why string) dispatch.WorkflowSnapshot 
 	return read
 }
 
+// movedSlotEvents answers whether Dispatch moved the production slot past the readiness revision of the read
+// applied, which a daemon pass applied and whose work is not done, and then Dispatch's events of the issue after
+// that read. Dispatch moves a slot's readiness revision in the writes it settles after another write
+// (TaskReadinessChanged), and refuses a launch confirmed at the revision of an older read as stale. The daemon
+// then finds the launch not owed at that revision and leaves it to its next reconcile (settleRefusedLaunch,
+// task_launch.go:237-247), which its issue worker runs on each event Dispatch publishes for the issue (intake
+// handoffIssue, intake/task_issue.go:1043-1080). It fails when Dispatch moved the slot and appended no event, so
+// nothing in the daemon would run the work. A slot that did not move leaves the work missing for another reason,
+// which the caller's own checks name.
+func (rig *dispatchRelaunchRig) movedSlotEvents(why string, applied, now dispatch.WorkflowSnapshot) ([]json.RawMessage, bool) {
+	rig.t.Helper()
+	read, _ := relaunchSlot(applied, rig.key)
+	moved, _ := relaunchSlot(now, rig.key)
+	if moved.ReadinessRevision == read.ReadinessRevision {
+		rig.t.Logf("%s: the pass over the read at issue revision %d did not do its work, and the production slot still stands at "+
+			"that read's readiness revision %d", why, applied.Revision, read.ReadinessRevision)
+		return nil, false
+	}
+	events, err := rig.client.EventsAfter(rig.ctx, rig.issue, applied.Revision)
+	if err != nil {
+		rig.t.Fatalf("%s: read Dispatch's events of %s after revision %d: %v", why, rig.issue, applied.Revision, err)
+	}
+	if len(events) == 0 {
+		rig.t.Fatalf("%s: Dispatch moved the production slot from readiness revision %d to %d after the read at issue revision %d and "+
+			"appended no event of %s, so nothing runs the daemon's next reconcile: the work is lost", why, read.ReadinessRevision,
+			moved.ReadinessRevision, applied.Revision, rig.issue)
+	}
+	for _, raw := range events {
+		rig.t.Logf("%s: Dispatch moved the production slot from readiness revision %d to %d after the read at issue revision %d, "+
+			"with the event %s", why, read.ReadinessRevision, moved.ReadinessRevision, applied.Revision, raw)
+	}
+	return events, true
+}
+
+// settleMovedSlot runs after a daemon reconcile that applied the read applied, until the work done waits for has
+// happened. When Dispatch moved the production slot after that read (movedSlotEvents), the rig hands the daemon's
+// issue worker each event Dispatch appended after the read, with the hint intake builds for it
+// (taskIssueQueue.reconcile, task_reconcile.go:202-337, whose apply is applyTaskSnapshot,
+// workflow_configuration.go:35-36), for at most 3 rounds.
+func (rig *dispatchRelaunchRig) settleMovedSlot(why string, applied dispatch.WorkflowSnapshot, done func() bool) {
+	rig.t.Helper()
+	for round := 1; !done(); round++ {
+		if round > 3 {
+			rig.t.Fatalf("%s: the work is not done after 3 rounds of Dispatch's events; reconcile errors %v", why, rig.errs)
+		}
+		now := rig.snapshot()
+		events, moved := rig.movedSlotEvents(why, applied, now)
+		if !moved {
+			return
+		}
+		for _, raw := range events {
+			hint, err := intake.IssueEventHint(raw)
+			if err != nil || hint.Issue != rig.issue {
+				rig.t.Fatalf("%s: Dispatch's event %s of %s gives the hint %+v, %v", why, raw, rig.issue, hint, err)
+			}
+			rig.t.Logf("%s: the issue worker reconciles on %s at revision %d (event %d)", why, hint.Kind, hint.Revision, hint.Event)
+			if err := rig.queue.reconcile(rig.ctx, hint); err != nil {
+				rig.t.Logf("%s: the issue worker's reconcile on %s returned: %v", why, hint.Kind, err)
+				rig.errs = append(rig.errs, fmt.Errorf("%s: %s: %w", why, hint.Kind, err))
+			}
+			if rig.machine != nil {
+				testwait.Returns(rig.t, "the checker's machine's decisions in flight to end", rig.machine.Wait)
+			}
+		}
+		applied = now
+	}
+}
+
 // starts counts the processes the runtime started for the checker's claim, new and resumed.
 func (rig *dispatchRelaunchRig) starts() int {
 	starts := 0
@@ -664,30 +759,17 @@ func TestADoneIssuesCheckerWhoseProcessEndsStartsAgainOnceWithDispatch(t *testin
 	rig.endProcess()
 	_, totalBefore := rig.dispatchLaunches(rig.snapshot())
 	before := rig.starts()
-	// Dispatch settles the close and the releases in the background and moves the production slot's readiness
-	// revision. A confirm sent at the revision the reconcile read before such a move is refused as stale, and the
-	// daemon leaves the launch to its next reconcile, which the move's task change wakes (settleRefusedLaunch,
-	// taskLaunchOwed). So the test reconciles again only when the slot's revision moved past the one the last
-	// reconcile read and that reconcile started nothing, at most three times: a reconcile whose read stands must
-	// start the replacement.
-	reconciles := 0
-	for {
-		read, _ := relaunchSlot(rig.reconcile("a reconcile after the checker's process ended"), rig.key)
-		reconciles++
-		now, _ := relaunchSlot(rig.snapshot(), rig.key)
-		if rig.starts() != before || now.ReadinessRevision == read.ReadinessRevision || reconciles == 3 {
-			break
-		}
-		t.Logf("reconcile %d read the production slot at readiness revision %d, Dispatch moved it to %d, and the reconcile started nothing",
-			reconciles, read.ReadinessRevision, now.ReadinessRevision)
-	}
+	// When Dispatch moved the production slot after this reconcile's read, the daemon's confirm of launch 2 is
+	// refused and its issue worker relaunches on the event of that move (settleMovedSlot).
+	applied := rig.reconcile("the first reconcile after the checker's process ended")
+	rig.settleMovedSlot("the relaunch after the checker's process ended", applied, func() bool { return rig.starts() != before })
 	snapshot := rig.snapshot()
 	launches, total := rig.dispatchLaunches(snapshot)
 	if got := rig.starts() - before; got != 1 {
-		t.Fatalf("%d reconciles of the done issue started %d replacement processes of the checker %s, whose process ended while its "+
+		t.Fatalf("the done issue's reconcile started %d replacement processes of the checker %s, whose process ended while its "+
 			"production check is open after an ordinary close, want exactly one (R13 spec#b-w-retro-merge, R22 spec#b-w-done, "+
 			"concepts.md:928-934); Dispatch holds launches %s; reconcile errors %v",
-			reconciles, got, rig.launch.Claim, relaunchShowLaunches(launches), rig.errs)
+			got, rig.launch.Claim, relaunchShowLaunches(launches), rig.errs)
 	}
 	second := relaunchLaunchOf(snapshot, rig.attempt, 2)
 	if len(launches) != 2 || !launches[0].Retired || second == nil || second.Retired || second.Placement == nil ||
