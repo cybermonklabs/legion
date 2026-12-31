@@ -162,14 +162,19 @@ type cacheEntry struct {
 type handler struct {
 	gitDir, origin string
 	parallel       int
-	unchanged      bool
-	mux            *http.ServeMux
-	slots          chan struct{}
-	reposMu        sync.Mutex
-	repos          map[string]*repository
-	cacheMu        sync.Mutex
-	cache          map[cacheKey]*list.Element
-	lru            list.List
+	// subBatches is how many sub-batches answerAll splits a request's prepared questions into at
+	// most: parallel, unless the SubBatches option sets it.
+	subBatches int
+	// batchObjects is the BatchObjects option.
+	batchObjects bool
+	unchanged    bool
+	mux          *http.ServeMux
+	slots        chan struct{}
+	reposMu      sync.Mutex
+	repos        map[string]*repository
+	cacheMu      sync.Mutex
+	cache        map[cacheKey]*list.Element
+	lru          list.List
 	// forwarding counts the goroutines that run the pair work of forward-merge requests with a
 	// deadline, work that can outlive its request's response (forwardBy).
 	forwarding sync.WaitGroup
@@ -198,8 +203,40 @@ type deadlineClock interface {
 // gitDir holds a bare, blobless clone per repository; origin is the server the clones fetch
 // from; at most parallel comparisons run at once (runtime.GOMAXPROCS(0), which follows the
 // container's CPU limit, when parallel is 0 or less).
-func NewHandler(gitDir, origin string, parallel int) http.Handler {
-	return newHandler(gitDir, origin, parallel, false)
+func NewHandler(gitDir, origin string, parallel int, options ...Option) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	for _, option := range options {
+		option(h)
+	}
+	return h
+}
+
+// An Option changes a handler NewHandler makes.
+type Option func(*handler)
+
+// SubBatches has the handler split a request's conflict questions into at most n sub-batches
+// instead of one per comparison slot. Each sub-batch holds one slot and starts its own git
+// processes for the steps of all its questions, so fewer, larger sub-batches start fewer git
+// processes per question; a client then keeps more requests in flight to fill the slots. n of 0
+// or less keeps one sub-batch per slot.
+func SubBatches(n int) Option {
+	return func(h *handler) {
+		if n > 0 {
+			h.subBatches = n
+		}
+	}
+}
+
+// BatchObjects, when on, has each sub-batch write the merge results of its questions into a
+// throwaway object directory of its own, which reads the clone's objects as an alternate and is
+// removed once the sub-batch has its answers, so the clone does not grow by the merge results of
+// every question it answers. Landings and step-2 merges, which the worker keeps for later
+// questions, still write into the clone's objects, and the packs that lazy fetches write into a
+// sub-batch's directory move into the clone.
+func BatchObjects(on bool) Option {
+	return func(h *handler) {
+		h.batchObjects = on
+	}
 }
 
 // NewUnchangedHandler serves the worker's API using the original per-question conflict method
@@ -218,13 +255,14 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		dir = gitDir
 	}
 	h := &handler{
-		gitDir:    dir,
-		origin:    strings.TrimRight(origin, "/"),
-		parallel:  parallel,
-		unchanged: unchanged,
-		slots:     make(chan struct{}, parallel),
-		repos:     make(map[string]*repository),
-		cache:     make(map[cacheKey]*list.Element),
+		gitDir:     dir,
+		origin:     strings.TrimRight(origin, "/"),
+		parallel:   parallel,
+		subBatches: parallel,
+		unchanged:  unchanged,
+		slots:      make(chan struct{}, parallel),
+		repos:      make(map[string]*repository),
+		cache:      make(map[cacheKey]*list.Element),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -420,10 +458,10 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 // its own and as many at once as there are slots, because a sub-batch lands its questions' heads
 // one after another: left to the sub-batches, a request's heads would land serially, and a
 // sub-batch whose head another sub-batch is landing would hold its slot while it waits for that
-// landing. It then splits the questions into parallel sub-batches, each of which takes a slot as
-// one frees: with as many sub-batches as slots, every request in flight has sub-batches waiting,
-// so a slot whose sub-batch ends takes the next waiting one instead of idling while the request it
-// served waits on its slowest sub-batch.
+// landing. It then splits the questions into sub-batches, one per slot unless the SubBatches
+// option sets fewer, each of which takes a slot as one frees: with as many sub-batches as slots,
+// every request in flight has sub-batches waiting, so a slot whose sub-batch ends takes the next
+// waiting one instead of idling while the request it served waits on its slowest sub-batch.
 func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
@@ -466,7 +504,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	}
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)
-	subBatches := min(len(prepared), h.parallel)
+	subBatches := min(len(prepared), h.subBatches)
 	baseSize := len(prepared) / subBatches
 	extra := len(prepared) % subBatches
 	var wg sync.WaitGroup

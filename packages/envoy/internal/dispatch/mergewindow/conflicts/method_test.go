@@ -232,15 +232,24 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		{base: base2, questions: base2Questions},
 	}
 
-	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 4)
+	changedDir := t.TempDir()
+	changedHandler := conflicts.NewHandler(changedDir, o.URL(), 4)
 	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 4)
+	// oneBatchHandler judges each request in one sub-batch, so its step-1 and step-3 merges and
+	// step-3 comparisons each run in one git process for the whole request, and writes each
+	// batch's merge results into a throwaway object directory.
+	oneBatchDir := t.TempDir()
+	oneBatchHandler := conflicts.NewHandler(oneBatchDir, o.URL(), 4, conflicts.SubBatches(1), conflicts.BatchObjects(true))
 	changedServer := httptest.NewServer(changedHandler)
 	defer changedServer.Close()
 	unchangedServer := httptest.NewServer(unchangedHandler)
 	defer unchangedServer.Close()
+	oneBatchServer := httptest.NewServer(oneBatchHandler)
+	defer oneBatchServer.Close()
 
 	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	oneBatchClient := conflicts.NewClient(oneBatchServer.URL, oneBatchServer.Client())
 
 	type answerKey struct {
 		base string
@@ -265,18 +274,24 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unchanged handler error on base %s: %v", bc.base, err)
 			}
-			if len(gotResp.Answers) != len(wantResp.Answers) || len(gotResp.Answers) != len(chunk) {
-				t.Fatalf("answer count mismatch: got %d, want %d (sent %d)", len(gotResp.Answers), len(wantResp.Answers), len(chunk))
+			oneBatchResp, err := oneBatchClient.Conflicts(t.Context(), req)
+			if err != nil {
+				t.Fatalf("one-sub-batch handler error on base %s: %v", bc.base, err)
+			}
+			if len(gotResp.Answers) != len(wantResp.Answers) || len(gotResp.Answers) != len(chunk) || len(oneBatchResp.Answers) != len(chunk) {
+				t.Fatalf("answer count mismatch: got %d, one sub-batch %d, want %d (sent %d)", len(gotResp.Answers), len(oneBatchResp.Answers), len(wantResp.Answers), len(chunk))
 			}
 			for i, got := range gotResp.Answers {
 				want := wantResp.Answers[i]
-				if got.Question != want.Question ||
-					got.Verdict != want.Verdict ||
-					!slices.Equal(got.Files, want.Files) ||
-					got.FileCount != want.FileCount ||
-					got.Error != want.Error ||
-					got.Method != want.Method {
-					t.Fatalf("base %s q=%+v:\n  changed:   %+v\n  unchanged: %+v", bc.base, chunk[i], got, want)
+				for name, a := range map[string]conflicts.Answer{"changed": got, "one sub-batch": oneBatchResp.Answers[i]} {
+					if a.Question != want.Question ||
+						a.Verdict != want.Verdict ||
+						!slices.Equal(a.Files, want.Files) ||
+						a.FileCount != want.FileCount ||
+						a.Error != want.Error ||
+						a.Method != want.Method {
+						t.Fatalf("base %s q=%+v:\n  %s: %+v\n  unchanged: %+v", bc.base, chunk[i], name, a, want)
+					}
 				}
 				gotByKey[answerKey{base: bc.base, q: chunk[i]}] = got
 				totalQuestions++
@@ -287,6 +302,31 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	// The one-sub-batch handler removed each batch's object directory, and its clone holds fewer
+	// loose objects than changedHandler's, which writes every merge result into its clone.
+	batchDirs, err := os.ReadDir(filepath.Join(oneBatchDir, "o", "r", "batch-objects"))
+	if err != nil {
+		t.Fatalf("the one-sub-batch handler made no batch object directory: %v", err)
+	}
+	if len(batchDirs) != 0 {
+		t.Fatalf("%d batch object directories left after the requests answered", len(batchDirs))
+	}
+	looseObjects := func(gitDir string) int {
+		n := 0
+		dirs, _ := filepath.Glob(filepath.Join(gitDir, "o", "r", "objects", "[0-9a-f][0-9a-f]"))
+		for _, d := range dirs {
+			entries, err := os.ReadDir(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += len(entries)
+		}
+		return n
+	}
+	if kept, all := looseObjects(oneBatchDir), looseObjects(changedDir); kept >= all {
+		t.Fatalf("the one-sub-batch handler's clone holds %d loose objects, changedHandler's %d: batch merge results reached the clone", kept, all)
 	}
 
 	// Verify key-discrimination properties explicitly:

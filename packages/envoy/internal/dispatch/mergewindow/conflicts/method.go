@@ -264,8 +264,10 @@ func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, 
 }
 
 // land resolves and caches the landing of (base, below, head) in r's kept landings, which keep it
-// until r's base moves (enterBase). Callers must hold r.objects.RLock().
+// until r's base moves (enterBase). Its merges and squashes write into the clone's objects
+// (gitRunner.kept), since later batches read them. Callers must hold r.objects.RLock().
 func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head string) (landing, error) {
+	g = g.kept()
 	key := landingKey{base: base, below: below, head: head}
 	return r.landings.get(ctx, key, func() (landing, error) {
 		parent := base
@@ -319,11 +321,12 @@ func (g *gitRunner) computeBefore(ctx context.Context, parent, protected string)
 }
 
 // beforeStep resolves and caches Step 2's merge of (parent, protected) and, when conflicted,
-// its squash onto parent. Callers must hold r.objects.RLock().
+// its squash onto parent, written into the clone's objects (gitRunner.kept), since later batches
+// read them. Callers must hold r.objects.RLock().
 func (r *repository) beforeStep(ctx context.Context, g *gitRunner, parent, protected string) (beforeEntry, error) {
 	key := beforeKey{parent: parent, protected: protected}
 	return r.befores.get(ctx, key, func() (beforeEntry, error) {
-		return g.computeBefore(ctx, parent, protected)
+		return g.kept().computeBefore(ctx, parent, protected)
 	})
 }
 
@@ -689,6 +692,87 @@ func (g *gitRunner) diffTreeRaw(ctx context.Context, oldTree, newTree string) ([
 	return parseDiffTreeRaw(out)
 }
 
+// diffTreeRawBatch returns diffTreeRaw's entries for each pair of trees, from one
+//
+//	git diff-tree -r --no-renames --raw --no-abbrev -z --stdin
+//
+// for the pairs whose trees differ; a pair of the same tree has no entries, as in diffTreeRaw.
+func (g *gitRunner) diffTreeRawBatch(ctx context.Context, pairs [][2]string) ([][]diffTreeEntry, error) {
+	results := make([][]diffTreeEntry, len(pairs))
+	var asked []int
+	var stdin bytes.Buffer
+	for k, p := range pairs {
+		if p[0] == p[1] {
+			continue
+		}
+		if !shaRule.MatchString(p[0]) || !shaRule.MatchString(p[1]) {
+			return nil, fmt.Errorf("git diff-tree --stdin given a tree that is not an object name")
+		}
+		asked = append(asked, k)
+		stdin.WriteString(p[0])
+		stdin.WriteByte(' ')
+		stdin.WriteString(p[1])
+		stdin.WriteByte('\n')
+	}
+	if len(asked) == 0 {
+		return results, nil
+	}
+	out, err := g.run(ctx, stdin.Bytes(), "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	headers := make([]string, len(asked))
+	for i, k := range asked {
+		headers[i] = pairs[k][0] + " " + pairs[k][1]
+	}
+	parsed, err := parseDiffTreeRawStdin(out, headers)
+	if err != nil {
+		return nil, err
+	}
+	for i, k := range asked {
+		results[k] = parsed[i]
+	}
+	return results, nil
+}
+
+// parseDiffTreeRawStdin parses the output of diffTreeRawBatch's diff-tree for the tree pairs
+// whose "<oldTree> <newTree>" lines are headers, in order. For each pair git writes its line,
+// newline-terminated, then the pair's records as parseDiffTreeRaw reads them, none for trees
+// without differences. A record starts with ':' and a line with a hex digit.
+func parseDiffTreeRawStdin(out []byte, headers []string) ([][]diffTreeEntry, error) {
+	results := make([][]diffTreeEntry, len(headers))
+	rest := out
+	for i, header := range headers {
+		line, after, ok := bytes.Cut(rest, []byte{'\n'})
+		if !ok || string(line) != header {
+			return nil, fmt.Errorf("git diff-tree --stdin returned an unexpected pair line")
+		}
+		rest = after
+		end := 0
+		for end < len(rest) && rest[end] == ':' {
+			meta := bytes.IndexByte(rest[end:], 0)
+			if meta < 0 {
+				return nil, fmt.Errorf("git diff-tree output missing NUL terminator")
+			}
+			name := bytes.IndexByte(rest[end+meta+1:], 0)
+			if name < 0 {
+				return nil, fmt.Errorf("git diff-tree output missing NUL terminator")
+			}
+			end += meta + 1 + name + 1
+		}
+		entries, err := parseDiffTreeRaw(rest[:end])
+		if err != nil {
+			return nil, err
+		}
+		results[i] = entries
+		rest = rest[end:]
+	}
+	if len(rest) != 0 {
+		return nil, fmt.Errorf("git diff-tree --stdin returned unexpected trailing bytes")
+	}
+	return results, nil
+}
+
 func hasDisallowedStatus(entries []diffTreeEntry) bool {
 	for _, e := range entries {
 		if e.status != 'A' && e.status != 'M' && e.status != 'T' {
@@ -915,20 +999,34 @@ func (c *comparison) compare(ctx context.Context, base, change string, ours, bef
 }
 
 func (c *comparison) compareOptimized(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
-	caused := make(map[string]bool)
 	entries, err := c.g.diffTreeRaw(ctx, applied.tree, ours.tree)
 	if err != nil {
 		return nil, err
 	}
-	type pendingDiff struct {
-		path      string
-		oldIsBlob bool
-		newIsBlob bool
-		oldOID    string
-		newOID    string
+	pending, neededOIDs := blobDiffsOf(entries, nil)
+	var hashes map[string][32]byte
+	if len(pending) > 0 {
+		if hashes, err = c.g.repo.unlabelledBlobHashes(ctx, c.g, neededOIDs); err != nil {
+			return nil, err
+		}
 	}
-	var pending []pendingDiff
-	var neededOIDs []string
+	return c.causedBy(ctx, base, change, ours, before, pending, hashes)
+}
+
+// blobDiff is an entry of the raw diff from step 3's result to step 1's that compareOptimized
+// reads the blobs of: a blob on either side, and not the same blob on both.
+type blobDiff struct {
+	path      string
+	oldIsBlob bool
+	newIsBlob bool
+	oldOID    string
+	newOID    string
+}
+
+// blobDiffsOf returns the entries of a raw diff whose blobs compareOptimized reads, and
+// neededOIDs with those blobs' OIDs appended.
+func blobDiffsOf(entries []diffTreeEntry, neededOIDs []string) ([]blobDiff, []string) {
+	var pending []blobDiff
 	for _, e := range entries {
 		oldIsBlob := isBlobMode(e.oldMode)
 		newIsBlob := isBlobMode(e.newMode)
@@ -938,7 +1036,7 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 		if oldIsBlob && newIsBlob && e.oldOID == e.newOID {
 			continue
 		}
-		pending = append(pending, pendingDiff{
+		pending = append(pending, blobDiff{
 			path:      e.path,
 			oldIsBlob: oldIsBlob,
 			newIsBlob: newIsBlob,
@@ -952,23 +1050,25 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 			neededOIDs = append(neededOIDs, e.newOID)
 		}
 	}
-	if len(pending) > 0 {
-		hashes, err := c.g.repo.unlabelledBlobHashes(ctx, c.g, neededOIDs)
-		if err != nil {
-			return nil, err
+	return pending, neededOIDs
+}
+
+// causedBy is the rest of compareOptimized once the blob diffs and their unlabelled hashes are
+// read: each path whose unlabelled blobs differ, and each conflict git writes no markers for whose
+// stages differ from step 2's.
+func (c *comparison) causedBy(ctx context.Context, base, change string, ours, before mergeResult, pending []blobDiff, hashes map[string][32]byte) (map[string]bool, error) {
+	caused := make(map[string]bool)
+	for _, p := range pending {
+		oldHash := emptySHA256
+		if p.oldIsBlob {
+			oldHash = hashes[p.oldOID]
 		}
-		for _, p := range pending {
-			oldHash := emptySHA256
-			if p.oldIsBlob {
-				oldHash = hashes[p.oldOID]
-			}
-			newHash := emptySHA256
-			if p.newIsBlob {
-				newHash = hashes[p.newOID]
-			}
-			if oldHash != newHash {
-				caused[p.path] = true
-			}
+		newHash := emptySHA256
+		if p.newIsBlob {
+			newHash = hashes[p.newOID]
+		}
+		if oldHash != newHash {
+			caused[p.path] = true
 		}
 	}
 	for path := range ours.paths {
@@ -980,6 +1080,7 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 			continue
 		}
 		if c.renamed == nil {
+			var err error
 			if c.renamed, err = c.g.repo.readRenames(ctx, c.g, base, change); err != nil {
 				return nil, err
 			}
@@ -994,6 +1095,55 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 		caused[path] = true
 	}
 	return caused, nil
+}
+
+// step3Compare is a step-3 attempt-0 merge that came out clean, for compareAll.
+type step3Compare struct {
+	parent, change        string
+	ours, before, applied mergeResult
+}
+
+// compareOutcome is compare's result for one step3Compare.
+type compareOutcome struct {
+	caused map[string]bool
+	err    error
+}
+
+// compareAll gives each item the result compareOptimized gives it, reading the raw diffs of all
+// items in one `git diff-tree --stdin` and their blobs in one `git cat-file --batch`, where
+// compareOptimized starts both per item. If either batch fails, each item is compared on its own.
+// Callers must hold r.objects.RLock().
+func (r *repository) compareAll(ctx context.Context, g *gitRunner, items []step3Compare) []compareOutcome {
+	outcomes := make([]compareOutcome, len(items))
+	each := func() []compareOutcome {
+		for k, it := range items {
+			outcomes[k].caused, outcomes[k].err = (&comparison{g: g}).compare(ctx, it.parent, it.change, it.ours, it.before, it.applied)
+		}
+		return outcomes
+	}
+	pairs := make([][2]string, len(items))
+	for k, it := range items {
+		pairs[k] = [2]string{it.applied.tree, it.ours.tree}
+	}
+	entriesList, err := g.diffTreeRawBatch(ctx, pairs)
+	if err != nil {
+		return each()
+	}
+	pendings := make([][]blobDiff, len(items))
+	var neededOIDs []string
+	for k, entries := range entriesList {
+		pendings[k], neededOIDs = blobDiffsOf(entries, neededOIDs)
+	}
+	var hashes map[string][32]byte
+	if len(neededOIDs) > 0 {
+		if hashes, err = r.unlabelledBlobHashes(ctx, g, neededOIDs); err != nil {
+			return each()
+		}
+	}
+	for k, it := range items {
+		outcomes[k].caused, outcomes[k].err = (&comparison{g: g}).causedBy(ctx, it.parent, it.change, it.ours, it.before, pendings[k], hashes)
+	}
+	return outcomes
 }
 
 func (c *comparison) compareUnchanged(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {

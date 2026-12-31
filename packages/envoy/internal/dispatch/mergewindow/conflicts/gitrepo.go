@@ -116,14 +116,17 @@ var keepFetchedRefs = 1024
 // the running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for
 // none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats.
 type repository struct {
-	fetch            sync.Mutex
-	objects          sync.RWMutex
-	work             atomic.Int64
-	maintainAt       atomic.Int64
-	maintaining      atomic.Bool
-	maintenance      sync.WaitGroup
-	dir              string
-	scratch          string
+	fetch       sync.Mutex
+	objects     sync.RWMutex
+	work        atomic.Int64
+	maintainAt  atomic.Int64
+	maintaining atomic.Bool
+	maintenance sync.WaitGroup
+	dir         string
+	scratch     string
+	// batchObjects is the BatchObjects option: judgeBatch writes each batch's merge results into
+	// a throwaway object directory under batchObjectsDir.
+	batchObjects     bool
 	home             string
 	url              string
 	fileOrigin       bool
@@ -156,12 +159,96 @@ const (
 )
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
-// are the clone's.
+// are the clone's. A shared runner with objects writes the objects git makes into objects, a
+// batch's throwaway object directory, and reads the clone's as an alternate (kept).
 type gitRunner struct {
 	repo       *repository
 	dir, token string
 	shared     bool
 	unchanged  bool
+	objects    string
+}
+
+// kept answers the runner for what the repository keeps past one batch, its kept landings and
+// step-2 merges: g, writing into the clone's own objects in place of a batch's throwaway ones.
+func (g *gitRunner) kept() *gitRunner {
+	if g.objects == "" {
+		return g
+	}
+	k := *g
+	k.objects = ""
+	return &k
+}
+
+// batchObjectsDir is the directory of the clone under which judgeBatch makes, with the
+// BatchObjects option, one throwaway object directory per batch.
+const batchObjectsDir = "batch-objects"
+
+// newBatchObjects makes a throwaway object directory for one batch's merge results.
+func (r *repository) newBatchObjects() (string, error) {
+	root := filepath.Join(r.dir, batchObjectsDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(root, "batch-")
+}
+
+// dropBatchObjects installs in the clone each pack a lazy fetch wrote into dir, the file contents
+// the batch's merges read, which the clone keeps as it keeps those of a lazy fetch in its own
+// objects, and then removes dir with the merge results the batch wrote, which nothing reads once
+// the batch has its answers. Callers hold r.objects.RLock().
+func (r *repository) dropBatchObjects(dir string) {
+	packDir := filepath.Join(dir, "pack")
+	entries, err := os.ReadDir(packDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("merge window: could not read a batch's fetched packs", "repository", r.dir, "error", err)
+	}
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".idx")
+		if !ok || !strings.HasPrefix(name, "pack-") {
+			continue
+		}
+		if err := installPack(filepath.Join(packDir, name), filepath.Join(r.dir, "objects", "pack", name)); err != nil {
+			slog.Warn("merge window: could not keep a pack a batch fetched", "repository", r.dir, "pack", name, "error", err)
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Warn("merge window: could not remove a batch's object directory", "repository", r.dir, "error", err)
+	}
+}
+
+// installPack renames the fetched pack written (a path without extension) into installed, as
+// writeRollUp installs a pack: the .pack, its .rev where git wrote one, a .promisor, since its
+// objects came from the promisor remote, and the .idx last, since git finds a pack by its .idx.
+// Where installed's .idx is there already, that pack holds the same objects, and it installs
+// nothing. Where a rename fails, it removes what it renamed.
+func installPack(written, installed string) error {
+	if _, err := os.Stat(installed + ".idx"); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Stat(written + ".promisor"); errors.Is(err, os.ErrNotExist) {
+		if err := os.WriteFile(written+".promisor", nil, 0o600); err != nil {
+			return err
+		}
+	}
+	var renamed []string
+	for _, ext := range []string{".pack", ".rev", ".promisor", ".idx"} {
+		if ext == ".rev" {
+			if _, statErr := os.Stat(written + ext); errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+		}
+		if renameErr := os.Rename(written+ext, installed+ext); renameErr != nil {
+			for _, path := range renamed {
+				renameErr = errors.Join(renameErr, os.Remove(path))
+			}
+			return renameErr
+		}
+		renamed = append(renamed, installed+ext)
+	}
+	return nil
 }
 
 type memoEntry[K comparable, V any] struct {
@@ -361,6 +448,13 @@ func (h *handler) repository(repo string) (*repository, error) {
 		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
+		batchObjects:     h.batchObjects,
+	}
+	if r.batchObjects {
+		// The object directories of batches a worker before this one left, when it stopped mid-batch.
+		if err := os.RemoveAll(filepath.Join(dir, batchObjectsDir)); err != nil {
+			slog.Warn("merge window: could not remove an earlier worker's batch object directories", "repository", dir, "error", err)
+		}
 	}
 	h.repos[repo] = r
 	return r, nil
@@ -793,6 +887,17 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	}
 	defer r.returnComparison(dir)
 	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	if r.batchObjects {
+		// The batch's merges write into a throwaway object directory, removed once the batch has
+		// its answers; landings and step-2 merges, which the repository keeps, write into the
+		// clone's objects (gitRunner.kept).
+		if objects, err := r.newBatchObjects(); err == nil {
+			g.objects = objects
+			defer r.dropBatchObjects(objects)
+		} else {
+			slog.Warn("merge window: could not make a batch's object directory, so the batch writes into the clone's", "repository", r.dir, "error", err)
+		}
+	}
 
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
@@ -900,9 +1005,10 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
 	}
 
-	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin. A step-3 conflict,
-	// a non-empty or failed step-3 comparison or a batch error falls back to Step D, as does a
-	// moved-aside path in Step B.
+	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin, and the comparison of
+	// each clean step-3 result with step 1's via one diff-tree --stdin and one cat-file --batch
+	// (compareAll). A step-3 conflict, a non-empty or failed step-3 comparison or a batch error falls
+	// back to Step D, as does a moved-aside path in Step B.
 	if len(step3Items) > 0 {
 		var step3Stdin bytes.Buffer
 		step3Stdin.Grow(len(step3Items) * 126)
@@ -915,13 +1021,24 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			step3Stdin.WriteByte('\n')
 		}
 		appliedList, step3OK := g.mergeTreeFullBatch(ctx, step3Stdin.Bytes())
+		var toCompare []step3Compare
+		if step3OK {
+			for i, s := range step3Items {
+				if !appliedList[i].conflicted {
+					toCompare = append(toCompare, step3Compare{parent: s.item.parent, change: s.item.change, ours: s.ours, before: s.before.before, applied: appliedList[i]})
+				}
+			}
+		}
+		outcomes := r.compareAll(ctx, g, toCompare)
+		k := 0
 		for i, s := range step3Items {
 			if !step3OK || appliedList[i].conflicted {
 				fallbacks = append(fallbacks, s.item)
 				continue
 			}
-			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
-			if err == nil && len(caused) == 0 {
+			o := outcomes[k]
+			k++
+			if o.err == nil && len(o.caused) == 0 {
 				results[s.item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
 				continue
 			}
@@ -1358,7 +1475,10 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	cmd.Dir = g.dir
 	cmd.WaitDelay = gitWaitDelay
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
-	if g.shared {
+	switch {
+	case g.shared && g.objects != "":
+		env = append(env, "GIT_OBJECT_DIRECTORY="+g.objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(g.repo.dir, "objects"))
+	case g.shared:
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
