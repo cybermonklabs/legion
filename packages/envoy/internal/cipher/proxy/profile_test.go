@@ -121,6 +121,10 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
 
+func (g *rolledGrants) AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error {
+	return g.machine.Load().AirlockHandoffLive(ctx, grants, verify)
+}
+
 func (g *rolledGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
 	return g.machine.Load().ScopeTokenRefused(ctx, token)
 }
@@ -168,6 +172,11 @@ var profileServices = []string{"legion-daemon", "legion-worker"}
 // source, which is the broker that serves file and whose rules the proxy reads.
 func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *profileRig {
 	t.Helper()
+	return newProfileRigWithGrants(t, file, world, o, nil)
+}
+
+func newProfileRigWithGrants(t *testing.T, file string, world profileWorld, o Options, wrap func(*rolledGrants) GrantSource) *profileRig {
+	t.Helper()
 	pr := &profileRig{
 		st:     storetest.Open(t),
 		local:  memory.New(world.stored...),
@@ -183,6 +192,9 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 	pr.minting = minting
 	pr.grants.machine.Store(pr.machine(t, file))
 	o.Grants = pr.grants
+	if wrap != nil {
+		o.Grants = wrap(pr.grants)
+	}
 	pr.rig = newServedRig(t, world.hosts, testRules(), o)
 	pr.answerWith(pr.stand.Answer)
 	pr.enrollmentID, pr.key = ciphertest.InsertSession(t, pr.st.Pool, world.person)

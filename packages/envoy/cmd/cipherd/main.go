@@ -257,6 +257,7 @@ func main() {
 	}
 	st, err := openStore(ctx, cfg)
 	fatal(err)
+	fatal(refuseManagedPersonPodsBeforePostgres17(ctx, cfg, st))
 	fatal(st.Migrate(ctx))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
@@ -312,6 +313,17 @@ func main() {
 	}
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
+	if persons != nil {
+		persons.LiveVerifiedSubject = st.LiveVerifiedSubject
+		persons.SubjectReplaced = st.PersonSubjectReplaced
+		if cfg.ProxyTestClockOffsetFile != "" {
+			testClock, err := proxy.NewOffsetFileClock(cfg.ProxyTestClockOffsetFile)
+			if err != nil {
+				fatal(fmt.Errorf("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE: %w", err))
+			}
+			persons.Now = testClock.Now
+		}
+	}
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
@@ -864,6 +876,24 @@ func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
 	return st, nil
+}
+
+// refuseManagedPersonPodsBeforePostgres17 refuses BROKER_MANAGED_PERSON_PODS when the broker's
+// database reports a server_version_num below 170000: a managed Pod's renewal bounds how long it
+// holds its enrollment's row with transaction_timeout, which PostgreSQL has from version 17. With
+// no managed settings it reads nothing and refuses nothing.
+func refuseManagedPersonPodsBeforePostgres17(ctx context.Context, cfg config.Config, st *store.Store) error {
+	if len(cfg.ManagedPersonPods) == 0 {
+		return nil
+	}
+	var version int
+	if err := st.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
+		return fmt.Errorf("BROKER_MANAGED_PERSON_PODS: read the server_version_num of the broker's database: %w", err)
+	}
+	if version < 170000 {
+		return fmt.Errorf("BROKER_MANAGED_PERSON_PODS needs PostgreSQL 17 or later, whose transaction_timeout bounds how long a managed Pod's renewal holds its enrollment's row, and the broker's database reports server_version_num %d; upgrade the database or take the setting out", version)
+	}
+	return nil
 }
 
 func signInOptions(ctx context.Context, iam bool) ([]store.Option, error) {
@@ -1493,7 +1523,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.PolicyConfiguration.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
-			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
+			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).ReadWith,
 			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 			Retry:         retry,
 		},
@@ -1643,14 +1673,23 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 	if len(cfg.PersonRosters) == 0 {
 		return nil
 	}
+	source := groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own})
+	cluster := func(origin string) *podperson.APIServer {
+		if origin == "" {
+			return nil
+		}
+		return &podperson.APIServer{URL: strings.TrimRight(origin, "/"), HTTP: &http.Client{Timeout: personPodCallTimeout}, Source: source}
+	}
+	workers := make(map[string]podperson.ManagedWorker, len(cfg.ManagedPersonPods))
+	for issuer, worker := range cfg.ManagedPersonPods {
+		workers[issuer] = podperson.ManagedWorker{Settings: worker, Worker: cluster(worker.API), Manager: cluster(worker.ManagerAPI)}
+	}
 	return &podperson.Persons{
 		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
 		Named:                settingsNamed(cfg),
 		SandboxAttestedAfter: cfg.PersonPodAttestedAfter,
-		Cluster: &podperson.APIServer{
-			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
-			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
-		},
+		Cluster:              cluster(cfg.PersonPodAPI),
+		Workers:              workers,
 	}
 }
 

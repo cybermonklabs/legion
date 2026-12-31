@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
 type IssuerSubject struct {
@@ -29,15 +31,41 @@ func LockPersonAs(ctx context.Context, tx pgx.Tx, person string, account IssuerS
 	if !account.Recorded() {
 		return nil
 	}
-	var replaced bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from replaced_person_subjects
-		where person = $1 and issuer = $2 and subject = $3)`, person, account.Issuer, account.Subject).Scan(&replaced); err != nil {
+	replaced, err := subjectReplaced(ctx, tx, person, account.Issuer, account.Subject)
+	if err != nil {
 		return err
 	}
 	if replaced {
 		return ErrSubjectReplaced
 	}
 	return nil
+}
+
+// LiveVerifiedSubject returns the one provider subject a person's live verified sign-ins agree on.
+func (s *Store) LiveVerifiedSubject(ctx context.Context, person, issuer string) (string, error) {
+	var db oauthstore.Querier = s.Pool
+	if tx, ok := oauthstore.TxFrom(ctx); ok {
+		db = tx
+	}
+	var subject string
+	err := db.QueryRow(ctx, `select case when count(distinct subject) = 1 then min(subject) else '' end
+		from person_signins where person = $1 and issuer = $2 and revoked_at is null`, person, issuer).Scan(&subject)
+	return subject, err
+}
+
+// PersonSubjectReplaced reads whether the provider account has been replaced under this person.
+func (s *Store) PersonSubjectReplaced(ctx context.Context, person, issuer, subject string) (bool, error) {
+	if tx, ok := oauthstore.TxFrom(ctx); ok {
+		return subjectReplaced(ctx, tx, person, issuer, subject)
+	}
+	return subjectReplaced(ctx, s.Pool, person, issuer, subject)
+}
+
+func subjectReplaced(ctx context.Context, db oauthstore.Querier, person, issuer, subject string) (bool, error) {
+	var replaced bool
+	err := db.QueryRow(ctx, `select exists (select 1 from replaced_person_subjects
+		where person = $1 and issuer = $2 and subject = $3)`, person, issuer, subject).Scan(&replaced)
+	return replaced, err
 }
 
 func SubjectReplacedWithin(ctx context.Context, tx pgx.Tx, person string, window time.Duration) (bool, error) {

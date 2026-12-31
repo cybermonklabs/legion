@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // MintMessage is logged, at INFO, once for each credential the broker mints for a grant: each
@@ -180,8 +181,9 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 type ReleaseCall struct {
-	Command []string
-	Reason  string
+	Command  []string
+	Reason   string
+	PodToken string
 }
 
 // grantUse is one release as its grant.used row and its ReleasedMessage line record it, beside
@@ -244,6 +246,44 @@ type releaseRead struct {
 	// narrowing is a release body's github_app field (ValuesNarrowed), nil for none: each name is
 	// minted as narrowedServed hands it over, and none is held back by the airlock.
 	narrowing *GitHubAppNarrowing
+	// legacyUntil is the end of the legacy owner-label window of the enrollment's Pod, zero for
+	// none, and podToken is the projected token the proxy's connection presented.
+	legacyUntil time.Time
+	podToken    string
+}
+
+type releaseMintRecipientKey struct{}
+
+type releaseMintRecipient struct {
+	enrollment enrollmentRow
+	token      string
+}
+
+// recipientMintRefusal belongs to the release that started a mint. A release waiting for the
+// same scope can try under its own recipient's authority.
+type recipientMintRefusal struct{ error }
+
+func (r recipientMintRefusal) Unwrap() error { return r.error }
+
+func recipientMintRefused(err error) bool {
+	var refused recipientMintRefusal
+	return errors.As(err, &refused)
+}
+
+func (m *Machine) withReleaseMintSendCheck(ctx context.Context) context.Context {
+	recipient, check := ctx.Value(releaseMintRecipientKey{}).(releaseMintRecipient)
+	if !check {
+		return m.withLegacyMintSendCheck(ctx)
+	}
+	return secrets.WithMintSendCheck(ctx, func() error {
+		if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+			return err
+		}
+		if _, _, err := m.verifyReleaseRecipient(ctx, recipient.enrollment, recipient.token); err != nil {
+			return recipientMintRefusal{err}
+		}
+		return m.checkLegacyOwnerDeadline(ctx)
+	})
 }
 
 // releasedName is one granted name as a release read it.
@@ -296,6 +336,10 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 // transaction that records the release (auditGrantUsed, recheckStoredSources), so a retag that lands
 // during the reads never releases what the secret stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
+	ctx = withLegacyOwnerDeadline(ctx, want.legacyUntil)
+	if want.podToken != "" && (checked.enr.managedRecipient || !want.legacyUntil.IsZero()) {
+		ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{checked.enr, want.podToken})
+	}
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
 		if err != nil {
@@ -340,6 +384,10 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			return nil, err
 		}
 		if entry != nil && !want.airlockOnly {
+			if m.legacyOwnerEnded(want.legacyUntil) {
+				m.dropGoogleTokenReservation(ctx, reservation)
+				return nil, ErrGrantNotLive
+			}
 			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, person)
 			if err != nil {
 				return nil, err
@@ -348,6 +396,10 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				read = append(read, released)
 				continue
 			}
+		}
+		if m.legacyOwnerEnded(want.legacyUntil) {
+			m.dropGoogleTokenReservation(ctx, reservation)
+			return nil, ErrGrantNotLive
 		}
 		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
 		if err != nil {
@@ -613,6 +665,21 @@ func (m *Machine) confirmGoogleToken(ctx context.Context, tx pgx.Tx, grantID str
 	if expiry.Before(released.expires) {
 		expiry = expiry.Add(time.Microsecond)
 	}
+	var held int
+	err := tx.QueryRow(ctx, `select 1 from google_account_live_tokens where account = $1 and reservation_id = $2 for update skip locked`,
+		reservation.account, reservation.id).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var present bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from google_account_live_tokens where account = $1 and reservation_id = $2)`,
+			reservation.account, reservation.id).Scan(&present); err != nil {
+			return err
+		}
+		if present {
+			return errGoogleTokenBusy
+		}
+	} else if err != nil {
+		return err
+	}
 	updated, err := tx.Exec(ctx, `update google_account_live_tokens set released = true, expires_at = $4
 		where account = $1 and grant_id = $2 and reservation_id = $3 and not released
 			and expires_at > statement_timestamp() and $4 > statement_timestamp()`,
@@ -622,6 +689,29 @@ func (m *Machine) confirmGoogleToken(ctx context.Context, tx pgx.Tx, grantID str
 	}
 	if updated.RowsAffected() != 1 {
 		return fmt.Errorf("%w: the mint reservation or token expired before release", ErrMintFailed)
+	}
+	return nil
+}
+
+var errGoogleTokenBusy = errors.New("a writer holds a reserved Google account's row")
+
+func (m *Machine) awaitGoogleTokens(ctx context.Context, read []releasedName) error {
+	for _, released := range read {
+		reservation := released.reservation
+		if reservation.id == "" {
+			continue
+		}
+		err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			if err := boundGoogleTokenHold(ctx, tx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `select 1 from google_account_live_tokens where account = $1 and reservation_id = $2 for update`,
+				reservation.account, reservation.id)
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -711,38 +801,117 @@ func releasedNames(read []releasedName) []string {
 	return names
 }
 
+var errPolicyHeadBusy = errors.New("a policy writer holds the policy head")
+
+func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fencedTx, error) {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	var held int
+	if _, err = tx.Exec(ctx, `select set_config('lock_timeout', '10ms', true)`); err == nil {
+		err = tx.QueryRow(ctx, `select 1 from policy_head where singleton for share skip locked`).Scan(&held)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errPolicyHeadBusy
+	}
+	if err == nil {
+		err = m.fence(ctx, tx, set, true)
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return &fencedTx{Tx: tx, m: m}, nil
+}
+
+func (m *Machine) awaitPolicyHead(ctx context.Context) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, err = store.SharePolicyHead(ctx, tx)
+	return err
+}
+
+func lockTimedOut(err error) bool {
+	var failed interface{ SQLState() string }
+	return errors.As(err, &failed) && failed.SQLState() == "55P03"
+}
+
+func (m *Machine) awaitAuditLocks(ctx context.Context, read []releasedName) error {
+	locks := []string{
+		`lock table policy_head in row share mode`,
+		`lock table policy_revisions in access share mode`,
+		`lock table grants in row share mode`,
+		`lock table enrollments in access share mode`,
+		`lock table broker_serving in access share mode`,
+		`lock table audit in row exclusive mode`,
+	}
+	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
+		locks = append(locks, `lock table google_account_live_tokens in row exclusive mode`)
+	}
+	for _, lock := range locks {
+		err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, lock)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding the fields use records beside the reason of the grant's request
 // (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
 // last, once everything that release hands over is minted and recorded.
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
-// database transaction, so the grant can end while they run. The row is written in a short READ
-// COMMITTED transaction that first takes the grant's row for share, which every writer that ends
-// or moves the grant waits on before it commits: a revoke and an adoption update the row, and
-// every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
-// statement of its own read that the grant is unrevoked, unexpired and still held by the
-// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
-// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
-// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
-// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
-// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
-// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
-// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
-// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
-// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
-// The line follows the commit, so a release whose row or commit failed logs nothing.
+// database transaction, so the grant can end while they run. Its caller (auditRelease) first waits
+// for every writer of the grant's row and then checks the release's recipient once more, so this
+// runs after that check. The row is written in a short READ COMMITTED transaction that takes the
+// grant's row for share without waiting: every writer that ends or moves the grant holds that row
+// until it commits (a revoke and an adoption update the row, and every end of the enrollment
+// holding it takes the row, enroll's endEnrollment), so a writer that holds it now answers
+// errGrantRowBusy, and the caller waits for that writer and checks the recipient again before it
+// comes back here. With the row held, a statement of its own reads that the grant is unrevoked,
+// unexpired and still held by the enrollment checkRelease read, and that the enrollment is
+// unrevoked and its lease live by enrollment_lease_live's rule (grantReleaseLive). So a revoke, an end of
+// the enrollment or an adoption that committed during the reads or the recipient check, and a lease
+// that lapsed by then, answers ErrGrantNotLive and writes no row, and the caller gives back what it
+// minted; a writer that comes after the lock waits for this commit. The grant's expiry and the lease
+// are compared with clock_timestamp(), the statement's own moment. It locks no enrollment row: an end of a
+// claim's pod hands what it held to a live pod of the claim that no other transaction holds
+// (enroll's handOver), and a pod in the middle of a release must stay one it can hand to. The line
+// follows the commit, so a release whose row or commit failed logs nothing.
 //
-// The transaction's first read takes the policy head for share and compares it with the set the
-// release captured, needing its shared full validation too (fence): a head that moved while the
-// values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
-// errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
-// runs again or refuses. Then the stored values are checked against the live policy
+// The transaction's first read takes the policy head for share without waiting and compares it
+// with the set the release captured, needing its shared full validation too (fence): a head that
+// moved while the values were read or minted, or an observation PolicyAgeLimit old, writes no row
+// and answers errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted
+// before it runs again or refuses. Then the stored values are checked against the live policy
 // (recheckStoredSources), whose end of the grant commits in this transaction. A release that
-// reserved a Google account confirms its token here, which locks the account's row, so its
-// transaction takes boundGoogleTokenHold's limits; no other release's does.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
+// reserved a Google account confirms its token here, which locks the account's row without
+// waiting, so its transaction takes boundGoogleTokenHold's limits; no other release's does. A
+// writer that holds the policy head or a reserved account's row answers errPolicyHeadBusy or
+// errGoogleTokenBusy, as one that holds the grant's row answers errGrantRowBusy, and the caller
+// waits for that writer outside any transaction and checks the recipient and the legacy owner's
+// deadline again before it comes back here. Its first statement sets lock_timeout to 10
+// milliseconds, so no statement of it waits longer than that for another transaction after that
+// check: a lock it cannot take in that time answers SQLSTATE 55P03, and the caller waits for the
+// locks of the transaction's tables outside any transaction (awaitAuditLocks) and checks the
+// recipient and the deadline again. The transaction can first wait for a connection of the pool,
+// which no lock_timeout bounds, so once it holds one and has passed its fence it reads the legacy
+// owner's deadline, legacyUntil, again by the clock legacyOwnerEnded reads, before it writes
+// anything, and answers ErrGrantNotLive once that deadline has passed; legacyUntil is zero for a
+// release of no legacy Pod. The grant.used row is inserted only where the grant and its
+// enrollment are live by grantReleaseLive's rule at the insert's own moment (auditLiveUse), once
+// every lock the transaction takes is held, so a grant or a lease that ended during the
+// transaction writes no row and answers ErrGrantNotLive.
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -754,14 +923,14 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
-	// read after the grant's lock must see what a writer the lock waited for committed, where
-	// REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.beginFenced(ctx, checked.set, true)
+	tx, err := m.beginReleaseFenced(ctx, checked.set)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if m.legacyOwnerEnded(legacyUntil) {
+		return ErrGrantNotLive
+	}
 	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
 		if err := boundGoogleTokenHold(ctx, tx); err != nil {
 			return err
@@ -770,17 +939,13 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+	var held int
+	if err := tx.QueryRow(ctx, `select 1 from grants where id=$1 for share skip locked`, grantID).Scan(&held); errors.Is(err, pgx.ErrNoRows) {
+		return errGrantRowBusy
+	} else if err != nil {
 		return err
 	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
-	}
-	if err != nil {
+	if err := grantReleaseLive(ctx, tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {
@@ -788,12 +953,131 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 			return err
 		}
 	}
-	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, sessionActor(checked.enrollmentID), detail); err != nil {
+	if err := auditLiveUse(ctx, tx.Tx, grantID, checked, detail); err != nil {
 		return err
 	}
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
 	m.logger().Info(ReleasedMessage, attrs...)
+	return nil
+}
+
+var errGrantRowBusy = errors.New("a writer holds the grant's row")
+
+func (m *Machine) awaitGrantWriters(ctx context.Context, grantID, enrollmentID string) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	return grantReleaseLive(ctx, tx, grantID, enrollmentID)
+}
+
+// AirlockHandoffLive is the proxy's last check of a request before the credential leaves with it:
+// grants maps each grant of the request to the enrollment that holds it, and verify checks the
+// request's recipient. It waits for every writer that holds the row of a grant of grants, such as a
+// revoke that has not committed, one grant at a time in a transaction of its own
+// (awaitGrantWriters), so it never holds one grant's row while it waits for another's. Then it runs
+// verify, and then, in one READ COMMITTED transaction that waits for no lock, takes every grant's
+// row for share and reads each grant again (grantsUnheldLive). A row a writer took after the
+// waits, or any other lock that transaction would wait for, sends it back to the waits, so verify
+// and the last reads come after every writer it saw; ctx bounds the loop. That transaction can
+// still wait for a connection of the pool, so a caller whose verify reads a clock reads it again
+// once this answers. It answers verify's error, or ErrGrantNotLive unless every grant is
+// unrevoked, unexpired by the database's clock and still held by its enrollment, and that
+// enrollment is unrevoked with a live lease. It writes nothing.
+func (m *Machine) AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error {
+	ids := slices.Sorted(maps.Keys(grants))
+	for {
+		for _, id := range ids {
+			if err := m.awaitGrantWriters(ctx, id, grants[id]); err != nil {
+				return err
+			}
+		}
+		if err := verify(ctx); err != nil {
+			return err
+		}
+		if err := m.grantsUnheldLive(ctx, ids, grants); !errors.Is(err, errGrantRowBusy) {
+			return err
+		}
+	}
+}
+
+// grantsUnheldLive reads each grant of ids again, as grantReleaseLive does for the enrollment
+// grants maps it to, in one READ COMMITTED transaction that waits for no lock (grantsUnheld). A row
+// a writer holds, and any other lock the transaction would wait for, answers errGrantRowBusy, and a
+// grant with no row ErrGrantNotLive.
+func (m *Machine) grantsUnheldLive(ctx context.Context, ids []string, grants map[string]string) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	err = grantsUnheld(ctx, tx, ids, grants)
+	if store.IsLockNotAvailable(err) {
+		return errGrantRowBusy
+	}
+	return err
+}
+
+// grantsUnheld is grantsUnheldLive's reads in tx, under a lock_timeout of one millisecond, so a
+// lock that is not free ends its statement rather than holding it: it takes the row of each grant
+// of ids for share, skipping a row a writer holds, and then reads each grant as grantReleaseLive
+// does.
+func grantsUnheld(ctx context.Context, tx pgx.Tx, ids []string, grants map[string]string) error {
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		var held int
+		err := tx.QueryRow(ctx, `select 1 from grants where id=$1 for share skip locked`, id).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from grants where id=$1)`, id).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return ErrGrantNotLive
+			}
+			return errGrantRowBusy
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		if err := grantReleaseLive(ctx, tx, id, grants[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const grantAndLeaseLive = `g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+	and e.revoked_at is null and (e.lease_expires_at > clock_timestamp() or coalesce(e.lease_expires_at > broker_outage_since(clock_timestamp()), false))`
+
+func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID string) error {
+	var live bool
+	err := q.QueryRow(ctx, `select `+grantAndLeaseLive+` from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	return err
+}
+
+func auditLiveUse(ctx context.Context, tx pgx.Tx, grantID string, checked grantRelease, detail auditDetail) error {
+	inserted, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
+		select 'grant.used', e.id, $3::uuid, g.id, $4::text, $5::jsonb from grants g, enrollments e
+		where g.id=$1 and e.id=$2 and `+grantAndLeaseLive, grantID, checked.enrollmentID, checked.requestID, sessionActor(checked.enrollmentID), detail)
+	if err != nil {
+		return err
+	}
+	if inserted.RowsAffected() != 1 {
+		return ErrGrantNotLive
+	}
 	return nil
 }

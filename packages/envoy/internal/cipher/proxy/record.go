@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -220,6 +221,43 @@ func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { rec.left.Store(true) },
 	}))
+}
+
+// recheckedOnConnection is ctx with a trace that calls verify once the transport holds a
+// connection for a request made under ctx (httptrace's GotConn): after the dial and the TLS
+// handshake, and before the transport writes any byte of the request on that connection, so a
+// recipient whose authority ended while the connection was set up is refused there. The
+// handoff's verify is its fence (handoff), which waits there for the writers of the request's
+// grants. A refusal ends the context with verify's error, which stops an HTTP/2 stream before
+// its headers are written, and closes a connection that carries the request alone, which an
+// HTTP/1.1 request is written on, so nothing of the request reaches the service.
+//
+// One window stays open: on a shared HTTP/2 connection the request can wait for the connection's
+// header lock (cc.reqHeaderMu, and the stream slot taken under it) after this check, while other
+// streams on that connection write and flush their headers, and authority that ends during that
+// wait is not seen. The proxy sets no write deadline on its upstream transports, so no write
+// deadline bounds that wait. Separately, the watch of carried calls reads the grant again every
+// watchInterval (13 seconds by default, proxy.go:57-71) and ends a carried call whose recipient
+// is gone.
+func recheckedOnConnection(ctx context.Context, verify func() error) context.Context {
+	ctx, refuse := context.WithCancelCause(ctx)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if err := verify(); err != nil {
+				refuse(err)
+				if !multiplexed(info.Conn) {
+					_ = info.Conn.Close()
+				}
+			}
+		},
+	})
+}
+
+// multiplexed is whether conn is one other requests share: a connection that negotiated HTTP/2
+// in its TLS handshake.
+func multiplexed(conn net.Conn) bool {
+	state, ok := conn.(interface{ ConnectionState() tls.ConnectionState })
+	return ok && state.ConnectionState().NegotiatedProtocol == "h2"
 }
 
 // mayHaveLeft is whether the command's request may have reached its service (leaving); false on

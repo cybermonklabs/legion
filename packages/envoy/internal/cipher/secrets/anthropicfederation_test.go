@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -110,7 +111,7 @@ func newFederationRig(t *testing.T) *federationRig {
 	identity := &ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: r.iam.Server.URL}
 	r.minter = &secrets.AnthropicFederation{
 		Accounts:      map[string]string{"FED_ADMIN": federationAccount},
-		IdentityToken: identity.Read,
+		IdentityToken: identity.ReadWith,
 		TokenURL:      r.anthropic.server.URL + "/v1/oauth/token",
 		Retry:         secrets.NewRetry(r.registry),
 		Now:           r.clock,
@@ -155,6 +156,76 @@ func TestTheFederationGrantMintsTheBoundAccountsIdentityToken(t *testing.T) {
 	}
 	if exchanged := r.anthropic.requests(); len(exchanged) != 1 || exchanged[0]["assertion"] != ciphertokentest.IAMIdentityToken {
 		t.Fatalf("the exchange's assertion is %v; want the identity token IAM minted", exchanged)
+	}
+}
+
+func TestTheFederationGrantStopsBeforeIAMWhenTheCutoffPassesDuringDial(t *testing.T) {
+	r := newFederationRig(t)
+	var ended atomic.Bool
+	dialer := &net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err == nil {
+			ended.Store(true)
+		}
+		return conn, err
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	r.minter.IdentityHTTP = &http.Client{Transport: transport}
+	cutoff := errors.New("the legacy grant reached its cutoff")
+	ctx := secrets.WithMintSendCheck(t.Context(), func() error {
+		if ended.Load() {
+			return cutoff
+		}
+		return nil
+	})
+	got, err := r.minter.Mint(ctx, secrets.MintRequest{
+		Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true,
+		Value: federationValue(federationAccount, ""),
+	})
+	if !ended.Load() {
+		t.Fatal("the precursor did not reach the connection boundary")
+	}
+	if len(r.iam.Requests()) != 0 || len(r.anthropic.requests()) != 0 || got.Value != "" || !errors.Is(err, cutoff) {
+		t.Fatalf("after the cutoff, IAM received %d requests and Anthropic %d, value present %t, error %v; want no provider sends and the original cutoff refusal",
+			len(r.iam.Requests()), len(r.anthropic.requests()), got.Value != "", err)
+	}
+}
+
+func TestFederationGuardNegotiatesHTTP1OnANewTLSConnectionPerSend(t *testing.T) {
+	r := newFederationRig(t)
+	type send struct {
+		protocol   int
+		connection string
+	}
+	sends := make(chan send, 3)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		sends <- send{req.ProtoMajor, req.RemoteAddr}
+		r.anthropic.server.Config.Handler.ServeHTTP(w, req)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	r.minter.HTTP = server.Client()
+	r.minter.TokenURL = server.URL + "/v1/oauth/token"
+	if _, err := r.mint(t, federationValue(federationAccount, "")); err != nil {
+		t.Fatalf("ordinary mint: %v", err)
+	}
+	if got := testwait.Receive(t, "the ordinary provider send", sends); got.protocol != 2 {
+		t.Fatalf("ordinary protocol was HTTP/%d, want HTTP/2", got.protocol)
+	}
+	ctx := secrets.WithMintSendCheck(t.Context(), func() error { return nil })
+	mint := secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: federationValue(federationAccount, "")}
+	var first string
+	for i := range 2 {
+		if _, err := r.minter.Mint(ctx, mint); err != nil {
+			t.Fatalf("guarded mint %d: %v", i+1, err)
+		}
+		got := testwait.Receive(t, "the guarded provider send", sends)
+		if got.protocol != 1 || got.connection == first {
+			t.Fatalf("guarded mint %d used HTTP/%d and reused its connection %t, want HTTP/1 on a new connection", i+1, got.protocol, got.connection == first)
+		}
+		first = got.connection
 	}
 }
 
@@ -320,7 +391,7 @@ func TestTwoConcurrentFederationMintsPresentTwoIdentityTokens(t *testing.T) {
 	anthropic := newAnthropicStand(t)
 	minter := &secrets.AnthropicFederation{
 		Accounts:      map[string]string{"FED_ADMIN": federationAccount},
-		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: iam.URL}).Read,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: iam.URL}).ReadWith,
 		TokenURL:      anthropic.server.URL + "/v1/oauth/token",
 	}
 	var done sync.WaitGroup

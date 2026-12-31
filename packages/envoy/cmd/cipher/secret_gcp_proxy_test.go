@@ -85,6 +85,10 @@ func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
 	}
 }
 
+func (gcpAirlockGrant) AirlockHandoffLive(ctx context.Context, _ map[string]string, verify func(context.Context) error) error {
+	return verify(ctx)
+}
+
 // TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC: `agent-secrets secret list`,
 // built from this package and run as its own process, with the grant's placeholder in
 // CLOUDSDK_AUTH_ACCESS_TOKEN and HTTPS_PROXY naming the proxy with that placeholder as its

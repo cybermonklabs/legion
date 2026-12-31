@@ -18,3 +18,6 @@ func Kill(pid int) {
 func Leads(*exec.Cmd) bool { return false }
 
 func KillLeft(int) {}
+
+// ExitCode returns the finished child's status.
+func ExitCode(state *os.ProcessState) int { return state.ExitCode() }

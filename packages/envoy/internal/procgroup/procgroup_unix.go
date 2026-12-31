@@ -33,6 +33,14 @@ func KillLeft(pid int) {
 	Kill(pid)
 }
 
+// ExitCode returns the finished child's status using the shell convention for signals.
+func ExitCode(state *os.ProcessState) int {
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return state.ExitCode()
+}
+
 var signalGroup = func(pgid int, sig syscall.Signal) error {
 	return syscall.Kill(-pgid, sig)
 }

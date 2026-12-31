@@ -47,6 +47,7 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 			Audiences     []string `json:"audiences"`
 			User          struct {
 				Username string              `json:"username"`
+				UID      string              `json:"uid"`
 				Extra    map[string][]string `json:"extra"`
 			} `json:"user"`
 		} `json:"status"`
@@ -63,10 +64,12 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 		}
 		return ""
 	}
-	forAudiences := slices.ContainsFunc(answer.Status.Audiences, func(audience string) bool { return slices.Contains(audiences, audience) })
+	reviewed := slices.DeleteFunc(answer.Status.Audiences, func(audience string) bool {
+		return !slices.Contains(audiences, audience)
+	})
 	return Review{
-		Authenticated: answer.Status.Authenticated && forAudiences, Username: answer.Status.User.Username,
-		PodName: first(extraPodName), PodUID: first(extraPodUID),
+		Authenticated: answer.Status.Authenticated && len(reviewed) != 0, Username: answer.Status.User.Username,
+		UserUID: answer.Status.User.UID, Audiences: reviewed, PodName: first(extraPodName), PodUID: first(extraPodUID),
 	}, nil
 }
 
@@ -74,11 +77,18 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 	var answer struct {
 		Kind     string `json:"kind"`
 		Metadata struct {
+			Name              string            `json:"name"`
+			Namespace         string            `json:"namespace"`
+			DeletionTimestamp *string           `json:"deletionTimestamp"`
 			UID               string            `json:"uid"`
 			Labels            map[string]string `json:"labels"`
+			Annotations       map[string]string `json:"annotations"`
 			CreationTimestamp string            `json:"creationTimestamp"`
 			OwnerReferences   []OwnerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
 	}
 	who := "the read of the pod " + namespace + "/" + name
 	if err := a.call(ctx, http.MethodGet, "/api/v1/namespaces/"+url.PathEscape(namespace)+"/pods/"+url.PathEscape(name), nil, who, &answer); err != nil {
@@ -88,7 +98,10 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 		return Pod{}, fmt.Errorf("%w: %s answered no Pod", ErrClusterUnavailable, who)
 	}
 	return Pod{
+		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace,
+		Deleting: answer.Metadata.DeletionTimestamp != nil, Phase: answer.Status.Phase,
 		UID: answer.Metadata.UID, Labels: answer.Metadata.Labels,
+		Annotations:       answer.Metadata.Annotations,
 		CreationTimestamp: answer.Metadata.CreationTimestamp, OwnerReferences: answer.Metadata.OwnerReferences,
 	}, nil
 }
@@ -106,7 +119,18 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 			UID               string            `json:"uid"`
 			DeletionTimestamp *string           `json:"deletionTimestamp"`
 			Annotations       map[string]string `json:"annotations"`
+			Labels            map[string]string `json:"labels"`
+			OwnerReferences   []OwnerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
+		Spec struct {
+			ManagedBy   string `json:"managedBy"`
+			PodTemplate struct {
+				Metadata struct {
+					Labels      map[string]string `json:"labels"`
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+			} `json:"podTemplate"`
+		} `json:"spec"`
 	}
 	who := "the read of the Sandbox " + namespace + "/" + name
 	if err := a.call(ctx, http.MethodGet, "/apis/"+SandboxAPIVersion+"/namespaces/"+url.PathEscape(namespace)+"/sandboxes/"+url.PathEscape(name), nil, who, &answer); err != nil {
@@ -116,6 +140,9 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 		APIVersion: answer.APIVersion, Kind: answer.Kind,
 		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace, UID: answer.Metadata.UID,
 		Deleting: answer.Metadata.DeletionTimestamp != nil, Annotations: answer.Metadata.Annotations,
+		Labels: answer.Metadata.Labels, ManagedBy: answer.Spec.ManagedBy,
+		OwnerReferences: answer.Metadata.OwnerReferences,
+		TemplateLabels:  answer.Spec.PodTemplate.Metadata.Labels, TemplateAnnotations: answer.Spec.PodTemplate.Metadata.Annotations,
 	}, nil
 }
 

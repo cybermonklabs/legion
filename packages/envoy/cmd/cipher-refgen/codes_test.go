@@ -117,3 +117,43 @@ func TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestExecMayReturnTheChildProcessStatus(t *testing.T) {
+	const source = `package main
+import (
+	"os"
+	process "github.com/sjawhar/envoy/internal/procgroup"
+)
+func cmdExec(state *os.ProcessState) int { return process.ExitCode(state) }
+`
+	for _, tc := range []struct{ name, before, after, want string }{
+		{"child status", "", "", ""},
+		{"undocumented Cipher status", "process.ExitCode(state)", "17", "exit code 17"},
+		{"unrelated command", "func cmdExec", "func run", "exit code process.ExitCode(state)"},
+		{"unrelated package", "/internal/procgroup", "/internal/foreign", "exit code process.ExitCode(state)"},
+		{"shadowed package", "return process.ExitCode(state)", "process := localProcess(); return process.ExitCode(state)", "exit code process.ExitCode(state)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, cliDir)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			text := source
+			if tc.before != "" {
+				text = strings.Replace(text, tc.before, tc.after, 1)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := checkExitCodes(root, nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

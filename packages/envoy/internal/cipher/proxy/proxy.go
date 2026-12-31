@@ -63,8 +63,10 @@ const (
 // the cut finish within two seconds of the read's start. A slower read ends the calls when it
 // finishes. Where a read already runs as the revocation commits, and still runs at the next moment
 // of the grid, the next one begins as it ends (watchGrant), and the calls can end later than that.
-// A read that fails ends no call (readCarried), so a database failover cuts no stream the airlock
-// carries, and the next read decides. The fifteen-second bound therefore applies while the broker
+// A read that fails ends no call (readCarried) before the Pod token its connection's CONNECT
+// verified has expired, so until then a database failover cuts no stream the airlock carries, and
+// the next read decides. Once that token has expired, a read that fails ends the call 403
+// MANAGED_POD_UNVERIFIED (carryRead). The fifteen-second bound therefore applies while the broker
 // can complete those reads.
 // Thirteen seconds is short beside the shortest grant the broker issues. A call that ends within the
 // interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
@@ -137,6 +139,16 @@ type GrantSource interface {
 	// runtime, so the proxy reads them on each request and each CONNECT rather than once at
 	// boot (requests.Machine.AirlockRules).
 	AirlockRules() proxyrules.Rules
+	// AirlockHandoffLive waits for every writer that holds the row of a grant of grants, which
+	// maps each grant id to the enrollment that holds it, such as a revoke that has not committed,
+	// then checks the recipient again (verify), and then reads every grant again without waiting
+	// for a lock: verify's error, or requests.ErrGrantNotLive unless each grant is still live and
+	// held by that enrollment (requests.Machine.AirlockHandoffLive). The handoff check asks it
+	// once the transport holds the connection a request goes out on, of the grant the request is
+	// handled for and of the grant its connection presented, so a revoke or an enrollment end that
+	// held either row by then, and a recipient whose authority ended while it waited, refuse the
+	// request.
+	AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error
 }
 
 // Options is what a Server is built from.
@@ -387,6 +399,8 @@ type connInfo struct {
 	// limit. A call that runs on reads no request again, so its watcher reads with it instead
 	// (watchCarried).
 	password string
+	podToken string
+	pod      podperson.ProvedPod
 	// caller is the caller the CONNECT's proxy credential named (proxyCredential), which every
 	// call on the connection logs. It decides nothing.
 	caller proxyCaller
@@ -600,6 +614,11 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		s.refuseCredential(w, r, call{host: requestHost(r)}, codeProxyCredential, why)
 		return
 	}
+	proofs := r.Header.Values(requests.AirlockPodTokenHeader)
+	r.Header.Del(requests.AirlockPodTokenHeader)
+	if len(proofs) == 1 && r.TLS != nil {
+		r = r.WithContext(requests.WithAirlockPodToken(r.Context(), proofs[0]))
+	}
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
@@ -783,6 +802,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
 	case errors.Is(err, podperson.ErrRosterUnavailable):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
+	case errors.Is(err, podperson.ErrManagedPodUnverified):
+		return http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error()
+	case errors.Is(err, podperson.ErrManagedPodProofRequired):
+		return http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED", podperson.ErrManagedPodProofRequired.Error()
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):

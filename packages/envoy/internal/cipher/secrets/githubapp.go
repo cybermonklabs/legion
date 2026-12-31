@@ -236,6 +236,7 @@ func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry,
 
 func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string, installationID int64) error {
 	const what = "revoke GitHub App installation token"
+	ctx = WithMintSendCheck(ctx, nil)
 	request, err := githubRequest(ctx, http.MethodDelete, m.base()+"/installation/token", token, nil)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)

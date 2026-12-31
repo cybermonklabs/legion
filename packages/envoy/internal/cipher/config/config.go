@@ -971,6 +971,8 @@ type Config struct {
 	// names a roster namespace's agent-session account, since every member of that role can run a
 	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
 	// BROKER_POD_OPERATORS.
+	// On a managed worker, only Pods that predate its configured owner-label cutover can
+	// use that label during the seven-day grace period. All other personal logins require a verified launch.
 	PersonRosters map[string]string
 	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
 	// roster namespaces on the person pods' issuer. An entry starts Sandbox attestation for Pods
@@ -999,6 +1001,12 @@ type Config struct {
 	// get of pods in the roster namespaces alone. The broker mints its access token at IAM's
 	// generateAccessToken, as it mints the directory reader's.
 	PersonPodAccount string
+	// BROKER_MANAGED_PERSON_PODS: a JSON object keyed by worker issuer. Its settings govern
+	// verification of protected personal Pods and, on at most one worker, Engineering launches.
+	// A worker without engineering_role needs api and every setting
+	// podperson.ManagedSettings.MissingVerificationSettings names, four protection pins among
+	// them, since the broker refuses its namespaces' Pods without them.
+	ManagedPersonPods map[string]podperson.ManagedSettings
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
 	// (BROKER_PERSON_ROSTER_GROUPS), a lowercase domain name such as example.com. A person signed
@@ -2309,6 +2317,73 @@ func parsePersonContainers(containers, domain string, pods bool) ([]policy.Conta
 	return kinds, domain, nil
 }
 
+func parseManagedPersonPods(cfg *Config, raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	const setting = "BROKER_MANAGED_PERSON_PODS"
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if !json.Valid([]byte(raw)) || decoder.Decode(&cfg.ManagedPersonPods) != nil || len(cfg.ManagedPersonPods) == 0 {
+		return fmt.Errorf("%s needs a JSON object keyed by worker issuer", setting)
+	}
+	workloadVersion := regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*/v[0-9]+((alpha|beta)[0-9]+)?$`)
+	engineeringWorker := false
+	for issuer, worker := range cfg.ManagedPersonPods {
+		if holders, err := cfg.Identity.PodEntryIssuers(setting, issuer, issuer); issuer == "" || err != nil || len(holders) != 1 {
+			return fmt.Errorf("%s needs one configured named issuer for each worker", setting)
+		}
+		if len(worker.Namespaces) == 0 || slices.ContainsFunc(worker.Namespaces, func(ns string) bool { return cfg.PersonRosters[ns] == "" }) {
+			return fmt.Errorf("%s needs a configured roster for each managed namespace", setting)
+		}
+		if worker.LegacyOwnerLabelCutover != nil && worker.LegacyOwnerLabelCutover.IsZero() {
+			return fmt.Errorf("%s legacy_owner_label_cutover must be a nonzero timestamp", setting)
+		}
+		for _, endpoint := range []string{worker.API, worker.ManagerAPI} {
+			if endpoint == "" {
+				continue
+			}
+			parsed, err := url.Parse(endpoint)
+			if err != nil || !signInIssuerOK(endpoint) || parsed.User != nil || strings.TrimRight(parsed.Path, "/") != "" ||
+				parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
+				return fmt.Errorf("%s needs API origins using HTTPS or loopback HTTP", setting)
+			}
+		}
+		if worker.Audience != "" && !slices.Contains(cfg.Identity.PodAudiences(), worker.Audience) {
+			return fmt.Errorf("%s needs a configured broker audience for each worker", setting)
+		}
+		if worker.ManagerAPI != "" && (len(worker.ManagerNamespaces) == 0 || !workloadVersion.MatchString(worker.WorkloadVersion)) {
+			return fmt.Errorf("%s needs manager namespaces and the Workload API version beside a manager API origin", setting)
+		}
+		missing := worker.MissingVerificationSettings()
+		if worker.API == "" {
+			missing = append([]string{"api"}, missing...)
+		}
+		if worker.Engineering == nil && len(missing) > 0 {
+			return fmt.Errorf("%s worker %s needs %s: without them or engineering_role the broker refuses every Pod in the worker's namespaces", setting, issuer, strings.Join(missing, ", "))
+		}
+		personal := worker.ClassValue != "" || worker.OwnerIssuer != "" || worker.SessionLabel != "" || worker.Protection != nil
+		if worker.Engineering != nil && personal && len(missing) > 0 {
+			return fmt.Errorf("%s worker %s sets personal Pod settings beside engineering_role and needs %s: without them the broker refuses every personal Pod in the worker's namespaces", setting, issuer, strings.Join(missing, ", "))
+		}
+		if role := worker.Engineering; role != nil {
+			if role.ServiceAccountUID == "" || strings.TrimSpace(role.ServiceAccountUID) != role.ServiceAccountUID {
+				return fmt.Errorf("%s engineering_role needs the approved service_account_uid", setting)
+			}
+			if engineeringWorker || worker.API == "" || worker.Audience == "" || !slices.Contains(worker.Namespaces, "engineering") ||
+				!workloadVersion.MatchString(role.LaunchAPI) || role.ReleaseConfig != "engineering-session-launch" ||
+				role.ExchangeAudience == "" || role.ExchangeAudience == worker.Audience || !slices.Contains(cfg.Identity.PodAudiences(), role.ExchangeAudience) {
+				return fmt.Errorf("%s needs one Engineering worker with a launch API, release ConfigMap and distinct broker audiences", setting)
+			}
+			if worker.NamePrefix == "" || worker.ClassAnnotation == "" || worker.OwnerAnnotation == "" || worker.LauncherAnnotation == "" {
+				return fmt.Errorf("%s needs the reserved personal Pod prefix and annotation names on the Engineering worker", setting)
+			}
+			engineeringWorker = true
+		}
+	}
+	return nil
+}
+
 func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	const (
 		issuerSetting  = "BROKER_PERSON_POD_ISSUER"
@@ -3579,6 +3654,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := parsePersonPods(&cfg, getenv); err != nil {
+		return Config{}, err
+	}
+	if err := parseManagedPersonPods(&cfg, getenv("BROKER_MANAGED_PERSON_PODS")); err != nil {
 		return Config{}, err
 	}
 	if err := personPodAccountRefusal(&cfg); err != nil {

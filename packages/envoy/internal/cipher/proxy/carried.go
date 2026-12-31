@@ -10,12 +10,16 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -35,10 +39,10 @@ func NewCarriedGrants(r *metrics.Registry) *metrics.Gauge {
 }
 
 // carriedCalls is the watch of every call this pod carries, by the grants the calls depend on.
-// Each grant has one entry (grantWatch) while at least one open call depends on it: the first such
-// call makes the entry, later calls join it, and the last call's end takes it out, with its timer
-// and its gauge count. A call joins before serveBound reads any of its body and leaves as serveBound
-// returns (watchCarried).
+// Each grant has one entry (grantWatch) for each Pod token and CONNECT proof of the open calls
+// that depend on it (joinLocked): the first such call makes the entry, later calls join it, and
+// the last call's end takes it out, with its timer and its gauge count. A call joins before
+// serveBound reads any of its body and leaves as serveBound returns (watchCarried).
 //
 // seq orders the joins and the reads: each join and each read's start takes the next number, so a
 // reading applies to a call only when the read began after the call joined (readingFor,
@@ -70,7 +74,7 @@ type grantWatch struct {
 	// so the call that made the entry may end while the entry reads on with it. operator is the
 	// person that call was admitted under, whose hold the read asks when the connection read
 	// fails with no answer about the grant.
-	grant, placeholder, operator string
+	key, placeholder, operator string
 
 	// members is every open call that depends on the grant. carrying is how many of them carry a
 	// value of it, those handled for this grant and not unswapped (connInfo.unswapped): the read
@@ -155,10 +159,14 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+	podToken := ""
+	if presented.RequirePodProof || !presented.LegacyOwnerUntil.IsZero() {
+		podToken = info.podToken
+	}
+	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, podToken, call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, podToken, call)
 	}
 	if info.unswapped == "" {
 		call.handled.carrying++
@@ -189,15 +197,31 @@ func (s *Server) settleCarried(call *carriedCall, route, slot string) *cutCall {
 	return why
 }
 
-// joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
-// goroutine of its reads when the grant has none.
-func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+// joinLocked makes call a member of the entry of grantID, podToken and the Pod its connection's
+// CONNECT proved, so two calls whose CONNECTs proved different Pods, or one a Pod and one none,
+// never share an entry, and makes the entry, its timer and the goroutine of its reads when there
+// is none.
+func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podToken string, call *carriedCall) *grantWatch {
 	w := s.carried
-	g, ok := w.watches[grantID]
+	key := grantID
+	if podToken != "" {
+		sum := sha256.Sum256([]byte(podToken))
+		key += "/" + hex.EncodeToString(sum[:])
+		if pod := call.info.pod; pod.UID != "" {
+			proof := strings.Join([]string{pod.Issuer, pod.Subject, pod.Namespace, pod.Name, pod.UID, pod.Expires.UTC().Format(time.RFC3339Nano)}, "\x00")
+			proved := sha256.Sum256([]byte(proof))
+			key += "/" + hex.EncodeToString(proved[:])
+		}
+	}
+	g, ok := w.watches[key]
 	if !ok {
-		ctx, stop := context.WithCancel(context.Background())
+		watch := context.Background()
+		if podToken != "" {
+			watch = podperson.WithProvedPod(watch, call.info.pod)
+		}
+		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(watch, podToken))
 		g = &grantWatch{
-			grant:       grantID,
+			key:         key,
 			placeholder: placeholder,
 			operator:    operator,
 			members:     map[*carriedCall]struct{}{},
@@ -205,7 +229,7 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string
 			due:         now.Add(s.watch),
 			stop:        stop,
 		}
-		w.watches[grantID] = g
+		w.watches[key] = g
 		go s.watchGrant(ctx, g)
 	}
 	g.members[call] = struct{}{}
@@ -239,7 +263,7 @@ func (w *carriedCalls) leaveLocked(g *grantWatch, call *carriedCall) {
 	g.closed = true
 	g.timer.Stop()
 	g.stop()
-	delete(w.watches, g.grant)
+	delete(w.watches, g.key)
 }
 
 // settleLocked sets both gauges to what the watch holds: the grants first, so a reader that saw
@@ -298,13 +322,13 @@ func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64,
 // exactly when a policy change could have ended it - a retag, a raised tier, a narrowed
 // requesters list - which the connection read never sees.
 //
-// Any error of either read that is no refusal of the grant decides no end of a call, with the
-// error logged where grantRefusal logs one, once for the read and not once for each call: a read
-// that failed says nothing about the grant, and a database failover must cut no WebSocket and no
-// stream the airlock carries. Nor is such a read any answer for a request: each request reads its
-// grant for itself. A grant the connection read finds ended leaves this pod's value cache at once
-// (endedRead), as it does at a request's read, by the generation the cache had made as this read
-// began.
+// Any error of either read that is no refusal of the grant decides no end of a call before the Pod
+// token its connection's CONNECT verified has expired (carryRead), with the error logged where
+// grantRefusal logs one, once for the read and not once for each call: a read that failed says
+// nothing about the grant, and a database failover must cut no WebSocket and no stream the airlock
+// carries. Nor is such a read any answer for a request: each request reads its grant for itself. A
+// grant the connection read finds ended leaves this pod's value cache at once (endedRead), as it
+// does at a request's read, by the generation the cache had made as this read began.
 //
 // The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
 // the person ends the calls, a held answer the broker could not keep among them (hold.HeldUnkept),

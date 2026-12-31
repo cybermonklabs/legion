@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -254,9 +255,10 @@ type AirlockRelease struct {
 	// CACertificate is every root the session trusts the proxy by, PEM blocks one after the
 	// other: a client writes the whole string into its trust bundle, so a release that carries
 	// two roots during a rollout is trusted under either by a client of any release.
-	CACertificate string
-	ProxyPassword string
-	Names         map[string]AirlockName
+	CACertificate   string
+	ProxyPassword   string
+	Names           map[string]AirlockName
+	RequirePodProof bool
 }
 
 // AirlockName is one name the airlock holds back: what the command's environment variable of that
@@ -621,7 +623,10 @@ type AirlockConnection struct {
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
-	Operator string
+	Operator         string
+	RequirePodProof  bool
+	LegacyOwnerUntil time.Time
+	ProvedPod        podperson.ProvedPod
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -715,6 +720,25 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 	return ended
 }
 
+type airlockPodTokenKey struct{}
+
+// AirlockPodTokenHeader carries projected Pod proof only on the proxy's TLS ingress.
+const AirlockPodTokenHeader = oauthwire.ManagedPodProofHeader
+
+// WithAirlockPodToken carries the ingress proof through the active proxy request.
+func WithAirlockPodToken(ctx context.Context, token string) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, airlockPodTokenKey{}, token)
+}
+
+// AirlockPodToken returns the proof from the authenticated proxy transport.
+func AirlockPodToken(ctx context.Context) string {
+	token, _ := ctx.Value(airlockPodTokenKey{}).(string)
+	return token
+}
+
 // AirlockConnection answers what the placeholder a proxy connection authenticated with proves. It
 // refuses with ErrGrantNotLive when no row holds that placeholder, and with an EndedGrantError
 // when a row holds it but its grant is revoked or expired, or its enrollment is revoked or its
@@ -795,7 +819,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
-		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
+		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, e.managed_recipient is not null,
 		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
@@ -804,7 +828,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &enr.managedRecipient,
 			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
@@ -816,6 +840,10 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
+	conn.RequirePodProof, conn.LegacyOwnerUntil, conn.ProvedPod, err = m.verifyRecipientPod(ctx, enr, AirlockPodToken(ctx))
+	if err != nil {
+		return AirlockConnection{}, err
+	}
 	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
@@ -854,6 +882,15 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
+	if conn.RequirePodProof || !conn.LegacyOwnerUntil.IsZero() {
+		conn.RequirePodProof, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+		if err != nil {
+			return AirlockConnection{}, err
+		}
+	}
+	if until := conn.LegacyOwnerUntil; !until.IsZero() && (conn.Expires == nil || until.Before(*conn.Expires)) {
+		conn.Expires = &conn.LegacyOwnerUntil
+	}
 	return conn, nil
 }
 
@@ -886,6 +923,9 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 		delete(slots, proxyPasswordSlot)
 		if len(slots) == 0 {
 			continue
+		}
+		if enr.engineeringRole() && !engineeringCheckoutAllowed(set, name) {
+			return nil, policy.ErrProfileRefused
 		}
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
@@ -932,7 +972,7 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 // rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, e.managed_recipient is not null
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -1001,7 +1041,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		var name, slot, placeholder string
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service); err != nil {
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &enr.managedRecipient); err != nil {
 			return nil, err
 		}
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
@@ -1260,9 +1300,11 @@ type AirlockSecret struct {
 // checks refuse is ended exactly as Values ends it, since they are the same checks, and a grant
 // whose chain fails is logged as Values logs it, under at=airlock (GrantChainInvalidMessage),
 // since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does. The last of its
-// checks is the transaction that writes its grant.used row (auditGrantUsed): a grant that ended
-// while its values were minted writes no row, answers ErrGrantNotLive, and gives back what the
-// read minted, so nothing minted for an ended grant stays live with nobody holding it.
+// checks is the transaction that writes its grant.used row (auditGrantUsed), after a wait for every
+// writer of the grant's row and a recipient check that follows that wait (auditRelease): a grant
+// that ended while its values were minted or while that check ran writes no row, answers
+// ErrGrantNotLive, and gives back what the read minted, so nothing minted for an ended grant stays
+// live with nobody holding it.
 //
 // It is fenced as Values is (Values, preflight, auditGrantUsed): every check and end runs under
 // the one set it captured and only while that set is the committed head's, with the head's shared
@@ -1291,7 +1333,12 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err != nil {
 		return nil, "", err
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true})
+	podToken := AirlockPodToken(ctx)
+	_, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken)
+	if err != nil {
+		return nil, "", err
+	}
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, legacyUntil: legacyUntil, podToken: podToken})
 	if err != nil {
 		return nil, "", err
 	}
@@ -1323,7 +1370,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		}
 		values[released.name] = value
 	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
+	if err := m.auditRelease(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read, podToken, legacyUntil); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

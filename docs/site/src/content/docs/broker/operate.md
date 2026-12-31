@@ -1737,13 +1737,12 @@ agent. The deployment must grant:
   server at all: on GKE, `container.clusters.get`, which `roles/container.clusterViewer` holds,
   for example.
 
-A pod of a roster namespace that runs as that namespace's `agent-session` account is a person's
-pod, unless a `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_POD_OPERATORS` entry names that
-account: an account one of those settings names is that setting's, whatever its namespace. Every
-other account of a roster namespace is no person's pod's. A person's pod logs in with its own
-projected token, with no `BROKER_SERVICE_LOGINS` entry, under the one login service `person`, which
-no setting may name, and enrols with `agent-secrets enroll --pod` and no `--service`. At the login
-the broker verifies the
+Where legacy person enrolment is enabled, a pod uses its roster namespace's `agent-session` account.
+An entry in `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_POD_OPERATORS` takes precedence
+for this legacy path.
+A person's pod logs in with its own projected token under the `person` login service and enrols
+with `agent-secrets enroll --pod`.
+At login the broker verifies the
 token and asks the cluster about it: it creates a TokenReview of the token, for each audience it
 takes a pod's token for (`BROKER_K8S_OIDC_AUDIENCE` and `BROKER_EXCHANGE_K8S_AUDIENCE`), so the
 token of a deleted pod stops working at once, and it gets the pod the review names, whose UID must
@@ -1776,12 +1775,40 @@ person's pod recorded under that session takes none of its grants, since its gra
 person, and while the first person holds the session's name its enrolment is refused
 `403 SESSION_HELD`.
 
+`BROKER_MANAGED_PERSON_PODS` binds each configured worker issuer and namespace to its API server.
+Cipher checks the live pod before choosing its protected personal, verified Engineering, or ordinary
+named-service path. Protected personal enrolment pins the verified owner and the current pod and
+Sandbox. A placed personal Pod also needs the manager Workload to remain admitted on that worker.
+An ordinary named-service request follows its existing issuer, audience, and service rules. A protected or Engineering marker that fails verification cannot use that path.
+With `BROKER_MANAGED_PERSON_PODS` set, the broker refuses to start unless its database reports
+PostgreSQL 17 or later (`server_version_num` 170000 or more), since a managed Pod's renewal bounds
+how long it holds its enrollment's row with `transaction_timeout`, which PostgreSQL 17 added.
+
+In the Central worker release configuration, set `legacy_owner_label_cutover` to the approved
+UTC time in RFC 3339 format. Only previously eligible Engineering Pods whose Kubernetes
+`metadata.creationTimestamp` is strictly earlier than the cutoff can use this route. The route
+closes at the cutoff plus seven days. An unset value keeps legacy authority closed. Move affected
+personal sessions to protected Pods by the deadline.
+Provider credentials already delivered to a workload keep their own expiry and revocation rules.
+
+Set `engineering_role.service_account_uid` to the approved Kubernetes ServiceAccount UID for the
+worker's Engineering role. Cipher checks it against the UID in the live TokenReview result. The
+role also needs the controller-owned launch request, current release generation, and Watch's
+recorded session assignment. It can obtain the agent-tier `GITHUB_READ` profile. The recorded
+exchange uses Watch's verified assignment under the role's projected exchange audience.
+Cipher checks the current recipient again at delivery and renewal.
+
+Set `AGENT_SECRETS_POD_PROOF_TOKEN_FILE` to the pod's projected broker-audience token when it
+has a separate recorded exchange token at `AGENT_SECRETS_MACHINE_TOKEN_FILE`.
+The client uses the proof file for managed credential requests and proxy connections.
+When the proof setting is absent the client reads the existing Kubernetes machine token file.
+
 Each renewal must carry the pod's token and asks the cluster again, so a deleted pod's enrollment
 lapses one lease later at most. A cluster that does not answer refuses the login, the enrolment or
 the renewal `503 CLUSTER_UNAVAILABLE` with `Retry-After`, deciding nothing; the pod asks again, and
 its enrollment lapses only if the cluster stays silent for a whole lease (`BROKER_LEASE_SECONDS`).
-Every signed call of the enrolled pod, and every decision about its requests, asks the roster again,
-and not the cluster. Each such decision reads the roster group once, and that one reading decides
+Every signed call of a legacy person enrolment, and every decision about its requests, reads the
+roster. Each decision reads the roster group once, and that one reading decides
 it whole, so a reading whose age crosses the two hours while the decision runs never reads as the
 group dropping the person. Once a fresh read of the roster group drops the person, the pod acts for
 nobody, and each of its calls is refused as an enrollment that is not live (`PROOF_INVALID`, or
@@ -1809,9 +1836,10 @@ revoke. Once `BROKER_POD_OPERATORS` maps the account, the login is that entry's 
 and revoke, as every login of a mapped account is. To keep a person's pods out, take the person out
 of the roster group, which the broker reads within the hour, or the namespace out of the setting.
 
-A person's pod also trades its projected token, of an audience `BROKER_EXCHANGE_K8S_AUDIENCE`
-names, at the token exchange (`POST /v1/oauth/token`) for a Dispatch token that acts as its
-person, when no `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS` or
+Where the legacy owner-label route is eligible, a person's pod also trades its projected token, of
+an audience `BROKER_EXCHANGE_K8S_AUDIENCE` names, at the token exchange (`POST /v1/oauth/token`)
+for a Dispatch token that acts as its person, when no `BROKER_EXCHANGE_ACCOUNTS`,
+`BROKER_EXCHANGE_READ_ACCOUNTS` or
 `BROKER_EXCHANGE_JOB_ACCOUNTS` entry lists its account. The exchange asks the decision the login
 asks: no setting names the account, the cluster accepts the token for a live pod of that UID, the
 owner label names a person and the namespace's roster group lists them now. The token carries the
@@ -1843,11 +1871,10 @@ agreement mark on an answer, which records the agent that made it as any of the 
 marks do. The routes that settle a review, a decision's Keep or a credential need the scope
 `approve`, which no person's pod's token holds.
 
-Whoever may create a pod in a role namespace chooses its owner label, so within a role each member
-can run a pod that acts for another member: the role's members trust each other as they do on the
-role's shared boxes, and the roster keeps out the people of other roles. Kubernetes access control
-on the role namespaces, and who may change the roster groups' members in Workspace, are the
-boundary.
+On the legacy owner-label route, whoever may create a pod in a roster namespace chooses its owner
+label. Kubernetes access control on the namespace and control of the Workspace roster group
+contain that authority. On the managed personal route, the worker enforces the protected owner
+binding and Cipher verifies it before granting personal access.
 
 The broker refuses to start, naming the setting and the entry, on an entry not of the form, a
 namespace that is no Kubernetes namespace name, a group that is no lowercase email, a namespace
@@ -4789,6 +4816,13 @@ The proxy closes a joined connection or a streamed answer that the watch ends.
 A watch read is no answer for a request.
 Each request on a connection reads its grant for itself, so the proxy refuses a revoked grant's placeholder at the next request.
 A watch read that did not happen does not refuse or serve a request either.
+
+A grant bound to a managed Pod, or to a legacy owner until a hard end, is checked again once the proxy holds the connection to the service, after the dial and the TLS handshake and before the proxy writes the request on it.
+That check covers the call the proxy carries and each call it makes itself with the grant's credential: an Azure token exchange, a GitHub repository lookup and a Slack channel lookup.
+A binding that ended while the connection opened refuses the request, and the service receives none of it.
+One window stays open: on a shared HTTP/2 connection, a request can wait for the connection's header lock after that check, while other requests on that connection write and flush their headers, and a binding that ends during that wait is not seen.
+The proxy sets no write deadline on its connections to services, so no write deadline bounds that wait.
+Separately, the watch reads a carried call's grant again every 13 seconds and ends the call when its recipient is gone.
 
 `broker_airlock_carried_calls` counts the calls that a pod carries now ([Metrics](#metrics)).
 Each call to a bound host counts while it runs, so the gauge includes the requests in flight.

@@ -492,6 +492,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
 		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
 	}
+	if until := session.LegacyOwnerUntil; !until.IsZero() {
+		if !p.exchange.lifetimeClock().Now().Before(until) {
+			p.writeError(ctx, w, request, oauth2.ErrInvalidGrant.WithHint("The Pod owner-label grace period ended."))
+			return
+		}
+		if session.AdmittedUntil.IsZero() || until.Before(session.AdmittedUntil) {
+			session.AdmittedUntil = until
+		}
+	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -519,6 +528,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
+		return
+	}
+	if until := session.LegacyOwnerUntil; !until.IsZero() && !p.exchange.lifetimeClock().Now().Before(until) {
+		p.writeError(ctx, w, request, oauth2.ErrInvalidGrant.WithHint("The Pod owner-label grace period ended."))
 		return
 	}
 	if err := p.store.Commit(txCtx); err != nil {
@@ -766,14 +779,14 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	session.Subject, session.Username = claims.Principal, claims.Principal
 	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
 	session.AccessLifetime = claims.Lifetime
+	session.LegacyOwnerUntil = claims.LegacyOwnerUntil
 	written := oauthwire.Claims{
 		Session: claims.Session, Person: claims.Person, PersonPod: claims.PersonPod, Service: claims.Service, Machine: claims.Actor,
 		Introspectors: p.exchange.introspectorsOf(claims.Principal),
 		CredentialID:  subjectClaims.CredentialID, RecordID: subjectClaims.RecordID, Operator: subjectClaims.Operator, Host: subjectClaims.Host,
 		DispatchScopes: subjectClaims.DispatchScopes, Act: subjectClaims.Act,
-	}
-	if claims.PersonPod {
-		written.SandboxUID = claims.SandboxUID
+		// A person's pod and an Engineering role Pod carry the Sandbox the watch recorded.
+		SandboxUID: claims.SandboxUID,
 	}
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err

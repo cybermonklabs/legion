@@ -23,6 +23,93 @@ import (
 
 const mintResponseLimit = 1 << 20
 
+type mintSendCheckKey struct{}
+
+// WithMintSendCheck checks the caller's authority before each new provider request. A nil
+// check clears it for cleanup of a credential already granted by the provider.
+func WithMintSendCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, mintSendCheckKey{}, check)
+}
+
+type mintSendRefusal struct{ cause error }
+
+func (e *mintSendRefusal) Error() string { return e.cause.Error() }
+func (e *mintSendRefusal) Unwrap() error { return e.cause }
+
+func mintSendRefused(err error) bool {
+	var refusal *mintSendRefusal
+	return errors.As(err, &refusal)
+}
+
+func mintSendRefusalOf(ctx context.Context, err error) error {
+	if mintSendRefused(err) {
+		return err
+	}
+	if cause := context.Cause(ctx); mintSendRefused(cause) {
+		return cause
+	}
+	return nil
+}
+
+func checkMintSend(ctx context.Context) error {
+	if check, _ := ctx.Value(mintSendCheckKey{}).(func() error); check != nil {
+		if err := check(); err != nil {
+			return &mintSendRefusal{cause: err}
+		}
+	}
+	return nil
+}
+
+type checkedMintTransport struct{ next http.RoundTripper }
+
+func (t checkedMintTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := checkMintSend(r.Context()); err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
+	}
+	return t.next.RoundTrip(r)
+}
+
+func checkedMintClient(ctx context.Context, client *http.Client) (context.Context, *http.Client, func()) {
+	if check, _ := ctx.Value(mintSendCheckKey{}).(func() error); check == nil {
+		return ctx, client, func() {}
+	}
+	next := client.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	single := *client
+	stop := func() {}
+	if transport, ok := next.(*http.Transport); ok {
+		// The standard transport can replay HTTP/2 requests and requests on a reused
+		// HTTP/1 connection inside RoundTrip. Use one HTTP/1 connection for each checked
+		// send so all request retries go through this check.
+		fresh := transport.Clone()
+		fresh.DisableKeepAlives = true
+		fresh.Protocols = new(http.Protocols)
+		fresh.Protocols.SetHTTP1(true)
+		fresh.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		if fresh.TLSClientConfig != nil {
+			fresh.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		next = fresh
+		checked, refuse := context.WithCancelCause(ctx)
+		stop = func() { refuse(nil) }
+		ctx = httptrace.WithClientTrace(checked, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			if err := checkMintSend(checked); err != nil {
+				// Dialing may have crossed the cutoff. This connection belongs to one
+				// request, and closing it prevents the transport from writing that request.
+				refuse(err)
+				_ = info.Conn.Close()
+			}
+		}})
+	}
+	single.Transport = checkedMintTransport{next: next}
+	return ctx, &single, stop
+}
+
 type mintStatusError struct {
 	what, who   string
 	code        int
@@ -131,6 +218,9 @@ func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request
 	unanswered := false
 	for attempt := 1; ; attempt++ {
 		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil, observe)
+		if mintSendRefused(err) {
+			return body, &attemptsError{err: err, attempts: attempt - 1, unanswered: unanswered}
+		}
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -166,6 +256,9 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 		ctx, cancel = retry.attemptContext(request.Context())
 	}
 	defer cancel()
+	traced := tracesConnections(client)
+	ctx, client, stop := checkedMintClient(ctx, client)
+	defer stop()
 	var askedConnection, gotConnection atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GetConn: func(string) { askedConnection.Store(true) },
@@ -181,7 +274,10 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 	}
 	response, err := client.Do(sent)
 	if err != nil {
-		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
+		if refused := mintSendRefusalOf(ctx, err); refused != nil {
+			return nil, nil, refused
+		}
+		noConnection := traced && askedConnection.Load() && !gotConnection.Load()
 		return nil, nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
 	}
 	defer response.Body.Close()

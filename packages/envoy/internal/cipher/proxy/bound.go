@@ -33,11 +33,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
 )
+
+var errHandoffRefused = errors.New("the proxy already refused the recipient at handoff")
 
 // mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
 // grant again, which mints it again. Five minutes, so that no call starts on a token about to
@@ -67,7 +70,7 @@ const storedRecheck = 10 * time.Minute
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
-var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
+var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection", requests.AirlockPodTokenHeader}
 
 // boundResult records the upstream status and GitHub rate headers before conditional
 // revalidation can replace the response. The body reader finishes the cache result.
@@ -127,13 +130,31 @@ func (rate githubRate) fields() []any {
 	return fields
 }
 
+// handoff is the check of a request's recipient before a credential leaves the proxy with it
+// (serveBound's verifyHandoff). read, made before the transport is asked for a connection, reads
+// the request's authority again without waiting for anything. fence, made once the transport holds
+// the connection and before it writes any byte of the request on it (recheckedOnConnection), waits
+// for every writer of the request's grants, checks the recipient again and reads the grants again
+// (requests.Machine.AirlockHandoffLive), and then reads the legacy owner's hard end once more,
+// since that last read of the grants can wait for the database. A zero handoff checks nothing.
+type handoff struct {
+	read, fence func() error
+}
+
 type boundStatusTransport struct {
-	base        http.RoundTripper
-	result      *boundResult
-	github, git bool
+	base          http.RoundTripper
+	result        *boundResult
+	github, git   bool
+	verifyHandoff handoff
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.verifyHandoff.read != nil {
+		if err := t.verifyHandoff.read(); err != nil {
+			return nil, err
+		}
+		r = r.WithContext(recheckedOnConnection(r.Context(), t.verifyHandoff.fence))
+	}
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
@@ -207,6 +228,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// and a false ERROR line.
 	// The call carried to the service runs on the call's own context, and its watch reads under a
 	// bound of its own from the context of its grant's entry (readCarried).
+	r.Header.Del(requests.AirlockPodTokenHeader)
+	r = r.WithContext(requests.WithAirlockPodToken(podperson.WithProvedPod(r.Context(), info.pod), info.podToken))
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	connection, removed, err := s.readConnection(reads, info.password)
@@ -472,6 +495,66 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return again, true
 	}
 	bound := !picksAccount
+	password := cmp.Or(info.handledBy, info.password)
+	needsHandoffCheck := connection.RequirePodProof || !connection.LegacyOwnerUntil.IsZero()
+	legacyPodProof := !connection.LegacyOwnerUntil.IsZero() && info.podToken != ""
+	legacyEnded := func() error {
+		if until := connection.LegacyOwnerUntil; !until.IsZero() && !s.clock.Now().Before(until) {
+			return requests.ErrGrantNotLive
+		}
+		return nil
+	}
+	checkRecipient := func(ctx context.Context) error {
+		if err := legacyEnded(); err != nil {
+			return err
+		}
+		if !connection.RequirePodProof && !legacyPodProof {
+			return nil
+		}
+		current, err := s.grants.AirlockConnection(ctx, password)
+		if err != nil {
+			return err
+		}
+		if connection.RequirePodProof && !current.RequirePodProof {
+			return podperson.ErrManagedPodUnverified
+		}
+		if legacyPodProof && current.LegacyOwnerUntil.IsZero() {
+			return requests.ErrGrantNotLive
+		}
+		return nil
+	}
+	checkHandoff := func(ctx context.Context) error {
+		if !needsHandoffCheck {
+			return nil
+		}
+		if err := s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, info.grant.GrantID: info.grant.EnrollmentID}, checkRecipient); err != nil {
+			return err
+		}
+		return legacyEnded()
+	}
+	handoffRefused := false
+	verifyWith := func(check func(context.Context) error) func() error {
+		return func() error {
+			if !needsHandoffCheck {
+				return nil
+			}
+			reads, endRead := s.grantReads(r.Context())
+			defer endRead()
+			before := s.values.generation()
+			err := check(reads)
+			if err == nil {
+				return nil
+			}
+			valuesRemoved(w, s.endedRead(err, before))
+			status, code, why := s.grantRefusal(reads, "recipient at handoff", err)
+			c := info.callFor(chosen)
+			c.ended = endedOf(err)
+			handoffRefused = true
+			refuseAs(c, status, code, why)
+			return errHandoffRefused
+		}
+	}
+	verifyHandoff := handoff{read: verifyWith(checkRecipient), fence: verifyWith(checkHandoff)}
 	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
 	// the account binding, the route and the call log read it, and an operation row's check reads
 	// it where the request is one and a parse of its own of any other request's body.
@@ -553,12 +636,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
-		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
+		owners := githubOwnerLookup{s: s, verifyHandoff: verifyHandoff, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
+		if handoffRefused {
+			return
+		}
 		if refusal != nil {
 			refuse(refusal.status, refusal.code, refusal.why)
 			return
@@ -585,7 +671,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if value, held = secret.Slots[chosen.slot]; !held {
 			// An access token of an exchange some pod made: the broker holds no value for such a
 			// slot, and this pod either holds the token already or exchanges for itself to get it.
-			value, err = s.azureAccess(r.Context(), info, chosen, *secret)
+			value, err = s.azureAccess(r.Context(), info, chosen, *secret, verifyHandoff)
+			if handoffRefused {
+				return
+			}
 			if err != nil {
 				refuse(http.StatusForbidden, codeAccessToken, err.Error())
 				return
@@ -667,7 +756,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The one request the proxy answers itself: the broker makes the exchange with the
 		// real federated token and hands the command a placeholder access token, as the
 		// application and in the tenant the name's own document names and no other.
-		document, status, code, why := s.exchangeToken(info, r, chosen, again, form)
+		document, status, code, why := s.exchangeToken(info, r, chosen, again, form, verifyHandoff)
+		if handoffRefused {
+			return
+		}
 		if status != 0 {
 			refuse(status, code, why)
 			return
@@ -788,7 +880,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if post != "" && holdsPlaceholder {
-			if why := s.slackChannelLookup(r.Context(), info.host, value, post); why != "" {
+			why := s.slackChannelLookup(r.Context(), info.host, value, post, verifyHandoff)
+			if handoffRefused {
+				return
+			}
+			if why != "" {
 				refuse(http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
 				return
 			}
@@ -900,7 +996,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		lined.slot = ""
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost, git: info.host == gitHubGitHost}
+	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost, git: info.host == gitHubGitHost, verifyHandoff: verifyHandoff}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it
@@ -987,6 +1083,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
+			if handoffRefused {
+				return
+			}
 			var why *cutCall
 			if !errors.As(context.Cause(sent.Context()), &why) {
 				upstreamFailed(w, sent, err)
@@ -1070,7 +1169,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}()
 	proxy.ServeHTTP(served, out)
 	returned = true
-	if refusedByCut {
+	if refusedByCut || handoffRefused {
 		return
 	}
 	logCarried(false)
@@ -1078,7 +1177,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.
-			go s.scopeTokenRefused(context.WithoutCancel(r.Context()), refuser, value)
+			background := context.WithoutCancel(r.Context())
+			check := background
+			if needsHandoffCheck {
+				fence := func() error {
+					reads, endRead := s.grantReads(background)
+					defer endRead()
+					return checkHandoff(reads)
+				}
+				check = requests.WithScopeTokenHandoff(recheckedOnConnection(background, fence), checkRecipient)
+			}
+			go s.scopeTokenRefused(check, refuser, value)
 		}
 	}
 }
@@ -1112,7 +1221,10 @@ func panicText(p any) string {
 // scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
 // bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
 // token of, so the next call of each grant of that scope reads its grant again and is served a
-// token minted anew.
+// token minted anew. For a call whose handoff serveBound checks, ctx holds that call's checks: its
+// recipient's, which the broker runs before it asks GitHub (requests.WithScopeTokenHandoff), and
+// its handoff's fence, which runs once the transport of that ask holds its connection to GitHub
+// (recheckedOnConnection), so a recipient whose authority ended by then sends GitHub nothing.
 func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string) {
 	// It runs on a goroutine of its own, where a panic would end the broker: net/http recovers
 	// one only on a handler's own goroutine.
@@ -1427,7 +1539,9 @@ func noSlotValue(chosen pair) string {
 // the grant: a refusal of this grant ends them, in the status, code and words every other call of
 // that grant is refused with, and anything else ends nothing: a read that did not happen, which
 // grantRefusal has logged, or a Google account whose token is live or being minted, which it answers
-// 409. The broker ends the grant for a live one, and the next connection read finds that.
+// 409. The broker ends the grant for a live one, and the next connection read finds that. Once the
+// Pod token the connection's CONNECT verified has expired (podperson.ProvedPod), anything else
+// ends them 403 MANAGED_POD_UNVERIFIED.
 //
 // What tells the two apart is grantRefusal's own answer and not the error, because the two do
 // not always agree: a mint whose upstream could not be asked reaches here as an ErrMintFailed,
@@ -1438,6 +1552,10 @@ func noSlotValue(chosen pair) string {
 func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall {
 	status, code, why := s.grantRefusal(ctx, read, err)
 	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden {
+		return &cutCall{status, code, why}
+	}
+	if proved, established := podperson.ProvedPodOf(ctx); established && proved.ExpiredAt(s.clock.Now()) {
+		status, code, why = s.grantRefusal(ctx, read, podperson.ErrManagedPodUnverified)
 		return &cutCall{status, code, why}
 	}
 	return nil

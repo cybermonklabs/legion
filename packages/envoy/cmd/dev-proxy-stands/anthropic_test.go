@@ -31,7 +31,7 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 	at := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 	minter := &secrets.AnthropicFederation{
 		Accounts:      map[string]string{standsAnthropicSecret: standsAnthropicAccount},
-		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: out.Stands[standIAM].URL}).Read,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: out.Stands[standIAM].URL}).ReadWith,
 		TokenURL:      out.Stands[standAnthropicToken].URL + "/v1/oauth/token",
 		Now:           func() time.Time { return at },
 	}

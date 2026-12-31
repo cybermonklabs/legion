@@ -1,34 +1,45 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"math"
+	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/fileowner"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
 const (
@@ -599,6 +610,199 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	return (releasedEnv{}).proxyURL(release)
 }
 
+const managedAirlockRelayCommand = "internal-managed-airlock-relay"
+
+type managedRelayConfig struct {
+	TLSProxy, ProxyUser, ProxyPassword, CACertificate string
+}
+
+type managedRelayReply struct {
+	Proxy, Error string
+}
+
+func hasControllingTerminal() bool {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return false
+	}
+	_ = tty.Close()
+	return true
+}
+
+func startManagedAirlockRelay(ctx context.Context, released releasedEnv, release *AirlockRelease) (string, func(), error) {
+	cannotStart := errors.New("the local managed pod airlock could not start")
+	executable, err := os.Executable()
+	if err != nil {
+		return "", nil, cannotStart
+	}
+	config, err := json.Marshal(managedRelayConfig{released.tlsProxy, released.proxyUser, release.ProxyPassword, release.CACertificate})
+	if err != nil {
+		return "", nil, cannotStart
+	}
+	cmd := exec.CommandContext(ctx, executable, managedAirlockRelayCommand, strconv.Itoa(os.Getpid()))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	procgroup.EndWithParent(cmd)
+	cmd.Stdin = bytes.NewReader(config)
+	replyPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", nil, cannotStart
+	}
+	defer replyPipe.Close()
+	if err := cmd.Start(); err != nil {
+		return "", nil, cannotStart
+	}
+	stop := func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	var reply managedRelayReply
+	if err := json.NewDecoder(replyPipe).Decode(&reply); err != nil {
+		stop()
+		return "", nil, cannotStart
+	}
+	if reply.Error != "" {
+		stop()
+		return "", nil, errors.New(reply.Error)
+	}
+	if reply.Proxy == "" {
+		stop()
+		return "", nil, cannotStart
+	}
+	return reply.Proxy, stop, nil
+}
+
+func runManagedAirlockRelay(parent string) int {
+	pid, err := strconv.Atoi(parent)
+	if err != nil || os.Getppid() != pid {
+		return 1
+	}
+	var config managedRelayConfig
+	if err := json.NewDecoder(os.Stdin).Decode(&config); err != nil {
+		return 1
+	}
+	_ = os.Stdin.Close()
+	proxy, stop, err := managedAirlockRelay(context.Background(), releasedEnv{
+		tlsProxy: config.TLSProxy, proxyUser: config.ProxyUser,
+	}, &AirlockRelease{ProxyPassword: config.ProxyPassword, CACertificate: config.CACertificate})
+	if err != nil {
+		_ = json.NewEncoder(os.Stdout).Encode(managedRelayReply{Error: err.Error()})
+		return 1
+	}
+	defer stop()
+	if err := json.NewEncoder(os.Stdout).Encode(managedRelayReply{Proxy: proxy}); err != nil {
+		return 1
+	}
+	_ = os.Stdout.Close()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for os.Getppid() == pid {
+		<-tick.C
+	}
+	return 0
+}
+
+func managedAirlockRelay(ctx context.Context, released releasedEnv, release *AirlockRelease) (string, func(), error) {
+	if released.tlsProxy == "" {
+		return "", nil, fmt.Errorf("the managed pod's airlock needs %s for its TLS proxy", airlockTLSURLVar)
+	}
+	if token, err := managedPodToken(); err != nil || token == "" {
+		return "", nil, errors.New("the managed pod has no readable projected token for its airlock")
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(release.CACertificate)) {
+		return "", nil, errors.New("the broker returned no certificate for its managed pod airlock")
+	}
+	address := released.tlsProxy
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		address = net.JoinHostPort(address, "443")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, errors.New("the local managed pod airlock could not listen")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	password := rand.Text()
+	localAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("cipher:"+password))
+	upstreamAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(released.proxyUser+":"+release.ProxyPassword))
+	dial := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: &tls.Config{
+		RootCAs: roots, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
+	}}
+	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || !hmac.Equal([]byte(r.Header.Get("Proxy-Authorization")), []byte(localAuth)) {
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		relayManagedConnect(ctx, w, r, dial, address, upstreamAuth)
+	})
+	go func() { _ = server.Serve(ln) }()
+	local := url.URL{Scheme: "http", Host: ln.Addr().String(), User: url.UserPassword("cipher", password)}
+	return local.String(), func() {
+		cancel()
+		_ = server.Close()
+	}, nil
+}
+
+func relayManagedConnect(ctx context.Context, w http.ResponseWriter, r *http.Request, dial *tls.Dialer, address, auth string) {
+	token, err := managedPodToken()
+	if err != nil || token == "" {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+		return
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	remote, err := dial.DialContext(dialCtx, "tcp", address)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer remote.Close()
+	stopRemote := context.AfterFunc(ctx, func() { _ = remote.Close() })
+	defer stopRemote()
+	_ = remote.SetDeadline(time.Now().Add(20 * time.Second))
+	connect := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: r.Host}, Host: r.Host, Header: make(http.Header)}
+	connect.Header.Set("Proxy-Authorization", auth)
+	connect.Header.Set(oauthwire.ManagedPodProofHeader, token)
+	if err := connect.Write(remote); err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	incoming := bufio.NewReader(remote)
+	response, err := http.ReadResponse(incoming, connect)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		w.WriteHeader(response.StatusCode)
+		return
+	}
+	_ = remote.SetDeadline(time.Time{})
+	local, stream, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer local.Close()
+	stopLocal := context.AfterFunc(ctx, func() { _ = local.Close() })
+	defer stopLocal()
+	if _, err := stream.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || stream.Flush() != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(remote, stream)
+		if half, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = half.CloseWrite()
+		}
+		close(done)
+	}()
+	_, _ = io.Copy(local, incoming)
+	_ = local.Close()
+	_ = remote.Close()
+	<-done
+}
+
 func airlockCommandUser() string {
 	host, _ := os.Hostname()
 	session := cmp.Or(requestSessionID(), os.Getenv("LEGION_SESSION_ID"))
@@ -606,6 +810,9 @@ func airlockCommandUser() string {
 }
 
 func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
+	if r.localProxy != "" {
+		return r.localProxy, nil
+	}
 	user := url.UserPassword(cmp.Or(r.proxyUser, cipheraddr.AirlockProxyUser), release.ProxyPassword)
 	if r.tlsProxy != "" {
 		direct := url.URL{Scheme: "https", User: user, Host: r.tlsProxy}
@@ -1037,6 +1244,7 @@ type releasedEnv struct {
 	inheritedGit inheritedGitConfig
 	tlsProxy     string
 	proxyUser    string
+	localProxy   string
 }
 
 func (r releasedEnv) command(environ []string) []string {

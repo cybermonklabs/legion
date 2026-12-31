@@ -97,6 +97,13 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// IsLockNotAvailable reports whether err is Postgres ending a statement that waited for a lock
+// longer than lock_timeout, or would have waited under NOWAIT (55P03 lock_not_available).
+func IsLockNotAvailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+}
+
 const listenerPoolSize = 1
 
 func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {

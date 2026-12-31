@@ -724,6 +724,7 @@ type fakeGoogle struct {
 	mu      sync.Mutex
 	connect []string
 	minted  []mintRequest
+	expiry  func(path string) time.Time
 }
 
 type mintRequest struct {
@@ -812,6 +813,7 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 		}
 		g.mu.Lock()
 		g.minted = append(g.minted, mintRequest{path: r.URL.Path, scopes: asked.Scope})
+		expiry := g.expiry
 		g.mu.Unlock()
 		if got := r.Header.Get("Authorization"); got != "Bearer "+requesterBrokerOwnToken {
 			t.Errorf("the IAM endpoint was called with Authorization %q, want the broker's own Google token", got)
@@ -822,8 +824,12 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 		if strings.Contains(r.URL.Path, requesterGCPAdminAccount) {
 			minted = requesterGCPAdminToken
 		}
+		expires := time.Now().Add(time.Hour)
+		if expiry != nil {
+			expires = expiry(r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted, "expireTime": expires.UTC().Format(time.RFC3339)})
 	}))
 	iam.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	iam.StartTLS()
