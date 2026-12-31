@@ -7,8 +7,6 @@ import (
 
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -62,26 +60,6 @@ func misplacedIssueTargets(routes []core.ApiRoute) []string {
 		}
 	}
 	return refused
-}
-
-func (s *server) missingTargetAnswer(route core.ApiRoute) http.HandlerFunc {
-	switch {
-	case !(&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(route):
-		return nil
-	case apiaccess.HoldsSegments(route.Pattern, "/me/threads/{id}"):
-		return apiaccess.NoContentAnswer
-	case route.IDs != nil && route.IDs.Kind == "ask":
-		return apiaccess.MissingAskAnswer(*route.IDs)
-	case apiaccess.HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return apiaccess.MissingMarkAnswer
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		err := error(pgx.ErrNoRows)
-		if route.Version == core.ApiV2 {
-			err = core.IssueNotFoundV2(r.PathValue("key"))
-		}
-		s.WriteHandlerError(w, r, err)
-	}
 }
 
 func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, viewer model.Viewer) (context.Context, error) {

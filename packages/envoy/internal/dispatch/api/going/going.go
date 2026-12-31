@@ -86,7 +86,7 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
 }
 
-// readGoingRequest reads question id for a caller whom goingRunIsTheCallers then holds to the author. Once a project is
+// ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
 // private, it leaves out a question of a project that the caller does not see, and one that another personal token of
 // the same author asked, or that no row says which one did.
 func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {

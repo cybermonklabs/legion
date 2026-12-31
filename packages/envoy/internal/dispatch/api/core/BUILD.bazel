@@ -319,7 +319,6 @@ go_library(
         "reply_blocks.go",
         "request_key_received.go",
         "request_key_replay_access.go",
-        "request_key_sight.go",
         "request_keys.go",
         "responds_to.go",
         "response_compression.go",

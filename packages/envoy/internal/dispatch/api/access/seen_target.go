@@ -45,15 +45,37 @@ func issueMissingOrUnseen(ctx context.Context, q core.Queryer, path core.PathVal
 func (s *Server) SeenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (HidingResolver, http.HandlerFunc) {
 	switch {
 	case HoldsSegments(route.Pattern, "/me/threads/{id}"):
-		return askUnseen, MarkedByID(handler, NoContentAnswer)
+		return askUnseen, MarkedByID(handler, noContentAnswer)
 	case route.IDs != nil && route.IDs.Kind == "ask":
-		return askUnseen, MarkedByID(handler, MissingAskAnswer(*route.IDs))
+		return askUnseen, MarkedByID(handler, missingAskAnswer(*route.IDs))
 	case HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return markedAskUnseen, MarkedByID(handler, MissingMarkAnswer)
+		return markedAskUnseen, MarkedByID(handler, missingMarkAnswer)
 	case route.TargetsPathIssue:
 		return issueMissingOrUnseen, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	}
 	return nil, nil
+}
+
+// MissingTargetAnswer is what a route whose target the gate marks as hidden answers for a row that is not there, and nil
+// for every other route.
+func (s *Server) MissingTargetAnswer(route core.ApiRoute) http.HandlerFunc {
+	switch {
+	case !s.HeldByTheHiddenTargetCheck(route):
+		return nil
+	case HoldsSegments(route.Pattern, "/me/threads/{id}"):
+		return noContentAnswer
+	case route.IDs != nil && route.IDs.Kind == "ask":
+		return missingAskAnswer(*route.IDs)
+	case HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
+		return missingMarkAnswer
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := error(pgx.ErrNoRows)
+		if route.Version == core.ApiV2 {
+			err = core.IssueNotFoundV2(r.PathValue("key"))
+		}
+		s.WriteHandlerError(w, r, err)
+	}
 }
 
 func (s *Server) HeldByTheHiddenTargetCheck(route core.ApiRoute) bool {
@@ -71,25 +93,25 @@ func MarkedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func MissingAskAnswer(ids core.IdRoute) http.HandlerFunc {
+func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
 	if ids.NoNotFound {
-		return NoContentAnswer
+		return noContentAnswer
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, ids.NotFound, askroutes.NoAsk(r.PathValue("id")).Message)
 	}
 }
 
-func NoContentAnswer(w http.ResponseWriter, _ *http.Request) {
+func noContentAnswer(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func MissingMarkAnswer(w http.ResponseWriter, r *http.Request) {
-	code := apicode.AskNotFound
-	if r.PathValue("kind") == "thread" {
-		code = apicode.ThreadNotFound
+func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
+	if id := r.PathValue("id"); r.PathValue("kind") == "thread" {
+		core.WriteError(w, r, apicode.ThreadNotFound, core.NoThreadText(id))
+	} else {
+		core.WriteError(w, r, apicode.AskNotFound, askroutes.NoAsk(id).Message)
 	}
-	core.WriteError(w, r, code, askroutes.NoAsk(r.PathValue("id")).Message)
 }
 
 func markPathIDHidden(r *http.Request) (*http.Request, bool) {
