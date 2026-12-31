@@ -40,7 +40,8 @@ const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts",
 
 const THREADS_DIR = "threads/";
 
-const NOT_IN_FIRST_SCRIPT: readonly string[] = [
+const DIALOG_PARTS_SRC = "src/features/shell/dialog-parts.ts";
+const IN_DIALOG_PARTS: readonly string[] = [
   "packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx",
   "packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
 ];
@@ -237,15 +238,11 @@ function main(outDir: string): number {
     }
   }
 
-  const first = closure(manifest, htmlEntryKeys(manifest), (entry) => entry.imports, new Set());
-  for (const chunk of first.map(chunkOf)) {
-    for (const module of chunk.modules.filter((path) => NOT_IN_FIRST_SCRIPT.includes(path))) {
-      breaks.push(`${module} is in ${chunkName(chunk)}, which the first load downloads`);
-    }
-  }
-  const late = new Set(today.flatMap((chunk) => chunk.modules));
-  for (const module of NOT_IN_FIRST_SCRIPT.filter((path) => !late.has(path))) {
-    breaks.push(`${module} is in no chunk of today's pages (1), so its rule reads nothing`);
+  const dialogs = manifest.has(DIALOG_PARTS_SRC) ? chunkOf(DIALOG_PARTS_SRC).modules : [];
+  for (const module of IN_DIALOG_PARTS.filter((path) => !dialogs.includes(path))) {
+    breaks.push(
+      `${module} is not in the chunk of ${DIALOG_PARTS_SRC}, which loads after the first draw`
+    );
   }
 
   const routeRule = routeChunkRule(manifest, ROUTES, (key) => chunkOf(key).modules);
