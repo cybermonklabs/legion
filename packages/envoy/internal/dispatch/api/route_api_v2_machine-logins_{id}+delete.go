@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
-		Sight: sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
 			"a person's machine login revokes that one, and only the person a person's pod login names revokes " +
@@ -27,12 +28,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"still revokes their own. 204. Needs the person and approve scopes; a " +
 			"credential scoped to one project is refused. 404 MACHINE_LOGIN_NOT_FOUND for a uuid the broker holds " +
 			"no machine login of (an id that is not a uuid is the broker's 400 CREDENTIAL_ID_INPUT), and " +
-			brokerRelayText + ".",
-		Handler:  s.revokeMachineLoginV2,
-		Resource: "machine-logins", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a machine login id"},
-		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+			core.BrokerRelayText + ".",
+		Handler:  (&server{Server: s}).revokeMachineLoginV2,
+		Resource: "machine-logins", Kind: core.KindItemForAPI, Key: "{id}",
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeMachineLoginCall)},
+		Scope:       core.ScopeDeploymentForAPI,
+		IDs:         &core.IdRoute{Reason: "a machine login id"},
+		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		RefusalForm: core.RefusalProblem,
 	}
 })

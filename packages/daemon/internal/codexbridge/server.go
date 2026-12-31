@@ -192,7 +192,8 @@ type nativeMessage struct {
 }
 
 type nativeRPCError struct {
-	Code int `json:"code"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
 type nativeTurn struct {
@@ -380,6 +381,9 @@ func (b *bridge) callStartup(ctx context.Context, method string, params any) (js
 				continue
 			}
 			if m.Error != nil {
+				if m.Error.Message != "" {
+					return nil, fmt.Errorf("Codex %s refused with error code %d: %q", method, m.Error.Code, m.Error.Message)
+				}
 				return nil, fmt.Errorf("Codex %s refused with error code %d", method, m.Error.Code)
 			}
 			if len(m.Result) == 0 || string(m.Result) == "null" {

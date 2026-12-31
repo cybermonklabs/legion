@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/subscribers"),
 		Description: "The sessions subscribed to a project document's topics, and each session with an open unsubscribe " +
 			"request on the document that Envoy still knows, newest heartbeat first, for every " +
 			"authenticated caller that sees the document's project: unsubscribe_requested true only for a session with " +
@@ -19,11 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 " +
 			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
 			"document that does not exist or is of a project the caller does not see.",
-		Handler:  s.listArtifactSubscribersV2,
-		Resource: "subscribers", Kind: kindCollection, Key: "{session_id}",
-		Query:    artifactSubscribersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(projectDocumentRefusals(envoyListenerRefusals(documentDeletedRefusal)...)...),
+		Handler:  (&server{Server: s}).listArtifactSubscribersV2,
+		Resource: "subscribers", Kind: core.KindCollectionForAPI, Key: "{session_id}",
+		Query:       artifactSubscribersV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.Subscriber]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    core.ListRefusals(projectDocumentRefusals(core.EnvoyListenerRefusals(core.DocumentDeletedRefusal)...)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

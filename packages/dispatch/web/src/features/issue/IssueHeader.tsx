@@ -22,7 +22,8 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
@@ -32,14 +33,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  badgePrimary,
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  pageWaitingChip,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
   calloutWarningBg,
@@ -56,8 +50,8 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { referencesQuery } from "../refs/reference-target";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
+import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
@@ -192,6 +186,7 @@ export function IssueHeader({
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const labelsMutation = useKeyedWrite({
     label: () => `Labels of ${issue.key}`,
     target: () => `issue:${issue.key}`,
@@ -327,8 +322,7 @@ export function IssueHeader({
       : null;
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, false)?.length;
+  const referencesListed = useReferencedByMargin(issueReference, "header");
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -494,11 +488,11 @@ export function IssueHeader({
           data-testid="issue-identity"
         >
           <div className="flex shrink-0 items-center gap-1 self-start">
-            <p
+            <code
               className={`rounded-md px-2.5 py-1.5 font-mono text-sm font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
             >
               {issue.key}
-            </p>
+            </code>
             <CopyRefButton
               primary={{ label: `issue key ${issue.key}`, value: issue.key }}
               route={{ key: issue.key, kind: "issue" }}
@@ -506,34 +500,34 @@ export function IssueHeader({
           </div>
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {editingTitle ? (
-              <input
-                aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
-                aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-                disabled={isClosed}
-                maxLength={ISSUE_TITLE_MAX}
-                onBlur={saveTitle}
-                onChange={(event) => drafts.writeTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (inputMethodKey(event)) return;
-                  if (event.key === "Escape") {
-                    drafts.discardTitle();
-                    setEditingTitle(false);
-                    return;
-                  }
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    returningTitleFocus.current = true;
-                    saveTitle();
-                  }
-                }}
-                ref={focusOnMount}
-                value={drafts.title}
-              />
+              <div className="min-w-0 flex-1">
+                <HeadingEditor
+                  aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
+                  disabled={isClosed}
+                  label="Issue title"
+                  maxLength={ISSUE_TITLE_MAX}
+                  onBlur={saveTitle}
+                  onKeyDown={(event) => {
+                    if (inputMethodKey(event)) return;
+                    if (event.key === "Escape") {
+                      drafts.discardTitle();
+                      setEditingTitle(false);
+                      return;
+                    }
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      returningTitleFocus.current = true;
+                      saveTitle();
+                    }
+                  }}
+                  onWrite={drafts.writeTitle}
+                  value={drafts.title}
+                />
+              </div>
             ) : (
               <div className="relative min-w-0 flex-1">
                 <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
+                  className={headingBox}
                   id={titleId}
                   {...{ elementtiming: "issue-page-content" }}
                 >
@@ -691,7 +685,7 @@ export function IssueHeader({
               />
             ) : null}
             {referencesOpen ? (
-              <ReferencedBy
+              <IssueReferencedBy
                 className="mt-3"
                 reference={issueReference}
                 toggle={{ id: referencesPanelId }}
@@ -702,11 +696,13 @@ export function IssueHeader({
         leading={
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
-              disabled={isClosed}
+              disabled={isClosed && !removeLabelsOnly}
               externalLinks={issue.external_links ?? []}
+              key={removeLabelsOnly ? "remove-only" : "normal"}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}
+              removeOnly={removeLabelsOnly}
               saving={labelsMutation.isPending}
             />
           </div>

@@ -6,11 +6,12 @@ import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { MOD_PLUGIN_NAME, type ModContentBlock, type ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
+  type ClaudeAppendEvent,
   type ClaudeRowIdentity,
   type ClaudeRowSender,
   type ClaudeStreamMessage,
@@ -21,8 +22,9 @@ import {
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
-import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
+import { claudeEchoedCommandLine, claudeMidTurnMessage, writtenRow } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
   claudeTimelineRow,
@@ -35,6 +37,8 @@ import { paneCardText } from "./legion-inbox"
 
 export const TRANSCRIPT_READ_FAILED =
   "the live view could not read this Claude session's transcript"
+
+export const CHILD_RECORD_READ_FAILED = "the live view could not read this Claude subagent's record"
 
 export interface TranscriptClock {
   now(): number
@@ -421,6 +425,22 @@ function nativeAppend(
   child: boolean,
 ): { readonly event: AppendEvent; readonly requiresVisibility: boolean } | undefined {
   if (data["isCompactSummary"] === true) return undefined
+  const note = type === "attachment" ? writtenRow(data) : undefined
+  if (note?.isNote === true && note.plugin === MOD_PLUGIN_NAME) {
+    if (note.isHeld) return undefined
+    const content = [{ type: "text", text: note.text }]
+    return {
+      event: {
+        door: "prompt",
+        ...(time !== undefined && { at: time }),
+        kind: "append",
+        message: { isMeta: true, content, role: "user", type: "user" },
+        origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+        uuid,
+      },
+      requiresVisibility: false,
+    }
+  }
   const isMeta = data["isMeta"] === true
   let content: ModContentBlock[]
   let door: AppendEvent["door"]
@@ -602,11 +622,16 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let leaf = native.leaf
-  while (leaf !== undefined && !visited.has(leaf)) {
-    const row = native.rows.get(leaf)
+  let parentAt: ParentAt | undefined
+  let leaf = resumedLeaf(native)
+  while (leaf !== undefined) {
+    let row = visited.has(leaf) ? undefined : native.rows.get(leaf)
+    if (row === undefined) {
+      parentAt ??= parentByTime(native, visited)
+      row = parentAt(chain.at(-1))
+    }
     if (row === undefined) break
-    visited.add(leaf)
+    visited.add(row.uuid)
     chain.push(row)
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
@@ -647,6 +672,66 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   }
   if (chain.length === chainLength) return chain.reverse()
   return chain.sort((left, right) => left.start - right.start)
+}
+
+function resumedLeaf({ leaf, rows }: JsonlIndex<NativeRow>): string | undefined {
+  if (leaf === undefined) return undefined
+  const children = new Map<string, NativeRow[]>()
+  for (const row of rows.values()) {
+    if (row.parent === undefined) continue
+    const siblings = children.get(row.parent)
+    if (siblings === undefined) children.set(row.parent, [row])
+    else siblings.push(row)
+  }
+  const seen = new Set([leaf])
+  const below = [...(children.get(leaf) ?? [])]
+  let newest: NativeRow | undefined
+  for (let row = below.pop(); row !== undefined; row = below.pop()) {
+    if (seen.has(row.uuid)) continue
+    seen.add(row.uuid)
+    below.push(...(children.get(row.uuid) ?? []))
+    const later =
+      newest === undefined ||
+      ((row.time ?? Number.NEGATIVE_INFINITY) - (newest.time ?? Number.NEGATIVE_INFINITY) ||
+        row.start - newest.start) > 0
+    if (later) newest = row
+  }
+  return newest?.uuid ?? leaf
+}
+
+const PARENT_BY_TIME_MS = 5_000
+
+type TimedRow = NativeRow & { readonly time: number }
+type ParentAt = (child: NativeRow | undefined) => NativeRow | undefined
+
+function parentByTime({ rows }: JsonlIndex<NativeRow>, walked: ReadonlySet<string>): ParentAt {
+  const byTime = [...rows.values()]
+    .filter((row): row is TimedRow => row.time !== undefined)
+    .reverse()
+    .sort((left, right) => left.time - right.time)
+  const takenFrom = byTime.map((_, index) => index)
+  return (child) => {
+    const time = child?.time
+    if (time === undefined) return undefined
+    let low = 0
+    let high = byTime.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if ((byTime[middle]?.time ?? time) <= time) low = middle + 1
+      else high = middle
+    }
+    let found = low - 1
+    for (let row = byTime[found]; row !== undefined && walked.has(row.uuid); row = byTime[found]) {
+      found = (takenFrom[found] ?? 0) - 1
+    }
+    for (let index = low - 1; index > found; ) {
+      const next = (takenFrom[index] ?? 0) - 1
+      takenFrom[index] = found + 1
+      index = next
+    }
+    const row = byTime[found]
+    return row !== undefined && time - row.time <= PARENT_BY_TIME_MS ? row : undefined
+  }
 }
 
 interface TimelinePlaces {
@@ -895,7 +980,13 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ) {
-  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  let lastAppend:
+    | {
+        readonly row: NativeRow
+        readonly event: AppendEvent
+        readonly record: ClaudeToolRecord | undefined
+      }
+    | undefined
   return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
@@ -917,6 +1008,7 @@ function indexedBodies(
         const content =
           isObject(saved) && typeof saved["content"] === "string" ? saved["content"] : undefined
         return {
+          eventKind: "compaction",
           role: "event",
           id: message.id,
           origin: message.origin,
@@ -941,9 +1033,9 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, row }
+      lastAppend = { event: input.event, record: claudeToolRecord(data), row }
     }
-    let { event } = lastAppend
+    let event: ClaudeAppendEvent = lastAppend.event
     if (message.role === "toolResult") {
       const block = event.message.content[message.index]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
@@ -954,6 +1046,7 @@ function indexedBodies(
         ...event,
         message: { ...event.message, content: [block] },
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
+        ...(lastAppend.record === undefined ? {} : { result: lastAppend.record }),
       }
     }
     const claimedCard =
@@ -1047,7 +1140,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<ClaudeTranscriptRead | undefined> | undefined
-  let seenTranscript = false
+  let seenTranscript = child !== undefined
   let path: string | undefined
   let native: JsonlIndex<NativeRow> | undefined
   let identities: JsonlIndex<ClaudeRowIdentity> | undefined
@@ -1124,8 +1217,11 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     if (moreArrived) void flush()
   }
 
+  const readFailed = child === undefined ? TRANSCRIPT_READ_FAILED : CHILD_RECORD_READ_FAILED
+  const sourceName = child === undefined ? "the transcript" : "the subagent's record"
+
   const warnRead = (error: unknown): undefined => {
-    options.warn(`${TRANSCRIPT_READ_FAILED} — ${messageFor(error)}`)
+    options.warn(`${readFailed} — ${messageFor(error)}`)
     return undefined
   }
 
@@ -1173,7 +1269,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       options.tagFor?.(uuid) ?? identityOf(uuid)?.dispatchMessageId
     const snapshot = await refreshIndexAcrossAppends(
       source,
-      "the transcript",
+      sourceName,
       native,
       (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
       wait,
@@ -1190,7 +1286,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     const refuseSnapshot = (state: Exclude<SettledState, "current">): undefined => {
       rejectSnapshot()
       if (state === "stale") return undefined
-      return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
+      return warnRead(new TranscriptChanged(unsettledReason(sourceName)))
     }
     const { chains, places } = timelinePlaces(snapshot, identityOf)
     const messages = transcriptMessages(snapshot, identityOf, tagOf, options)

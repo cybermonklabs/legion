@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/access", Caller: callerRule{Kind: callerPerson},
-		Sight: sightPath, AdminsReach: true,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/access", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightPathForAPI, AdminsReach: true,
 		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
 			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +
 			"A restricted member reads only their own entry and the owner's: `people` names at most the two of them, " +
@@ -20,10 +21,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"reads the record of a project its own list names, and of any public project, as every full member's " +
 			"credential does. The record is not the content: an administrator reads none of a private project's issues, " +
 			"documents or sessions unless its list names them.",
-		Handler:  s.getProjectAccess,
-		Read:     readNoHistory,
-		Shape:    routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Resource: "access", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Handler:  (&server{Server: s}).getProjectAccess,
+		Read:     core.ReadNoHistory,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Resource: "access", Kind: core.KindSingletonForAPI,
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -26,16 +26,18 @@ import {
   getMessageBlocks,
   patchIssue,
   putIssueState,
+  rejectSuggestion,
   replyToCommentBlock,
   replyToMessageBlock,
   replyToMessageDelivery,
   resolveAsk,
   resolveComment,
 } from "./api";
-import { conversationFilter, holdFirstRequest } from "./editor";
+import { conversationFilter, holdFirstRequest, threadCard } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
 import { openIssueDetails } from "./issue-details";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { expectNoneOf } from "./none-of";
 import {
   BESIDE_THE_PAGE,
@@ -237,6 +239,138 @@ test("Conversation updates an open ask in place after an agent edit and preserve
     await expect(inboxCard).toContainText("Which transport should we implement?");
     await expect(inboxCard).toContainText(/Edited /);
     await page.screenshot({ path: testInfo.outputPath("ask-edited-in-place.png"), fullPage: true });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an issue with a spec and a suggestion seeded, and another reader's rejection
+// written through the API before the press.
+test("Accept of a suggestion another reader decided says so, reads the thread again and offers no Retry", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: "Decided by someone else",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "swift" },
+  });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = threadCard(page, suggestion.id);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await expect(accept).toBeVisible();
+    await rejectSuggestion(suggestion.id, { login: "bob" });
+
+    await accept.click();
+    await expect(card).toContainText("This suggestion was already decided.");
+    await expect(accept).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await expect(
+      card.getByText(/^Rejected by bob/),
+      "the card draws the decision the thread's new read holds"
+    ).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the read after the refusal fails through every attempt the page makes at it.
+test("a decided suggestion whose thread could not be read again says so once, and its keyboard Retry keeps the focus in the Conversation", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: "Decided, then unreadable",
+  });
+  const suggestion = await createComment(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "quick" },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: "swift" },
+    },
+    { login: "carol" }
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    let reads: "answered" | "refused" | "held" = "answered";
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      async (route) => {
+        if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
+        if (reads === "refused") {
+          return route.fulfill({ json: { code: "UNAVAILABLE", error: "down" }, status: 503 });
+        }
+        await gate.promise;
+        return route.fallback();
+      }
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const conversation = page.getByRole("region", { name: "Conversation" });
+    const card = threadCard(page, suggestion.id);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await expect(accept).toBeVisible();
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await rejectSuggestion(suggestion.id, { login: "bob" });
+    reads = "refused";
+    await accept.press("Enter");
+    const failed = page.getByText("Could not load the comments.");
+    await expect(failed).toBeVisible({ timeout: 30_000 });
+    await expect(failed, "one failed read is said once").toHaveCount(1);
+    await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
+    await expect(card.getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Cancel reply" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(card.getByRole("button", { name: "Cancel reply" })).toHaveCount(0);
+    expect(
+      (await getComment(suggestion.id)).comment.resolved_by?.id,
+      "a second Enter leaves the decision with the person who made it"
+    ).toBe("bob");
+
+    reads = "held";
+    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    await retry.press("Enter");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).toBeFocused();
+    gate.resolve();
+    await expect(failed).toHaveCount(0);
+    await expect(
+      conversation.locator(":focus"),
+      "the focus stays in the Conversation once Retry goes"
+    ).toHaveCount(1);
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await expect(card.getByText(/^Rejected by bob/)).toBeVisible();
   } finally {
     await alice.close();
   }

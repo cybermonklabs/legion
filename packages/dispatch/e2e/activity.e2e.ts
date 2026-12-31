@@ -367,7 +367,7 @@ test("an Activity row says a mention that could not be delivered was not deliver
         .getByRole("listitem")
         .filter({ hasText: "could not deliver a comment mention to session:ghost" })
     ).toHaveCount(1);
-    await expect(list).not.toContainText("delivered a comment mention");
+    await expect(list).not.toContainText("sent a comment mention");
   } finally {
     await alice.close();
   }

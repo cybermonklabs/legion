@@ -22,11 +22,10 @@ func ParseModes(raw string, repos []string) (Modes, error) {
 	return parseModes(raw, repos, true)
 }
 
-// CheckModes checks entry syntax, modes, GitHub owner/name shapes and duplicate names without
-// requiring a valid repository list. It withholds only ParseModes' repository-membership check.
-func CheckModes(raw string) error {
-	_, err := parseModes(raw, nil, false)
-	return err
+// CheckModes reads normalized modes as ParseModes does, checking syntax, modes, GitHub
+// owner/name shapes and duplicate names while withholding only repository membership.
+func CheckModes(raw string) (Modes, error) {
+	return parseModes(raw, nil, false)
 }
 
 func parseModes(raw string, repos []string, listed bool) (Modes, error) {
