@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const operatorTreeVersion = 20261231045511
+const operatorTreeVersion = 20261231144550
 
 const operatorTreeRelease = "the release that decides a claim's launch by the epoch of its tree"
 

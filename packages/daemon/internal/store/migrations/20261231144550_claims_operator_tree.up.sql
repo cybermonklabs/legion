@@ -1,4 +1,4 @@
--- 20261231045511_claims_operator_tree.up.sql — a claim records whether it joined its tree under the
+-- 20261231144550_claims_operator_tree.up.sql — a claim records whether it joined its tree under the
 -- operator and whether that tree has been opened again since, so no decision reads the epoch of the
 -- tree.
 --
@@ -36,7 +36,7 @@
 -- begin;
 -- alter table claims drop column if exists operator_tree;
 -- alter table claims drop column if exists tree_left;
--- delete from schema_version where version = 20261231045511;
+-- delete from schema_version where version = 20261231144550;
 -- commit;
 alter table claims add column operator_tree boolean;
 alter table claims add column tree_left boolean;
