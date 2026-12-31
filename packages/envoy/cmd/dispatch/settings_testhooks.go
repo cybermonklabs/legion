@@ -58,6 +58,7 @@ type bootTestSettings struct {
 	IndexBuildJobOff          bool
 	RoomOutageRenewalOff      bool
 	LargeTableBytes           int64
+	SmallIndexBuildBudget     time.Duration
 	ExtraMigrations           string
 	RetiredIndexes            []string
 }
