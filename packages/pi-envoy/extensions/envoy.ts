@@ -1726,7 +1726,7 @@ function installMarkLegionManaged(
     const given = continuedBy(targetSessionID)
       .map((id) => legionRoles.get(id))
       .find((known) => known !== undefined);
-    if (given === undefined || listenerRoleKey(given) === role.toUpperCase()) return;
+    if (given === undefined || listenerRoleKey(given) === listenerRoleKey(role)) return;
     throw new Error(legionRoleStaysText(given));
   };
 
@@ -9003,7 +9003,7 @@ function installReconcile(
       const given = await handle.giveBackLeft({
         role: item.role,
         sessionID: item.session_id,
-        leftBy: claimedBy === own || claimedBy === item.left_by ? claimedBy : undefined,
+        leftBy: claimedBy,
       });
       if (!given) owed.push(item);
     }
@@ -9082,12 +9082,12 @@ function installReconcile(
         return undefined;
       }
       isHeld = claimed.claimed;
-      if (!claimed.claimed && claimed.holder === host) return undefined;
       if (!claimed.claimed && claimed.holder !== host) {
         sendNotice(
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
         );
         closeRoleNote(host, left);
+        if (leaves !== undefined) await giveBackLeft(handle, context, [leaves], undefined);
         if (leaves !== undefined && !recordsRole(context, host, leaves.role)) {
           appendRoleClaimEntry({
             role: leaves.role,
