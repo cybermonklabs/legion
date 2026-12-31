@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
 import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
@@ -1236,22 +1237,17 @@ async function expectHeld(
   expect(answerAsk.mock.calls).toHaveLength(0);
 }
 
-const AWAY = { clientX: 400, clientY: 300 };
-
-async function clickAway(user: UserEvent, target: Element): Promise<void> {
-  await user.pointer([{ coords: AWAY, keys: "[MouseLeft]", target }]);
-}
-
 async function expectApproves(
   user: UserEvent,
   answerAsk: { mock: { calls: readonly (readonly unknown[])[] } },
   editedAt: string,
-  away = false
+  moved = false
 ): Promise<void> {
   const approve = foot().getByRole("button", { name: "Approve" });
   await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
   expect(foot().queryByText(/^You are reading version/)).toBeNull();
-  await (away ? clickAway(user, approve) : user.click(approve));
+  if (moved) await waitOutTheSecondOfANewVersion();
+  await user.click(approve);
   await waitFor(() => expect(answerAsk.mock.calls).toHaveLength(1));
   expect(answerAsk.mock.calls[0]?.[1]).toEqual({
     expected_edited_at: editedAt,
@@ -1307,9 +1303,9 @@ test("a request for changes that a newer version refused names the version the c
   const answerAsk = answerAskAnswers().mockRejectedValue(edited);
   const { client, rerender, view } = renderApproval(row);
   const named = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
-  const send = async (times: number, away = false) => {
-    const button = foot().getByRole("button", { name: "Send request for changes" });
-    await (away ? clickAway(user, button) : user.click(button));
+  const send = async (times: number, moved = false) => {
+    if (moved) await waitOutTheSecondOfANewVersion();
+    await user.click(foot().getByRole("button", { name: "Send request for changes" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(times));
   };
 
@@ -1365,10 +1361,11 @@ for (const press of ["Approve", "Send request for changes"] as const) {
       new ApiError(409, { code: "ASK_EDITED", error: "the request changed" })
     );
     const { view } = renderApproval(row, undefined, PaneOfTheList);
-    const send = async (times: number, away = false) => {
+    const send = async (times: number, moved = false) => {
       const button = foot().getByRole("button", { name: press });
       await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
-      await (away ? clickAway(user, button) : user.click(button));
+      if (moved) await waitOutTheSecondOfANewVersion();
+      await user.click(button);
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(times));
     };
 
@@ -1426,7 +1423,8 @@ test("Retry of a kept Approve that Dispatch refuses because the request changed 
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     const approve = foot().getByRole("button", { name: "Approve" });
     await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
-    await clickAway(user, approve);
+    await waitOutTheSecondOfANewVersion();
+    await user.click(approve);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
     expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
       row.edited_at,
@@ -1513,6 +1511,7 @@ test("while the version a moved request names is read, the keys cannot send a re
 
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await waitOutTheSecondOfANewVersion();
     await user.click(send);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({

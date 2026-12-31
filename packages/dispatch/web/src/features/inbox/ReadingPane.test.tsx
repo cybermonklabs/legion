@@ -2551,6 +2551,10 @@ const MOVE_PRESSES = [
   "a click held down across the move",
   "a click held down from the older version until more than a second after the new one is drawn",
   "an Enter like an earlier press within a second",
+  "a click more than 24 px from the earlier press at 300 ms",
+  "a click more than 24 px away after a press elsewhere at 300 ms",
+  "a click more than 24 px away after another key at 300 ms",
+  "a click more than 24 px away after typing at 300 ms",
 ] as const;
 
 for (const control of ["Approve", "Send request for changes"] as const) {
@@ -2570,14 +2574,28 @@ for (const control of ["Approve", "Send request for changes"] as const) {
         });
         const at = control === "Approve" ? 300 : 500;
         const user = userOnFakeClock();
+        const far = kind.includes("more than 24 px");
         const whole = async (target = footButton(control)) => {
           if (kind === "an Enter like an earlier press within a second") {
             act(() => target.focus());
             await user.keyboard("{Enter}");
             await tick(FRAME_WAIT_MS);
           } else {
-            await pressAt(target, at);
+            await pressAt(target, far ? at + 60 : at);
           }
+        };
+        const earlier = far ? () => pressAt(footButton(control), at) : whole;
+        const between = async () => {
+          if (kind.includes("after a press elsewhere")) {
+            await pressAt(screen.getByLabelText("Document version 5"), 900);
+            return;
+          }
+          if (!kind.includes("after another key") && !kind.includes("after typing")) return;
+          const box = within(heldFoot()).getByRole("textbox", {
+            name: control === "Approve" ? "Note (optional)" : "Reason (required)",
+          });
+          act(() => box.focus());
+          await user.keyboard(kind.includes("after typing") ? "x{Backspace}" : "{ArrowLeft}");
         };
         const down = () =>
           user.pointer([
@@ -2609,7 +2627,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
             await user.keyboard(CHANGES_REASON);
           }
           if (refused) {
-            await whole();
+            await earlier();
             expect(sends()).toEqual([null]);
             await act(async () =>
               refusal.reject(
@@ -2623,7 +2641,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
           await tick(FRAME_WAIT_MS);
           if (!refused) {
             expect(footButton(control)).toHaveAttribute("aria-disabled", "true");
-            if (!held) await whole();
+            if (!held) await earlier();
             await tick(3_000);
             await act(async () => five.resolve());
             await tick(FRAME_WAIT_MS);
@@ -2635,13 +2653,19 @@ for (const control of ["Approve", "Send request for changes"] as const) {
               within(heldFoot()).getByRole("textbox", { name: "Reason (required)" })
             ).toHaveValue(CHANGES_REASON);
           }
-          await tick(heldLong ? 1_500 : 100);
+          if (far) {
+            await tick(100);
+            await between();
+            await tick(200 - FRAME_WAIT_MS);
+          } else {
+            await tick(heldLong ? 1_500 : 100);
+          }
           if (held) await up();
           else await whole();
           const before = refused ? [null] : [];
           expect(sends()).toEqual(before);
 
-          await tick(1_000);
+          await tick(far ? 800 - FRAME_WAIT_MS : 1_000);
           const pressed = footButton(control);
           await whole(pressed);
           await whole(pressed);

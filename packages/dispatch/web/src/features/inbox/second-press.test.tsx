@@ -470,11 +470,78 @@ test.each(LIKE_PRESSES)(
   }
 );
 
-test("a press more than 24 px from an earlier one sends a new version at once", async () => {
+const FAR = { ...SPOT, clientX: SPOT.clientX + 60 };
+
+async function keysInNote(keys: string): Promise<void> {
+  const field = noteField();
+  act(() => field.focus());
+  await pressKeys(keys);
+}
+
+const ANY_PRESSES = [
+  [
+    "a click more than 24 px from the earlier press",
+    async () => {},
+    () => press("Answer first", FAR),
+  ],
+  [
+    "a tap more than 100 px from the earlier press",
+    async () => {},
+    () => tap("Answer first", { ...SPOT, clientX: SPOT.clientX + 150 }),
+  ],
+  ["Enter", async () => {}, () => enterOn("Answer first")],
+  [
+    "Ctrl+Enter",
+    async () => {},
+    async () => {
+      act(() => screen.getByRole("button", { name: "Answer first" }).focus());
+      await pressKeys("{Control>}{Enter}{/Control}");
+    },
+  ],
+  [
+    "a click more than 24 px away after a press elsewhere",
+    () => pressBeside(SPOT.clientX + 400),
+    () => press("Answer first", FAR),
+  ],
+  [
+    "a click more than 24 px away after another key",
+    () => keysInNote("{ArrowLeft}"),
+    () => press("Answer first", FAR),
+  ],
+  [
+    "a click more than 24 px away after typing",
+    () => keysInNote("x"),
+    () => press("Answer first", FAR),
+  ],
+  ["a click more than 24 px away after a paste", pasteIntoNote, () => press("Answer first", FAR)],
+] as const;
+
+test.each(ANY_PRESSES)(
+  "%s, 300 ms after a new version is drawn, sends nothing, and at 1.1 s sends once",
+  async (_, between, again) => {
+    const { name, sent } = onePlace(undefined, "v4");
+    await pressBeside(SPOT.clientX + 10);
+    await tick(2_000);
+    name("v5");
+    await tick(100);
+    await between();
+    await tick(200);
+    await again();
+    expect(sent).toEqual([]);
+
+    await tick(800);
+    await again();
+    expect(sent).toEqual(["first v5"]);
+  }
+);
+
+test("Ask back pressed more than 24 px away just after a new version is drawn sends at once, since it names no version", async () => {
   const { name, sent } = onePlace(undefined, "v4");
   await pressBeside(SPOT.clientX + 10);
+  await tick(2_000);
   name("v5");
-  await press("Answer first", { ...SPOT, clientX: SPOT.clientX + 40 });
+  await tick(300);
+  await press("Ask back first", FAR);
   expect(sent).toEqual(["first v5"]);
 });
 

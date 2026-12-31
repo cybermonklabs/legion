@@ -492,7 +492,7 @@ async function changesRefusedForANewVersion(
   page: Page,
   asked: string,
   card: Locator,
-  by: "Enter" | "tap"
+  by: "click" | "Enter" | "tap"
 ): Promise<void> {
   const artifact = (await getAsk(asked)).ask.approval?.artifact_id;
   if (artifact === undefined) throw new Error("the request names no document");
@@ -505,6 +505,10 @@ async function changesRefusedForANewVersion(
   const press = async ({ x, y }: Spot) => {
     if (by === "tap") {
       await page.touchscreen.tap(x, y);
+      return;
+    }
+    if (by === "click") {
+      await page.mouse.click(x, y);
       return;
     }
     await expect(send).toBeFocused();
@@ -538,6 +542,7 @@ async function changesRefusedForANewVersion(
   await expect(send).not.toHaveAttribute("aria-disabled", "true");
   const moved = await centreOf(send);
   if (by === "tap") expect(Math.hypot(moved.x - spot.x, moved.y - spot.y)).toBeLessThan(100);
+  if (by === "click") expect(Math.hypot(moved.x - spot.x, moved.y - spot.y)).toBeGreaterThan(24);
   await press(moved);
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
   expect(await stateOf(asked)).toBe("open");
@@ -563,6 +568,20 @@ test("Enter pressed again on the Send request for changes that Dispatch refused 
   const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
   await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
   await changesRefusedForANewVersion(page, asked, card, "Enter");
+});
+
+// SLOW(>=2s): seeds a document, saves a second version under the open request, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("a click on the Send request for changes at its new place, after Dispatch refused it for a new version, stores nothing until a second after the new version is drawn", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await approval("Ledger");
+  await page.goto(`/?item=${asked}`);
+  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
+  await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
+  await changesRefusedForANewVersion(page, asked, card, "click");
 });
 
 test.describe("on a phone", () => {
