@@ -657,10 +657,11 @@ func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.
 	}
 }
 
-// TestAnOwedPassWhoseRestIsOverFiveMinutesNamesThatWaitWhenItKeepsFailing: an owed pass whose apply takes 3 min and
-// fails rests twice that, 6 min, longer than the five-minute cap, so its wait is the rest from the first failure. The
-// error line that the wait reached its longest names that wait, 6 min, not five minutes (INFRA-9179).
-func TestAnOwedPassWhoseRestIsOverFiveMinutesNamesThatWaitWhenItKeepsFailing(t *testing.T) {
+// TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes: an owed pass whose apply takes 3 min and fails
+// rests twice that, 6 min, longer than five minutes. Its retry waits five minutes from the failure, not the rest: the
+// interval between retries is at most five minutes (INFRA-3570 R39). The error line that the wait reached its longest
+// comes at the first failure and names five minutes.
+func TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes(t *testing.T) {
 	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")
 	last := r.passed("intake.ControllerTick", 0, 0)
@@ -674,13 +675,13 @@ func TestAnOwedPassWhoseRestIsOverFiveMinutesNamesThatWaitWhenItKeepsFailing(t *
 	})
 	r.owe(1)
 	failed := r.next("the apply that takes 3 min and fails")
-	retryAt := failed.at.Add(3 * time.Minute).Add(6 * time.Minute)
-	r.armedAt("the retry 6 min after the failure, twice the failed pass's 3 min", retryAt)
+	retryAt := failed.at.Add(3 * time.Minute).Add(5 * time.Minute)
+	r.armedAt("the retry five minutes after the failure, though the failed pass's rest is 6 min", retryAt)
 	capped := linesOf(t, r.logs, owedPassCappedMsg)
-	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(1) || capped[0]["every"] != float64(6*time.Minute) {
-		t.Fatalf("the loop wrote %d lines %q (%v), want one error naming one failure and the wait of 6 min: %s", len(capped), owedPassCappedMsg, capped, r.logs.String())
+	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(1) || capped[0]["every"] != float64(5*time.Minute) {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one error naming one failure and the wait of five minutes: %s", len(capped), owedPassCappedMsg, capped, r.logs.String())
 	}
-	r.appliedAt("the retry 6 min after the failure", retryAt, last)
+	r.appliedAt("the retry five minutes after the failure", retryAt, last)
 }
 
 // TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere: an owed pass fails three times in a row, and then a rank
@@ -733,6 +734,53 @@ func TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere(t *testing.T) {
 	}
 	if lines := linesOf(t, r.logs, owedPassCappedMsg); len(lines) != 0 {
 		t.Fatalf("the loop wrote %d lines %q, want none: no wait reached five minutes: %s", len(lines), owedPassCappedMsg, r.logs.String())
+	}
+}
+
+// TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountRunsEndsItsFailuresThere: the owed pass fails on count
+// 1, count 2 is owed, and while the try of count 2 runs, a rank read's pass pays count 1. That try fails too. The
+// failures on count 1 end there, with the line that names the other pass, and the failure on count 2 starts a new run
+// of one failure: its warning names one failure, and its retry waits the rest, 2 s, not twice that.
+func TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountRunsEndsItsFailuresThere(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	paid := make(chan admit.PassReport, 1)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		switch n {
+		case 1:
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		case 2:
+			paid <- r.passed("admit.Recover", 0, 1)
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.owe(2)
+	second := r.appliedAt("the try of count 2, the rest after the first failure", first.at.Add(2*time.Second), last)
+	if count := r.countOf(second.eventID); count != 2 {
+		t.Fatalf("the second try pays count %d, want 2", count)
+	}
+	rank := testwait.Receive(t, "the rank read's pass that paid count 1", paid)
+	r.armedAt("the retry of count 2, the rest after its failure", second.at.Add(2*time.Second))
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "another pass" {
+		t.Fatalf("the loop wrote %d lines %q once another pass paid count 1 during the next try, want one, naming the one failure and the other pass: %s",
+			len(ended), owedPassRecoveredMsg, r.logs.String())
+	}
+	warned := linesOf(t, r.logs, loadOwedFailedMsg)
+	if len(warned) != 2 || warned[0]["failures"] != float64(1) || warned[1]["failures"] != float64(1) {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one warning at the first failure of each run: %s", len(warned), loadOwedFailedMsg, warned, r.logs.String())
+	}
+	r.appliedAt("the retry of count 2, which applies", second.at.Add(2*time.Second), rank)
+	r.quiet()
+	r.unarmed("the timer once the retry paid count 2")
+	r.end()
+	if lines := linesOf(t, r.logs, owedPassRecoveredMsg); len(lines) != 2 || lines[1]["failures"] != float64(1) || lines[1]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q, want the second to name the one failure of count 2 and the owed pass: %s", len(lines), owedPassRecoveredMsg, r.logs.String())
 	}
 }
 
