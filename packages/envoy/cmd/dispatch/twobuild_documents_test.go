@@ -787,16 +787,24 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Run(strconv.Itoa(worker), func(t *testing.T) {
 				t.Parallel()
 				step := "creating its issue"
+				started := time.Now()
+				var issueTime, fileTime, uploadTime, longestUpload time.Duration
+				var uploads, bytes int
+				defer func() {
+					t.Logf("corpus writes: %s worker %d wall=%s issue=%s file_and_filter=%s upload=%s max_upload=%s documents=%d bytes=%d", writer.name, worker, time.Since(started), issueTime, fileTime, uploadTime, longestUpload, uploads, bytes)
+				}()
 				defer func() {
 					if t.Failed() {
 						t.Logf("worker %d ended while %s", worker, step)
 					}
 				}()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
+				issueTime = time.Since(started)
 				artifacts := "/api/v1/issues/" + holder + "/artifacts"
 				for index := worker; index < len(files); index += workers {
 					file := files[index]
 					step = "reading " + file
+					fileBegan := time.Now()
 					var markdown []byte
 					var err error
 					testwait.Returns(t, "the read of "+file, func() { markdown, err = os.ReadFile(filepath.Join(writer.corpus, file)) })
@@ -804,15 +812,24 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						t.Fatalf("read %s: %v", file, err)
 					}
 					if corpusSkips(file, markdown) || (file == linkedImagesCorpus && !reader.manifest.readsLinkedImages()) {
+						fileTime += time.Since(fileBegan)
 						continue
 					}
 					if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
+						fileTime += time.Since(fileBegan)
 						t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
 						continue
 					}
 					name := fmt.Sprintf("corpus-%d.md", index)
 					step = "uploading " + file
+					fileTime += time.Since(fileBegan)
+					uploadBegan := time.Now()
 					artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
+					elapsed := time.Since(uploadBegan)
+					uploadTime += elapsed
+					longestUpload = max(longestUpload, elapsed)
+					uploads++
+					bytes += len(markdown)
 					if version != 1 {
 						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
 					}

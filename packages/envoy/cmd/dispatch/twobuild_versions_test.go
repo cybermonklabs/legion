@@ -2028,10 +2028,17 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 	t.Helper()
 	var problems []string
 	var cliReads time.Duration
+	var sqlBegan time.Time
+	defer func() {
+		if !sqlBegan.IsZero() {
+			t.Logf("delta phase: SQL hashes and verdict took %s", time.Since(sqlBegan))
+		}
+	}()
 	type cliRead struct{ subject, number, text string }
 	for _, reader := range readers {
 		var reads []cliRead
 		var calls [][]string
+		apiBegan := time.Now()
 		for _, version := range document.versions {
 			n := strconv.Itoa(version.number)
 			subject := fmt.Sprintf("the %s reads %s version %d, written by the %s through %s,", reader.name, document.name, version.number, version.writer, version.how)
@@ -2049,12 +2056,16 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 			calls = append(calls, []string{"doc-read", "--issue", issue, "--artifact", document.id, "--version", n})
 		}
 		homes := make([]string, cliReadsAtOnce)
+		t.Logf("delta phase: %s API %d versions took %s", reader.name, len(calls), time.Since(apiBegan))
+		homeBegan := time.Now()
 		for index := range homes {
 			homes[index] = t.TempDir()
 		}
 		began := time.Now()
+		t.Logf("delta phase: %s CLI home setup took %s", reader.name, time.Since(homeBegan))
 		runs := reader.cli.runAll(t, reader.process, homes, calls)
 		cliReads += time.Since(began)
+		t.Logf("delta phase: %s CLI %d versions took %s", reader.name, len(runs), time.Since(began))
 		for index, run := range runs {
 			if read := reads[index]; run.code != 0 || strings.HasPrefix(run.stdout, "File ") || !strings.Contains(run.stdout, read.text) {
 				problems = append(problems, fmt.Sprintf("%s through its CLI (dispatch doc-read --version %s) as\n%s\nwant the text written", read.subject, read.number, run))
@@ -2062,6 +2073,9 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 		}
 	}
 	for _, version := range document.versions {
+		if sqlBegan.IsZero() {
+			sqlBegan = time.Now()
+		}
 		sum := sha256.Sum256([]byte(version.text))
 		want := hex.EncodeToString(sum[:])
 		if found := queryRows(t, builds, "read a version's SHA-256", `select coalesce(artifact_version_text_sha256($1::uuid, $2), '')`, document.id, version.number); len(found) != 1 || found[0] != want {
@@ -2137,22 +2151,41 @@ func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 
 func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument) (*twoBuilds, passBuild, time.Time, time.Duration) {
 	t.Helper()
+	started := time.Now()
+	last := started
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("delta phase: %s took %s (total %s)", name, now.Sub(last), now.Sub(started))
+		last = now
+	}
+	t.Cleanup(func() { phase("case cleanup") })
 	builds := newTwoBuilds(t)
+	phase("fixture")
 	dispatchSlots.reserve(t, 2)
+	phase("slot reservation")
 	began := time.Now()
 	reading := passBuild{name: builds.previousName(), process: builds.startPrevious(t, versionPassEvery200ms()), cli: builds.previousCLI()}
+	phase("previous boot")
 	requireReadingBuildReadsDeltas(t, builds)
+	phase("reader registration")
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms()), cli: builds.currentCLI(t)}
+	phase("current boot")
 
 	project := uniqueProjectKey(t, key)
 	reading.process.createProject(t, project, "Delta rows the reading build reads")
 	issue, _ := createDocument(t, reading.process, project, "The reading build reads every delta row", "# Delta rows\n\nThe spec of the reading build's reads.\n")
 	builders := []passBuild{reading, current}
+	phase("project and issue")
 	writePassVersions(t, issue, builders, document, 1, passDocumentVersions/2)
+	phase("versions 1 through 20")
 	waitForVersionPass(t, builds.database)
+	phase("first version pass")
 	writePassVersions(t, issue, builders, document, passDocumentVersions/2+1, passDocumentVersions)
+	phase("versions 21 through 40")
 	waitForVersionPass(t, builds.database)
 	assertVersionForms(t, builds.database)
+	phase("second wait and version-form census")
+	defer phase("readback return")
 	return builds, reading, began, readPassVersions(t, builds, issue, builders, document)
 }
 
