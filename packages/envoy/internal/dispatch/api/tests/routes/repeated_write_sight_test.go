@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -34,12 +35,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const writtenRowsSQL = `select format('%s issues, %s comments, %s questions, %s projects, %s asks, %s documents, %s versions',
+	(select count(*) from issues), (select count(*) from comments), (select count(*) from going_requests), (select count(*) from projects),
+	(select count(*) from asks), (select count(*) from artifacts), (select count(*) from artifact_versions))`
+
+const storedNamesSQL = `select array_agg(name) from (
+	select key from projects union all select key from issues union all select title from issues
+	union all select id::text from artifacts union all select id::text from asks
+	union all select id::text from comments union all select body from comments
+) stored(name) where length(name) > 3`
+
+const unboundFixtureStatement = `select set_config('statement_timeout', '0', true)`
+
 func countWritten(t *testing.T, database *store.Store) (written string) {
 	t.Helper()
 	defer testwait.RepeatCost(t, "durable-count").End()
-	if err := database.Pool.QueryRow(t.Context(), `select format('%s issues, %s comments, %s questions, %s projects, %s asks, %s documents, %s versions',
-		(select count(*) from issues), (select count(*) from comments), (select count(*) from going_requests), (select count(*) from projects),
-		(select count(*) from asks), (select count(*) from artifacts), (select count(*) from artifact_versions))`).Scan(&written); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), writtenRowsSQL).Scan(&written); err != nil {
 		t.Fatalf("count what the writes stored: %v", err)
 	}
 	return written
@@ -56,17 +67,36 @@ func settleWrites(t *testing.T, served *api.ServerForTest) {
 	}
 }
 
-func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
+func hideRepeatProjects(t *testing.T, database *store.Store) (projects []byte, names []string, written string) {
 	t.Helper()
-	defer testwait.RepeatCost(t, "stored-names").End()
-	if err := database.Pool.QueryRow(t.Context(), `select array_agg(name) from (
-		select key from projects union all select key from issues union all select title from issues
-		union all select id::text from artifacts union all select id::text from asks
-		union all select id::text from comments union all select body from comments
-	) stored(name) where length(name) > 3`).Scan(&names); err != nil {
-		t.Fatalf("read the names that an answer may not hold: %v", err)
+	defer testwait.RepeatCost(t, "project-hide").End()
+	var batch pgx.Batch
+	batch.Queue(`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&projects) })
+	batch.Queue(storedNamesSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&names) })
+	batch.Queue(writtenRowsSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&written) })
+	store.QueueExec(&batch, "turn the statement_timeout off for the fixture write", unboundFixtureStatement)
+	store.QueueExec(&batch, "make every project a stranger's",
+		`update projects set owner = 'stranger@example.com', visibility = 'private'`)
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, &batch).Close()
+	}); err != nil {
+		t.Fatalf("read the stored state and hide every project: %v", err)
 	}
-	return names
+	return projects, names, written
+}
+
+func restoreRepeatProjects(t *testing.T, database *store.Store, before []byte) {
+	t.Helper()
+	defer testwait.RepeatCost(t, "project-restore").End()
+	var batch pgx.Batch
+	store.QueueExec(&batch, "turn the statement_timeout off for the fixture write", unboundFixtureStatement)
+	store.QueueExec(&batch, "restore every project as it was", `update projects p
+		set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+	if err := database.Pool.SendBatch(context.Background(), &batch).Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
@@ -188,30 +218,13 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			mark("first-write")
 			settleWrites(t, tour.Served)
 			mark("settle")
-			var before []byte
-			snapshot := testwait.RepeatCost(t, "project-snapshot")
-			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
-			snapshot.End()
-			mark("project-snapshot")
+			before, hidden, written := hideRepeatProjects(t, tour.Database)
+			mark("hide-read-batch")
 			restore := func() {
 				at = time.Now()
-				restoring := testwait.RepeatCost(t, "project-restore")
-				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
-					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
-				restoring.End()
+				restoreRepeatProjects(t, tour.Database, before)
 				mark("restore")
 			}
-			hidden := namesOfStoredRows(t, tour.Database)
-			mark("read-hidden-names")
-			written := countWritten(t, tour.Database)
-			mark("read-before-count")
-			hiding := testwait.RepeatCost(t, "project-hide")
-			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
-			hiding.End()
-			mark("hide")
 			defer restore()
 			again := tour.Send(t, route, request, key)
 			mark("hidden-repeat")
