@@ -378,6 +378,16 @@ _PARTS = {
             "source_tree",
         ],
     ),
+    "search_rerank_test": _part(
+        ["search_rerank"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "task_take_races_test": _part(
         ["task_take_races"],
         check = _SKIPS_CHECK,

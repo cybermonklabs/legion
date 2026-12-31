@@ -94,6 +94,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
+	boot = collectBootSearchReranker(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
 	boot = collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
