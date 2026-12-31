@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -111,8 +112,8 @@ func answering(first agentloop.Decision, several bool, later ...string) func(int
 			return yes()
 		case call == 1:
 			return no()
-		case id == "change" && call-2 < len(later):
-			return picked(later[call-2], 0.8)
+		case slices.Contains([]string{changeID(2), changeID(3), changeID(4)}, id) && int(id[len(id)-1]-'2') < len(later):
+			return picked(later[id[len(id)-1]-'2'], 0.8)
 		}
 		return picked(noRoute, 0.9)
 	}
@@ -245,33 +246,38 @@ func TestWordsThatAskNoWriteChooseNoOperation(t *testing.T) {
 	}
 }
 
-func TestTheWordsAreReadChangeByChangeUpToTheFourth(t *testing.T) {
+func TestEveryFurtherChangeUpToTheFourthIsAskedInOneSecondCall(t *testing.T) {
 	t.Parallel()
 	chosen, calls, err := choose(t, answering(picked(changeIssue, 0.8), true, resolveAsk, noRoute), Request{Words: "close DEMO-1 and resolve its ask"})
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, resolveAsk}) {
 		t.Fatalf("chosen = %v, %v; want the change, then the ask's resolution", chosen, err)
 	}
-	if len(calls) != 3 {
-		t.Fatalf("%d calls; want the first change, the second, and the answer that there is no third", len(calls))
+	if len(calls) != 2 {
+		t.Fatalf("%d calls; want the first change, then one call for every further change", len(calls))
 	}
-	second := calls[1].questions["change"]
+	if ids := slices.Sorted(maps.Keys(calls[1].questions)); !slices.Equal(ids, []string{changeID(2), changeID(3), changeID(4)}) {
+		t.Errorf("the second call asks %v; want which write makes each change after the first, up to the fourth", ids)
+	}
+	second := calls[1].questions[changeID(2)]
 	if got := offered(t, second); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, noRoute) {
 		t.Errorf("the second change offers %v; want every write and an explicit none", got)
 	}
 	if said := optionsOf(t, second); !strings.HasPrefix(said[changeIssue], "The write chosen for change 1. Change an issue.") || said[noRoute] != "None: `request` asks for fewer than 2 changes." {
 		t.Errorf("the second change offers %q and %q; want the write chosen for the first change named by it, and none as fewer changes", said[changeIssue], said[noRoute])
 	}
-	if !strings.Contains(second.Instructions, "Change 1 is made by this write: Change an issue.") || !strings.Contains(second.Instructions, "Which write makes change number 2?") {
-		t.Errorf("the second change does not name the write of the first and ask for the second: %q", second.Instructions)
-	}
-	third := calls[2].questions["change"]
-	if !strings.Contains(third.Instructions, "Change 1 is made by this write: Change an issue.") || !strings.Contains(third.Instructions, "Change 2 is made by this write: Resolve an ask.") ||
-		!strings.Contains(third.Instructions, "Which write makes change number 3?") {
-		t.Errorf("the third change does not name the writes of both changes before it: %q", third.Instructions)
+	for number := 2; number <= maxWrites; number++ {
+		asked := calls[1].questions[changeID(number)].Instructions
+		if !strings.Contains(asked, "Change 1 is made by this write: Change an issue.") || !strings.Contains(asked, fmt.Sprintf("Which write makes change number %d?", number)) {
+			t.Errorf("change %d does not name the write of the first and ask for its own: %q", number, asked)
+		}
 	}
 	chosen, calls, err = choose(t, answering(picked(changeIssue, 0.8), true, createIssue, resolveAsk, retractAsk, messageAgent), Request{Words: "do five things"})
-	if err != nil || !slices.Equal(chosen, []string{changeIssue, createIssue, resolveAsk, retractAsk}) || len(calls) != maxWrites {
-		t.Fatalf("chosen = %v, %v after %d calls; want the writes of the first four changes after four calls", chosen, err, len(calls))
+	if err != nil || !slices.Equal(chosen, []string{changeIssue, createIssue, resolveAsk, retractAsk}) || len(calls) != 2 {
+		t.Fatalf("chosen = %v, %v after %d calls; want the writes of the first four changes after two calls", chosen, err, len(calls))
+	}
+	chosen, _, err = choose(t, answering(picked(changeIssue, 0.8), true, noRoute, resolveAsk), Request{Words: "close DEMO-1"})
+	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
+		t.Fatalf("chosen = %v, %v; want the changes to end at the first that is none", chosen, err)
 	}
 }
 
@@ -282,8 +288,8 @@ func TestAChangeThatAChosenWriteMakesIsNotChosenTwiceAndTheNextIsStillRead(t *te
 		want  []string
 		calls int
 	}{
-		"a second change of the same issue and a third write": {[]string{changeIssue, resolveAsk, noRoute}, []string{changeIssue, resolveAsk}, 4},
-		"a second change of the same issue alone":             {[]string{changeIssue, noRoute}, []string{changeIssue}, 3},
+		"a second change of the same issue and a third write": {[]string{changeIssue, resolveAsk, noRoute}, []string{changeIssue, resolveAsk}, 2},
+		"a second change of the same issue alone":             {[]string{changeIssue, noRoute}, []string{changeIssue}, 2},
 		"no second change": {[]string{noRoute}, []string{changeIssue}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
