@@ -1,7 +1,9 @@
 package requests
 
 import (
+	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -171,6 +173,45 @@ func TestALargeCommandCostsTheRedactionNoMoreThanItRecords(t *testing.T) {
 	}
 	if len(got) != record.MaxCommandArguments || got[0] != strings.Repeat("a", 256) || got[1] != strings.Repeat("a", 250)+"[redac" {
 		t.Errorf("logged %d arguments, the first two %d and %d bytes; want 32, 256 a's, then 250 a's and the marker's start", len(got), len(got[0]), len(got[1]))
+	}
+}
+
+// TestTheRedactionOfAnArgumentAllocatesNoMoreForManyMatches: a stored JSON value can hold one string
+// many times, or many strings that overlap in one argument, and each release redacts 32 arguments.
+// What the redaction of one argument allocates is bounded by the argument's length, whatever number
+// of values match in it and at whatever number of places.
+//
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the redaction, which every goroutine's allocations count in.
+func TestTheRedactionOfAnArgumentAllocatesNoMoreForManyMatches(t *testing.T) {
+	var differing strings.Builder
+	for i := range record.MaxCommandArgumentBytes / 4 {
+		fmt.Fprintf(&differing, "%04x", i*1031)
+	}
+	var overlapping []string
+	for from := range differing.Len() {
+		for to := from + minRedactedBytes; to <= differing.Len(); to++ {
+			overlapping = append(overlapping, differing.String()[from:to])
+		}
+	}
+	for _, row := range []struct {
+		name, arg string
+		values    []string
+	}{
+		{"1,024 equal values", strings.Repeat("a", record.MaxCommandArgumentBytes), repeated(1024, strings.Repeat("a", minRedactedBytes))},
+		{"every run of eight bytes or more of the argument", differing.String(), overlapping},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got := redactArgument(row.arg, row.values)
+			runtime.ReadMemStats(&after)
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<10 {
+				t.Errorf("the redaction of %d bytes by %d values allocated %d bytes; want at most 64 KiB", len(row.arg), len(row.values), allocated)
+			}
+			if got != "[redacted]" {
+				t.Errorf("the argument is redacted as %q; want one mark", got)
+			}
+		})
 	}
 }
 

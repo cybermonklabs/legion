@@ -153,7 +153,7 @@ func brokerLines(t *testing.T, with func(slog.Handler) slog.Handler, message str
 	t.Helper()
 	var alone, through logtest.Buffer
 	lineOf(t, logging.NewCloudHandler(&alone), with, message, attrs...)
-	lineOf(t, logging.NewCloudHandler(Writer(&through)), with, message, attrs...)
+	lineOf(t, logging.NewCloudHandlerThrough(&through, Writer), with, message, attrs...)
 	return alone.String(), through.String()
 }
 
@@ -366,7 +366,7 @@ func TestTheMaskMasksEveryPlaceAPlaceholderReachesALine(t *testing.T) {
 		alone, through := 0, 0
 		var plain, masked logtest.Buffer
 		lineOf(t, logging.NewCloudHandler(&plain), nil, "a line", "value", valuerOnce{&alone})
-		lineOf(t, logging.NewCloudHandler(Writer(&masked)), nil, "a line", "value", valuerOnce{&through})
+		lineOf(t, logging.NewCloudHandlerThrough(&masked, Writer), nil, "a line", "value", valuerOnce{&through})
 		if alone != 1 || through != 1 {
 			t.Errorf("the value was read %d times alone and %d times through the mask; want once each", alone, through)
 		}
@@ -493,6 +493,18 @@ func TestTheMaskWritesALineThatIsNoJSONObjectAsNotJSON(t *testing.T) {
 				t.Errorf("the mask wrote %q; want %q", out.String(), c.want)
 			}
 		})
+	}
+}
+
+func TestALineWithAnUnclosedStringReachesTheCredentialMaskAsNotJSON(t *testing.T) {
+	var out bytes.Buffer
+	var mask io.Writer
+	logging.NewCloudHandlerThrough(&out, func(w io.Writer) io.Writer {
+		mask = Writer(w)
+		return mask
+	})
+	if _, err := io.WriteString(mask, `{"message":"`+held+"\n"); err != nil || out.String() != NotJSON+"\n" {
+		t.Errorf("the line is written as %q, %v; want %s", out.String(), err, NotJSON)
 	}
 }
 
@@ -635,7 +647,7 @@ func TestHidePeerBytesHidesFromTheFirstQuotationMark(t *testing.T) {
 
 func TestStandardLogCutsSplitsAndMasksALibrarysLine(t *testing.T) {
 	var out logtest.Buffer
-	library := log.New(StandardLog(slog.New(logging.NewCloudHandler(Writer(&out)))), "", 0)
+	library := log.New(StandardLog(slog.New(logging.NewCloudHandlerThrough(&out, Writer))), "", 0)
 	long := held + " " + strings.Repeat("x", 300)
 	library.Print(long)
 	library.Print(long + "\nsecond line " + held + "\nthird line")

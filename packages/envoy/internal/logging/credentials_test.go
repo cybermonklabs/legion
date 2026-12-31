@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,14 +126,18 @@ func TestTheCloudHandlerMasksACredentialOfEveryFormInEveryPlaceOfALine(t *testin
 	}
 }
 
-func TestTheCloudHandlerMasksTwoCredentialsWithNothingBetweenThemAsOne(t *testing.T) {
+func TestTheCloudHandlerMasksACredentialInBytesWhoseBase64OpensAsAnotherDoes(t *testing.T) {
 	t.Parallel()
-	for _, first := range credentialformtest.Planteds(t) {
-		for _, second := range credentialformtest.Planteds(t) {
-			_, got := lineOf(t, func(l *slog.Logger) { l.Error("a line", "error", errors.New("a "+first.Text+second.Text+" z")) })
-			if want := "a " + credentialform.Mark + " z"; got["error"] != want {
-				t.Errorf("%s and then %s are written as %q, want %q", first.Name, second.Name, got["error"], want)
-			}
+	accessKeyID := strings.Join([]string{"AK", "IA", "NOTASECRET000000"}, "")
+	opening, err := base64.StdEncoding.DecodeString(accessKeyID)
+	if err != nil {
+		t.Fatalf("the access key id is no base64, so no bytes are written as it: %v", err)
+	}
+	for _, planted := range credentialformtest.Planteds(t) {
+		_, got := lineOf(t, func(l *slog.Logger) { l.Error("a line", "value", slices.Concat(opening, []byte(planted.Text))) })
+		want, _ := credentialform.Mask(base64.StdEncoding.EncodeToString(slices.Concat(opening, []byte(credentialform.Mark))))
+		if got["value"] != want {
+			t.Errorf("bytes that open as an access key id in base64 and hold %s are written as %q, want %q", planted.Name, got["value"], want)
 		}
 	}
 }

@@ -71,14 +71,15 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 // every such run before it writes anything, so two secrets that overlap are one run with no tail of
 // either left over, and a marker the replacement writes is never matched again.
 func redactArgument(arg string, values []string) string {
-	secrets := credentialform.Spans(arg)
+	ends := make([]int, len(arg))
+	hide := func(from, to int) { ends[from] = max(ends[from], to) }
 	for _, value := range values {
 		for at := 0; at < len(arg); {
 			found := strings.Index(arg[at:], value)
 			if found < 0 {
 				break
 			}
-			secrets = append(secrets, credentialform.Span{From: at + found, To: at + found + len(value)})
+			hide(at+found, at+found+len(value))
 			at += found + 1
 		}
 	}
@@ -86,13 +87,19 @@ func redactArgument(arg string, values []string) string {
 		for _, value := range values {
 			for k := min(len(value)-1, len(arg)); k > 0; k-- {
 				if strings.HasSuffix(arg, value[:k]) {
-					secrets = append(secrets, credentialform.Span{From: len(arg) - k, To: len(arg)})
+					hide(len(arg)-k, len(arg))
 					break
 				}
 			}
 		}
 		if match := knownCredentialAtCut.FindStringIndex(arg); match != nil {
-			secrets = append(secrets, credentialform.Span{From: match[0], To: match[1]})
+			hide(match[0], match[1])
+		}
+	}
+	secrets := credentialform.Spans(arg)
+	for from, to := range ends {
+		if to > 0 {
+			secrets = append(secrets, credentialform.Span{From: from, To: to})
 		}
 	}
 	return credentialform.Replace(arg, secrets)

@@ -23,7 +23,7 @@ func (m credentialMask) Write(line []byte) (int, error) {
 }
 
 func maskLine(line string) (masked string, held bool) {
-	mayHold := credentialform.MayHold(line) || strings.Contains(line, `\u`) || strings.Contains(line, `\/`)
+	mayHold := credentialform.MayHold(line) || strings.Contains(line, `\u`)
 	var out strings.Builder
 	kept := 0
 	for at := 0; ; {
@@ -33,14 +33,8 @@ func maskLine(line string) (masked string, held bool) {
 		}
 		start := at + opening
 		at = stringEnd(line, start)
-		text, ok := "", false
-		if mayHold {
-			text, ok = maskText(line[start:at])
-		}
-		if isKey := line[at] == ':'; !ok && !isKey {
-			text, ok = maskBytes(line[start+1 : at-1])
-		}
-		if ok {
+		isKey := line[at] == ':'
+		if text, ok := maskString(line[start:at], isKey, mayHold); ok {
 			out.WriteString(line[kept:start])
 			quoted, _ := jsontext.AppendQuote(nil, text)
 			out.Write(quoted)
@@ -67,13 +61,27 @@ func stringEnd(line string, start int) int {
 	}
 }
 
-func maskText(quoted string) (masked string, held bool) {
-	text := quoted[1 : len(quoted)-1]
-	if strings.IndexByte(text, '\\') >= 0 {
-		unquoted, _ := jsontext.AppendUnquote(nil, quoted)
-		text = string(unquoted)
+func maskString(quoted string, isKey, mayHold bool) (masked string, held bool) {
+	if !isKey {
+		masked, held = maskBytes(quoted[1 : len(quoted)-1])
 	}
-	return credentialform.Mask(text)
+	if !mayHold {
+		return masked, held
+	}
+	if !held {
+		masked = unquote(quoted)
+	}
+	masked, heldInText := credentialform.Mask(masked)
+	return masked, held || heldInText
+}
+
+func unquote(quoted string) string {
+	text := quoted[1 : len(quoted)-1]
+	if strings.IndexByte(text, '\\') < 0 {
+		return text
+	}
+	unquoted, _ := jsontext.AppendUnquote(nil, quoted)
+	return string(unquoted)
 }
 
 func maskBytes(encoded string) (masked string, held bool) {
