@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ctxlock"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
 // SessionCredentialConfig names the HTTP origin and the session to trade for. Origin is
@@ -93,10 +94,7 @@ func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) 
 	if err != nil {
 		return nil, err
 	}
-	if err := client.bindPrincipal(ctx); err != nil {
-		return nil, err
-	}
-	return client, nil
+	return client, client.bindPrincipal(ctx)
 }
 
 func sessionEnvironment(getenv func(string) string) func(string) string {
@@ -126,6 +124,35 @@ func (c *SessionCredential) cacheKey(client *SessionClient) sessionCacheKey {
 	return key
 }
 
+func (c *SessionCredential) heldThroughIdentityOutage(ctx context.Context, client *SessionClient, err error) bool {
+	if ctx.Err() != nil || !retryableIdentityRead(err) || client == nil || client.selection == "" ||
+		c.held == nil || c.client == nil || client.selection != c.client.selection {
+		return false
+	}
+	key := c.cacheKey(client)
+	key.Principal = c.clientKey.Principal
+	now := c.client.Client.Now()
+	left := c.held.token.Expiry.Sub(now)
+	if key != c.clientKey || left <= 0 || key.Scope == oauthwire.ScopeRead && left < sessionReadLeastLife {
+		return false
+	}
+	c.client.Client.logf(ctx, "the identity could not be read to refill the session's broker token; the live token in hand serves until it can")
+	return true
+}
+
+func retryableIdentityRead(err error) bool {
+	var status *googleidentity.StatusError
+	if errors.As(err, &status) {
+		return status.Status/100 == 5
+	}
+	var request *url.Error
+	if errors.As(err, &request) && request.Op == "parse" {
+		return false
+	}
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network)
+}
+
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
 	waits, stop := context.WithTimeout(ctx, deviceLoginAttempt)
 	defer stop()
@@ -142,6 +169,9 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	getenv := sessionEnvironment(c.cfg.Getenv)
 	client, err := c.makeClient(ctx, getenv)
 	if err != nil {
+		if c.heldThroughIdentityOutage(ctx, client, err) {
+			return c.held, nil
+		}
 		return nil, err
 	}
 	if c.deviceKey != "" && client.deviceKey != "" && c.deviceKey != client.deviceKey {

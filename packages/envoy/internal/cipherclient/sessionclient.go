@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -42,6 +43,7 @@ type SessionClient struct {
 	deviceKey       string
 	keyFromIdentity bool
 	person          string
+	selection       string
 }
 
 // BrokerRoute reads only the environment and reports which route it selects: nil where it
@@ -177,12 +179,15 @@ func (s *SessionClient) bindPrincipal(ctx context.Context) error {
 			return err
 		}
 	}
+	parts = append(parts, key)
+	if selection := sessionSourceSelection(*source); selection != nil {
+		s.selection = sessionPrincipalDigest(append(parts, selection...)...)
+	}
 	resolved, identity, err := resolveSessionSource(ctx, *source)
 	if err != nil {
 		return err
 	}
 	*source = resolved
-	parts = append(parts, key)
 	s.cachePrincipal = sessionPrincipalDigest(append(parts, identity...)...)
 	return nil
 }
@@ -190,6 +195,22 @@ func (s *SessionClient) bindPrincipal(ctx context.Context) error {
 func sessionPrincipalDigest(parts ...string) string {
 	data, _ := json.Marshal(parts)
 	return sessionDigest(string(data))
+}
+
+func sessionSourceSelection(source Source) []string {
+	switch current := source.(type) {
+	case *MetadataIdentity:
+		return []string{IdentityMetadata, current.environment()(googleidentity.MetadataHostVar), current.Audience, strconv.FormatBool(current.FromBroker)}
+	case *PoolIdentity:
+		subject := sessionSourceSelection(current.Subject)
+		if subject == nil {
+			return nil
+		}
+		return append([]string{IdentityPool, current.Audience, current.ServiceAccount, current.TokenAudience,
+			current.SecurityTokenServiceURL, current.IAMCredentialsURL}, subject...)
+	default:
+		return nil
+	}
 }
 
 type resolvedSessionSource struct {
