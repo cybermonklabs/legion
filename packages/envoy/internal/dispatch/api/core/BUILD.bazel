@@ -23,6 +23,7 @@ go_library(
     srcs = [
         "agent_artifacts.go",
         "agent_pods.go",
+        "agent_states_seen.go",
         "agent_stream.go",
         "agent_tokens.go",
         "agents.go",
@@ -607,6 +608,7 @@ go_test(
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",
+        "rank_order_backoff_test.go",
         "refusal_site_test.go",
         "session_use_test.go",
         "write_recipients_test.go",
