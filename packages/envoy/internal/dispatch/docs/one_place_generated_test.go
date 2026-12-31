@@ -18,25 +18,41 @@ const (
 func TestOnePersonsEditsLeaveTheCommentOnItsOwnWords(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
-	for seed := range uint64(onePersonSeeds) {
-		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-			chosen := rand.New(rand.NewPCG(seed, 1))
-			d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
-			comment := d.anchors[0]
-			var steps []string
-			for range onePersonSteps {
-				d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
-					steps = append(steps, onePersonStep(chosen, tree, comment))
-				})
-			}
-			before := liveTree(t, service, d.artifactID)
+	for _, document := range []struct {
+		name  string
+		make  func(t *testing.T) *onePlaceDocument
+		fault func(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string
+	}{
+		{"seed", func(t *testing.T) *onePlaceDocument {
+			return newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
+		}, onePersonFault},
+		{"a column, seed", func(t *testing.T) *onePlaceDocument {
+			d := newOnePlaceText(t, service, "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | blue sky |\n| a2 | red sea |\n\nOther.\n\nTail.\n")
+			d.anchorOnBlocks(t, onePlaceOpenComment, 4, 6)
 			d.settle(t)
-			after, row := persistedProofTree(t, service.store, d.artifactID), d.row(t, comment)
-			if fault := onePersonFault(comment, before, after, row); fault != "" {
-				t.Errorf("seed %d: %s\nthe steps:\n\t%s\nbefore the settlement:\n\t%s\nafter it:\n\t%s\nthe row:\n\t%s", seed, fault,
-					strings.Join(steps, "\n\t"), drawPlaces(before, comment.mark, comment.id), drawPlaces(after, comment.mark, comment.id), row.raw)
-			}
-		})
+			return d
+		}, onePersonColumnFault},
+	} {
+		for seed := range uint64(onePersonSeeds) {
+			t.Run(fmt.Sprintf("%s %d", document.name, seed), func(t *testing.T) {
+				chosen := rand.New(rand.NewPCG(seed, 1))
+				d := document.make(t)
+				comment := d.anchors[0]
+				var steps []string
+				for range onePersonSteps {
+					d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+						steps = append(steps, onePersonStep(chosen, tree, comment))
+					})
+				}
+				before := liveTree(t, service, d.artifactID)
+				d.settle(t)
+				after, row := persistedProofTree(t, service.store, d.artifactID), d.row(t, comment)
+				if fault := document.fault(comment, before, after, row); fault != "" {
+					t.Errorf("%s %d: %s\nthe steps:\n\t%s\nbefore the settlement:\n\t%s\nafter it:\n\t%s\nthe row:\n\t%s", document.name, seed, fault,
+						strings.Join(steps, "\n\t"), drawPlaces(before, comment.mark, comment.id), drawPlaces(after, comment.mark, comment.id), row.raw)
+				}
+			})
+		}
 	}
 }
 
@@ -48,9 +64,12 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 	var own []marked
 	var splittable []int
 	for index, block := range tree.Children {
-		if len(pmdoc.TextContent(block)) > 1 {
+		if block.Type == "paragraph" && len(pmdoc.TextContent(block)) > 1 {
 			splittable = append(splittable, index)
 		}
+	}
+	blocks := onePlaceTextblocks(tree)
+	for _, block := range blocks {
 		for run, node := range block.Children {
 			if carriesOnePlaceMark(node, comment.mark, comment.id) {
 				own = append(own, marked{block, run})
@@ -97,8 +116,8 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 		return fmt.Sprintf("pressed Enter at %d in block %d", at, index)
 	case 3:
 		taken := take()
-		index := chosen.IntN(len(tree.Children))
-		at := paste(tree.Children[index], taken)
+		index := chosen.IntN(len(blocks))
+		at := paste(blocks[index], taken)
 		return fmt.Sprintf("cut %q and pasted it at %d in block %d", taken[0].Text, at, index)
 	case 4:
 		taken := take()
@@ -108,8 +127,8 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 		tree.Children = slices.Insert(tree.Children, index, added)
 		return fmt.Sprintf("cut %q and pasted it as block %d", taken[0].Text, index)
 	default:
-		index := chosen.IntN(len(tree.Children))
-		at := paste(tree.Children[index], []*pmdoc.Node{{Type: "text", Text: " and "}})
+		index := chosen.IntN(len(blocks))
+		at := paste(blocks[index], []*pmdoc.Node{{Type: "text", Text: " and "}})
 		return fmt.Sprintf("pasted unmarked words at %d in block %d", at, index)
 	}
 }
@@ -198,6 +217,34 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	quote = strings.NewReplacer("[", "", "]", "").Replace(quote)
 	if row.quote != quote {
 		return fmt.Sprintf("the quote is %q, want %q", row.quote, quote)
+	}
+	return ""
+}
+
+func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string {
+	part := func(tree *pmdoc.Node, table bool) *pmdoc.Node {
+		return &pmdoc.Node{Type: tree.Type, Children: slices.DeleteFunc(slices.Clone(tree.Children), func(block *pmdoc.Node) bool { return (block.Type == "table") != table })}
+	}
+	draw := func(tree *pmdoc.Node) string {
+		return strings.ReplaceAll(withoutSpace(drawPlaces(tree, comment.mark, comment.id)), "[]", "")
+	}
+	var own string
+	for _, run := range onePersonRuns(part(before, true), comment) {
+		own += withoutSpace(run.text)
+	}
+	switch {
+	case own == "":
+		return onePersonFault(comment, before, after, row)
+	case drawPlaces(before, "", "") != drawPlaces(after, "", ""):
+		return "the settlement changed the text"
+	case row.orphaned:
+		return "the comment is an orphan, though its table holds its words"
+	case draw(part(after, true)) != draw(part(before, true)):
+		return "the marked cells of the table are not the ones that held the comment's words"
+	case strings.Contains(draw(part(after, false)), "["):
+		return "the comment also stands outside its table"
+	case withoutSpace(row.quote) != own:
+		return fmt.Sprintf("the quote is %q, want the words of the marked cells", row.quote)
 	}
 	return ""
 }
