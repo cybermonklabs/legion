@@ -179,7 +179,8 @@ The service refuses, before it hands anything over and also while every place fo
 
 - a source that the caller may not state (error `403`): a Dispatch states `dispatch`, and every other caller `agent`.
   So no agent writes to a role as a person or as another publisher.
-  An envelope's member counts under its exact name alone: `Source` beside `source` states nothing;
+  An envelope's member counts under its exact name alone.
+  One that states it under a second name too, as `Source` beside `source`, is refused with error `400`, or with `403` where its exact `source` is one that the caller may not state;
 
 - an `authority` that is missing, cannot be read, is longer than 16 KiB, is not the one text of what it holds, lacks a member, has a member that this release does not know, or does not fit the subject, a daemon's row or a Dispatch's one scope (`refused`, `forbidden_caller`).
   The caller may repeat such a send once the setup or a program is corrected, while the errors above say that the message itself is wrong.
