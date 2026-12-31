@@ -16,6 +16,14 @@ test("the CLI retries a stop whose marker input failed, then retries its rejecte
   });
   expect(markers().at(-1) ?? "").toMatch(/^owner-proxy example-owner start /);
   expect(run("status").output).toMatchObject({ active: true, stopped: false });
+  const beforeBudgetRefusal = trace().length;
+  expect(run("wake").output).toMatchObject({ stopped: true, sources: {}, work: [] });
+  expect(trace().slice(beforeBudgetRefusal)).toEqual(["heartbeat:0"]);
+  expect(markers().at(-1) ?? "").toMatch(/^owner-proxy example-owner start /);
+  expect(sourceReads()).toEqual(reads);
+  expect(comments()).toBe("");
+
+  fixture.advancePostWindow();
   const beforeUnproven = trace().length;
   expect(run("wake", { hideMarker: "stop" }).output).toMatchObject({ stopped: true, sources: {} });
   expect(trace().slice(beforeUnproven)).toEqual([
@@ -33,7 +41,7 @@ test("the CLI retries a stop whose marker input failed, then retries its rejecte
   expect(trace().slice(beforeReceipt)).toEqual([publish]);
   expect(markers().filter((row) => row.includes(" stop "))).toHaveLength(1);
   expect(sourceReads()).toEqual(reads);
-  expect(comments()).toBe("");
+  expect(comments()).not.toContain("Owner proxy reported");
 });
 
 test("the CLI retries a rejected stop publish even when the ledger already says stopped", () => {

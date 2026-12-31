@@ -33,10 +33,12 @@ export function createHeartbeatFixture() {
   for (const path of [log, calls, sourceCalls, markers, comment]) writeFileSync(path, "");
   writeFileSync(configPath, JSON.stringify(config));
   const preload = join(dir, "downtime-fetch.mjs");
+  let postClock = Date.now();
   writeFileSync(
     preload,
     `import assert from "node:assert/strict";
 import { appendFileSync, readFileSync } from "node:fs";
+Date.now = () => Number(process.env.FIXTURE_POST_CLOCK);
 const workloadToken = "fixture-workload-token";
 globalThis.fetch = async (url, init) => {
   if (url === "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token") {
@@ -163,6 +165,7 @@ if (command === "api") {
           FIXTURE_MARKER_READ_FAIL: options.markerReadFail ? "1" : "0",
           FIXTURE_HIDE_MARKER: options.hideMarker ?? "",
           FIXTURE_MARKER_AT: options.markerAt ?? "",
+          FIXTURE_POST_CLOCK: String(postClock),
         },
       }
     );
@@ -178,6 +181,9 @@ if (command === "api") {
     },
     session,
     run,
+    advancePostWindow: () => {
+      postClock += 5 * 60_000;
+    },
     config,
     configPath,
     saveConfig: () => writeFileSync(configPath, JSON.stringify(config)),
