@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -44,7 +44,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	if read := apitest.ReadDocumentPrecondition(t, handler, artifactID); read.Markdown != unchecked {
 		t.Fatalf("the document after the v2 replacement naming no token = %q, want %q", read.Markdown, unchecked)
 	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 1"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 1"; sample != want {
 		t.Fatalf("after the v2 replacement naming no token the counter reads %q, want %q", sample, want)
 	}
 	versionsBefore++
@@ -87,7 +87,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
 		t.Fatalf("the refused v2 upload wrote: %d versions, want %d", after, versionsBefore+1)
 	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 1"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 1"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the one replacement naming no token, and none of the uploads naming a token", sample, want)
 	}
 }
@@ -135,7 +135,7 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	if code, _ := testserver.RefusalOf(t, first); first.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
 		t.Fatalf("a v2 first upload naming a token = %d %s, want 409 PRECONDITION_FAILED: %s", first.Code, code, first.Body.String())
 	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 1"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 1"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the one multipart replacement naming no token", sample, want)
 	}
 }

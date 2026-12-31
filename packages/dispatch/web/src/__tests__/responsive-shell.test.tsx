@@ -928,7 +928,7 @@ function answerInboxAndSettings(): void {
   api.getPushPublicKey = async () => ({ public_key: null });
   api.getSignIns = async () => ({ signins: [] });
   api.listAgentTokens = async () => [];
-  api.listArchitectureSources = async () => [];
+  api.listProjectArchitectureSources = async () => [];
   api.listProjectDefaultAssignees = async () => [];
 }
 
