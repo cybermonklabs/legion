@@ -13,7 +13,6 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  answerArtifactReviews,
   answerAskAnswers,
   answerAskDeclines,
   answerAskSnoozes,
@@ -22,14 +21,9 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import type {
-  ArtifactReview,
-  InboxRow,
-  Issue,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
+import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
 import * as browserTimings from "../../lib/browser-timings";
@@ -66,6 +60,7 @@ import {
   rowIds,
   selectedIds,
   selectionActions,
+  setInboxViewport,
   shortRow,
   soon,
 } from "./inbox-page-fixture";
@@ -184,7 +179,7 @@ test.each(["page", "drawer"])(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
       await afterFrameAndTasks();
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask?.id))).toEqual(
         new Set(["first", "second", "moved"])
       );
       presentation.mockClear();
@@ -194,7 +189,7 @@ test.each(["page", "drawer"])(
       await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
       await afterFrameAndTasks();
       expect(shortRow("moved")).toHaveTextContent("Updated question");
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask?.id))).toEqual(new Set(["moved"]));
     } finally {
       unmount();
       presentation.mockRestore();
@@ -568,6 +563,7 @@ test("below the split width Request changes on the last approval leaves focus on
     },
     approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
     kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
   });
   const reread = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
@@ -588,21 +584,18 @@ test("below the split width Request changes on the last approval leaves focus on
     slug: "spec",
     versions: [],
   });
-  const written = Promise.withResolvers<ArtifactReview>();
-  const createReview = answerArtifactReviews().mockReturnValue(written.promise);
-  const review: ArtifactReview = {
-    actor: { id: "alice", kind: "user" },
-    artifact_id: "artifact-1",
-    ask_id: only.id,
-    carries_version: null,
-    content_sha256: null,
-    content_sha256_source: null,
-    created_at: only.created_at,
-    id: "review-1",
-    kind: "person",
-    reason: "Name the rollback step.",
-    state: "changes_requested",
-    version: 4,
+  const written = Promise.withResolvers<InboxRow>();
+  const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
+  const reason = "Name the rollback step.";
+  const changesRequested: InboxRow = {
+    ...only,
+    answer: {
+      at: "2026-09-11T03:00:00Z",
+      selected: ["Request changes"],
+      text: reason,
+      user: "alice",
+    },
+    state: "answered",
   };
   const { unmount } = renderInbox();
   try {
@@ -610,22 +603,24 @@ test("below the split width Request changes on the last approval leaves focus on
     await waitFor(() => expect(rowIds()).toEqual([only.id]));
     await user.click(shortRow(only.id));
     const view = await screen.findByTestId("inbox-reading-view");
-    const opener = await (await viewMore(user, view)).findByRole("button", {
-      name: "Request changes",
-    });
+    const opener = await within(view).findByRole("button", { name: "Request changes" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
-    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
-    await user.type(dialog.getByRole("textbox"), review.reason ?? "");
-    const submit = dialog.getByRole("button", { name: "Request changes" });
+    const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
+    await user.type(box, reason);
+    const submit = within(view).getByRole("button", { name: "Send request for changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
+      text: reason,
+    });
     await afterFrameAndTasks();
     expect(submit).toHaveFocus();
 
     getInbox.mockReturnValue(reread.promise);
-    await act(async () => written.resolve(review));
+    await act(async () => written.resolve(changesRequested));
     await waitFor(() => expect(view).not.toBeInTheDocument());
     expect(rowIds()).toEqual([only.id]);
     expect(inbox).toHaveFocus();
@@ -637,11 +632,11 @@ test("below the split width Request changes on the last approval leaves focus on
     expect(inbox).toHaveFocus();
   } finally {
     await act(async () => {
-      written.resolve(review);
+      written.resolve(changesRequested);
       reread.resolve([]);
     });
     unmount();
-    createReview.mockRestore();
+    answerAsk.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -837,11 +832,6 @@ const SNOOZED_ROWS = [
   inboxIssue("ask-c", "CORE-3", "Which name?"),
 ];
 
-async function viewMore(user: UserEvent, view: HTMLElement) {
-  await user.click(within(view).getByRole("button", { name: "More" }));
-  return screen;
-}
-
 function phoneViewport(): () => void {
   const { happyDOM, innerWidth } = window as unknown as {
     happyDOM: { setViewport: (size: { width: number }) => void };
@@ -1010,7 +1000,7 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(shortRow("ask-b"));
     await screen.findByTestId("inbox-reading-view");
-    for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+    for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
       const inStrip = within(strip()).getByRole("button", { name });
       act(() => inStrip.focus());
       await user.keyboard("x");
@@ -1472,9 +1462,7 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
     ).toBeNull();
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -1999,7 +1987,7 @@ test("below the split width a pick whose option draws after a live update took a
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expect(view.querySelector("[data-ask-option]")).toBeNull();
 
-    const unsnooze = (await viewMore(user, view)).getByRole("button", { name: /^Un-snooze / });
+    const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
     act(() => unsnooze.focus());
     served = [open, { ...decision, snoozed_until: null }];
     await act(async () => {
@@ -2043,9 +2031,7 @@ test("below the split width the reader's own Assign to me under Unassigned moves
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2201,7 +2187,6 @@ test("below the split width Escape on the view head's Snooze goes back to the li
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
 
     await user.keyboard("{Escape}");
-    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
     expect(shortRow("ask-b")).toHaveFocus();
@@ -2212,6 +2197,107 @@ test("below the split width Escape on the view head's Snooze goes back to the li
     getIssue.mockRestore();
   }
 });
+
+test("beside the list h on the card head's issue link or its closed More puts the focus on the head's Snooze, and an open More keeps its keys and its Escape", async () => {
+  const width = setInboxViewport({ width: 1440 });
+  const user = userEvent.setup();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?item=ask-a");
+  const onSnooze = () => document.activeElement?.matches("[data-inbox-snooze]") === true;
+
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const head = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>("[data-ask-card] [data-ask-card-head]");
+      if (found?.querySelector("[data-inbox-snooze]") == null) throw new Error("no Snooze yet");
+      return found;
+    });
+    const link = head.querySelector<HTMLElement>("a[data-issue-unit]") as HTMLElement;
+    const more = head.querySelector<HTMLElement>("[data-ask-more]") as HTMLElement;
+    const snoozeFrom = async (from: HTMLElement) => {
+      act(() => from.focus());
+      expect(from).toHaveFocus();
+      await user.keyboard("h");
+      const landed = onSnooze();
+      if (document.activeElement?.getAttribute("aria-expanded") === "true") {
+        await user.keyboard("{Escape}");
+      }
+      return landed;
+    };
+    expect({ link: await snoozeFrom(link), more: await snoozeFrom(more) }).toEqual({
+      link: true,
+      more: true,
+    });
+
+    await user.click(more);
+    const page = within(head).getByRole("menuitem", { name: "Open page" });
+    act(() => page.focus());
+    await user.keyboard("h");
+    expect(page).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{Escape}");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more).toHaveFocus();
+  } finally {
+    unmount();
+    width();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test.each([
+  ["Snooze", "[data-inbox-snooze]"],
+  ["Priority", PRIORITY_TRIGGER_SELECTOR],
+  ["More", "[data-ask-more]"],
+])(
+  "below the split width one Escape on the closed %s of the card's head goes back to the list, and an open one takes its own Escape first",
+  async (_control, selector) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      await user.click(shortRow("ask-b"));
+      const view = await screen.findByTestId("inbox-reading-view");
+      const control = () => {
+        const found = view.querySelector<HTMLElement>(
+          `[data-ask-card] [data-ask-card-head] ${selector}`
+        );
+        if (found === null) throw new Error(`no ${selector} in the card's head`);
+        return found;
+      };
+      await user.click(await waitFor(control));
+      await waitFor(() => expect(control()).toHaveAttribute("aria-expanded", "true"));
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(control()).toHaveAttribute("aria-expanded", "false"));
+      expect(screen.getByTestId("inbox-reading-view")).toBe(view);
+      expect(control()).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      expect(shortRow("ask-b")).toHaveFocus();
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
 
 test("below the split width an open row that leaves on its own brings the list back at its place and says so, with the focus on the body and nothing scrolled", async () => {
   const user = userEvent.setup();
@@ -2488,9 +2574,7 @@ test("below the split width an open row the reader's own Assign to me left in th
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2502,10 +2586,21 @@ test("below the split width an open row the reader's own Assign to me left in th
       },
       rows[1] as InboxRow,
     ];
+    const readsBeforeLanding = getInbox.mock.calls.length;
     await act(async () => {
       save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
       await save.promise;
     });
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBeforeLanding));
+    const landingRead = getInbox.mock.results[readsBeforeLanding]?.value as
+      | Promise<InboxRow[]>
+      | undefined;
+    await act(async () => {
+      await landingRead;
+    });
+    const drawnAfterLanding = await landingRead;
+    expect(drawnAfterLanding?.find((row) => row.id === "ask-oa")?.waiting_on_person).toBe("alice");
+    await afterFrameAndTasks();
     await waitFor(() =>
       expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
     );
@@ -2518,6 +2613,49 @@ test("below the split width an open row the reader's own Assign to me left in th
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?assignee=everyone");
     expect(screen.getByText("This item left your Inbox.")).toBeTruthy();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below the split width an open row the list read after the reader's own Assign to me no longer holds moves the view to the next row and says nothing left", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    orphanAsk("ask-oa", "CORE-3", "First orphan?"),
+    orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const { unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
+    await user.click(shortRow("ask-oa"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-oa"));
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
+    );
+    served = [rows[1] as InboxRow];
+    await act(async () => {
+      save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
+      await save.promise;
+    });
+
+    await waitFor(() => expect(address()).toBe("/?item=ask-ob&assignee=everyone"));
+    expect(screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row")).toBe(
+      "ask-ob"
+    );
+    expect(screen.queryByText("This item left your Inbox.")).toBeNull();
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -2546,9 +2684,7 @@ test("below the split width an open row whose own Assign to me was refused, with
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
-    );
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2939,15 +3075,21 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     expect(stays).toHaveFocus();
   });
 
-  test("the open row is a row: Shift+Tab from the view's scroller onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
+  test("the open row is a row: Tab from the view's scroller onto the card head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     const view = screen.getByTestId("inbox-reading-view");
     const dismiss = view.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c2"]');
     expect(dismiss).not.toBeNull();
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement).toBe(held.mark);
+    const passed: string[] = [];
+    while (document.activeElement !== dismiss && passed.length < 8) {
+      await user.tab();
+      passed.push(placeOf(document.activeElement));
+    }
     await act(afterTask);
-    expect(document.activeElement).toBe(dismiss);
+    expect(document.activeElement, passed.join(" > ")).toBe(dismiss);
+    expect(held.mark.contains(dismiss)).toBe(true);
     const focus = recordFocus();
     restores.push(focus.stop);
     await held.letGo();
@@ -3476,9 +3618,7 @@ test("credential content supplies no target beside a held row", async () => {
         await user.click(shortRow("ask-a"));
         const view = await screen.findByTestId("inbox-reading-view");
         await user.unhover(shortRow("ask-a"));
-        await user.click(
-          (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-1 to me" })
-        );
+        await user.click(within(view).getByRole("button", { name: "Assign CORE-1 to me" }));
         await waitFor(() =>
           expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "alice" }, keyedAttempt)
         );

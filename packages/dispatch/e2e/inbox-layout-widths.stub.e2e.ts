@@ -698,10 +698,7 @@ const PHONE_WINDOWS = [
 /** The most of the window's top that may stand above the opened item's card. */
 const CARD_AT_MOST = 128;
 
-/** The opened item's card, whatever its kind: a question's card or record, an approval's
- *  question, or a thread. */
-const ITEM_CARD =
-  ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-inbox-thread])";
+const ITEM_CARD = ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])";
 
 /** How the reader presses a row: the mouse clicks it and a finger taps it. */
 type Press = "click" | "tap";
@@ -883,18 +880,19 @@ interface CardParts {
   readonly question: { readonly top: number; readonly width: number } | null;
 }
 
-/** The card of `askId` and the pane it stands in (`CardParts`), or null where neither is drawn. */
 function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   return page.evaluate((id): CardParts | null => {
-    const card = [...document.querySelectorAll(`[data-ask-card="${id}"]`)].find(
+    const card = [...document.querySelectorAll(`article[data-ask-card="${id}"]`)].find(
       (element) => element.getClientRects().length > 0
     );
-    const content = card?.closest("[data-inbox-pane-content]");
+    const content = card?.closest('[data-testid="inbox-pane"]');
     if (card === undefined || content === null || content === undefined) return null;
     const style = getComputedStyle(content);
     const box = content.getBoundingClientRect();
     const question = card.querySelector("[data-ask-question]")?.getBoundingClientRect();
-    const asker = card.querySelector("[data-ask-asker-name]")?.getBoundingClientRect();
+    const asker = card
+      .querySelector("[data-ask-byline] [data-byline-name]")
+      ?.getBoundingClientRect();
     const cardBox = card.getBoundingClientRect();
     return {
       askerBottom: asker === undefined ? null : Math.round(asker.bottom),
@@ -1035,7 +1033,7 @@ async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string)
     await page.setViewportSize({ height: HEIGHT, width });
     await page.goto(`/?item=${ask}`);
     const reference = page
-      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref]`)
+      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref="dispatch://CORE-1"]`)
       .filter({ visible: true })
       .first();
     await expect(reference, `${named}: the question's reference`).toBeVisible();

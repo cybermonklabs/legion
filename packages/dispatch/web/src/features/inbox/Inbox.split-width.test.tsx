@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
@@ -80,6 +81,48 @@ test.each([
       answer.resolve(rows);
       await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
       expect(inHead(), "once the list is drawn").toBe(drawn);
+    } finally {
+      unmount();
+      restoreWidth();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test.each([{ width: 1024 }, { width: 1279 }])(
+  "at $width px Previous item and Next item step through the list beside the opened item",
+  async ({ width }) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width });
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which order?"),
+    ];
+    const reads = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listMyReplies").mockResolvedValue({
+        as_of: "2026-10-12T00:00:00Z",
+        limit: 0,
+        offset: 0,
+        rows: [],
+        total: 0,
+      }),
+    ];
+    const { unmount } = renderInbox("/?item=ask-a");
+    const opened = async (id: string) =>
+      expect(within(await screen.findByTestId("inbox-pane")).getByTestId(`ask-${id}`)).toBeTruthy();
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      await opened("ask-a");
+      expect(screen.getByRole("button", { name: "Previous item" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Next item" }));
+      await waitFor(() => opened("ask-b"));
+      expect(screen.getByRole("button", { name: "Next item" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Previous item" }));
+      await waitFor(() => opened("ask-a"));
     } finally {
       unmount();
       restoreWidth();

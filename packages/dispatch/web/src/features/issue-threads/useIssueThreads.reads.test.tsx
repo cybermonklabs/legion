@@ -69,7 +69,13 @@ import {
   useIssueThreads,
 } from "./useIssueThreads";
 
-const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ISSUE = {
+  key: "CORE-1",
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
+  title: "Threads of one issue",
+};
 const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 const AGENT_MESSAGES = (agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
@@ -207,7 +213,12 @@ test("a first page whose threads the daemon started still offers the next page, 
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -336,7 +347,12 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting&type=reply`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -355,7 +371,12 @@ function drawWaiting(client: QueryClient, search = ""): void {
       initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting${search}`]}
     >
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -522,7 +543,12 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -556,7 +582,12 @@ test("the tab counts a handoff as Closed: State Closed lists it and State Open l
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents&state=${state}`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -709,7 +740,12 @@ test("one failed read of the list keeps the rows the other reads returned and sa
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1085,7 +1121,12 @@ test("with every page read, Show more counts the threads left to draw", () => {
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1106,7 +1147,12 @@ test("Retry after one failed read keeps the rows the other reads returned and th
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1434,6 +1480,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
+  client.setQueryData(["subscribers", ISSUE.key], []);
   return client;
 }
 
@@ -1461,7 +1508,7 @@ test.each(["comment", "message", "ask"] as const)(
       render(
         <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads/open?threads=1`]}>
           <QueryClientProvider client={client}>
-            <ThreadsTab issueKey={ISSUE.key} record="open" title={ISSUE.title} />
+            <ThreadsTab issueKey={ISSUE.key} priorities={ISSUE} record="open" title={ISSUE.title} />
           </QueryClientProvider>
         </MemoryRouter>
       );
@@ -1516,7 +1563,12 @@ test("a row far from the screen is held as a line of its subject until it comes 
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={seededClient({ comments: threads })}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1573,7 +1625,12 @@ function drawThreadsTab(count: number): void {
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={seededClient({ comments: threads })}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1698,7 +1755,12 @@ test("a scroll draws the held rows on the screen and two screens above it before
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={seededClient({ comments: threads })}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1913,7 +1975,12 @@ function drawThreads(client: QueryClient, search = "") {
   return render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );

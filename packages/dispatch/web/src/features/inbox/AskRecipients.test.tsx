@@ -867,6 +867,124 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
   }
 });
 
+test("the card's closed Reaches keeps no count of an earlier read of the subscribers once the next read is refused with a 403, as for a reader who lost access", async () => {
+  const page = await renderRecipients({
+    props: { disclosure: true },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const control = section.querySelector<HTMLElement>("[data-ask-reaches]");
+    if (control === null) throw new Error("the card drew no closed Reaches control");
+    expect(within(section).getByRole("button", { expanded: false, name: "Reaches 3" })).toBe(
+      control
+    );
+
+    page.getIssueSubscribers.mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." })
+    );
+    await act(async () => {
+      await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
+    });
+    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(2);
+    expect(
+      within(section).getByRole("button", { expanded: false, name: "Recipients" }),
+      "the closed control, named with no number"
+    ).toBe(control);
+    expect(control.textContent, "the closed control's text").toBe("Recipients");
+    expect(
+      [...control.querySelectorAll("[data-strip-size]")].map((copy) =>
+        copy.getAttribute("data-strip-size")
+      ),
+      "the hidden copies that size the closed control"
+    ).toEqual(["Recipients", "Recipients"]);
+    const alert = within(section).getByRole("alert");
+    expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    page.reopen();
+    await afterFrameAndTasks();
+    await waitFor(() => expect(page.queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
+    const reopened = screen.getByRole("region", { name: "Recipients" });
+    expect(
+      within(reopened).getByRole("button", { expanded: false, name: "Recipients" }).textContent,
+      "the item closed and opened again within 30 s: no number"
+    ).toBe("Recipients");
+    expect(
+      page.getIssueSubscribers,
+      "opening again reads the subscribers again: a refused read leaves no fresh answer"
+    ).toHaveBeenCalledTimes(3);
+
+    page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
+    await act(async () => {
+      await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
+    });
+    expect(
+      within(reopened).getByRole("button", { expanded: false, name: "Reaches 3" }).textContent,
+      "the next read that succeeds brings the number back"
+    ).toBe("Reaches 3");
+  } finally {
+    page.unmount();
+  }
+});
+
+test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
+    subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
+  ]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const card = (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          disclosure
+          followers={followers}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const passed = render(card);
+    const drawn = passed.container.querySelector("[data-ask-reaches]");
+    passed.unmount();
+    expect(drawn, "the closed Reaches of the card passed over").not.toBeNull();
+    await afterFrameAndTasks();
+    expect(
+      getIssueSubscribers,
+      "the subscribers reads of a card gone in the task that drew it"
+    ).not.toHaveBeenCalled();
+
+    const stayed = render(card);
+    try {
+      expect(
+        await within(stayed.container).findByRole("button", {
+          expanded: false,
+          name: "Reaches 3",
+        })
+      ).toBeTruthy();
+      await afterFrameAndTasks();
+      expect(
+        getIssueSubscribers,
+        "the subscribers reads of a card the reader stays on"
+      ).toHaveBeenCalledTimes(1);
+      expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
+    } finally {
+      stayed.unmount();
+    }
+  } finally {
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
 test.each([
   {
     claimant: null,
