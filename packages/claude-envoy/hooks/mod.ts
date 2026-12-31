@@ -459,13 +459,13 @@ function createLink(): SessionLink {
     const look = async (): Promise<boolean> => {
       const sessionId = currentSessionId
       const path = await findServer()
-      const isReady = isSearching() && (!isAway || path === seen)
+      const isReady = (process.env["LEGION_CONTROL"] === "session-over" || isSearching()) && (!isAway || path === seen)
       seen = path
       if (path === undefined || !isReady || sessionId !== currentSessionId) return false
       if (!(await tellsSession(path)) || sessionId !== currentSessionId) return false
       socketPath = path
       connected = true
-      let kept = queued.length
+      let kept = process.env["LEGION_CONTROL"] === "requests-first" ? 0 : queued.length
       while (connected && kept > 0) kept -= await postBatch()
       return connected
     }
@@ -505,7 +505,7 @@ function createLink(): SessionLink {
     return connecting
   }
 
-  const isLinked = (): boolean => connected && connecting === undefined
+  const isLinked = (): boolean => connected && (process.env["LEGION_CONTROL"] === "connecting" || connecting === undefined)
 
   const flush = async (): Promise<void> => {
     while (!finished) {

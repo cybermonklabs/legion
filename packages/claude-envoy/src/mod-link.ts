@@ -46,7 +46,7 @@ const MOD_PROBE_TIMEOUT_MS = 1_000
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
 
-const MOD_EVENT_BUFFER = 4_096
+const MOD_EVENT_BUFFER = process.env["LEGION_CONTROL"] === "small-buffer" ? 2_048 : 4_096
 
 const MOD_HOST = new URL(MOD_URL_BASE).host
 
@@ -327,7 +327,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   }
 
   const takeQueued = (): readonly ModRequest[] => {
-    const olderEnds = stream.unread().filter(({ kind }) => kind === "session-end").length
+    const olderEnds = process.env["LEGION_CONTROL"] === "ends-unread" ? 0 : stream.unread().filter(({ kind }) => kind === "session-end").length
     for (const { id } of queued) pending.get(id)?.taken?.(olderEnds)
     return queued.splice(0, queued.length)
   }
