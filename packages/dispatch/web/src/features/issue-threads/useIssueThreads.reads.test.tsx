@@ -2191,6 +2191,12 @@ function othersAsk(id: string, minute: number) {
   };
 }
 
+function askWithOptions(id: string, minute: number) {
+  const ask = othersAsk(id, minute);
+  const options = [{ label: "Leave them out" }, { label: "Keep them" }];
+  return { ...ask, options, thread: { ...ask.thread, ask: { ...ask.thread.ask, options } } };
+}
+
 test("All draws the issue read mark's unread dot on an ask row as on a thread row, with the same words, and the records the pane opens carry no mark", async () => {
   const client = seededClient({
     comments: [othersThread("theirs", 5, [])],
@@ -3143,11 +3149,7 @@ test.each([
 ])(
   "a digit on a question's row picks an answer and leaves the issue's priority alone, $layout",
   async ({ width }) => {
-    const ask = othersAsk("ask-1", 6);
-    const options = [{ label: "Leave them out" }, { label: "Keep them" }];
-    const page = await drawKeyedThreads(width, {
-      asks: [{ ...ask, options, thread: { ...ask.thread, ask: { ...ask.thread.ask, options } } }],
-    });
+    const page = await drawKeyedThreads(width, { asks: [askWithOptions("ask-1", 6)] });
     try {
       const row = await rowDrawn("ask-1");
       act(() => row.focus());
@@ -3181,6 +3183,52 @@ test("in the single-item layout, j from the Next button opens the next thread an
     expect(page.opened()).toEqual(openThread("c-4"));
     await screen.findByRole("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(next);
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+])("the digit after a question's last option picks Other, $layout", async ({ width }) => {
+  const page = await drawKeyedThreads(width, { asks: [askWithOptions("ask-1", 6)] });
+  try {
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
+    await page.user.keyboard("3");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLInputElement>("radio", { name: /other/i }).checked).toBe(true)
+    );
+    expect(page.setPriority).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {
+  const page = await drawKeyedThreads(1_440, {
+    asks: [askWithOptions("ask-1", 6), askWithOptions("ask-2", 2)],
+  });
+  try {
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
+    await page.user.keyboard("2");
+    const keep = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
+    await waitFor(() => expect(keep().checked).toBe(true));
+    const comment = await rowDrawn("reply:c-4");
+    act(() => comment.focus());
+    await page.user.keyboard("1");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    expect(keep().checked, "the open question's answer").toBe(true);
+    expect(page.setPriority, "a thread without options").toHaveBeenCalledTimes(1);
+    const other = await rowDrawn("ask-2");
+    act(() => other.focus());
+    await page.user.keyboard("2");
+    expect(page.opened()).toEqual(openThread("ask-2"));
+    await waitFor(() => expect(keep().checked).toBe(true));
+    expect(page.setPriority).toHaveBeenCalledTimes(1);
   } finally {
     page.restore();
   }

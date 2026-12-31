@@ -951,6 +951,10 @@ export default function ThreadsTab({
       ? (row.ask.options?.length ?? 0)
       : 0;
   };
+  const onAnotherRow = () => {
+    const row = rowAround();
+    return reading && row !== null && row !== listRow(rowIdOf(record));
+  };
   const option: KeyBinding = {
     effect: "moves the reader",
     id: "option",
@@ -973,7 +977,8 @@ export default function ThreadsTab({
       open(threadId, columns, { key: event.key, kind: "option" });
     },
     when: () =>
-      focusInList() && (optionsToOpen() > 0 || inOwnCard(openCard(), "[data-ask-option]") !== null),
+      optionsToOpen() > 0 ||
+      (focusInList() && !onAnotherRow() && inOwnCard(openCard(), "[data-ask-option]") !== null),
   };
   useAskCardKeys(
     () => (tabShown && (focusInList() || focusFell()) ? openCard() : null),
