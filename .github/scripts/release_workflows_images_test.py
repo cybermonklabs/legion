@@ -234,6 +234,9 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             ("object", {"a": 1}, False),
             ("array", [1], False),
             ("newline", "1.2.3\nextra=1", False),
+            ("trailing-newline", "1.2.3\n", False),
+            ("leading-zero", "01.2.3", False),
+            ("unicode-digit", "\u0661.2.3", False),
         ):
             plan = dict(valid)
             if name == "missing-key":
