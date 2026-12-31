@@ -30,6 +30,13 @@ An older listener can omit retry positions, refused copies, or kept-role progres
 On a kept-role cursor the earlier copy remains owed, but an older writer that drops the progress can send an already delivered deliberate copy to a new holder.
 Before rolling back those listeners, use compatible listeners to drain deferred takeover and handover copies, ordinary kept-role copies, and the owed copies in kept-role cursor `progress` records.
 
+Historical Dispatch mail custody does not wait for `DISPATCH_CONTROLLER_DELIVERY_GATE`.
+A Dispatch worker records and lists historical Dispatch mail with the gate on or off, because recording a copy does not deliver it.
+A listener takeover that meets a Dispatch copy with no delivery class asks Dispatch to record that copy, and stops at it until Dispatch confirms the record.
+While compatible listeners run, keep a compatible Dispatch worker or `envoy-dispatch serve-historical-mail-custody` running.
+If Dispatch is rolled back to a release without this custody service while compatible listeners run, such a takeover hands no later copy to the successor until custody answers again.
+Each attempt logs the warnings `listener kept an unclassified historical Dispatch copy owed because takeover custody or its position could not be confirmed` and `listener takeover copy pass failed; the next pass goes on from its record`, with the previous session and the stream sequence. No metric counts these stalls.
+
 Before applying the new writer, take a read-only backlog sample from the Dispatch database:
 
 ```sql
