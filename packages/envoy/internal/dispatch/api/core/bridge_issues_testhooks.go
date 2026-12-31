@@ -558,3 +558,8 @@ func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) Clos
 func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
 	return read.readsExactBranches()
 }
+
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type LensKindReadForTest = LensKindRead
