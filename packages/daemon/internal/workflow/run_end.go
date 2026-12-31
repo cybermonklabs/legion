@@ -92,7 +92,13 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+// DispatchResumeAtListedSeq reports whether the fact at seq resumes key at a sequence the record
+// already holds: a listed resume this fact's workflow found, or a person's todo the issue worker
+// applies at the record's current facts (WithTodoPassedByRead).
 func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
+	if passed, ok := ctx.Value(todoPassedByReadKey{}).(todoPassedByReadAt); ok && seq > 0 && passed.issue == key && passed.seq == seq {
+		return true
+	}
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq
 }
