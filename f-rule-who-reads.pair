@@ -1,0 +1,7 @@
+base d016ef34bc1dc8fd15a53c183e53e589ddc1e1ab
+ask before=ca0e58aaf30ea95f592dd747dc620de8cb1cad13 new=d016ef34bc1dc8fd15a53c183e53e589ddc1e1ab
+warm
+rows 24,35,60,96
+every 1
+leave 3
+share second_connection all before new
