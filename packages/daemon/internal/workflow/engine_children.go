@@ -49,7 +49,7 @@ func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intak
 	if resolution.Refusal != "" {
 		return false, e.refuseChild(ctx, tx, *root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
 	}
-	if err := e.enterChild(ctx, tx, *root, fact, root.TreeRun(), false, resolution); err != nil {
+	if err := e.enterChild(ctx, tx, *root, fact, nil, root.TreeRun(), false, resolution); err != nil {
 		return false, err
 	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
@@ -59,9 +59,11 @@ func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intak
 	return true, nil
 }
 
+// RecordedFact is the fact that the record of an issue holds already. Dispatch shows nothing with it, so its priorities are not
+// those of its sequence.
 func RecordedFact(issue record.Issue) intake.DispatchIssue {
 	fact := intake.DispatchIssue{
-		Key: issue.Key, Seq: issue.LastDispatchSeq, Status: issue.Status, Title: issue.Title,
+		Recorded: true, Key: issue.Key, Seq: issue.LastDispatchSeq, Status: issue.Status, Title: issue.Title,
 		Rank: issue.Rank, Priority: issue.Priority, Resolved: issue.Resolved, HandedOver: issue.HandedOver, ResolvedRepo: issue.Repo,
 		TodoMoveSeq: issue.TodoMoveSeq,
 	}
@@ -132,7 +134,7 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	readmitted := fact.Requester != claim.RoleArchitect
-	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
+	if err := e.enterChild(ctx, tx, *root, fact, &child, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
 	if len(retained) != 0 {
@@ -143,12 +145,19 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }
 
-func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
+func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64,
 	readmitted bool, at Resolution) error {
 	parentKey := fact.Parent
 	child := record.Issue{Key: fact.Key, Tree: root.Tree, Project: root.Project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
-		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
+		Generation: generation, Status: fact.Status, Rank: fact.Rank, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
 		TodoMoveSeq: fact.TodoMove(), Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
+	if recorded != nil {
+		child.RowVersion = recorded.RowVersion
+		child.Priority, child.Resolved, child.PrioritySeq = recorded.Priority, recorded.Resolved, recorded.PrioritySeq
+	}
+	if !fact.Recorded {
+		child.ShowPriority(fact.Priority, fact.Resolved, fact.Seq)
+	}
 	if readmitted {
 		child.ReadmittedGeneration = generation
 		child.ReadmittedSeq, _ = fact.ReadmissionSeq()
