@@ -20,9 +20,8 @@ import (
 
 const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters} [flags]
 
-  nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c when it
-                        has an authorization, exactly as the component registers it, with no
-                        newline after it
+  nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c, exactly
+                        as the component registers it, with no newline after it
   webhook-listener-env  aws:WebhookListener's non-secret container environment, one KEY=value line
                         per variable in the container's order; the secrets ECS injects are not printed
   metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
@@ -194,7 +193,7 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	if err := fileSeed(text); err != nil {
 		return s.refused("authorization-file", err)
 	}
-	var authorization core.Authorization
+	var authorization *core.Authorization
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&authorization); err != nil {
@@ -207,7 +206,7 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 		return s.refused("authorization-file", err)
 	}
 
-	script, err := authorization.StartScript(header, serverArgs, configPath)
+	script, err := authorization.AWSStartScript(header, serverArgs, configPath)
 	if err != nil {
 		return s.refusedInput(err)
 	}

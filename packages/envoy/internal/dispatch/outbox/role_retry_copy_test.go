@@ -35,7 +35,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 		item := request.Envelope
 		item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
 		forwarded = append(forwarded, item)
-		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey)
+		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey, nil)
 		if err := awaitAnswer(t.Context(), stored); err != nil {
 			t.Errorf("store the role's forward: %v", err)
 			return rolesend.Answer{Outcome: rolesend.Unavailable}

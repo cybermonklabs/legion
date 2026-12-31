@@ -117,7 +117,7 @@ func (h *harness) wantNothingCharged(when string) {
 	}
 }
 
-func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThird(t *testing.T) {
+func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtTheThird(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, kind := range outsideEndClaims {
@@ -134,9 +134,9 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThi
 
 			h.observePodEnd(runtime.Gone, "")
 
-			h.wantState(StateFailed)
+			h.wantState(StateExhausted)
 			if got := h.claim(); got.Budgets.Deaths != limit || got.FailureCause != CauseDied {
-				t.Fatalf("the failed claim carries %d deaths and cause %q, want the limit %d and %q",
+				t.Fatalf("the exhausted claim carries %d deaths and cause %q, want the limit %d and %q",
 					got.Budgets.Deaths, got.FailureCause, limit, CauseDied)
 			}
 		})
