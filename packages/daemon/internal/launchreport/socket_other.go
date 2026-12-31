@@ -25,5 +25,8 @@ func Receive(*os.File, time.Time) (Message, error) { return Message{}, ErrUnsupp
 // IdentifyProcess returns ErrUnsupported on non-Linux systems.
 func IdentifyProcess(*os.File) (ProcessIdentity, error) { return ProcessIdentity{}, ErrUnsupported }
 
+// ReportedChild returns ErrUnsupported on non-Linux systems.
+func ReportedChild(Message) (ProcessIdentity, error) { return ProcessIdentity{}, ErrUnsupported }
+
 // MonotonicNow returns ErrUnsupported on non-Linux systems.
 func MonotonicNow() (int64, error) { return 0, ErrUnsupported }

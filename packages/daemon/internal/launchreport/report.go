@@ -41,3 +41,15 @@ var ErrUnsupported = errors.New("launch reports require Linux")
 
 // ErrInvalidMessage reports a malformed launch packet or an unexpected descriptor count.
 var ErrInvalidMessage = errors.New("invalid launch report")
+
+// ErrNotProcess reports an attached descriptor that is not a PID descriptor. Errors that wrap it
+// also wrap ErrInvalidMessage.
+var ErrNotProcess = errors.New("report descriptor is not a process descriptor")
+
+// ErrProcessGone reports a PID descriptor whose process has exited, whether or not it was reaped.
+// Errors that wrap it also wrap ErrInvalidMessage.
+var ErrProcessGone = errors.New("reported process has exited")
+
+// ErrWrongProcess reports a live PID descriptor that names a process other than the sender's
+// reported direct child. Errors that wrap it also wrap ErrInvalidMessage.
+var ErrWrongProcess = errors.New("report descriptor names a different process")

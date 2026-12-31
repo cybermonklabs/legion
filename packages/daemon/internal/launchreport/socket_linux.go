@@ -3,7 +3,7 @@
 package launchreport
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -194,41 +194,52 @@ func validPacket(kind Kind, value int64) bool {
 	}
 }
 
-// IdentifyProcess returns a PID descriptor's current receiver-relative identity.
+// IdentifyProcess returns a PID descriptor's current receiver-relative identity. A descriptor of
+// another type fails with ErrNotProcess, and one whose process has exited fails with ErrProcessGone.
 func IdentifyProcess(process *os.File) (ProcessIdentity, error) {
 	var identity ProcessIdentity
 	err := withFD(process, func(fd int) error {
-		if err := requireLiveDescriptor(fd); err != nil {
+		var err error
+		identity, err = identifyDescriptor(fd)
+		return err
+	})
+	if err != nil {
+		return ProcessIdentity{}, err
+	}
+	return identity, nil
+}
+
+// ReportedChild checks a Slot or Prepare message against the kernel. Its descriptor must name a live
+// direct child of the kernel-identified sender, and the child's PID in the sender's own PID namespace
+// must equal the PID the sender reported. It returns the child's receiver-relative identity. The
+// sender's namespace depth and the child's parent come from this process's /proc; the descriptor is
+// checked again after those reads.
+func ReportedChild(message Message) (ProcessIdentity, error) {
+	if !carriesProcess(message.Kind) || message.Process == nil || message.Sender.PID <= 0 || !validPacket(message.Kind, message.Value) {
+		return ProcessIdentity{}, ErrInvalidMessage
+	}
+	var identity ProcessIdentity
+	err := withFD(message.Process, func(fd int) error {
+		var err error
+		if identity, err = identifyDescriptor(fd); err != nil {
 			return err
 		}
-		facts, err := os.Open(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
+		sender, err := namespacePIDs(message.Sender.PID)
 		if err != nil {
-			return err
+			return fmt.Errorf("report sender %d: %w", message.Sender.PID, err)
 		}
-		defer facts.Close()
-		scanner := bufio.NewScanner(facts)
-		var pids []string
-		for scanner.Scan() {
-			field, value, _ := strings.Cut(scanner.Text(), ":")
-			switch field {
-			case "Pid":
-				identity.PID, _ = strconv.Atoi(strings.TrimSpace(value))
-			case "NSpid":
-				pids = strings.Fields(value)
-			}
+		depth := len(sender) - 1
+		if depth >= len(identity.NamespacePIDs) || int64(identity.NamespacePIDs[depth]) != message.Value {
+			return fmt.Errorf("%w: namespace PIDs %v against reported PID %d at sender depth %d: %w",
+				ErrWrongProcess, identity.NamespacePIDs, message.Value, depth, ErrInvalidMessage)
 		}
-		if err := scanner.Err(); err != nil {
-			return err
+		parent, err := parentPID(identity.PID)
+		if err != nil {
+			return fmt.Errorf("reported process %d: %w", identity.PID, err)
 		}
-		for _, text := range pids {
-			pid, err := strconv.Atoi(text)
-			if err != nil || pid <= 0 {
-				return ErrInvalidMessage
-			}
-			identity.NamespacePIDs = append(identity.NamespacePIDs, pid)
-		}
-		if identity.PID <= 0 || len(identity.NamespacePIDs) == 0 || identity.NamespacePIDs[0] != identity.PID {
-			return fmt.Errorf("report descriptor does not identify a live process: %w", ErrInvalidMessage)
+		if parent != message.Sender.PID {
+			return fmt.Errorf("%w: process %d has parent %d, not the sender %d: %w",
+				ErrWrongProcess, identity.PID, parent, message.Sender.PID, ErrInvalidMessage)
 		}
 		return requireLiveDescriptor(fd)
 	})
@@ -236,6 +247,135 @@ func IdentifyProcess(process *os.File) (ProcessIdentity, error) {
 		return ProcessIdentity{}, err
 	}
 	return identity, nil
+}
+
+// identifyDescriptor checks the descriptor type first, then reads the identity between two zero-time
+// readiness checks. A PID descriptor polls readable once its process exits, so a process still live
+// after the read is the one the read described.
+func identifyDescriptor(fd int) (ProcessIdentity, error) {
+	if _, ok, err := pidDescriptorFacts(fd); err != nil || !ok {
+		return ProcessIdentity{}, notProcess(err)
+	}
+	if err := requireLiveDescriptor(fd); err != nil {
+		return ProcessIdentity{}, err
+	}
+	facts, ok, err := pidDescriptorFacts(fd)
+	if err != nil || !ok {
+		return ProcessIdentity{}, notProcess(err)
+	}
+	identity, err := facts.identity()
+	if err != nil {
+		return ProcessIdentity{}, err
+	}
+	if err := requireLiveDescriptor(fd); err != nil {
+		return ProcessIdentity{}, err
+	}
+	return identity, nil
+}
+
+func notProcess(err error) error {
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrNotProcess, ErrInvalidMessage)
+}
+
+type descriptorFacts struct {
+	pid   string
+	nspid []string
+}
+
+// pidDescriptorFacts reads the Pid and NSpid fields of a descriptor's fdinfo. Only a PID descriptor
+// has both fields.
+func pidDescriptorFacts(fd int) (descriptorFacts, bool, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
+	if err != nil {
+		return descriptorFacts{}, false, err
+	}
+	var facts descriptorFacts
+	var hasPID, hasNamespacePIDs bool
+	for _, line := range strings.Split(string(raw), "\n") {
+		field, value, _ := strings.Cut(line, ":")
+		switch field {
+		case "Pid":
+			facts.pid, hasPID = strings.TrimSpace(value), true
+		case "NSpid":
+			facts.nspid, hasNamespacePIDs = strings.Fields(value), true
+		}
+	}
+	return facts, hasPID && hasNamespacePIDs, nil
+}
+
+func (facts descriptorFacts) identity() (ProcessIdentity, error) {
+	pid, err := strconv.Atoi(facts.pid)
+	switch {
+	case err != nil:
+		return ProcessIdentity{}, fmt.Errorf("report descriptor PID %q: %w", facts.pid, ErrInvalidMessage)
+	case pid == -1:
+		return ProcessIdentity{}, fmt.Errorf("%w: reaped: %w", ErrProcessGone, ErrInvalidMessage)
+	case pid <= 0:
+		return ProcessIdentity{}, fmt.Errorf("report descriptor names a process outside this PID namespace: %w", ErrInvalidMessage)
+	}
+	identity := ProcessIdentity{PID: pid}
+	for _, text := range facts.nspid {
+		value, err := strconv.Atoi(text)
+		if err != nil || value <= 0 {
+			return ProcessIdentity{}, fmt.Errorf("report descriptor namespace PIDs %q: %w", facts.nspid, ErrInvalidMessage)
+		}
+		identity.NamespacePIDs = append(identity.NamespacePIDs, value)
+	}
+	if len(identity.NamespacePIDs) == 0 || identity.NamespacePIDs[0] != pid {
+		return ProcessIdentity{}, fmt.Errorf("report descriptor namespace PIDs %q do not start at %d: %w", facts.nspid, pid, ErrInvalidMessage)
+	}
+	return identity, nil
+}
+
+// namespacePIDs reads a process's PIDs from this process's PID namespace inward.
+func namespacePIDs(pid int) ([]int, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		value, ok := strings.CutPrefix(line, "NSpid:")
+		if !ok {
+			continue
+		}
+		var pids []int
+		for _, text := range strings.Fields(value) {
+			nested, err := strconv.Atoi(text)
+			if err != nil || nested <= 0 {
+				return nil, fmt.Errorf("namespace PIDs %q: %w", value, ErrInvalidMessage)
+			}
+			pids = append(pids, nested)
+		}
+		if len(pids) == 0 || pids[0] != pid {
+			return nil, fmt.Errorf("namespace PIDs %q do not start at %d: %w", value, pid, ErrInvalidMessage)
+		}
+		return pids, nil
+	}
+	return nil, fmt.Errorf("process %d has no namespace PIDs: %w", pid, ErrInvalidMessage)
+}
+
+// parentPID reads a process's parent from this process's /proc.
+func parentPID(pid int) (int, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	end := bytes.LastIndexByte(raw, ')')
+	if end < 0 {
+		return 0, fmt.Errorf("process %d status: %w", pid, ErrInvalidMessage)
+	}
+	fields := strings.Fields(string(raw[end+1:]))
+	if len(fields) < 2 {
+		return 0, fmt.Errorf("process %d status: %w", pid, ErrInvalidMessage)
+	}
+	parent, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, fmt.Errorf("process %d parent %q: %w", pid, fields[1], ErrInvalidMessage)
+	}
+	return parent, nil
 }
 
 func requireLiveDescriptor(fd int) error {
@@ -248,7 +388,7 @@ func requireLiveDescriptor(fd int) error {
 			return err
 		}
 		if n != 0 {
-			return fmt.Errorf("report descriptor is no longer live: %w", ErrInvalidMessage)
+			return fmt.Errorf("%w: %w", ErrProcessGone, ErrInvalidMessage)
 		}
 		return nil
 	}
