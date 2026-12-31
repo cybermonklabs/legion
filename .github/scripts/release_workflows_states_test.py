@@ -8,6 +8,7 @@ from release_workflows_test import (
     LEGION_GROUPS,
     PLUGIN_GROUPS,
     POSTGRES_INDEX,
+    WORKFLOWS,
     ReleaseWorkflowTestCase,
     WorkflowRun,
     oci_bytes,
@@ -179,8 +180,8 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "skipped")
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")
                 if name in ("infra-leg-build", "infra-leg-after-upload", "infra-smoke", "infra-check"):
-                    # The failed job fails the run, and nothing of envoy-infra is attested or released.
                     self.assertEqual(run.results["infra_check" if name == "infra-check" else "infra_build"]["result"], "failure")
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")
                 if name == "infra-smoke":
-                    self.assertNotIn("envoy-infra-assets-0", run.artifacts)
+                    infra_targets = json.loads((WORKFLOWS.parent / "envoy-infra-targets.json").read_text())["envoy-infra"]
+                    self.assertNotIn(f"envoy-infra-assets-{infra_targets.index('linux/amd64')}", run.artifacts)

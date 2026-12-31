@@ -213,7 +213,7 @@ func TestRankReadSurvivesUnrelatedIssueObservations(t *testing.T) {
 					issue := dispatch.IssueSummary{Key: rankFirst, LastSeq: 2, RankRevision: revision,
 						Title: "new title", Status: "todo", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
 					if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-						_, err := a.Recover(ctx, tx, []intake.DispatchIssue{intake.ListedIssue(issue)}, 0, intake.DispatchConsumerPosition{Idle: true})
+						_, err := a.Recover(ctx, tx, []intake.DispatchIssue{intake.ListedIssue(issue)}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 						return err
 					}); err != nil {
 						t.Fatal(err)
