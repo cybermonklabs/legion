@@ -327,6 +327,25 @@ func TestMissingTemplateIsNotErrGone(t *testing.T) {
 	}
 }
 
+func TestNotFoundWhileTheActorStaysIsTheCallsOwnError(t *testing.T) {
+	t.Parallel()
+	const refusal = "a NOT_FOUND about something other than the actor"
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if method(info) == "UpdateActor" {
+			return nil, status.Error(codes.NotFound, refusal)
+		}
+		return handler(ctx, req)
+	}))
+	created := create(t, r.c, "infra-14-abcdefgh")
+	_, err := r.c.UpdateActor(t.Context(), created.Ref, created.Version, next)
+	if status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), refusal) || errors.Is(err, ErrGone) || errors.Is(err, ErrChanged) {
+		t.Fatalf("UpdateActor refused with NOT_FOUND while the actor keeps its UID and version = %v, want that NOT_FOUND, neither ErrGone nor ErrChanged", err)
+	}
+	if got := state(t, r.c, created.Ref, StateSuspended); !reflect.DeepEqual(got, created) {
+		t.Fatalf("the actor after the refused update is %+v, want it unchanged: %+v", got, created)
+	}
+}
+
 func TestLifecycleCallsNeedTheUID(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int32

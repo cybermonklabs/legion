@@ -122,9 +122,12 @@ type FormEntry struct{ Key, Value string }
 // would leave the actor half done.
 //
 // When Agent Substrate refuses one of them with NOT_FOUND or ABORTED, the client reads the actor
-// again before it answers ErrGone or ErrChanged, because neither code always means the actor: a
-// missing template is NOT_FOUND too, and another call in progress on the same actor is ABORTED
-// too. When the actor is still the one named, the call's own error stands.
+// again before it answers ErrGone or ErrChanged, because neither code always means the actor. At
+// the pinned fork, a resume whose template no longer names one of the actor's volumes is NOT_FOUND
+// (cmd/ateapi/internal/controlapi/volumes.go:256), and another call in progress on the same actor
+// is ABORTED (controlapi/workflow.go:256). A missing template is FAILED_PRECONDITION there, not
+// NOT_FOUND (controlapi/actor_template.go:172). When the actor is still the one named, the call's
+// own error stands.
 //
 // SuspendActor asks for a synchronous snapshot, so it returns once the snapshot is in durable
 // storage and a restore from it cannot lose what the actor did before the suspend. RevertActor
