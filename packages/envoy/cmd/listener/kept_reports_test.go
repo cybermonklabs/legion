@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 		client: client,
 		clock:  fake,
 		keeper: keeper,
-		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs), reports: keeper, attemptCache: attempts},
+		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, attemptCache: attempts},
 		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
 		logs:   logs,
 	}
@@ -430,26 +431,26 @@ func TestAListenerProcessKeepsItsReportsThroughALongStopOfNATS(t *testing.T) {
 func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	const role = "legion-" + wakeRowProject + "-" + wakeRowProject + "-1-answered"
-	item := listenerTestEnvelope("notifications.team.answer-lost", "answer-lost")
-	github := listenerTestEnvelope("notifications.github.example.answer-lost.push", "answer-lost-github")
+	item, github := logTextMessage("notifications.team.answer-lost"), logTextMessage("notifications.github.example.answer-lost.push")
 	for _, row := range []struct {
 		name, lane string
 		added      string
+		line       string
 		raise      func(rig *keptRig)
 		stored     func(t *testing.T, client *bus.Client) int
 	}{
 		{
-			"a delivery exception", bus.ExceptionTopicPrefix + item.Topic, "",
+			"a delivery exception", bus.ExceptionTopicPrefix + item.Topic, "", keptExceptionPublishedLine,
 			func(rig *keptRig) { rig.refuseFanout(item, "ses_a") },
 			func(t *testing.T, client *bus.Client) int { return len(storedExceptions(t, client, item.Topic)) },
 		},
 		{
-			"a delivery exception whose subject a newer build's stream takes after the listener chose core NATS", bus.ExceptionTopicPrefix + github.Topic, bus.ExceptionTopicPrefix + "notifications.github.>",
+			"a delivery exception whose subject a newer build's stream takes after the listener chose core NATS", bus.ExceptionTopicPrefix + github.Topic, bus.ExceptionTopicPrefix + "notifications.github.>", keptExceptionPublishedLine,
 			func(rig *keptRig) { rig.refuseFanout(github, "ses_a") },
 			func(t *testing.T, client *bus.Client) int { return len(storedExceptions(t, client, github.Topic)) },
 		},
 		{
-			"a wake", bus.LegionWakeTopic, "",
+			"a wake", bus.LegionWakeTopic, "", "legion wake report published",
 			func(rig *keptRig) { reportRoleWake(rig.deps, rig.cfg.logger, role, false) },
 			func(t *testing.T, client *bus.Client) int {
 				return len(storedWakeCopies(t, client, wakeKindRole, role)[bus.LegionWakeTopic])
@@ -484,6 +485,10 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 				t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
 			}
 			requireDropped(t, rig.keeper, map[string]int64{})
+			if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
+				t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
+			}
+			requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
 		})
 	}
 }
@@ -821,10 +826,8 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.refuseFanout(b, "ses_a")
 				close(over)
 			}))
-			deliver := listenerDeliveryHandler(cfg)
-			if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
-				deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
-			}); err != nil {
+			deliver := coreNATSDeliveryHandler(cfg)
+			if _, err := rig.client.SubscribeCore("notifications.role.late", deliver); err != nil {
 				t.Fatal(err)
 			}
 			if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
@@ -866,7 +869,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 			testwait.Receive(t, "the delivery's second report to end", over)
 			testwait.Receive(t, "the listener's stop", stopped)
 			rig.requireNamedAtTheStop(t, named...)
-			deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
+			deliver(&natsgo.Msg{Subject: "notifications.role.late", Data: []byte("no envelope")})
 		})
 	}
 }
@@ -1484,8 +1487,8 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 				t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
 			}
 			want := contracts.MessageNotSentPrefix + ": " + errListenerStopping.Error()
-			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != "" || retry != "1" {
-				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q without a code before its charge, Retry-After 1", answer.Code, refusal, retry, want)
+			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != listenerwire.CodeListenerStopping || retry != "1" {
+				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q with the code %s before its charge, Retry-After 1", answer.Code, refusal, retry, want, listenerwire.CodeListenerStopping)
 			}
 			if records := linesIn(late.logs.String(), "listener "+row.name, map[string]any{"outcome": string(outcomeListenerStopping)}); len(records) != 1 {
 				t.Errorf("the request log holds %d records of the late %s with the outcome %s, want one:\n%s", len(records), row.name, outcomeListenerStopping, late.logs.String())

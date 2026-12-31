@@ -42,13 +42,9 @@ func (s *server) judgeIssuePatch(ctx context.Context, q core.Queryer, caller cor
 		}
 		return s.judgeIssueStatusChange(ctx, q, caller, key, input)
 	}
-	var gates []core.IssueDesignGate
-	if body.DesignGates != nil {
-		valid, err := designGatesOf(*body.DesignGates, nil)
-		if err != nil {
-			return nil, err
-		}
-		gates = valid
+	gates, err := body.designGates(nil)
+	if err != nil {
+		return nil, err
 	}
 	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {

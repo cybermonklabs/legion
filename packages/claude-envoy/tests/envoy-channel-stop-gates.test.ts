@@ -23,6 +23,7 @@ import {
 } from "../src/envoy-channel-server"
 import { inboundOffChannelSession } from "../src/envoy-off"
 import { startLegionClaim } from "../src/legion-claim"
+import { readRecordedTakes } from "../src/recorded-takes"
 import {
   readPersistedRole,
   roleStateFile,
@@ -37,8 +38,9 @@ import {
   FakeNats,
   noInterest,
   openDelivery,
+  optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
-  sessionOptions,
   settled,
   useScratchState,
   waitFor,
@@ -47,7 +49,6 @@ import { personSendFrame } from "./dispatch-frames"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { recordedTakes } from "./recorded-takes"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
@@ -92,7 +93,7 @@ async function boundClaim() {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
       client,
       startSignal: booting.signal,
     }),
@@ -181,7 +182,7 @@ async function followingSession(session: string, topic: string) {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
   )
   expect(await channel.follow([topic])).not.toEqual([])
   return { deleting, calls, channel }
@@ -230,7 +231,7 @@ test("control: unfollow with no stop begun drops the topic and sends its removal
 async function roleRestore(stopAtRemoval: boolean) {
   const stateDirectory = scratchState()
   const booting = new AbortController()
-  const options = sessionOptions(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
     client: recordingClient([], {
       getRole: async (role) => ({ role, holder: "ses_new", last_seen: 1, state: "live" }),
       subscribe: async (input) => noInterest(input.sessionID),
@@ -313,7 +314,7 @@ async function startWithForeignRecord(session: string, stopAtTitle: boolean) {
   await writePersistedRole(record, written)
   const booting = new AbortController()
   const calls: string[] = []
-  const options = sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
     client: recordingClient(calls),
     startSignal: booting.signal,
     title: () => {
@@ -375,7 +376,7 @@ async function failingDelivery() {
     },
   }
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       startSignal: booting.signal,
     }),
@@ -433,6 +434,53 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   }
 })
 
+test.each([
+  ["with no stop begun", 1],
+  ["once the stop has begun", 0],
+] as const)(
+  "with records, a relayed message whose write fails %s is named on stderr %i times",
+  async (when, times) => {
+    const booting = new AbortController()
+    const writing = held()
+    const failing = held()
+    const nats = new FakeNats()
+    const channel = await startChannelSession(
+      optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+        connection: nats,
+        notifier: {
+          notification: async () => {
+            writing.resolve()
+            await failing.promise
+            throw new Error("the bridge did not take the message")
+          },
+        },
+        startSignal: booting.signal,
+      }),
+    )
+    const stderr = stderrWrites()
+    try {
+      nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: deliveryRaw,
+        reply: "_INBOX.1",
+      })
+      await waitSettled("the message reaching the failing notifier", writing.promise)
+      if (when === "once the stop has begun") booting.abort()
+      failing.resolve()
+      expect(await nats.settled("_INBOX.1")).toBe("nak")
+
+      const named = stderr.written.filter((line) =>
+        line.includes("the bridge did not take the message"),
+      )
+      expect(named).toHaveLength(times)
+    } finally {
+      stderr.restore()
+      await channel.shutdown()
+    }
+  },
+)
+
 async function heldFrameSession() {
   const booting = new AbortController()
   const writing = held()
@@ -462,7 +510,7 @@ async function heldFrameSession() {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       client,
       startSignal: booting.signal,
@@ -535,7 +583,7 @@ class UnclosableNats extends FakeNats {
 test("a shutdown whose DELETE, drain and close fail writes those three lines on stderr, and no other line", async () => {
   const connection = new UnclosableNats()
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       connection,
       client: recordingClient([], {
         unregisterSession: async () => {
@@ -684,7 +732,7 @@ test("control: a live view read that fails with no stop begun says so on stderr"
 
 test("a stop closes the mod link before it ends the session, so the error of a command that still runs is posted and its message recorded", async () => {
   useRowGuard(ROW_TIMEOUT_MS)
-  const sessionId = "ses_command_at_stop"
+  const sessionId = "33333333-3333-4333-8333-333333333333"
   const messageId = "44444444-4444-4444-8444-444444444444"
   const replies: string[] = []
   const errorPosted = Promise.withResolvers<void>()
@@ -716,6 +764,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
     sessionId,
     env: (stateDirectory) => ({
       CLAUDE_CODE_SESSION_ID: sessionId,
+      CLAUDE_CONFIG_DIR: stateDirectory,
       CLAUDE_PLUGIN_DATA: stateDirectory,
       DISPATCH_URL: dispatch.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
@@ -745,6 +794,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
       eventId: "evt-command-at-stop",
       messageId,
       body: "/compact",
+      issuedAt: Date.now(),
     }),
     reply: "_INBOX.1",
   })
@@ -761,5 +811,5 @@ test("a stop closes the mod link before it ends the session, so the error of a c
 
   expect(run.stderr()).not.toContain("session deregistration failed")
   expect(replies).toEqual([expect.stringContaining("mod link closed")])
-  expect(await recordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
+  expect(await readRecordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
 })

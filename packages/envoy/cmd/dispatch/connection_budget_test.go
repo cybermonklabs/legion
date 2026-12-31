@@ -33,7 +33,7 @@ const budgetTakeOverWithin = 15 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind the delivery durable), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	phase := time.Now()
 	ctx := context.Background()
@@ -189,6 +189,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	load.Wait()
 	t.Logf("the processes served their load in %v", time.Since(loaded).Round(time.Millisecond))
 
+	processes[0].awaitLinesQueuedSoFar(t)
 	phase = time.Now()
 	if err := processes[0].Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the intakes' holder: %v", err)
@@ -215,7 +216,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
 	storetest.WaitForLockWaiters(t, locker, len(holds))
-	t.Logf("both takeover attempts queued behind the hold-row locks in %v", time.Since(phase).Round(time.Millisecond))
+	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
 	if err := locker.Rollback(ctx); err != nil {
 		t.Fatalf("let the standby's takings of the holds go: %v", err)
 	}
@@ -223,19 +224,19 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for _, durable := range deliveryDurables {
 		for !processes[1].loggedLine(logLine(bound, "name", durable)) {
 			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold, with both durables' take-overs under way at once\n%s",
+				t.Fatalf("the standby did not bind %s within %v of taking its hold\n%s",
 					durable, budgetTakeOverWithin, processes[1].Output.String())
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	t.Logf("the standby bound both durables %v after it took both holds at once", time.Since(released).Round(time.Millisecond))
+	t.Logf("the standby bound the delivery durable %v after it took the hold", time.Since(released).Round(time.Millisecond))
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
 	outboxDrained := time.Now()
 
 	byProcess, total, samples := peaks()
-	t.Logf("outbox drained in %v after both takeover binds", outboxDrained.Sub(phase).Round(time.Millisecond))
+	t.Logf("outbox drained in %v after the takeover bind", outboxDrained.Sub(phase).Round(time.Millisecond))
 	failures.Range(func(request, failure any) bool {
 		t.Errorf("%s answered %s, want 200", request, failure)
 		return true
@@ -252,6 +253,9 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		if peak > budget {
 			t.Errorf("process %d held %d connections to Postgres at once, over its budget of %d", i, peak, budget)
 		}
+	}
+	for _, survivor := range processes[1:] {
+		survivor.awaitLinesQueuedSoFar(t)
 	}
 	for i, process := range processes {
 		if output := process.Output.String(); outOfConnections(output) {
@@ -272,32 +276,24 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 	}{
 		{
 			name:   "a leased pass's due time, whose nanoseconds hold " + pgerrcode.TooManyConnections,
-			output: `time=2026-12-09T18:39:07.979Z level=INFO msg="dispatch duty: leased pass skipped" lease=document-compaction due=2026-12-09T18:39:07.841533005Z period=2026-12-09T18:00:00Z`,
+			output: `{"time":"2026-12-09T18:39:07.979123456Z","severity":"INFO","message":"dispatch duty: leased pass skipped","lease":"document-compaction","due":"2026-12-09T18:39:07.841533005Z","period":"2026-12-09T18:00:00Z"}`,
 		},
 		{
 			name:   "an artifact id that holds " + pgerrcode.TooManyConnections,
-			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/artifacts/{id}/text path=/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text caller_kind=user caller=alice status=200`,
-		},
-		{
-			name:   "a port and a count that hold " + pgerrcode.TooManyConnections,
-			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
-		},
-		{
-			name:   "an artifact id that holds 53300, in the JSON request line the server writes now",
 			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/artifacts/{id}/text","path":"/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text","caller_kind":"user","caller":"alice","status":200}`,
 		},
 		{
-			name:   "a port and a count that hold 53300, in the JSON request line the server writes now",
+			name:   "a port and a count that hold " + pgerrcode.TooManyConnections,
 			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/issues/{key}","host":"127.0.0.1:53300","status":200,"elapsed_ms":86,"bytes":1533004}`,
 		},
 		{
 			name:   "pgx's refused connect when every slot is taken",
-			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + ")\"",
+			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"ERROR","message":"dispatch: register this server process","error":"probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + `)"}`,
 			out:    true,
 		},
 		{
 			name:   "pgx's refused connect when only the superuser reserve is left",
-			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE " + pgerrcode.TooManyConnections + ")\"",
+			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"ERROR","message":"dispatch: register this server process","error":"probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE " + pgerrcode.TooManyConnections + `)"}`,
 			out:    true,
 		},
 		{

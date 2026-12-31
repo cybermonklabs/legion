@@ -56,7 +56,7 @@ export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as c
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
 /** The secrets broker's wake of one session; only the broker publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
-/** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
+/** Envoy's notice to a session, such as the dead letter of a role message; the listener, catch-up and the role service publish it. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
 /** Dispatch's copy for one session. */
 export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
@@ -319,7 +319,7 @@ export function roleCallSubject(verb: RoleCallVerb, sid: string, ctx: string): s
   return `${ENVOY_ROLE_SERVICE_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
 }
 
-/** The subject on which Dispatch, signed in as `identity`, reads every held role. */
+/** The subject on which Dispatch, signed in as `identity`, reads the held roles that the service serves. */
 export function roleHoldersSubject(identity: string): string {
   if (!isSubjectToken(identity)) refuse("not an identity of one subject token", identity);
   return bounded(`${ENVOY_ROLE_HOLDERS_PREFIX}${identity}`);
@@ -478,10 +478,10 @@ export function envoyNativeFamilies(): string[] {
 }
 
 export function projectWakeSubject(project: string, isPrivate: boolean): string {
-  const subject = legionWakeSubject(legionProjectToken(project, "project"));
-  if (!isPrivate) return subject;
+  const token = legionProjectToken(project, "project");
+  if (!isPrivate) return legionWakeSubject(token);
   if (!isSubjectToken(project)) refuse("not a private project of one subject token", project);
-  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${subject}`);
+  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${LEGION_NOTICE_TOPIC_PREFIX}wake`);
 }
 
 export const AGENT_INPUT_SEGMENT = "input" as const;

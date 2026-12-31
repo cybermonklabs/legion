@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -136,6 +135,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("message routes and role writers", func(t *testing.T) {
 		rig := newCrashRig(t)
 		client, cfg := rig.harness.client, rig.cfg()
+		addStreamSubject(t, client.JS(), "notifications.envoy.notice.>")
 		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		post := func(path string, fields map[string]any, dispatch bool, status int) contracts.Envelope {
@@ -223,10 +223,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			return json.Unmarshal(raw.Data, &value) == nil && value.ClaimedAt > 0
 		})
 		direct := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "ttl-handover-direct")
-		frame, err := roleframe.Read(marshalListenerEnvelope(t, direct))
-		if err != nil {
-			t.Fatalf("read the direct handover's input frame: %v", err)
-		}
+		frame := checkedStoredFrame(t, direct.Topic, marshalListenerEnvelope(t, direct))
 		if err := handOverDirectFrame(rig.ctx, cfg, previous, successor, frame, bus.StoredMessage{Sequence: 41, Keep: bus.Keep{Origin: contracts.LegacyAgentSubject(previous)}}); err != nil {
 			t.Fatalf("the direct handover copy was not acknowledged: %v", err)
 		}
@@ -235,9 +232,12 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		if err := handoverPending(rig.ctx, cfg, bus.TakeoverRecord{Role: handoverRole, Previous: previous, ClaimedAt: at.UnixMilli()}, successor, at, at.Add(handoverRecordLife)); err != nil {
 			t.Fatalf("the pending-handover notice was not acknowledged: %v", err)
 		}
-		notificationsTTLStored(t, client, "pending handover notice", contracts.LegacyAgentSubject(successor), func(raw *nats.RawStreamMsg) bool {
+		noticeLane := func(session string) string {
+			return laneSubject(t, func() (string, error) { return native.NoticeSubject(contracts.NoProject, session) })
+		}
+		notificationsTTLStored(t, client, "pending handover notice", noticeLane(successor), func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
-			return json.Unmarshal(raw.Data, &item) == nil && strings.HasPrefix(item.DedupeKey, "envoy.handover-pending.")
+			return json.Unmarshal(raw.Data, &item) == nil && item.Source == "envoy"
 		})
 		withdrawn := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-withdrawn", "publish.ttl-withdrawn")
 		if wrote, err := withdrawLateForward(rig.ctx, cfg, "ttl-withdrawn", previous, withdrawn, 43, bus.Keep{}); err != nil || !wrote {
@@ -253,7 +253,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		if err := ended.end(rig.ctx, cfg); err != nil {
 			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
 		}
-		notificationsTTLStored(t, client, "too-large origin dead letter", contracts.LegacyAgentSubject(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
+		notificationsTTLStored(t, client, "too-large origin dead letter", noticeLane(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
 			var letter contracts.Envelope
 			return json.Unmarshal(raw.Data, &letter) == nil && letter.Source == "envoy" && letter.SourceEventID == tooLarge.EventID
 		})
@@ -318,7 +318,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			})
 		}
 		for role, eventID := range deadLetterEvents {
-			notificationsTTLStored(t, client, "agent kept-copy dead letter "+role, contracts.LegacyAgentSubject("ses_ttl_dead_sender"), func(raw *nats.RawStreamMsg) bool {
+			notificationsTTLStored(t, client, "agent kept-copy dead letter "+role, noticeLane("ses_ttl_dead_sender"), func(raw *nats.RawStreamMsg) bool {
 				var item contracts.Envelope
 				return json.Unmarshal(raw.Data, &item) == nil && item.Source == "envoy" && item.SourceEventID == eventID
 			})

@@ -198,6 +198,24 @@ test.each([
   expect(button.className).not.toContain("rounded-md");
 });
 
+test("the outline handle draws its signs as shapes in the text colour, with no character", () => {
+  const handle = createButton(document, { look: "outline-handle" });
+  expect(handle.textContent).toBe("");
+  expect(handle.className).not.toContain("content-");
+  const signs = [...handle.querySelectorAll("svg")];
+  expect(signs.map((sign) => sign.getAttribute("data-icon"))).toEqual([
+    "grip",
+    "chevron-down",
+    "chevron-right",
+  ]);
+  for (const sign of signs) {
+    expect(sign.getAttribute("aria-hidden")).toBe("true");
+    expect(sign.getAttribute(sign.getAttribute("fill") === "none" ? "stroke" : "fill")).toBe(
+      "currentColor"
+    );
+  }
+});
+
 test("a button with no name does not compile, except the outline handle", () => {
   const wrong = [
     // @ts-expect-error An icon-only button needs a name.
@@ -208,7 +226,7 @@ test("a button with no name does not compile, except the outline handle", () => 
     () => createButton(document, { label: "Apply", name: "Apply" }),
     // @ts-expect-error The selection bar's buttons have a label.
     () => createButton(document, { look: "selection-bar" }),
-    // @ts-expect-error The outline handle draws its sign with CSS and takes no label.
+    // @ts-expect-error The outline handle draws its own signs and takes no label.
     () => createButton(document, { label: "Fold", look: "outline-handle" }),
   ];
   expect(wrong).toHaveLength(5);

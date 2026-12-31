@@ -73,11 +73,12 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker) (CompactResponse, bool) {
 	c := m.Claim()
+	launchersRun := s.agentRun != nil && s.agentRun(token, c.Generation)
 	backend := c.RecordedSessionBackend()
 	if backend == "" && s.backend != nil {
 		backend = s.backend(c.Role)
 	}
-	if runtime.Of(backend) != runtime.BackendOmp {
+	if !launchersRun && runtime.Of(backend) != runtime.BackendOmp {
 		s.refuseCompactBackend(w, r, token, backend)
 		return CompactResponse{}, false
 	}
@@ -88,6 +89,14 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 	}
 	if s.refusedWhilePaused(w, r, "compact", m.View().Claim) {
 		return CompactResponse{}, false
+	}
+	if launchersRun {
+		compacted, reason, err := s.agentOrders.Compact(ctx, token, c.Generation, compactInstructions)
+		if err != nil {
+			s.refuseOrder(w, r, m, token, compactOp, err)
+			return CompactResponse{}, false
+		}
+		return CompactResponse{Compacted: compacted, Reason: boundReason(reason)}, true
 	}
 	var backendRefusal *supervise.CompactBackendError
 	switch err := m.Compact(ctx, compactInstructions); {

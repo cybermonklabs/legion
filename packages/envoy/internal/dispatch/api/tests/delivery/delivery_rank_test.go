@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -288,6 +289,9 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 	testserver.RequirePublishedOrder(t, handler, database, "the move of "+c+" to todo", "CORE", 1, a, b, c)
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"rank": map[string]string{"before": a}})
 	testserver.RequirePublishedOrder(t, handler, database, "the board move of "+c+" above "+a, "CORE", 2, c, a, b)
+	own := apitest.RecordedProject(t, database, "CORE", map[string]any{"rank_order.keys": []string{c, a, b}})
+	own["rank_order.revision"] = own["rank_revision"]
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"project.updated-writer.json", own)
 }
 
 func TestAWriteThatKeepsTheOrderPublishesNothing(t *testing.T) {

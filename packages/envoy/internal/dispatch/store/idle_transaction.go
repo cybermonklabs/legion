@@ -50,8 +50,8 @@ func idleBound(limit time.Duration) string {
 
 // OpenTransaction is a transaction that has begun: a pgx.Tx, or a connection whose holder began one on it.
 type OpenTransaction interface {
+	Queryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // AllowIdleDuring is AllowIdle for the time of one wait. The bound that tx had holds again once wait returns. Its error is
@@ -107,7 +107,7 @@ type EndedSession struct {
 
 func reportingIdleSessionEnds(pool string, next pgconn.PgErrorHandler, ended func(EndedSession)) pgconn.PgErrorHandler {
 	return func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
-		if pgErr.Code == pgerrcode.IdleInTransactionSessionTimeout {
+		if SQLStateOf(pgErr.Code).Is(pgerrcode.IdleInTransactionSessionTimeout) {
 			ended(EndedSession{Pool: pool, PID: conn.PID(), Place: placeOutsideStore()})
 		}
 		return next(conn, pgErr)

@@ -37,6 +37,7 @@ import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 
 import { ScrollingText } from "../../../components/ScrollingText";
 import { TruncatedText } from "../../../components/TruncatedText";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import {
   diffAddedBg,
   diffAddedText,
@@ -132,29 +133,32 @@ function Hunk({
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
-  return hunk.lines.map((line, index) => {
-    const number = line.kind === "removed" ? oldLine : newLine;
+  const lines = hunk.lines.map((line) => {
+    const numbered = { ...line, from: offset, number: line.kind === "removed" ? oldLine : newLine };
     if (line.kind !== "added") oldLine += 1;
     if (line.kind !== "removed") newLine += 1;
-    const from = offset;
     offset += line.text.length + 1;
+    return numbered;
+  });
+  const keys = occurrenceKeys(lines, ({ kind, number }) => `${kind}-${number}`);
+  return lines.map((line, index) => {
     return (
       <span
         className={`flex ${LINE_LOOK[line.kind]}`}
         data-kind={line.kind}
         data-testid="agent-diff-line"
-        key={`${index}-${line.text}`}
+        key={keys[index]}
       >
         <span
           className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
         >
-          {number}
+          {line.number}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
           {GUTTER[line.kind]}
         </span>
         <span className="min-w-0 flex-1">
-          <TokenedLine from={from} text={line.text} tokens={tokens} />
+          <TokenedLine from={line.from} text={line.text} tokens={tokens} />
         </span>
       </span>
     );
@@ -176,6 +180,7 @@ function counts(file: AgentStreamDiffFile): { added: number; removed: number } {
 export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
   const { added, removed } = counts(file);
   const language = extensionOf(file.path);
+  const keys = occurrenceKeys(file.hunks, ({ newStart, oldStart }) => `${oldStart}-${newStart}`);
   return (
     <div
       className="agent-code-diff font-mono text-xs"
@@ -195,7 +200,7 @@ export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
         {file.hunks.map((hunk, index) => (
           <span
             className={index === 0 ? "block w-max min-w-full" : "mt-2 block w-max min-w-full"}
-            key={`${hunk.oldStart}-${hunk.newStart}-${index}`}
+            key={keys[index]}
           >
             <Hunk hunk={hunk} language={language} />
           </span>

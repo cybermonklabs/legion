@@ -150,25 +150,32 @@ test("a command's row says what it runs, that it runs and for how long, and open
   }
 });
 
-test("a command that ended with exit code 0, or with none, names no exit code", () => {
-  draw([
-    callFrame(1, [
-      { ...BASH, toolCallId: "zero" },
-      { ...BASH, toolCallId: "none" },
-    ]),
-    resultFrame(2, {
-      endedAt: 3_000,
-      isError: false,
-      output: "ok",
-      toolCallId: "zero",
-      view: { exitCode: 0, kind: "execute" },
-    }),
-    resultFrame(3, { endedAt: 4_000, isError: false, output: "ok", toolCallId: "none" }),
-  ]);
-  expect(screen.getAllByTestId("agent-tool-call").map(header)).toEqual([
-    ["Run the parser tests", "done", "2s"],
-    ["Run the parser tests", "done", "3s"],
-  ]);
+test("a command that ended with exit code 0, or with none, names no exit code", async () => {
+  jest.useFakeTimers();
+  try {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    draw([
+      callFrame(1, [
+        { ...BASH, toolCallId: "zero" },
+        { ...BASH, toolCallId: "none" },
+      ]),
+      resultFrame(2, {
+        endedAt: 3_000,
+        isError: false,
+        output: "ok",
+        toolCallId: "zero",
+        view: { exitCode: 0, kind: "execute" },
+      }),
+      resultFrame(3, { endedAt: 4_000, isError: false, output: "ok", toolCallId: "none" }),
+    ]);
+    await user.click(screen.getByTestId("agent-tool-run-header"));
+    expect(screen.getAllByTestId("agent-tool-call").map(header)).toEqual([
+      ["Run the parser tests", "done", "2s"],
+      ["Run the parser tests", "done", "3s"],
+    ]);
+  } finally {
+    realClock();
+  }
 });
 
 test("a command's dimmed output keeps the output's ink at full strength, and its red output reads as danger", async () => {
@@ -360,6 +367,43 @@ test("a changed line's number takes its line's own colour, since the muted colou
     ["removed", false],
     ["added", false],
   ]);
+});
+
+test("a diff whose line numbers are too large to count apart still draws only its own lines", async () => {
+  const user = userEvent.setup();
+  type Lines = AgentStreamDiff["files"][number]["hunks"][number]["lines"];
+  const edited = (seq: number, lines: Lines): AgentStreamFrame[] => [
+    callFrame(1, [EDIT]),
+    resultFrame(seq, {
+      isError: false,
+      output: "Edited src/parser.ts",
+      status: "completed",
+      toolCallId: "edit-1",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [{ lines, newStart: Number.MAX_SAFE_INTEGER, oldStart: 1 }],
+              path: "src/parser.ts",
+            },
+          ],
+        },
+        kind: "edit",
+      },
+    }),
+  ];
+  const drawn = () =>
+    screen.getAllByTestId("agent-diff-line").map((line) => line.lastElementChild?.textContent);
+  const view = draw(
+    edited(
+      2,
+      ["a", "b", "c", "d"].map((text) => ({ kind: "added", text }))
+    )
+  );
+  await user.click(screen.getByTestId("agent-tool-header"));
+  expect(drawn()).toEqual(["a", "b", "c", "d"]);
+  redraw(view, edited(3, [{ kind: "removed", text: "e" }]));
+  expect(drawn()).toEqual(["e"]);
 });
 
 test("an edit that failed on one file keeps the tool's own words beside the lines it changed", async () => {

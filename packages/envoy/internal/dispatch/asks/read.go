@@ -43,6 +43,9 @@ func (d *Document) targets() []any {
 // openRequestOf is the test of an open approval request that names one of the documents of $1.
 var openRequestOf = `a.kind = 'approval' and ` + rows.RowOpenOf(`a`) + ` and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
 
+const newestRequest = `
+		order by a.created_at desc, a.id desc limit 1`
+
 const (
 	documentColumns = `, ba.id is not null, ba.issue_key, coalesce(ba.project_key, ''), ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 		pa.id is not null, pa.issue_key, coalesce(pa.project_key, ''), pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by, now()`
@@ -222,8 +225,7 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 	}
 	newest, changed := u.changedRequests(artifactIDs)
 	read, err := u.read(ctx, lock, false, openRequestOf+`
-		and a.id <> all($2::uuid[])
-		order by a.created_at desc, a.id desc limit 1`, artifactIDs, changed)
+		and a.id <> all($2::uuid[])`+newestRequest, artifactIDs, changed)
 	if err != nil {
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}

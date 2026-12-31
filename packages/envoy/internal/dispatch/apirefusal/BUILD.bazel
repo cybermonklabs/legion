@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "apirefusal",
     srcs = [
+        "agent.go",
         "apirefusal.go",
         "callersite.go",
         "live.go",
@@ -23,6 +24,7 @@ go_test(
     name = "apirefusal_test",
     size = "small",
     srcs = [
+        "agent_test.go",
         "apirefusal_test.go",
         "callersite_test.go",
         "live_test.go",
@@ -36,6 +38,8 @@ go_test(
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

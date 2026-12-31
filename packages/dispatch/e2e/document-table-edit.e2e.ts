@@ -34,6 +34,12 @@ const tableChord = (page: Page) => page.keyboard.press("ControlOrMeta+/");
 const tableButton = (page: Page) => page.getByRole("button", { name: "Edit table", exact: true });
 const tableMenu = (page: Page) => page.getByRole("menu", { name: "Edit table", exact: true });
 const table = (page: Page) => documentEditor(page).locator("table");
+
+async function tableButtonBox(page: Page) {
+  const box = await tableButton(page).boundingBox();
+  if (box === null) throw new Error("the button has no layout");
+  return box;
+}
 const cell = (page: Page, row: number, col: number) =>
   table(page).locator("tr").nth(row).locator("th, td").nth(col);
 
@@ -564,9 +570,9 @@ test("table menu: a window narrowed across 768 px keeps the button off the cell'
   const text = cell(page, 1, 0).locator("p");
   await placeCaret(page, "after", "A one");
   const place = async () => {
-    const button = await tableButton(page).boundingBox();
+    const button = await tableButtonBox(page);
     const words = await text.boundingBox();
-    if (button === null || words === null) throw new Error("the button or the text has no layout");
+    if (words === null) throw new Error("the text has no layout");
     const covered = Math.floor(button.x + button.width - words.x);
     return { covers: Math.max(0, covered), width: button.width };
   };
@@ -595,17 +601,13 @@ test.describe("with touch on", () => {
       await openDocument(page, seeded);
       const text = cell(page, 1, 0).locator("p");
       await placeCaret(page, "after", "A one");
-      const button = async () => {
-        const box = await tableButton(page).boundingBox();
-        if (box === null) throw new Error("the button has no layout");
-        return box;
-      };
-      await expect.poll(async () => (await button()).width).toBe(from < 1280 ? 44 : 28);
+      const width = async () => (await tableButtonBox(page)).width;
+      await expect.poll(width).toBe(from < 1280 ? 44 : 28);
       await page.setViewportSize({ height: 900, width: to });
-      await expect.poll(async () => (await button()).width).toBe(to < 1280 ? 44 : 28);
+      await expect.poll(width).toBe(to < 1280 ? 44 : 28);
       const words = await text.boundingBox();
       if (words === null) throw new Error("the text has no layout");
-      const { height, y } = await button();
+      const { height, y } = await tableButtonBox(page);
       await page.touchscreen.tap(words.x + 1, y + height / 2);
       await expect
         .poll(() => text.evaluate(() => document.getSelection()?.anchorOffset), {
@@ -615,6 +617,67 @@ test.describe("with touch on", () => {
       await expect(tableMenu(page)).toHaveCount(0);
     });
   }
+});
+
+const wideRows = ["Head", "Body"].map((row) =>
+  Array.from({ length: 8 }, (_, at) => `${row} column ${at + 1}`)
+);
+
+async function openWideTable(page: Page, press: "click" | "tap") {
+  const alignment = wideRows[0].map(() => plain);
+  await openDocument(page, await spec.seed(specWithTable(wideRows, alignment)));
+  await cell(page, 1, 0).locator("p")[press]();
+  await expect(tableButton(page)).toBeVisible();
+  const unscrolled = await tableButtonBox(page);
+  await cell(page, 1, 7).locator("p")[press]();
+  await expectCaretIn(cell(page, 1, 7));
+  await expect(cell(page, 1, 0)).not.toBeInViewport();
+  return unscrolled;
+}
+
+async function expectButtonInReach(page: Page, press: "click" | "tap") {
+  const { x } = await openWideTable(page, press);
+  await expect.poll(async () => (await tableButtonBox(page)).x).toBe(x);
+  await tableButton(page)[press]();
+  await item(tableMenu(page), "Delete column")[press]();
+  await expectGrid(
+    page,
+    wideRows.map((row) => remove(row, 7))
+  );
+}
+
+// SLOW(>=2s): The caret goes to the last column of a wide table, and the menu deletes the column.
+test("table menu: a window too narrow for the table keeps the button in the mouse's reach in the last column", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 760 });
+  await expectButtonInReach(page, "click");
+});
+
+// SLOW(>=2s): Touch places the caret in the last column of a wide table and deletes the column.
+test("table menu: a phone keeps the button of a wide table in reach in the last column @phone @phone-only", async ({
+  page,
+}) => {
+  await expectButtonInReach(page, "tap");
+});
+
+// SLOW(>=2s): Forty arrow presses take the caret from the last column to the table's cut edge.
+test("table menu: the button gives way to a caret at the cut edge of a wide table", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 400 });
+  const { width, x } = await openWideTable(page, "click");
+  for (let press = 0; press < 40; press += 1) await page.keyboard.press("ArrowLeft");
+  const caret = () =>
+    page.evaluate(() => document.getSelection()?.getRangeAt(0).getBoundingClientRect().left ?? 0);
+  await expect.poll(caret).toBeLessThan(x + width);
+  await expect(tableButton(page)).toBeInViewport();
+  await expect
+    .poll(async () => {
+      const button = await tableButtonBox(page);
+      return Math.max(0, Math.floor(button.x + button.width - (await caret())));
+    })
+    .toBe(0);
 });
 
 // SLOW(>=2s): Touch places the caret and picks an add and a delete, each with a saved version.
@@ -727,7 +790,7 @@ test("two readers: deleting each remaining body row keeps a table that still sav
     }).toPass(withinFive);
     await placeCaret(peer, "before", after);
     await peer.keyboard.type("Peerword ");
-    await expect(documentEditor(page)).toContainText("Peerword", withinFive);
+    await expect(documentEditor(page)).toContainText(`Peerword ${after}`, withinFive);
     await placeCaret(page, "before", after);
     await page.keyboard.type("Savedword ");
     await expect(documentEditor(peer)).toContainText("Savedword", withinFive);

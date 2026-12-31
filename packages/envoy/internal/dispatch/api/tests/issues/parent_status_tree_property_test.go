@@ -5,7 +5,6 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -16,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -294,7 +293,7 @@ func (m *treeModel) outcome(e treeEvent) treeOutcome {
 		return treeTaken()
 	case treeDelete:
 		if m.named(e.key) {
-			return treeRefused("23503")
+			return treeRefused(pgerrcode.ForeignKeyViolation)
 		}
 		return treeTaken()
 	}
@@ -615,7 +614,7 @@ func (run *treeRun) step(e treeEvent) []string {
 		}
 		return cases
 	case treeProjectMove:
-		response := run.Send(patchOf(e.key, map[string]any{"project": e.project}))
+		response := run.Send(apitest.PatchOf(e.key, map[string]any{"project": e.project}))
 		if response.Code >= http.StatusInternalServerError {
 			run.Fail("status=%d body=%.400s", response.Code, response.Body.String())
 		}
@@ -636,7 +635,7 @@ func (run *treeRun) step(e treeEvent) []string {
 		if e.parent != "" {
 			parent = e.parent
 		}
-		write = patchOf(e.key, map[string]any{"parent": parent})
+		write = apitest.PatchOf(e.key, map[string]any{"parent": parent})
 	}
 	want := m.outcome(e)
 	response := run.Send(write)
@@ -739,9 +738,8 @@ func treeOperatorDelete(ctx context.Context, database *store.Store, key string) 
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return deleteWithReferrers(ctx, tx, "issues", "key", []string{key})
 	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-		return pgErr.ConstraintName, nil
+	if state := store.ReadSQLState(err); state.Is(pgerrcode.ForeignKeyViolation) {
+		return state.PgError().ConstraintName, nil
 	}
 	return "", err
 }

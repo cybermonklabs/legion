@@ -65,10 +65,6 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	report, written, err := s.Deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, core.DocumentPrecondition(nil, input.DeleteCount))
-	if errors.Is(err, docs.ErrDocumentLive) {
-		core.WriteError(w, r, apicode.DocumentLive, err.Error())
-		return
-	}
 	if errors.Is(err, docs.ErrDocumentLoads) {
 		core.WriteError(w, r, apicode.DocumentLoads, err.Error())
 		return

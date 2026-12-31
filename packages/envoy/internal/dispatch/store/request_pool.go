@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
+const requestPoolName = "request"
+
 type requestPart struct {
 	system *Pool
 	form   settingsForm
@@ -55,7 +57,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	if system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")
 	}
-	config := system.Config()
+	config := system.ConfigNamed(requestPoolName)
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
@@ -85,7 +87,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{system: system, form: form},
+		turns: system.turns, request: &requestPart{system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -386,7 +388,7 @@ func (r *viewedRows) Err() error {
 func (p *Pool) queryRowViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) pgx.Row {
 	rows, err := p.queryViewed(ctx, settings, sql, args)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return batchRow{rows: rows}
 }
@@ -409,7 +411,7 @@ func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, ba
 	}
 	results, err := p.sendViewed(ctx, settings, batch.QueuedQueries)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return results
 }

@@ -161,12 +161,8 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			handler(w, r)
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
 		viewed := r
-		if err := s.projectScopeRefusal(r.Context(), q, *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), s.Database(), *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
 		}, &mounted, r); err != nil {
@@ -208,7 +204,9 @@ func (s *server) projectScopeRefusal(
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
+	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
+	stop()
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
@@ -220,7 +218,9 @@ func (s *server) projectScopeRefusal(
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
+		stop := core.AuthTimeOf(ctx).Span()
 		checkProject, checkPrivate, err := second(ctx, q, path)
+		stop()
 		if err != nil {
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}

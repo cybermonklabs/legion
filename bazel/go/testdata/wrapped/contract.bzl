@@ -38,7 +38,7 @@ def _declaration_test_impl(ctx):
         (["go_stdlib_cgo", "go", "cc"], True),
         (["go", "go_stdlib_cgo"], False),
         (["cc", "go_stdlib_cgo"], False),
-        (["cc", "go_module_graph", "go_stdlib_cgo"], False),
+        (["cc", "go_legion_release", "go_stdlib_cgo"], False),
         (["go_stdlib"], True),
         (["go", "go_stdlib"], True),
     ]:

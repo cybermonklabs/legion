@@ -125,7 +125,7 @@ func TestDispatchDatabaseNameAloneLeavesTheLoginDispatch(t *testing.T) {
 
 func TestDispatchResolverRefusesALoginNamedAsADatabaseRole(t *testing.T) {
 	t.Parallel()
-	for _, role := range []string{"dispatch_app", "dispatch_row_limited", "dispatch_reader"} {
+	for _, role := range []string{"dispatch_app", "dispatch_open", "dispatch_row_limited", "dispatch_reader"} {
 		args := existingDatabaseInstanceArgs()
 		args.DatabaseUser = pulumi.StringRef(role)
 		_, err := gcp.ResolveDispatch(args)

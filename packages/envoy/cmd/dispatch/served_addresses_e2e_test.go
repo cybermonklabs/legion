@@ -29,11 +29,12 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -115,8 +116,8 @@ func newE2ERig(t *testing.T) *e2eRig {
 
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Active: true, Session: service + "-session", Service: service, ProjectScope: cipheroauth.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -131,7 +132,7 @@ func e2eRandom(t *testing.T) string {
 
 func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	t.Helper()
-	authority, err := proxyrulestest.NewAuthority("served-addresses e2e CA")
+	authority, err := ciphertest.NewProxyAuthority("served-addresses e2e CA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +527,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
-		if _, listened := listeningAddress(process.Output.String()); listened {
+		if logLine(listeningMessage).in(process.Output.String()) {
 			return true, true
 		}
 		select {
@@ -550,7 +551,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		}
 	}
 	t.Logf("a start with %s: exit %d; %s", what, code, refusal)
-	if _, listened := listeningAddress(output); code == 0 || !strings.Contains(output, naming) || listened {
+	if code == 0 || !strings.Contains(output, naming) || logLine(listeningMessage).in(output) {
 		t.Errorf("a start with %s exited %d, want a refusal naming %q before it serves:\n%s", what, code, naming, output)
 	}
 }
@@ -568,7 +569,7 @@ func e2eLogFields(line dispatchlog.Line) map[string]string {
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
-	for _, line := range dispatchlog.ServerLinesEitherForm(output[min(since, len(output)):]) {
+	for _, line := range s.process.linesOf(output[min(since, len(output)):]) {
 		if line.Message == message {
 			lines = append(lines, e2eLogFields(line))
 		}
@@ -576,21 +577,25 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	return lines
 }
 
-// TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of a start with
-// slog's text handler, as this tree's server writes, and of one with logging.NewCloudHandler's
-// JSON, each the output of a start that served one GET /api/v1/whoami and one on the previous
-// shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token line.
-func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
+// TestTheServedAddressesLineReaderReadsEachBuildsLines reads, from the captured stderr of an earlier
+// build's start with slog's text handler and of a start with logging.NewCloudHandler's JSON, as this
+// tree's server writes, each the output of a start that served one GET /api/v1/whoami and one on the
+// previous shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token
+// line.
+func TestTheServedAddressesLineReaderReadsEachBuildsLines(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ fixture, host string }{
-		{"text.stderr", "127.0.0.1:17431"},
-		{"json.stderr", "127.0.0.1:17491"},
+	for _, row := range []struct {
+		fixture, host string
+		earlierBuild  bool
+	}{
+		{"text.stderr", "127.0.0.1:17431", true},
+		{"json.stderr", "127.0.0.1:17491", false},
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()
 			logged := &cmdtest.LockedBuffer{}
 			_, _ = logged.Write([]byte(serverLinesFixture(t, row.fixture)))
-			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}}}
+			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}, earlierBuild: row.earlierBuild}}
 			for _, read := range []struct {
 				message string
 				want    map[string]string
@@ -763,6 +768,7 @@ func TestServedAddressesLive(t *testing.T) {
 		const after = "served-addresses-e2e c-l-record after the sign-in"
 		server.send(t, server.caller, http.MethodGet, e2eServed+"/auth/whoami", http.Header{"User-Agent": {after}}, "")
 		server.requestLineOf(t, after)
+		server.process.awaitLinesQueuedSoFar(t)
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
@@ -856,7 +862,7 @@ func TestServedAddressesLive(t *testing.T) {
 			if authorization != "" {
 				header.Set("Authorization", authorization)
 			}
-			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()

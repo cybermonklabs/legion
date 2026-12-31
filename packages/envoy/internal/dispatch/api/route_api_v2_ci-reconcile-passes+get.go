@@ -3,14 +3,17 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/ci-reconcile/passes"),
+		Sight:      core.SightUntilPrivateForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCIReconcilePasses},
+		Read:       s.DeclaredRead("GET /api/v1/ci-reconcile/passes"),
 		Description: "The CI reconcile passes that started within from and to, RFC3339, from inclusive and to " +
 			"exclusive, newest first; from defaults to 24 hours before to, or before now where to is absent, and an " +
 			"absent to sets no end, so a request naming neither reads every pass from 24 hours ago on, and a from not " +
@@ -25,8 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"inside the window or not. limit 1 to 200 (default 50) and offset.",
 		Handler:  (&server{Server: s}).listCIReconcilePassesV2,
 		Resource: "ci-reconcile-passes", Kind: core.KindCollectionForAPI, TimeFields: []string{"started_at"},
-		Query:    ciReconcilePassesV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PassRecord]{}},
-		Refusals: core.ListRefusals(),
+		Query:       ciReconcilePassesV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PassRecord]{}},
+		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.CIReconcilePassWindowReversed, Code: apicode.InvalidQuery}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

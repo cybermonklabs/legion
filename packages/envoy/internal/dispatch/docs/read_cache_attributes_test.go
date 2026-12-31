@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
@@ -33,19 +34,20 @@ func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			read := &documentRead{
 				artifactID: "large",
+				schema:     pmdoc.ServedSchema(),
 				blocks:     []model.ArtifactBlock{{Attributes: tc.attributes}},
 			}
 			read.weight = read.measure()
 			cache := newDocumentReads(8 * tc.heldBytes)
 			cache.put(read)
-			if cache.get(read.artifactID, read.stamp) != nil {
+			if cache.get(read.artifactID, read.stamp, read.schema) != nil {
 				t.Fatalf("cached an entry whose attributes alone hold its %d-byte share", tc.heldBytes)
 			}
 
-			small := &documentRead{artifactID: "small"}
+			small := &documentRead{artifactID: "small", schema: pmdoc.ServedSchema()}
 			small.weight = small.measure()
 			cache.put(small)
-			if cache.get(small.artifactID, small.stamp) != small {
+			if cache.get(small.artifactID, small.stamp, small.schema) != small {
 				t.Fatal("the same budget refused a small document read")
 			}
 		})

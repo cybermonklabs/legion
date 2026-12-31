@@ -46,7 +46,7 @@ func init() {
 
 const ompProofSpan = 20 * time.Minute
 
-func runOwnedOmpProof(t *testing.T, proof func(string)) {
+func runOwnedOmpProof(t *testing.T, proof func(string), env ...string) {
 	t.Helper()
 	if ompProofHome != "" {
 		proof(ompProofHome)
@@ -64,6 +64,7 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 	args = append(args, "-test.timeout="+remaining.String())
 	cmd := exec.Command(self, args...)
 	cmd.Env = append(os.Environ(), ompProofSupervisorEnv+"=1", "GO_TEST_RUN_FROM_BAZEL=", "LEGION_E2E_STEP_MODELS_EVIDENCE=")
+	cmd.Env = append(cmd.Env, env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {

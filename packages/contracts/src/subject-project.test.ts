@@ -6,13 +6,16 @@ import {
   canonicalRole,
   canonicalTopic,
   claimProject,
+  dispatchRecordSubjectParts,
   issueEventKey,
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
   perSessionForm,
+  publicForm,
   roleClaimKey,
   roleProject,
+  splitPrivate,
   subjectProject,
   topicForms,
   underPerSessionFormPrefix,
@@ -21,6 +24,8 @@ import {
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {
+  privateSubjects: { subject: string; project: string; public: string }[];
+  recordSubjects: { subject: string; project: string; issue: string; type: string }[];
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
@@ -191,5 +196,67 @@ test("a claim's project is its role's, or the one it asks for when the name has 
       continue;
     }
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
+  }
+});
+
+test("private wrappers preserve routing identity without becoming topic twins", () => {
+  for (const row of fixture.privateSubjects) {
+    expect(splitPrivate(row.subject), row.subject).toEqual(
+      row.project === "" ? undefined : { project: row.project, subject: row.public }
+    );
+    expect(publicForm(row.subject)).toBe(row.public || row.subject);
+    expect(topicForms(row.subject)).toEqual([row.subject]);
+  }
+});
+
+test("record subjects validate the wrapper and stored project without guessing from the issue key", () => {
+  for (const row of fixture.recordSubjects) {
+    expect(dispatchRecordSubjectParts(row.subject), row.subject).toEqual(
+      row.project === ""
+        ? undefined
+        : { project: row.project, issueKey: row.issue, eventType: row.type }
+    );
+  }
+});
+
+test("repeated wrappers read as one, however many there are", () => {
+  const read = (wrapper: string, wraps: number, topic: string) => {
+    const lead = wrapper.repeat(wraps);
+    const { canonical, legacy } = canonicalTopic(lead + topic);
+    const twin = legacyTwin(lead + topic);
+    return {
+      project: subjectProject(lead + topic),
+      canonical: canonical.slice(lead.length),
+      legacy,
+      twin: twin?.slice(lead.length),
+    };
+  };
+  for (const wrapper of [
+    "notifications.envoy.exceptions.",
+    "private.PRIV.notifications.envoy.exceptions.",
+  ]) {
+    for (const topic of [
+      "notifications.dispatch.issue.INFRA-1.commented",
+      "notifications.dispatch.issue.INFRA.INFRA-1.commented",
+      "notifications.agent.ses_a",
+      "notifications.role.INFRA.legion-infra-reviewer",
+      "notifications.github.sjawhar.legion.pull.1",
+      "notifications.envoy.kept.role.reviewer",
+      "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "envoy.other",
+      "",
+    ]) {
+      for (const wraps of [2, 3]) {
+        expect(read(wrapper, wraps, topic), `${topic} behind ${wraps} times ${wrapper}`).toEqual(
+          read(wrapper, 1, topic)
+        );
+      }
+    }
+    for (const topic of ["notifications.agent.ses_a", "notifications.agent.INFRA.ses_a"]) {
+      expect(read(wrapper, 100_000, topic), `${topic} behind ${wrapper}`).toEqual(
+        read(wrapper, 1, topic)
+      );
+    }
   }
 });

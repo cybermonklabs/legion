@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An answer to a side question, or the outcome of a command, that only an older build of Dispatch
+  keeps waiting is told to the agent once, after ten minutes. The notice says why the answer waits
+  and that the session sends it by itself. Before, the session sent it again for as long as it lived
+  and said nothing.
+time: 2026-12-30T10:10:00Z
+custom:
+  Issue: INFRA-8612

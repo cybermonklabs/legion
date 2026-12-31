@@ -1,8 +1,9 @@
 // Package brokertokens obtains GitHub tokens for Dispatch from the secrets broker.
 //
 // The broker serves the profiles Dispatch writes to GitHub with to one requester, dispatch-writer,
-// which it maps from the identity token of Account. Dispatch's own Kubernetes ServiceAccount may
-// mint that token at IAM Credentials and nothing else, so the token is the whole of what makes a
+// which it maps from the identity token of the Google service account that Config.Account names:
+// the deployment's own, never one written here. Dispatch's own Kubernetes ServiceAccount may mint
+// that token at IAM Credentials and nothing else, so the token is the whole of what makes a
 // session Dispatch's. Each profile is held behind the broker's airlock proxy: a release hands over
 // a placeholder, never the token, and a GitHub call or a git push reaches GitHub only through the
 // proxy, which swaps the placeholder for the token it holds.
@@ -22,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/dispatchwire/github"
 )
 
 // The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their
@@ -44,9 +44,6 @@ var Profiles = []string{
 	GITHUB_DISPATCH_CHECKS, GITHUB_MERGE_WINDOW_LABEL,
 }
 
-// Account is the service account whose identity token Dispatch trades.
-const Account = github.BrokerAccount
-
 // SessionName is the session every trade of Dispatch's names. The broker's entry for a VM service
 // fixes no session, and refuses a machine's trade that names none.
 const SessionName = "dispatch-merge-bot"
@@ -65,29 +62,19 @@ const (
 	WriterInstallationID int64 = 177587268
 )
 
-// requestReason is the reason each request signs, which the broker records beside the grant.
 const requestReason = "Dispatch's merge bot writes to GitHub with this profile"
 
-// grantReuse is how long a released grant answers again without asking the broker: a grant the
-// broker ended, or one whose session lapsed, is asked for again within this window.
 const grantReuse = time.Minute
 
 // Config is one Client.
 type Config struct {
-	// BrokerURL is DISPATCH_BROKER_URL, the broker's base URL.
-	BrokerURL string
-	// ProxyURL is DISPATCH_BROKER_PROXY_URL, the airlock proxy every GitHub call and git push goes
-	// through.
-	ProxyURL string
-	// CAFile is DISPATCH_BROKER_CA_FILE: the airlock authority's certificate, which the proxy's
-	// certificate for each GitHub host chains to.
-	CAFile string
-	// IAMCredentialsURL is where Account's identity token is minted: Google's own when empty.
+	BrokerURL         string
+	ProxyURL          string
+	CAFile            string
+	Account           string
 	IAMCredentialsURL string
-	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
-	HTTP *http.Client
-	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
-	Log *slog.Logger
+	HTTP              *http.Client
+	Log               *slog.Logger
 }
 
 // Client holds Dispatch's session at the broker and the grants released on it.
@@ -100,8 +87,6 @@ type Client struct {
 	now     func() time.Time
 	log     *slog.Logger
 
-	// held is a lock of one slot, taken across a Grant's request and release at the broker, so a
-	// Grant waits for it only while its own context lives.
 	held   chan struct{}
 	grants map[string]Grant
 }
@@ -127,8 +112,8 @@ func New(cfg Config) (*Client, error) {
 	}
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
-		Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
-		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
+		Broker: broker, Account: strings.TrimSpace(cfg.Account), Session: SessionName, Reason: requestReason,
+		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log,
 	})
 	if err != nil {
 		return nil, err
@@ -192,9 +177,6 @@ func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
 	return grant, nil
 }
 
-// grantOf is profile's release as a Grant: the airlock proxy of Dispatch's own settings with the
-// release's password, and the authority of Dispatch's own certificate file. It answers again until
-// grantReuse has passed or the grant ends, whichever comes first.
 func (c *Client) grantOf(profile string, release cipherclient.AirlockRelease) Grant {
 	proxy := *c.proxy
 	proxy.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)

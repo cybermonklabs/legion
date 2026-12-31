@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
@@ -47,7 +48,7 @@ export function filterChips(
           title={link.label}
           to={link.to}
         >
-          <span aria-hidden="true">↗</span>
+          <Icon name="arrow-up-right" />
         </Link>
       </span>
     );

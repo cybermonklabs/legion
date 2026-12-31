@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -39,34 +41,6 @@ func heldReplies(replies *testnats.HeldReplies) <-chan *testnats.HeldReplies {
 func armOnce(hold *testnats.ReplyHold, prefix string) (func(), <-chan *testnats.HeldReplies) {
 	held := make(chan *testnats.HeldReplies, 1)
 	return sync.OnceFunc(func() { held <- hold.Hold(prefix) }), held
-}
-
-type armedStreamInfo struct {
-	nats.JetStreamContext
-	before bool
-	arm    func()
-}
-
-func (j armedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if j.before {
-		j.arm()
-	}
-	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
-	if !j.before {
-		j.arm()
-	}
-	return info, err
-}
-
-type armedLookup struct {
-	nats.JetStreamContext
-	arm func()
-}
-
-func (j armedLookup) KeyValue(bucket string) (nats.KeyValue, error) {
-	kv, err := j.JetStreamContext.KeyValue(bucket)
-	j.arm()
-	return kv, err
 }
 
 func awaitWithheld(t *testing.T, what string, held <-chan *testnats.HeldReplies, flush flushes, answers <-chan error) {
@@ -811,14 +785,24 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 				t.Fatalf("the read made again once the connection was back = %+v (%v), want revision %d", latest, err, revision)
 			}
 		}},
+		{"KeyValue.ReadLeadersState", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
+			put(t, kv, "led")
+			lostWhileCut(t, hold, client, "a read of the leader's state", heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
+				_, err := kv.ReadLeadersState(testwait.Context(t))
+				return err
+			}))
+			if state, err := kv.ReadLeadersState(testwait.Context(t)); err != nil || !state.FromLeader || state.LastSeq == 0 {
+				t.Fatalf("the read made again once the connection was back = %+v (%v), want the leader's state of a bucket that holds a key", state, err)
+			}
+		}},
 		{"KeyValue.HeldEntries", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
 			put(t, kv, "held")
 			lostWhileCut(t, hold, client, "a read of what the bucket holds", heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
-				_, _, err := kv.HeldEntries(testwait.Context(t), ">")
+				_, err := kv.HeldEntries(testwait.Context(t), ">")
 				return err
 			}))
-			if _, entries, err := kv.HeldEntries(testwait.Context(t), ">"); err != nil || len(entries) != 1 {
-				t.Fatalf("the read made again once the connection was back = %d entries (%v), want the one the bucket holds", len(entries), err)
+			if held, err := kv.HeldEntries(testwait.Context(t), ">"); err != nil || len(held.Entries) != 1 {
+				t.Fatalf("the read made again once the connection was back = %d entries (%v), want the one the bucket holds", len(held.Entries), err)
 			}
 		}},
 		{"streamMessageReads.read", []ConnectOption{WithStreamMessageReads()}, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {

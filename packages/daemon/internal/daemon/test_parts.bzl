@@ -43,7 +43,42 @@ _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS
+_STATE_EVENT_WIRE = [
+    "TestAnAdmissionStateEventNamesNoIssue",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+
+def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
+    for case in [
+        "child-wait-defaults",
+        "unplanned-takeover",
+        "subset",
+        "outside-verified-close",
+    ]:
+        go_test_part(
+            name = "composed_" + case.replace("-", "_") + "_test",
+            size = "small",
+            timeout = "short",
+            of = "step_records_writer_live_test",
+            args = [
+                "-test.run",
+                anchored(["TestComposedWorkflowsLive"]),
+                "-test.v",
+            ],
+            data = daemon_test_data,
+            deadline = 60,
+            env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
+            images = [],
+            race = "off",
+            services = ["postgres_dispatch"],
+            tools = [
+                "bun",
+                "git",
+                "jj",
+                "tmux",
+            ],
+        )
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -64,8 +99,8 @@ def daemon_test_parts(daemon_test_env):
         ],
         shared = True,
         tags = [
-            "cpu:16",
-            "exclusive-if-local",
+            "cpu:4",
+            "resources:memory:768",
             "x86_64",
         ],
         tools = ["jj"],
@@ -103,6 +138,23 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_state_event_wire_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_STATE_EVENT_WIRE),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(
@@ -171,6 +223,7 @@ def daemon_test_parts(daemon_test_env):
         srcs = PLUGIN_SOURCES + [
             "//:bazel_pins",
             "//packages/claude-envoy:tree",
+            "//scripts:codex-skill-transform.ts",
         ],
         command = [
             "bash",

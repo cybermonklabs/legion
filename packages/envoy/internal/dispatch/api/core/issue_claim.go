@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -93,7 +94,10 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, Errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+			s.Log().Warn("dispatch: the Envoy listener did not say whether a claim's holder is still working",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+			return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener did not say whether %s is still working", ClaimHolder(holder.Actor, ""))
 		}
 		return holderLiveness{}, err
 	}
@@ -207,10 +211,10 @@ func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.A
 }
 
 func ClaimEvent(
-	eventType string, key string, actor model.Actor, after model.Issue,
+	kind model.EventPayload[model.IssueClaimEventPayload], key string, actor model.Actor, after model.Issue,
 	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
-	return IssueOwner(key).Event(eventType, actor, model.IssueClaimEventPayload{
+	return kind.New(IssueOwner(key).Event("", actor, nil), actor, model.IssueClaimEventPayload{
 		Key:          key,
 		Status:       after.Status,
 		Repo:         after.Repo,

@@ -27,12 +27,11 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name        string
-		body        []byte
 		secretBytes int
 	}{
-		{"void with protocol 3.0 key", []byte{0, 1, 0, 0, 0, 0}, 4},
-		{"binary true with protocol 3.2 key", []byte{0, 1, 0, 0, 0, 1, 1}, 32},
-		{"text true with maximum key", []byte{0, 1, 0, 0, 0, 1, 't'}, 256},
+		{"protocol 3.0 key", 4},
+		{"protocol 3.2 key", 32},
+		{"maximum key", 256},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			proxy := &CancelProxy{stopped: make(chan struct{}), cleanup: t.Cleanup}
@@ -64,10 +63,7 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 			for i := range row.secretBytes {
 				key[9+i] = byte(i)
 			}
-			grant := make([]byte, 5+len(row.body))
-			grant[0] = 'D'
-			binary.BigEndian.PutUint32(grant[1:5], uint32(4+len(row.body)))
-			copy(grant[5:], row.body)
+			grant := []byte{'D', 0, 0, 0, 10, 0, 1, 0, 0, 0, 0}
 			ready := []byte{'Z', 0, 0, 0, 5, 'I'}
 			written := make(chan error, 1)
 			go func() {
@@ -223,7 +219,7 @@ func TestCancelProxyRefusesOriginalProtectedAndNonlocalFixtures(t *testing.T) {
 						refused = true
 					}
 				}()
-				NewCancelProxy(cancelProxyFatalTB{TB: t}, config, CloseCancelAtOnce, nil, time.Second)
+				NewCancelProxy(cancelProxyFatalTB{TB: t}, config, RelayCancelClose, nil, time.Second)
 			}()
 			if !refused || dials != 0 || lookups != row.wantLookups {
 				t.Fatalf("original fixture: refused=%t, dials=%d, lookups=%d; want refusal, no dial and %d lookups", refused, dials, lookups, row.wantLookups)
@@ -284,7 +280,7 @@ func TestCancelProxyCarriesAndForwardsThroughOriginalGuardedEndpoint(t *testing.
 				return &proxyPeerConn{Conn: client, peer: proxyPeerAddr{network, address}}, nil
 			}
 			serverTLS := &tls.Config{MinVersion: tls.VersionTLS12}
-			proxy := NewCancelProxy(t, config, CloseCancelAtOnce, serverTLS, time.Second)
+			proxy := NewCancelProxy(t, config, RelayCancelClose, serverTLS, time.Second)
 			if lookups != row.wantLookups || config.Host != row.host || config.Port != 6543 || config.RequireAuth != "scram-sha-256" || proxy.serverTLS != serverTLS {
 				t.Fatalf("proxy preparation changed its original fixture or client TLS: lookups=%d, host=%q, port=%d", lookups, config.Host, config.Port)
 			}

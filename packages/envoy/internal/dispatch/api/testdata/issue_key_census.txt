@@ -312,6 +312,7 @@ core.CommentInput actor.owner none
 core.CommentInput actor.project none
 core.CommentInput actor.proven none
 core.CommentInput actor.service none
+core.CommentInput after issue
 core.CommentInput anchor.artifact none
 core.CommentInput anchor.mark_id none
 core.CommentInput anchor.occurrence none
@@ -324,8 +325,10 @@ core.CommentInput occurrence none
 core.CommentInput quote none
 core.CommentInput reply_to none
 core.CommentInput reply_to_block none
+core.CommentInput responds_to issue
 core.CommentInput suggestion.replace_with none
 core.CommentInput turn none
+core.CommentInput under issue
 core.CommentInput visibility none
 api.commentReplyInput actor.act.agent none
 api.commentReplyInput actor.act.run none
@@ -654,6 +657,8 @@ api.createProjectInput actor.service none
 api.createProjectInput default_assignee none
 api.createProjectInput key none
 api.createProjectInput name none
+api.createStagedInput image_links_only none
+api.createStagedInput on none
 core.CreateVersionInput actor.act.agent none
 core.CreateVersionInput actor.act.run none
 core.CreateVersionInput actor.act.scopes[] none
@@ -809,6 +814,7 @@ api.editMessageInput actor.service none
 api.editMessageInput body none
 core.FileRoundTripInput file none
 core.FileRoundTripInput new_document none
+api.forceCompactionInput hold_ms none
 github.githubAgeInput age_ms none
 github.githubAgeInput expires_in_ms none
 github.githubAgeInput github_user_id none
@@ -833,6 +839,7 @@ api.goingRunInput line none
 api.goingRunInput mode none
 api.goingRunInput words none
 api.holdPersistenceInput duration none
+api.holdPersistenceInput release none
 api.holdPersistenceInput until_flush none
 api.inboxDismissRequest artifact none
 api.inboxDismissRequest dismiss_through none
@@ -1155,7 +1162,9 @@ api.nodeOperationsInput actor.owner none
 api.nodeOperationsInput actor.project none
 api.nodeOperationsInput actor.proven none
 api.nodeOperationsInput actor.service none
+api.nodeOperationsInput ops[].after issue
 api.nodeOperationsInput ops[].fields{} none
+api.nodeOperationsInput ops[].informed_by[] issue
 api.nodeOperationsInput ops[].kind none
 api.nodeOperationsInput ops[].node none
 api.nodeOperationsInput ops[].op none
@@ -2026,6 +2035,7 @@ path attestations/{place} none
 path attestations/{task} none
 path blocks/{block_id} none
 path comments/{id} none
+path compaction-pauses/{point} none
 path credential-grants/{id} none
 path credential-requests/{id} none
 path decisions/{block_id} none
@@ -2146,6 +2156,12 @@ report.TaskTake readiness_revision none
 report.TaskTake request_id none
 report.TaskTake team_issue issue
 report.TaskTake team_run none
+roombus.FaultSettings drop_legacy[] none
+roombus.FaultSettings drop_received[] none
+roombus.FaultSettings drop_sent[] none
+roombus.FaultSettings hold[] none
+roombus.FaultSettings owner_closed none
+roombus.FaultSettings reread_off none
 routes.AnswerAgreementInput agreed none
 routes.AnswerAgreementInput answer_event_id none
 routes.AnswerAskInput actor.act.agent none
@@ -2217,6 +2233,7 @@ routes.CreateAskInput actor.owner none
 routes.CreateAskInput actor.project none
 routes.CreateAskInput actor.proven none
 routes.CreateAskInput actor.service none
+routes.CreateAskInput after issue
 routes.CreateAskInput anchor.artifact none
 routes.CreateAskInput anchor.mark_id none
 routes.CreateAskInput anchor.occurrence none
@@ -2228,6 +2245,8 @@ routes.CreateAskInput options[].description none
 routes.CreateAskInput options[].id none
 routes.CreateAskInput options[].label none
 routes.CreateAskInput question none
+routes.CreateAskInput responds_to issue
+routes.CreateAskInput under issue
 routes.CreateAskInput urgency none
 routes.DeclineAskInput actor.act.agent none
 routes.DeclineAskInput actor.act.run none

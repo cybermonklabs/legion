@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
+import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
@@ -23,6 +24,7 @@ export interface TreeKeyboard {
   readonly onEdit: (row: string, node: TreeNode) => void;
   readonly onEditEnd: () => void;
   readonly onFold: (id: string, open: boolean) => void;
+  readonly onMove?: (row: HTMLElement) => void;
   readonly onOpenDeeper: (id: string) => void;
   readonly onPin: (row: string) => void;
   readonly onReport: (line: string) => void;
@@ -170,7 +172,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const chips = [...row.querySelectorAll<HTMLElement>("[data-node-chip] a[href]")];
     const rest = [...row.querySelectorAll<HTMLElement>("a[href]")];
     const controls = [...row.querySelectorAll<HTMLElement>("button, summary")].filter(
-      (control) => control.tabIndex < 0 && !control.matches(":disabled") && !pressedByAKey(control)
+      (control) =>
+        control.tabIndex < 0 &&
+        (control === document.activeElement || !control.matches(HELD)) &&
+        !pressedByAKey(control)
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
@@ -181,6 +186,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     if (target === undefined) return;
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
     moveToRow(target);
+    tree.onMove?.(target);
   };
   const goTo = (id: string): void => {
     tree.onReport("");

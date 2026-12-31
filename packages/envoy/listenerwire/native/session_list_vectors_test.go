@@ -20,7 +20,7 @@ func plainListRequest(c native.SessionListRequest) map[string]any {
 		"request_id": c.RequestID, "start": c.Start, "base": nil, "add": c.Add, "remove": c.Remove, "whole": c.Whole, "saved": c.Saved, "new_session": c.NewSession,
 	}
 	if c.Base != nil {
-		fields["base"] = map[string]any{"log_id": c.Base.LogID, "list_seq": c.Base.ListSeq}
+		fields["base"] = map[string]any{"log_id": c.Base.LogID, "list_seq": c.Base.ListSeq, "write": c.Base.Write}
 	}
 	set(fields, "replaces", c.Replaces)
 	if c.Presence != nil {
@@ -34,7 +34,20 @@ func plainListRequest(c native.SessionListRequest) map[string]any {
 		fields["path_change"] = *c.PathChange
 	}
 	set(fields, "path_change_saved", c.PathChangeSaved)
+	if c.Whole {
+		fields["last_write"], fields["came_by"] = plainLastWrite(c.LastWrite), nil
+		if c.CameBy != 0 {
+			fields["came_by"] = c.CameBy
+		}
+	}
 	return fields
+}
+
+func plainLastWrite(write string) any {
+	if write == "" {
+		return nil
+	}
+	return write
 }
 
 func plainListAnswer(a native.SessionCallAnswer[native.SessionListResult]) map[string]any {
@@ -48,14 +61,22 @@ func plainListAnswer(a native.SessionCallAnswer[native.SessionListResult]) map[s
 			gaps = append(gaps, map[string]any{"topic": g.Topic, "what": g.What})
 		}
 		list := map[string]any{
-			"log_id": l.LogID, "list_seq": l.ListSeq, "list_id": l.ListID, "topics": l.Topics, "leaves_out": gaps, "taken_off": l.TakenOff,
+			"log_id": l.LogID, "list_seq": l.ListSeq, "write": l.Write, "list_id": l.ListID, "topics": l.Topics, "leaves_out": gaps, "taken_off": l.TakenOff,
 		}
 		if l.LeftOut != 0 {
 			list["left_out"], list["left_out_since"] = l.LeftOut, l.LeftOutSince
 		}
+		set(list, "came_by", l.CameBy)
 		fields["list"] = list
 	}
 	set(fields, "context_id", a.Result.ContextID)
+	set(fields, "came_by", a.Result.CameBy)
+	if a.Result.Status == native.SessionListStatusNoList {
+		fields["last_write"] = plainLastWrite(a.Result.LastWrite)
+	}
+	if a.Result.Gap != nil {
+		fields["gap"] = plainGap(*a.Result.Gap)
+	}
 	if l := a.Result.Lacks; l != nil {
 		fields["lacks"] = map[string]any{"projects": l.Projects, "others": l.Others}
 	}
@@ -94,7 +115,7 @@ func TestSessionListVectors(t *testing.T) {
 
 func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	encode := func(change func(*native.SessionListRequest)) error {
-		c := native.SessionListRequest{RequestID: sessionCallID, Base: &native.SessionListBase{LogID: "l", ListSeq: 1}}
+		c := native.SessionListRequest{RequestID: sessionCallID, Base: &native.SessionListBase{LogID: "l", ListSeq: 1, Write: strings.Repeat("4f", 16)}}
 		change(&c)
 		_, err := native.EncodeSessionListRequest(c)
 		return err
@@ -110,7 +131,14 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	for name, change := range map[string]func(*native.SessionListRequest){
 		"a start without the presence":   func(c *native.SessionListRequest) { c.Start = true },
 		"a whole list without a start":   func(c *native.SessionListRequest) { c.Whole = true },
+		"a last entry beside a change":   func(c *native.SessionListRequest) { c.LastWrite = c.Base.Write },
+		"a stay beside a change":         func(c *native.SessionListRequest) { c.CameBy = 7 },
+		"the end beside a stay":          func(c *native.SessionListRequest) { c.Base, c.End, c.CameBy = nil, "s1", 7 },
+		"the end beside a last entry":    func(c *native.SessionListRequest) { c.Base, c.End, c.LastWrite = nil, "s1", c.Base.Write },
 		"a base without its log":         func(c *native.SessionListRequest) { c.Base.LogID = "" },
+		"a base without its write":       func(c *native.SessionListRequest) { c.Base.Write = "" },
+		"a base with a short write":      func(c *native.SessionListRequest) { c.Base.Write = strings.Repeat("4", 31) },
+		"a base with a capital write":    func(c *native.SessionListRequest) { c.Base.Write = strings.Repeat("4F", 16) },
 		"a topic that is not UTF-8":      func(c *native.SessionListRequest) { c.Add = []string{"\xff"} },
 		"the end beside a base":          func(c *native.SessionListRequest) { c.End = "s1" },
 		"the end beside a move":          func(c *native.SessionListRequest) { c.Base, c.End, c.PathChange = nil, "s1", new(uint64(3)) },
@@ -124,7 +152,7 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 			t.Errorf("%s was written", name)
 		}
 	}
-	list := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1}, ListID: "s1"}
+	list := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1, Write: strings.Repeat("4f", 16)}, ListID: "s1"}
 	replaced := func(r native.SessionReplaced) *native.SessionListResult {
 		return &native.SessionListResult{Status: native.SessionListStatusStored, List: list, Replaced: map[string]native.SessionReplaced{"ses_b": r}}
 	}
@@ -156,6 +184,16 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+	gap := &native.SessionMailPageGap{GapID: strings.Repeat("7c", 16), Kind: native.SessionMailGapKindLost, Session: "ses_a", MailboxID: "m", Since: 1, OpenStart: true}
+	for _, status := range []string{native.SessionListStatusStored, native.SessionListStatusChanged} {
+		result := &native.SessionListResult{Status: status, List: list, Gap: gap}
+		if status == native.SessionListStatusChanged {
+			result.ContextID = rights
+		}
+		if raw, err := native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: sessionCallID, Result: result}); err != nil || !strings.Contains(string(raw), `"gap_id":"`+gap.GapID+`"`) {
+			t.Errorf("%s with its gap: %s (%v)", status, raw, err)
+		}
+	}
 	for name, result := range map[string]*native.SessionListResult{
 		"neither a result nor a refusal":         nil,
 		"a stored change without its list":       {Status: native.SessionListStatusStored},
@@ -167,6 +205,15 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"rights beside no_list":                  {Status: native.SessionListStatusNoList, ContextID: rights},
 		"rights beside ended":                    {Status: native.SessionListStatusEnded, ContextID: rights},
 		"what was left out beside ended":         {Status: native.SessionListStatusEnded, Lacks: lacks},
+		"a gap beside no_list":                   {Status: native.SessionListStatusNoList, Gap: gap},
+		"a gap beside ended":                     {Status: native.SessionListStatusEnded, Gap: gap},
+		"a move beside stored":                   {Status: native.SessionListStatusStored, List: list, CameBy: 1},
+		"a move beside ended":                    {Status: native.SessionListStatusEnded, CameBy: 1},
+		"the last entry beside stored":           {Status: native.SessionListStatusStored, List: list, LastWrite: gap.GapID},
+		"the last entry beside ended":            {Status: native.SessionListStatusEnded, LastWrite: gap.GapID},
+		"a last entry that is no id":             {Status: native.SessionListStatusNoList, LastWrite: "7c"},
+		"a list without write":                   changed(func(r *native.SessionListResult) { l := *list; l.Write = ""; r.List = &l }),
+		"a list with a move past the bound":      changed(func(r *native.SessionListResult) { l := *list; l.CameBy = 1 << 53; r.List = &l }),
 		"added topics beside changed":            changed(func(r *native.SessionListResult) { r.Added = []string{"a"} }),
 		"refused topics beside changed":          changed(func(r *native.SessionListResult) { r.Refused = []native.SessionTopicRefusal{{Topic: "a", Reason: "b"}} }),
 		"topics for later beside another change": changed(func(r *native.SessionListResult) { r.Later = &native.SessionTopicsLater{RetryAfterMs: 1} }),
@@ -197,14 +244,14 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 }
 
 func TestAListAnswerLeavesOutWhatIsEmpty(t *testing.T) {
-	list := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1}, ListID: "s1"}
+	list := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1, Write: strings.Repeat("4f", 16)}, ListID: "s1"}
 	for name, result := range map[string]*native.SessionListResult{
 		"lacks beside changed": {Status: native.SessionListStatusChanged, List: list, ContextID: strings.Repeat("5e", 32), Lacks: &native.SessionListLacks{Projects: []string{}}},
 		"lacks beside no_list": {Status: native.SessionListStatusNoList, Lacks: &native.SessionListLacks{}},
 		"later":                {Status: native.SessionListStatusStored, List: list, Later: &native.SessionTopicsLater{Topics: []string{}, RetryAfterMs: 1}},
 	} {
 		raw, err := native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: sessionCallID, Result: result})
-		if err != nil || strings.Contains(string(raw), "lacks") || strings.Contains(string(raw), "later") {
+		if err != nil || strings.Contains(string(raw), "lacks") || strings.Contains(string(raw), "later") || strings.Contains(string(raw), "came_by") {
 			t.Errorf("%s with nothing in it is written as %s (%v)", name, raw, err)
 		}
 	}

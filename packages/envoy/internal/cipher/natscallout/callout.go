@@ -211,7 +211,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
@@ -337,6 +337,7 @@ type answerer struct {
 	drops                       *drops
 	dropped, refusals, failures *tally
 	sessions                    *refusedSessions
+	unread                      *tally
 	hub                         *hubClock
 }
 
@@ -437,6 +438,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 			a.sessions.add(refused.Session, refused.Label)
 		}
 	}
+	if decision.UnreadAuthority != nil {
+		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
+	}
 }
 
 func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) {
@@ -513,7 +517,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires)
-	if !live {
+	if !live || (req.IssuedAt.IsZero() && !expires.After(now)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	user := jwt.NewUserClaims(req.UserNkey)

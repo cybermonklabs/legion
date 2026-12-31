@@ -8,14 +8,14 @@ A directive that concerns one package goes in that package's `BUILD.bazel`, so t
 The Bazel test `//:gazelle_test` runs Gazelle in diff mode over the whole tree, which is its data.
 It fails on a generator error, a missing `BUILD.bazel`, or any difference from the files Gazelle writes, including in packages the change did not touch.
 It prints the difference and the command that fixes it: `bazel run //:gazelle`.
-The pull request's required check selects the Gazelle test for changes to `BUILD` or `BUILD.bazel`, to Go sources outside a package's `testdata` directory, to C and proto sources, to `go.mod`, `go.sum`, `.bzl` and module files and Gazelle's patch, and for a file added to or deleted from a Go directory.
+The pull request's required check selects the Gazelle test for the changes that [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests-and-merging) lists.
 
 A package whose Go files need a build tag set declares that tag in its own `BUILD.bazel`, as `# gazelle:build_tags <tag>`.
 A file needs a tag set when its `//go:build` line names the tag without `!`, other than a platform's and the tags Gazelle always ignores (`race`, `cgo`, `purego`, `msan`); a tag named only with `!` needs no line.
 The lines form one block right after the `load` statements, one tag per line in sorted order, so two changes that each add a tag to a package touch different lines.
 A tag declared in a package holds for every package below it too.
 rules_go compiles a tagged file only where its tag is set: by `.bazelrc`'s `--config=<tag>` for each tag a bazel test runs under; `.bazelrc` names the tags a go vet target or the host go sets instead.
-Without the line Gazelle leaves the file out of every target's `srcs`, so Bazel compiles it nowhere.
+Without the line Gazelle leaves the file out of the `srcs` it writes, so Bazel compiles it nowhere; a `go_test` with `glob_test_srcs = True` (`bazel/go/defs.bzl`) takes every `*_test.go` file of its folder, and rules_go still compiles it only where its tag is set.
 `//:gazelle_test` checks the Go `BUILD.bazel` files and `bazel/test-inventory.sh` checks that the graph covers the test sources.
 
 The derived vets of a module read their build-tag sets off these declarations and the files' own build constraints (`bazel/go/vet_tags_repository.bzl`), so a new tag edits no list the module shares.

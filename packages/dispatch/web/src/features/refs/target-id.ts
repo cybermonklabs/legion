@@ -12,6 +12,8 @@ export type ReferenceTargetKind =
   | "comment"
   | "message"
   | "component"
+  | "requirement"
+  | "check"
   | "session"
   | "role"
   | "person";
@@ -28,6 +30,8 @@ export function referenceTargetKind(route: DispatchReferenceRoute): ReferenceTar
     case "comment":
     case "message":
     case "component":
+    case "requirement":
+    case "check":
     case "role":
     case "person":
       return route.kind;
@@ -59,6 +63,8 @@ function routeTarget(route: DispatchReferenceRoute): string {
     case "ask":
     case "comment":
     case "message":
+    case "requirement":
+    case "check":
       return route.id;
     case "component":
       return `${route.project}/${route.id}`;

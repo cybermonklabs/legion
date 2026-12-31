@@ -32,10 +32,13 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 ## GitHub Actions
 
-The GitHub Actions workflow builds affected targets and runs their small tests.
+On a pull request, the GitHub Actions workflow runs the small tests of each changed Bazel package on the head merged into its base branch; on a merge bot staging push, and in `Main cache` after a merge, the workflows build affected targets and run their small tests.
+When the workflow receives the secret below, on a pull request that is not a draft, it also lists `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
+Without it, as on a pull request from a fork or from Dependabot, the workflow adds none of them, since the runner has no cache for the build's inputs, and the docs workflow on `main` builds the site after the merge; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
 With the repository secret `BUILD_SERVICE`, `.github/scripts/build-service.sh` signs in to the operator's build service with the job's GitHub OIDC token, and each build and test of the "Build and test" step runs its actions there, on instance `rocq/legion-ci`.
 The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
 The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.
+With the repository secret `BUILD_SERVICE_TAILNET` as well, the job joins the build service's private network before "Build and test" (`build-service.sh tailnet`, then `tailscale/github-action`), and the sign-in reaches the build service by its private name, which it asks the resolver that the secret names for. A run without `BUILD_SERVICE` does not join. Only those two steps read `BUILD_SERVICE_TAILNET`, since Bazel writes its whole environment into its event file: `tailnet` leaves the resolver in a private directory for the sign-in, and `check-ci-workflow-steps.sh` refuses the secret in any other step.
 Bazel writes its options into the event files and execution logs that CI uploads as a public artifact. So once the job signs in, Bazel writes those files into a private directory, and the script moves each into the upload directory only as a finished copy with each private value replaced by x's.
 The merge bot runs the full suite on the deployment's runners. Configure that suite's build service in the deployment.
 
@@ -69,6 +72,8 @@ Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends a
 So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a developer's machine, and on an executor the test's own parallelism, such as its `-test.parallel`, is its only bound.
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
+Both tests in `//tools/testservices/sandboxcanary` use `no-remote` to check the runner's own sandbox and its mounted `/etc/hosts`. They must not use an executor's sandbox or a remote test result. Unlike `local`, `no-remote` keeps the sandbox enabled.
+`//docs/site:build` uses `no-remote` too, because no run has shown that its browser and PostgreSQL fit an executor; `test_tags` would drop a `no-remote-exec` it was given, and `//docs/site:build_keeps_no_remote_test` fails if the tag goes.
 The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
 A test that traces a program, as strace does, is tagged `requires-ptrace`: no capability above promises `ptrace`, and an executor's seccomp filter can refuse it.
 `property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.

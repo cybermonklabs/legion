@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A request for a GitHub profile served from a `github-installations` secret may now name as its
+  target exactly the repositories the profile names of the target's account, as well as the
+  account alone. The minter cut the stored token to those repositories, so such a target asks for no
+  cut, and its release hands over the same stored token an account target gets. This lets a client
+  that always names a repository, such as `agent-secrets github-session`, use a profile of one
+  repository. A target naming fewer of the profile's repositories, or any repository of a profile
+  that names none, is still refused `400 TARGET_REPOSITORIES_REFUSED`; its message now also lists
+  the profile's repositories for a profile that names some. A target naming a repository outside
+  the profile, alone or beside the profile's own, is refused `400 TARGET_REFUSED`, as a target
+  outside any other profile is.
+time: 2026-12-25T15:53:32Z
+custom:
+  Issue: INFRA-4518

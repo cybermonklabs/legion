@@ -215,7 +215,7 @@ func TestConfiguredStorePreservesUnsetRolesAndServingLeaseCallers(t *testing.T) 
 				t.Fatal(err)
 			}
 			t.Cleanup(database.Pool.Close)
-			if got, want := database.Pool.Config().MaxConns, int32(*store.DefaultPoolSizes(roles.All).Shared); got != want {
+			if got, want := database.Pool.Config().MaxConns, int32(*store.DefaultPoolSizes(roles.All).Shared-store.IndexBuildConnections); got != want {
 				t.Errorf("unset roles shared ceiling = %d, want %d", got, want)
 			}
 			outbox, err := database.Pool.Outbox()
@@ -281,7 +281,7 @@ func TestMigrateWithConfiguredStorePoolsRunsReleaseAndWait(t *testing.T) {
 			migrateEmbeddedVersions(t, database)
 			listRepairProject(t, database, env)
 			migrateSQL(t, database, repairPlant)
-			releaseResult(t, env, 0, "reopened=1 failed=0", "migrate")
+			requireOneParentReopened(t, releaseResult(t, env, 0, "", "migrate"))
 			requireReleaseIssues(t, database, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
 			releaseWaitSnapshot(t, env, 0, "")
 			if n := migrateRead[int](t, database, `select count(*) from server_processes`); n != 0 {

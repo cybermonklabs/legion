@@ -64,8 +64,9 @@ const heldStopTakes = 2 * time.Second
 // The write counted from the end of the ordered stop ends another half second later.
 const lateExit = 1500 * time.Millisecond
 
-// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the complete stop before the
-// final Log drain, with standard error blocked from the first mark and legacy diagnostics writable.
+// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the stop and its cleanup,
+// all but the emptying of the diagnostic and stop-report queues, before the final Log drain, with
+// standard error blocked from the first mark and legacy diagnostics writable.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break: the rename it releases at heldStopTakes, and the ordered stop after it, must end before the drain's deadline half a second before heldLinesGrace.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
@@ -79,7 +80,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	release()
 	testwait.Receive(t, "Dispatch to exit after SIGTERM with standard error held", p.Exited)
 	exited := time.Since(signalled)
-	stopped := p.loggedAt(t, `msg="`+stopEndedLine+`"`).Sub(signalled)
+	stopped := p.loggedLineAt(t, logLine(stopEndedLine)).Sub(signalled)
 	t.Logf("Dispatch's ordered stop and deferred cleanup ended %s after SIGTERM; Dispatch exited after %s", stopped, exited)
 	if stopped < heldStopTakes {
 		t.Fatalf("Dispatch's whole stop ended %s after SIGTERM, before the rename's hold of %s:\n%s",
@@ -139,12 +140,12 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			if err := p.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
 				t.Fatalf("send Dispatch SIGUSR2: %v", err)
 			}
-			const failureLine = `msg="dispatch: serve"`
-			p.awaitLog(t, failureLine)
-			failed := p.loggedAt(t, failureLine)
+			failureLine := logLine("dispatch: serve")
+			p.awaitLoggedLine(t, failureLine)
+			failed := p.loggedLineAt(t, failureLine)
 			const stopping = "the ordered stop the Serve failure began waits for the rename, which only the release of the lock below ends"
 			if row.heldStop {
-				p.awaitLog(t, `msg="`+stopHeldLine+`"`)
+				p.awaitLoggedLine(t, logLine(stopHeldLine))
 			} else {
 				testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(failed.Add(row.signalled)), stopping)
 			}
@@ -159,6 +160,13 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
+			}
+			opened, closed := receiptLifecycle(out)
+			if opened.Instance == "" || opened.Instance != closed.Instance || closed.Sequence <= opened.Sequence {
+				t.Errorf("the forced exit lost its receipt close: open %+v, close %+v:\n%s", opened, closed, out)
+			}
+			if !p.loggedLine(logLine("dispatch: /metrics ends with the server's listener").at("WARNING")) {
+				t.Errorf("the closed listener did not report its failed metrics handover:\n%s", out)
 			}
 			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)

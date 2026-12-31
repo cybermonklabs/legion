@@ -86,9 +86,9 @@ func (s *server) writeBlockCut(ctx context.Context, artifactID string, input blo
 	}
 	if input.Text != nil {
 		replaced, err := tx.Exec(ctx, `
-			update document_block_texts t set text = $3
+			update document_block_text_store t set kept_text = $3
 			where t.artifact_id = $1 and t.block_id = $2
-			  and t.version = (select max(held.version) from document_block_texts held where held.artifact_id = $1 and held.block_id = $2)`,
+			  and t.version = (select max(held.version) from document_block_text_store held where held.artifact_id = $1 and held.block_id = $2)`,
 			artifactID, input.BlockID, *input.Text)
 		if err != nil {
 			return "", fmt.Errorf("write the block's text: %w", err)
@@ -98,7 +98,7 @@ func (s *server) writeBlockCut(ctx context.Context, artifactID string, input blo
 		}
 	}
 	if input.TextGone {
-		if _, err := tx.Exec(ctx, `delete from document_block_texts where artifact_id = $1 and block_id = $2`, artifactID, input.BlockID); err != nil {
+		if _, err := tx.Exec(ctx, `delete from document_block_text_store where artifact_id = $1 and block_id = $2`, artifactID, input.BlockID); err != nil {
 			return "", fmt.Errorf("delete the block's texts: %w", err)
 		}
 	}

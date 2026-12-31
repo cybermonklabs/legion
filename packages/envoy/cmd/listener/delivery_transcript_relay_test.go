@@ -13,9 +13,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -86,7 +87,6 @@ func (in *transcriptInput) frame(what string, frame relayedFrame, body bool) {
 //nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 	own := contracts.LegacyAgentSubject(privIntruder)
-	hidden := "PRIV-2"
 	runTranscriptInputs(t, "1", []transcriptCase{
 		{"an agent message on the session's agent subject", func(t *testing.T, in *transcriptInput) {
 			item := in.envelopeOn(own, "the input")
@@ -98,13 +98,11 @@ func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 		}},
 		{"a Dispatch event of the session's project naming an issue of a private project", func(t *testing.T, in *transcriptInput) {
 			in.label("dispatch-41", "the input")
-			transcriptPrivateFrames(t, in, own, routed(t, issueEvent("INFRA", "issue.updated", model.IssueEventPayload{Issue: model.Issue{
-				Key: "INFRA-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-			}}), own, ""))
+			transcriptPrivateFrames(t, in, own, withTopic(t, dispatchFrame(t, "issue.updated on INFRA-1, naming its parent PRIV-2"), own))
 		}},
 		{"a Dispatch event of a private project the session's token does not name", func(t *testing.T, in *transcriptInput) {
 			in.label("dispatch-41", "the input")
-			transcriptPrivateFrames(t, in, own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""))
+			transcriptPrivateFrames(t, in, own, dispatchComment(t, "PRIV", "PRIV's comment", own, ""))
 		}},
 		{"a message too large to relay", func(t *testing.T, in *transcriptInput) {
 			rig, _ := newTooLargeRig(t, "ses_corpus_too_large")
@@ -322,17 +320,28 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 			rig.relays.receiptWait = math.MaxInt64
 			rig.relays.delivery.consumers.SetAckWait(transcriptAckWait)
 			standIn := startSessionStandIn(t, rig.url, session, nil)
-			stored := deletedSession(t, rig, session)
-			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, stored[0]-1)), true)
+			rig.relays.privateWithheld = newPrivateWithheldCounter(metrics.New())
+			rig.subscribe(t, consumerRegistration(session, "epoch-1", "notifications.github.acme.widgets.ci.>"))
+			_, deleted := storeAs(t, rig.relayRig, session, "done-")
+			if _, err := rig.harness.client.JS().AddStream(&natsgo.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
+				t.Fatalf("make the stream that holds no CI copy: %v", err)
+			}
+			copyGone, _ := expiryCIMail(t)
+			storeData(t, rig.relayRig, copyGone.Topic, marshalListenerEnvelope(t, copyGone))
+			_, left := storeAs(t, rig.relayRig, session, "done-")
+			if err := rig.harness.client.JS().DeleteMsg(bus.Stream, deleted); err != nil {
+				t.Fatalf("delete the stored message at %d: %v", deleted, err)
+			}
+			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, deleted-1)), true)
 			rig.relays.setOwned(true)
-			redelivered, ok := transcriptRedelivered(t, in, standIn, session, stored[2], false)
+			redelivered, ok := transcriptRedelivered(t, in, standIn, session, left, false)
 			if !ok {
 				return
 			}
 			in.label(redelivered.item.EventID, "the input")
 			standIn.reply(redelivered, bus.RelayReplyReceived)
 			standIn.reply(redelivered, bus.RelayReplyDone)
-			awaitAcked(t, rig.consumers, session, stored[2])
+			awaitAcked(t, rig.consumers, session, left)
 			in.counters(t, rig.met, []string{"envoy_"})
 		}},
 	})
@@ -407,7 +416,6 @@ func (s *transcriptSocket) outcome(t *testing.T, in *transcriptInput, body bool)
 func TestDeliveryTranscriptRelaySocketFrames(t *testing.T) {
 	const session = "ses_corpus_socket"
 	own := contracts.LegacyAgentSubject(session)
-	hidden := relaySocketOtherProject + "-2"
 	runTranscriptInputs(t, "3", []transcriptCase{
 		{"an agent message on the session's agent subject", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
@@ -423,15 +431,13 @@ func TestDeliveryTranscriptRelaySocketFrames(t *testing.T) {
 		{"a Dispatch event of a project the socket's token does not hold", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
 			in.label("dispatch-41", "the input")
-			socket.store(t, own, routed(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", "a comment")), own, ""))
+			socket.store(t, own, dispatchComment(t, relaySocketOtherProject, "a comment", own, ""))
 			socket.outcome(t, in, true)
 		}},
 		{"a Dispatch event of the token's project naming another project's issue", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
 			in.label("dispatch-41", "the input")
-			socket.store(t, own, routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
-				Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-			}}), own, ""))
+			socket.store(t, own, withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+relaySocketOtherProject+"-2"), own))
 			socket.outcome(t, in, true)
 		}},
 	})
@@ -453,7 +459,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 			in.label("dispatch-41", "the input")
 			limit := int(socket.rig.owner.harness.client.Conn.MaxPayload())
 			event := func(body string) []byte {
-				return routed(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", body)), own, "")
+				return dispatchComment(t, relaySocketOtherProject, body, own, "")
 			}
 			socket.store(t, own, event(strings.Repeat("x", limit-len(event("")))))
 			socket.outcome(t, in, false)

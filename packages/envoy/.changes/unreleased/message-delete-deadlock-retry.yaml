@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Deleting an issue message through API v1 or v2 retries the whole transaction when PostgreSQL
+  aborts it with a deadlock (40P01), up to five attempts. A collision with a pending delivery while
+  the messages key fill runs no longer returns the first attempt's 500. A successful retry stores
+  one deletion and one message.deleted event, including a request replayed under its Idempotency-Key.
+time: 2026-12-29T14:05:25Z

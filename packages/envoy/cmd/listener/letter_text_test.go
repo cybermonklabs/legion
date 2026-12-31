@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
@@ -76,12 +77,14 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 		taken    bool
 		again    bool
 		keepFor  time.Duration
+		attempt  bool
 		reason   rolenotice.Reason
 		received bool
 	}{
 		{name: "no session holds the role in the hour", cursor: unclaimed, at: past, reason: rolenotice.Expired},
 		{name: "no session holds the role, and the copy came from a former holder", cursor: unclaimed, at: past, taken: true, reason: rolenotice.Expired, received: true},
 		{name: "no session holds the role, and an earlier copy was handed over or has ended", cursor: unclaimed, at: past, again: true, reason: rolenotice.Expired, received: true},
+		{name: "an earlier copy ended after a publish attempt", cursor: unclaimed, at: past, again: true, attempt: true, reason: rolenotice.Expired, received: true},
 		{name: "no session holds the role, and the sender's own key holds the mark of a repeat", cursor: unclaimed, at: past, key: func(own string) string { return own + ":" + bus.KeptRoleSubject(role) + ":after:5" }, reason: rolenotice.Expired},
 		{name: "no session holds the role, and the copy came from a former holder with no key", cursor: unclaimed, at: past, taken: true, key: func(string) string { return "" }, reason: rolenotice.Expired, received: true},
 		{name: "the holder does not take it in the hour", holder: holder, cursor: unclaimed, at: past, reason: rolenotice.Expired},
@@ -111,6 +114,9 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			if row.taken {
 				stored.MsgID, stored.Keep.Origin = takenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
 				item.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, taken)
+			}
+			if row.attempt {
+				stored.MsgID += ":attempt:2"
 			}
 			if row.again {
 				stored.MsgID += ":after:5"
@@ -245,64 +251,35 @@ func TestTheLetterOfACopyThatLostItsAddresseeNamesNoSession(t *testing.T) {
 	}
 }
 
-func TestTheLetterOfARepeatedRoleMessageSaysThatAHolderMayHaveTheFirst(t *testing.T) {
+func TestARepeatedRoleMessageWhoseSubjectAloneNamesItsProjectIsRefusedEachTime(t *testing.T) {
 	t.Parallel()
-	const role, holder, sender, calibration = "letter-repeat", "ses_repeat_holder", "ses_letter_repeat_sender", 300
+	const role, holder, sender = "letter-repeat", "ses_repeat_holder", "ses_letter_repeat_sender"
 	rig := newSizedRig(t)
-	lane, own := bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(holder)
-	message := func(payload int) contracts.Envelope {
-		item := listenerCopy(role, sender, "the message")
-		item.DedupeKey += strings.Repeat("k", 200)
-		item.Payload = sizedPayload(payload)
-		return item
-	}
-	publish := func(item contracts.Envelope) {
-		coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + "PRIV." + role, Data: marshalListenerEnvelope(t, item)})
+	subject := contracts.RoleTopicPrefix + "PRIV." + role
+	item := listenerCopy(role, sender, "the message")
+	item.DedupeKey += strings.Repeat("k", 200)
+	item.Payload = sizedPayload(300)
+	publish := func() {
+		coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: subject, Data: marshalListenerEnvelope(t, item)})
 		rig.cfg.roleForwards.settled(t)
 	}
-	handToHolder := func() {
-		claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
-		if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
-			t.Fatalf("hand role %s's kept messages to %s: %v", role, holder, err)
+	publish()
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+	if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+		t.Fatalf("hand role %s's kept messages to %s: %v", role, holder, err)
+	}
+	publish()
+	for _, on := range []string{bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(holder)} {
+		if copies := copiesOf(storedEnvelopes(t, rig.harness.client, on), item.EventID); copies != 0 {
+			t.Errorf("%s holds %d copies of the message on %s with topic %s, want none", on, copies, subject, item.Topic)
 		}
-		if err := rig.harness.sessions.Delete(testwait.Context(t), holder); err != nil {
-			t.Fatalf("end %s: %v", holder, err)
-		}
 	}
-	sizes := func(on, eventID string) (sizes []int) {
-		for _, stored := range storedEnvelopes(t, rig.harness.client, on) {
-			if stored.item.EventID != eventID {
-				continue
-			}
-			raw, err := rig.harness.client.JS().GetMsg(bus.Stream, stored.seq)
-			if err != nil {
-				t.Fatalf("read the copy at %d on %s: %v", stored.seq, on, err)
-			}
-			sizes = append(sizes, storedBytes(raw.Header, raw.Data))
-		}
-		return sizes
+	if lines := linesIn(rig.harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": item.EventID, "subject": subject, "reason": copyrules.ForgedTopic}); len(lines) != 2 {
+		t.Errorf("the role lane logged %v, want one refusal for each publish", lines)
 	}
-	first := message(calibration)
-	publish(first)
-	handToHolder()
-	publish(first)
-	kept, forwarded := sizes(lane, first.EventID), sizes(own, first.EventID)
-	if len(kept) != 2 || len(forwarded) != 1 || kept[1] <= max(kept[0], forwarded[0]) {
-		t.Fatalf("UNKNOWN: the first message has kept copies of %v bytes and forwards of %v, want one forward and a longer copy for the repeat", kept, forwarded)
+	if letters := sentTo(t, rig.harness.client, sender); len(letters) != 0 {
+		t.Errorf("the sender has the letters %+v, want none for a refused message", letters)
 	}
-
-	large := message(calibration + sizedCap - max(kept[0], forwarded[0]))
-	publish(large)
-	handToHolder()
-	if got := sizes(own, large.EventID); len(got) != 1 {
-		t.Fatalf("UNKNOWN: the holder has copies of %v bytes of the large message, want one", got)
-	}
-	publish(large)
-	letters := sentTo(t, rig.harness.client, sender)
-	if len(letters) != 1 || letters[0].SourceEventID != large.EventID {
-		t.Fatalf("the sender has the letters %+v, want one of %s", letters, large.EventID)
-	}
-	requireOriginLetter(t, letters[0], "role "+role, letterText{hides: []string{holder}, role: true, received: true})
 }
 
 func TestTheLetterOfAMessageWithALongEventIDIsCutAndKeepsItsKey(t *testing.T) {

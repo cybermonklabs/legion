@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
-import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
@@ -69,9 +69,11 @@ function handOnWrite(
   HandOnPress,
   { focusPress: WritePress; previous: [QueryKey, InboxRow[] | undefined][] }
 > {
-  const inboxKey = inboxQuery().queryKey;
   return {
-    holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
+    holds: (press) => ({
+      endsOn: askWritten(press.ask.id, ["ask.asked_of"]),
+      keys: inboxAsksKeys(queryClient),
+    }),
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
@@ -105,6 +107,7 @@ function handOnWrite(
       const ownerRead = invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
@@ -143,7 +146,7 @@ export interface AskHandOnWrites {
 }
 
 export function useAskHandOnWrites(): AskHandOnWrites {
-  const [, holdThrough] = useReadBound(inboxQuery().queryKey);
+  const [, holdThrough] = useReadBound(inboxKey);
   const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
   return useMemo(
     () => ({

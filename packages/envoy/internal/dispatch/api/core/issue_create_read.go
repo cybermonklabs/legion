@@ -84,7 +84,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 		}
 	}
 	if (callerProject != "" || ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey); err != nil {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
