@@ -153,7 +153,7 @@ func TestUnderOneSchemaEndsAnOvertakenRunWithItsCaller(t *testing.T) {
 //nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
 func TestDocumentSinceCountsTheDefaultThatTheWriterWrites(t *testing.T) {
 	version := SchemaVersion()
-	bare := &Node{Type: "doc", Children: []*Node{{Type: "callout", Children: []*Node{{Type: "paragraph"}}}}}
+	bare := &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{BlockID: Some("bare")}, Children: []*Node{{Type: "paragraph"}}}}}
 	for _, test := range []struct {
 		name     string
 		fallback any

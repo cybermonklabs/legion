@@ -83,6 +83,14 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			issueOwnerStep(&issue),
 			versionFence(decisionsFence, &decisions),
 			fenced(docsStep{
+				name: "the decisions document's version state", order: docsProjectionStep,
+				hold: gatedDocsWrites(r, "insert", "document_version_states", func() string {
+					return "new.artifact_id = " + docsLiteral(decisions) + "::uuid"
+				}),
+				at:    versionStateStatement,
+				takes: []docsTableLock{{"document_version_totals", docsRowExclusiveMode}, {"document_version_states", docsRowExclusiveMode}},
+			}, decisionsFence),
+			fenced(docsStep{
 				name: "the decisions document's block nodes", order: docsNodeStep,
 				hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
@@ -118,14 +126,6 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			}, "the decisions document's version event"), decisionsFence),
-			fenced(docsStep{
-				name: "the decisions document's version state", order: docsProjectionStep,
-				hold: gatedDocsWrites(r, "insert", "document_version_states", func() string {
-					return "new.artifact_id = " + docsLiteral(decisions) + "::uuid"
-				}),
-				at:    versionStateStatement,
-				takes: []docsTableLock{{"document_version_totals", docsRowExclusiveMode}, {"document_version_states", docsRowExclusiveMode}},
-			}, decisionsFence),
 			versionFence(specFence, &spec),
 			fenced(docsStep{
 				name: "the spec's decision node", order: docsNodeStep,

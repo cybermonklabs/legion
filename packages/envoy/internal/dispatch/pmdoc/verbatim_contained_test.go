@@ -118,7 +118,7 @@ func TestSpliceDeclinesUnclosedFirstFrontMatterAndFoldedSourceLabels(t *testing.
 			t.Errorf("unclosed first front matter %q spliced", value)
 		}
 	}
-	for _, labels := range [][]string{{"&sect;", "&ſect;"}, {"&ſect;", "&sect;"}} {
+	for _, labels := range [][]string{{"sect", "ſect"}, {"ſect", "sect"}} {
 		definitions := []*Node{footnoteDefinition(labels[0], paragraph("note")), footnoteDefinition(labels[1], paragraph("note"))}
 		doc := blocksAlone([]*Node{{Type: "blockquote", Children: definitions}, paragraph("last")})
 		markdown, offsets, layout, err := RenderWithLayout(doc)

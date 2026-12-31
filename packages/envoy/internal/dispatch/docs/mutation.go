@@ -311,7 +311,9 @@ func (s *Service) runLiveOperationBatch(ctx context.Context, op *liveOperation, 
 			return err
 		})
 		if opts.outside != nil {
-			err = opts.outside(err)
+			if err = opts.outside(err); err != nil {
+				op.updates, op.authored = nil, op.loss
+			}
 		}
 		if err != nil {
 			return writtenOperation{}, s.qualifyPlacementRetries(ctx, op.tx, op.write.artifactID, opts.refuse.retryBefore, opts.refuse, actor, func() (string, error) {
