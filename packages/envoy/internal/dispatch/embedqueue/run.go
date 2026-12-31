@@ -118,7 +118,6 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 			case <-ctx.Done():
 				return
 			case <-hold.Lost():
-				cancel(duty.ErrHoldLost)
 				return
 			case <-ticker.C:
 				err := deps.checkActive(ctx)
