@@ -422,6 +422,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
 		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool, defaultDecorators...)})
+		database.FileSearch = store.FileSearchAll
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
 			open, takenOut := held.split()
@@ -679,6 +680,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	database.FileSearch = store.FileSearchAll
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
