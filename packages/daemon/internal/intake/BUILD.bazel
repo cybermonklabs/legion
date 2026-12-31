@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 # gazelle:build_tags odatrace
 
@@ -168,6 +169,8 @@ go_test(
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
         "own_deliveries_test.go",
+        "own_wakes_external_test.go",
+        "own_wakes_test.go",
         "own_write_asker_test.go",
         "owners_test.go",
         "per_session_copies_test.go",
@@ -298,6 +301,12 @@ go_test_part(
     shared = True,
 )
 
+go_export_data(
+    name = "intake_source_exports",
+    testonly = True,
+    dep = ":intake",
+)
+
 # keep
 go_test_part(
     name = "intake_source_walk_test",
@@ -309,17 +318,13 @@ go_test_part(
         anchored(_SOURCE_WALK),
     ],
     data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
+        ":go_files",
+        ":intake_source_exports",
     ],
     deadline = 60,
-    env = {},
+    env = {"INTAKE_SOURCE_EXPORTS": "$(rlocationpath :intake_source_exports)"},
     services = [],
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
 )
 
 # keep

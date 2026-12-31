@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
 func failureOf(t *testing.T, st *store.Store, id int64) (IntakeFailure, bool) {
@@ -376,6 +377,25 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
 		}},
+		{"FollowIntakeDiscard", func(t *testing.T, st *store.Store) {
+			gave := givenUp(t, st, failingMessage("LEGION", 41))
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := records.ClaimIntakeReplay(ctx, tx, "LEGION", IntakeSelector{Consumer: gave.Consumer, ThroughSeq: 41}, 100, time.Minute, later)
+				must(t, err)
+				for _, row := range []struct {
+					project string
+					closed  bool
+				}{{"OTHER", false}, {"LEGION", true}, {"LEGION", false}} {
+					if ok, err := records.FollowIntakeDiscard(ctx, tx, row.project, gave.ID, 7, "operator", later); err != nil || ok != row.closed {
+						t.Fatalf("FollowIntakeDiscard for %s = %t, %v; want %t", row.project, ok, err, row.closed)
+					}
+				}
+			})
+			want := gave
+			want.ClosedAt, want.ClosedHow, want.ClosedBy, want.UpdatedAt = later, IntakeDiscarded, "operator", later
+			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "another copy of this message was discarded with give-up 7"
+			holds(t, st, "FollowIntakeDiscard", want)
+		}},
 		{"countIntakeGiveUp", func(t *testing.T, st *store.Store) {
 			giveUp := NoticeGiveUp{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"}
 			var id int64
@@ -507,6 +527,98 @@ func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.
 		}
 		if _, err := records.DiscardIntakeGiveUps(ctx, tx, "LEGION", IntakeSelector{ID: gave.ID}, "operator", reason, time.Minute, replayAt.Add(time.Minute)); !closedAs(err, IntakeApplied, replayAt) {
 			t.Fatalf("a discard of a replayed record = %v, want it refused as applied at %s", err, replayAt)
+		}
+	})
+}
+
+func TestAnEventEndsByItsMarkOrByADiscardOfItsOwnProjectAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	gave := giveUpAt(t, st, failingMessage("LEGION", 41), at)
+	inTx(t, st, func(tx pgx.Tx) {
+		wantEnd := func(when string, marked bool, own int64) {
+			t.Helper()
+			for project, want := range map[string]int64{"LEGION": own, "OTHER": 0} {
+				processed, discarded, err := records.EventEnd(ctx, tx, project, []string{"another-consumer", gave.Consumer}, gave.EventSource, gave.EventID)
+				must(t, err)
+				if processed != marked || discarded != want {
+					t.Errorf("%s the event is processed for %s: %t, and discarded with give-up %d; want %t and %d", when, project, processed, discarded, marked, want)
+				}
+			}
+			for source, id := range map[string]string{gave.EventSource: "another-event", "another-source": gave.EventID} {
+				if processed, discarded, err := records.EventEnd(ctx, tx, "LEGION", []string{gave.Consumer}, source, id); err != nil || processed || discarded != 0 {
+					t.Errorf("%s the event %s of %s is processed: %t, discarded with %d, %v; want it open", when, id, source, processed, discarded, err)
+				}
+			}
+		}
+		wantEnd("with an open give-up", false, 0)
+		_, err := records.DiscardIntakeGiveUps(ctx, tx, "LEGION", IntakeSelector{ID: gave.ID}, "operator", "nobody waits for it", time.Minute, at)
+		must(t, err)
+		wantEnd("after LEGION's discard", false, gave.ID)
+		_, err = records.MarkProcessed(ctx, tx, gave.EventSource, gave.EventID)
+		must(t, err)
+		wantEnd("after its mark", true, 0)
+		must(t, records.ForgetProcessed(ctx, tx, gave.EventSource, gave.EventID))
+		_, err = records.CloseIntakeGiveUp(ctx, tx, "LEGION", gave.ID, IntakeApplied, "operator", at)
+		must(t, err)
+		wantEnd("after a replay that left no mark", false, 0)
+	})
+}
+
+func TestTheReadOfADiscardReadsNoGiveUpOfAnotherConsumer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	for _, statement := range []string{
+		`insert into intake_failures (project, consumer, subject, stream_seq, stored_at, payload, event_source, event_id, first_failed_at, updated_at,
+			deliveries, given_up_at, give_up_reason, closed_at, closed_how, closed_by, discarded_at, discarded_by, discard_reason)
+			select 'LEGION', case when n <= 3 then 'legion-go-LEGION-wake' else 'legion-go-LEGION-dispatch' end, 'a.subject', n, now(), 'x', 'envoy', 'event-' || n,
+			now(), now(), 21, now(), 'bound', now(), 'discarded', 'the operator', now(), 'the operator', 'nobody waits for it' from generate_series(1, 5000) n`,
+		`analyze intake_failures`,
+	} {
+		_, err := st.Pool().Exec(ctx, statement)
+		must(t, err)
+	}
+	readers := []string{"legion-go-LEGION-wake", "legion-go-LEGION-wake-project"}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, "set local plan_cache_mode = auto")
+		must(t, err)
+		for range 10 {
+			if processed, discarded, err := NewStore().EventEnd(ctx, tx, "LEGION", readers, "envoy", "a new wake"); err != nil || processed || discarded != 0 {
+				t.Fatalf("a new wake is processed: %t, discarded with %d, %v; want it open", processed, discarded, err)
+			}
+		}
+		var generic, custom int64
+		must(t, tx.QueryRow(ctx, `select coalesce(sum(generic_plans), 0), coalesce(sum(custom_plans), 0) from pg_prepared_statements
+			where position($1 in statement) > 0`, "from intake_failures").Scan(&generic, &custom))
+		if generic != 0 || custom != 10 {
+			t.Fatalf("ten reads took %d generic plans and %d custom ones, want each planned for its consumers", generic, custom)
+		}
+
+		meter := pgplan.New(t, "intake_failures")
+		if processed, discarded, err := NewStore().EventEnd(ctx, meter.Tx(tx), "LEGION", readers, "envoy", "event-2"); err != nil || processed || discarded == 0 {
+			t.Fatalf("the discarded wake is processed: %t, discarded with %d, %v; want its discard", processed, discarded, err)
+		}
+		if _, _, err := NewStore().EventEnd(ctx, meter.Tx(tx), "LEGION", readers, "envoy", "a new wake"); err != nil {
+			t.Fatal(err)
+		}
+		read := 0
+		for _, statement := range meter.Statements() {
+			for _, measured := range statement.Measured {
+				if measured.Form != pgplan.Custom {
+					continue
+				}
+				read++
+				if scans := pgplan.SeqScans(t, measured.Plan, "intake_failures"); len(scans) != 0 || measured.RowsRead > 3 {
+					t.Errorf("the read of a discard reads %d give-ups, want at most the 3 of its readers:\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
+				}
+			}
+		}
+		if read != 2 {
+			t.Errorf("measured %d custom plans, want one of each read", read)
 		}
 	})
 }
