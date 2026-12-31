@@ -278,12 +278,19 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		return events.String()
 	}
 	const noStatement = "sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none"
+	flaky := func(action string) string {
+		return `{"Package":"` + store + `","Test":"TestFlakyRead","Action":"` + action + `"}` + "\n"
+	}
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
 		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
+		{"a test that fails on the untouched schema and passes after the migrations", pass + recordPass + failure + flaky("fail") + failedStorePackages, good + flaky("pass"), "", ""},
+		{"a test that skips on the untouched schema and passes after the migrations", base + flaky("skip"), good + flaky("pass"), "", ""},
+		{"a test that passes on the untouched schema and fails after the migrations", base + flaky("pass"), clone + pass + recordClone + recordPass + progress + failure + flaky("fail") + failedStorePackages,
+			"previous daemon test failed after the candidate migrations: " + store + "/TestFlakyRead", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
 		{"a failure whose port and duration change", base, clone + pass + recordClone + recordPass + progress + oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms") + packages, "failure changed", ""},
 		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
@@ -1485,8 +1492,8 @@ func TestReplayRecordsEachDatabaseNameTheTestProcessDrawsThroughItsHook(t *testi
 // TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites prepares the overlay of a previous tree and
 // reads the line of the t.Log call in the file that the overlay adds to testdb. A test that logs the
 // clone marker from that site used a candidate-migrated clone; the same text from another site, or
-// without its indent, does not count. The overlay also adds the hook that appends each database name
-// to the file that LEGION_ROLLBACK_DATABASES names.
+// without its indent, does not count. The overlay also adds the database hook, whose source
+// TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt builds and runs.
 func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 	t.Parallel()
 	base, previous := t.TempDir(), t.TempDir()
@@ -1520,11 +1527,8 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 	if err != nil || !strings.Contains(string(injected), "\t\trollbackReplayClone(t)\n") {
 		t.Errorf("injected template = %s, %v; want a call of rollbackReplayClone(t)", injected, err)
 	}
-	databases, err := os.ReadFile(files.Replace[filepath.Join(dir, "rollback_replay_databases.go")])
-	for _, want := range []string{"func rollbackReplayDatabase(name string) error {", `os.Getenv("LEGION_ROLLBACK_DATABASES")`, "os.O_WRONLY|os.O_APPEND"} {
-		if err != nil || !strings.Contains(string(databases), want) {
-			t.Errorf("database hook = %s, %v; want it to hold %s", databases, err, want)
-		}
+	if databases, err := os.ReadFile(files.Replace[filepath.Join(dir, replayDatabaseHook)]); err != nil || string(databases) != replayDatabaseSource {
+		t.Errorf("database hook = %s, %v; want the source of replayDatabaseSource", databases, err)
 	}
 	hook := files.Replace[filepath.Join(dir, "rollback_replay.go")]
 	if hook == "" {
@@ -1556,6 +1560,159 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 		if got := suite.cases["p/TestOldRead"].clone; got != want {
 			t.Errorf("clone after %q = %v, want %v", line, got, want)
 		}
+	}
+}
+
+// TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt builds the hook that the overlay adds to
+// the previous release's testdb, beside a main that calls it, and runs it. Each call appends its name and
+// a newline to the file that LEGION_ROLLBACK_DATABASES names. With the variable unset, or naming no file,
+// it returns an error, so testdb.RandomName draws no name that the replay cannot read.
+func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, source := range map[string]string{
+		"go.mod":                       "module rollbackreplay\n\ngo 1.22\n",
+		"testdb/" + replayDatabaseHook: replayDatabaseSource,
+		"testdb/draw.go":               "package testdb\n\nfunc Draw(name string) error { return rollbackReplayDatabase(name) }\n",
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"rollbackreplay/testdb\"\n)\n\n" +
+			"func main() {\n\tfor _, name := range os.Args[1:] {\n\t\tif err := testdb.Draw(name); err != nil {\n\t\t\tfmt.Println(err)\n\t\t\tos.Exit(1)\n\t\t}\n\t}\n}\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var environment []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, replayDatabases+"=") {
+			environment = append(environment, variable)
+		}
+	}
+	hook := filepath.Join(dir, "hook")
+	build := exec.Command("go", "build", "-o", hook, ".")
+	build.Dir, build.Env = dir, append(slices.Clone(environment), "CGO_ENABLED=0", "GOWORK=off")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the database hook: %v\n%s", err, output)
+	}
+	draw := func(variables []string, names ...string) (string, error) {
+		cmd := exec.Command(hook, names...)
+		cmd.Env = append(slices.Clone(environment), variables...)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+	file := filepath.Join(dir, "names")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := draw([]string{replayDatabases + "=" + file}, "outbox_0123456789abcdef", "legion_store_test_template_fedcba9876543210"); err != nil {
+		t.Fatalf("the hook with its file = %v: %s", err, output)
+	}
+	if output, err := draw([]string{replayDatabases + "=" + file}, "legion_record_test_0011223344556677"); err != nil {
+		t.Fatalf("the hook with its file, again = %v: %s", err, output)
+	}
+	if names, err := os.ReadFile(file); err != nil || string(names) != "outbox_0123456789abcdef\nlegion_store_test_template_fedcba9876543210\nlegion_record_test_0011223344556677\n" {
+		t.Errorf("the hook's file holds %q, %v; want each name and its newline, in order", names, err)
+	}
+	for what, variables := range map[string][]string{
+		"unset":          nil,
+		"empty":          {replayDatabases + "="},
+		"naming no file": {replayDatabases + "=" + filepath.Join(dir, "missing")},
+	} {
+		if output, err := draw(variables, "outbox_0123456789abcdef"); err == nil {
+			t.Errorf("the hook with %s %s = nil (%q), want an error", replayDatabases, what, output)
+		}
+	}
+	if names, err := os.ReadFile(file); err != nil || strings.Count(string(names), "\n") != 3 {
+		t.Errorf("the hook's file holds %q, %v after the refused calls; want the three names alone", names, err)
+	}
+}
+
+// TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates reads the stream of each
+// schema run with testdb's "migrated template" lines, and the names file through readReplayDatabases.
+// testdb draws the template's name through RandomName before it prints that line, so a run with M
+// such lines and fewer than M names lost names on the way: the check says UNKNOWN and refuses. It
+// prints the count of names and of templates on every run.
+func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t *testing.T) {
+	t.Parallel()
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	event := func(pkg, name, action, output string) string {
+		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n"
+	}
+	run := func(migrated, templates bool) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if templates {
+				stream.WriteString(event(pkg, "", "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
+			}
+			if migrated {
+				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			}
+			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(event(pkg, "", "pass", ""))
+		}
+		return stream.String()
+	}
+	names := func(count int) string {
+		var file strings.Builder
+		for i := range count {
+			fmt.Fprintf(&file, "legion_store_test_%016x\n", i)
+		}
+		return file.String()
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name                string
+		templates           bool
+		untouched, migrated string
+		wantUnknown         string
+	}{
+		{name: "an empty file", templates: true, untouched: "", migrated: names(5),
+			wantUnknown: "UNKNOWN: the database hook wrote 0 names for 2 migrated templates on the untouched schema"},
+		{name: "fewer names than templates", templates: true, untouched: names(5), migrated: names(1),
+			wantUnknown: "UNKNOWN: the database hook wrote 1 names for 2 migrated templates on the candidate-migrated schema"},
+		{name: "one name for each template", templates: true, untouched: names(2), migrated: names(2)},
+		{name: "no migrated template and no name", untouched: "", migrated: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			suites := map[string]replaySuite{}
+			for schema, contents := range map[string]string{"untouched": tc.untouched, "candidate-migrated": tc.migrated} {
+				suite, err := readReplayOutput(io.Discard, strings.NewReader(run(schema == "candidate-migrated", tc.templates)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-")+"-"+schema)
+				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := readReplayDatabases(path, suite.databases); err != nil {
+					t.Fatal(err)
+				}
+				suites[schema] = suite
+			}
+			var out strings.Builder
+			err := compareReplay(&out, "v41.29.0", suites["untouched"], suites["candidate-migrated"])
+			switch {
+			case tc.wantUnknown == "" && err != nil:
+				t.Errorf("compareReplay = %v, want nil", err)
+			case tc.wantUnknown != "" && (err == nil || !strings.Contains(err.Error(), tc.wantUnknown)):
+				t.Errorf("compareReplay = %v, want it to hold %q", err, tc.wantUnknown)
+			}
+			templates := map[bool]int{true: 2}[tc.templates]
+			for schema, contents := range map[string]string{"untouched": tc.untouched, "candidate-migrated": tc.migrated} {
+				want := fmt.Sprintf("The database hook wrote %d names for %d migrated templates on the %s schema\n", strings.Count(contents, "\n"), templates, schema)
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output = %q\nwant it to hold %q", out.String(), want)
+				}
+			}
+		})
 	}
 }
 
