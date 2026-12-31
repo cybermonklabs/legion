@@ -125,6 +125,8 @@ export interface CopyEntry extends SessionPlace {
   /** @internal The move that began the stay of the list by which it was made. */
   readonly came_by?: bigint;
   lost: boolean;
+  /** @internal Whether no page shows the copy now. It is neither lost nor read. */
+  hidden?: boolean;
 }
 export interface GapEntry extends SessionPlace {
   readonly type: "gap";
