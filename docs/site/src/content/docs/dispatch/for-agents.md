@@ -226,7 +226,10 @@ EOF
 ```
 
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
-`--body-file -`.
+`--body-file -`. A text flag that has a `-file` twin, such as `--question`, `--body`, `--summary` or
+`--query`, refuses a value that is only `/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0`, which would
+send that path as the text; the refusal names the twin, such as `--question-file -`.
+`artifact --path /dev/stdin` still uploads what stdin holds.
 
 ## Reading delivery rank
 
@@ -343,6 +346,7 @@ Read the document with `dispatch doc-read`, which prints `Document token: sha256
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
 `dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
+The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
 An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; name it anyway, because Dispatch will refuse a replacement naming none again once every deployed command sends one.
@@ -373,7 +377,8 @@ the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
 It asks nothing, and the person reviews it on the issue's Decisions tab.
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
-it as a `:::reading` block.
+it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
+words back, and the answer to your `dispatch doc-edit` names the ask.
 
 When every ask block is settled and the spec proposes something the person has not already
 agreed to, run `dispatch request-approval` with a short `--summary` of what is new.
@@ -640,7 +645,7 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they do not
 declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The observation-history route validates its own windows and paging at both versions.
+The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
 tag `testhooks`, serves, keep their `/api/v1` rules the same way.
@@ -690,6 +695,7 @@ no run-wait notice.
 The check an upload runs first of a Markdown `--path` file has its own bound, whatever the file's
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
+The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.
@@ -700,7 +706,9 @@ resolve, reopen, accept, reject or reply, or of an issue message's edit or reply
 it stands now.
 Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
 answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
-a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
+a document version a delete renamed, or, while a project is private, an answer or a refusal that names
+no project and that your person or another of their agents got), the first answer's status and the code
+`ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.
@@ -806,7 +814,8 @@ more with the new token.
 The proxy sends two kinds of request, and refuses every other one:
 
 - a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
-- a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
+- a POST to `/api/v2/issues/<key>/comments` or `/api/v1/issues/<key>/comments` that carries an
+  `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
 write, the write goes through that command, and the proxy's refusal of the write names that
@@ -817,7 +826,8 @@ reservation, `POST /api/v2/session-moves`, and its refusal says so. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
-So the tool sends the comment again itself, with the same key.
+So the tool sends the comment again itself, with the same key and to the same path: Dispatch
+refuses a key that it took on the other path with `422 KEY_REUSED`.
 
 A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
 `curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
@@ -859,7 +869,7 @@ print(answer.status, json.load(answer))
 
 connection.request(
     "POST",
-    "/api/v1/issues/DSP-1/comments",
+    "/api/v2/issues/DSP-1/comments",
     body=json.dumps({"body": "The run ended."}),
     headers={"Content-Type": "application/json", "Idempotency-Key": "run-42-end"},
 )

@@ -23,6 +23,8 @@ import {
   patchIssue,
   seedAgentStreamConversations,
 } from "./api";
+import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
 import {
   chooseDisplay,
   control,
@@ -43,6 +45,7 @@ import {
   refuseChanges,
   routeFloats,
   seedRefusedMove,
+  serveNextBuild,
   updateBanner,
 } from "./foot-floats";
 import {
@@ -766,38 +769,97 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
-test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 844, width: 390 },
-  });
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE/issues");
-    const every = page.getByRole("checkbox", {
-      exact: true,
-      name: "Select every row on this page",
+for (const width of [390, 1280]) {
+  // SLOW(>=2s): a project and two issues seeded, five page loads, and eight taps on or beside three boxes.
+  test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const first = await createIssue({ project: "CORE", title: "Ship the parser" });
+    const second = await createIssue({ project: "CORE", title: "Read the parser" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width },
     });
-    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
-    await expect(row).toBeVisible();
-    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
-    for (const box of [every, row]) {
-      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues");
+      const every = page.getByRole("checkbox", {
+        exact: true,
+        name: "Select every row on this page",
+      });
+      const rowOf = (key: string) =>
+        page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      const [one, two] = [rowOf(first.key), rowOf(second.key)];
+      const tapBeside = (box: Locator, x: number, y: number) =>
+        box.tap({ position: { x: 7 + x, y: 7 + y } });
+      await expect(one).toBeVisible();
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+      for (const box of [every, one, two]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+      }
+      for (const [box, other] of [
+        [one, two],
+        [two, one],
+      ] as const) {
+        await tapBeside(box, -21, 0);
+        await expect(box).toBeChecked();
+        await expect(other).not.toBeChecked();
+        await tapBeside(box, 21, 21);
+        await expect(box).not.toBeChecked();
+      }
+      const chosen = page.getByRole("toolbar", { name: "Selected issues" });
+      await one.tap();
+      await expect(chosen).toContainText("1 selected");
+      await expect(every).not.toBeChecked();
+      await two.tap();
+      await expect(every).toBeChecked();
+      await tapBeside(every, 21, 21);
+      await expect(one).not.toBeChecked();
+      await expect(two).not.toBeChecked();
+      await tapBeside(every, -20, -20);
+      await expect(every).toBeChecked();
+      await expect(one).toBeChecked();
+      await expect(two).toBeChecked();
+      await expect(chosen).toContainText("2 selected");
+
+      for (const [query, font] of [
+        ["", 16],
+        ["?group=status", 16],
+        ["", 32],
+        ["?group=status", 32],
+      ] as const) {
+        await page.goto(`/projects/CORE/issues${query}`);
+        await setDefaultFont(page, font);
+        await expect(one).toBeVisible();
+        for (const box of [every, one, two]) {
+          expect
+            .soft(
+              await pressFaults(box, "th button, td :is(a, button):not([data-list-group-toggle])"),
+              `${await box.getAttribute("aria-label")} at ${query || "no group"}, font ${font} px`
+            )
+            .toEqual([]);
+        }
+        const folds = page.locator("[data-list-group-toggle]");
+        await expect(folds).toHaveCount(query === "" ? 0 : 1);
+        for (const fold of await folds.all()) {
+          const hears = await fold.evaluate((button) => {
+            button.scrollIntoView({ block: "center" });
+            const { bottom, left, top } = button.getBoundingClientRect();
+            return [top + 1, bottom - 1].map((y) =>
+              button.contains(document.elementFromPoint(left + 8, y))
+            );
+          });
+          expect
+            .soft(hears, `the first and last pixel of the group's button, font ${font} px`)
+            .toEqual([true, true]);
+        }
+      }
+    } finally {
+      await context.close();
     }
-    await row.tap();
-    await expect(row).toBeChecked();
-    await expect(every).toBeChecked();
-    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
-      "1 selected"
-    );
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
@@ -810,11 +872,7 @@ test("with the update banner shown, every control of the selection bar takes a p
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(updateBanner(page)).toBeVisible();
@@ -898,11 +956,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();
     });
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
@@ -2216,6 +2270,147 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
     await context.close();
   }
 });
+
+const ISSUE_HEADINGS = [
+  "priority",
+  "key",
+  "title",
+  "queue",
+  "status",
+  "epic",
+  "assignee",
+  "author",
+  "labels",
+  "claim",
+  "asks",
+  "created",
+];
+const HEADING_WIDTHS = [1280, 1279, 1024, 768, 767, 700, 390];
+const HEADING_PHONE_WIDTH = 390;
+const SORTED_NAME_LACKS: Readonly<Record<string, number>> = { backlog: 8 };
+const TABLES_WITH_HEADINGS = [
+  {
+    columns: ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"],
+    funnels: ["order", "title", "owner", "newest"],
+    path: "/priorities",
+    phone: { columns: ["order", "title"], funnels: ["title"] },
+    row: "Heading row",
+    sort: "p.sort",
+  },
+  {
+    columns: ISSUE_HEADINGS,
+    funnels: ISSUE_HEADINGS,
+    path: "/projects/CORE/issues",
+    phone: { columns: ["title"], funnels: ["title"] },
+    row: "Heading issue",
+    sort: "sort",
+  },
+];
+
+function headingFaults(
+  page: Page,
+  asked: {
+    readonly columns: readonly string[];
+    readonly funnels: readonly string[];
+    readonly lacks: Readonly<Record<string, number>>;
+    readonly touch: boolean;
+  }
+): Promise<string[]> {
+  return page.evaluate(({ columns, funnels, lacks, touch }) => {
+    const faults: string[] = [];
+    const middle = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
+    const show = (control: Element) => {
+      const heading = control.closest("th");
+      const box = control.closest('[data-testid$="table-scroll"]');
+      if (heading === null || box === null) throw new Error("a heading outside a table's box");
+      const free = { left: box.getBoundingClientRect().left, right: 0 };
+      free.right = free.left + box.clientWidth;
+      for (const other of heading.parentElement?.children ?? []) {
+        const { left, right } = getComputedStyle(other);
+        if (left !== "auto") free.left = Math.max(free.left, other.getBoundingClientRect().right);
+        if (right !== "auto") free.right = Math.min(free.right, other.getBoundingClientRect().left);
+      }
+      if (getComputedStyle(heading).left === "auto")
+        box.scrollLeft += middle(control.getBoundingClientRect()) - middle(free);
+    };
+    for (const column of columns) {
+      const heading = document.querySelector(`th[data-column="${column}"]`);
+      const sort = heading?.querySelector('button[title^="Sort"]');
+      const words = [...(sort?.children ?? [])].find((part) => !/^[▲▼]?$/.test(part.textContent));
+      if (!sort || !words) {
+        faults.push(`${column}: no name to sort by`);
+        continue;
+      }
+      const short = words.scrollWidth - words.clientWidth;
+      if (short > (lacks[column] ?? 0)) faults.push(`${column}: its name lacks ${short} px`);
+      const reach = (control: Element, points: readonly (readonly [number, number])[]) =>
+        points.every(([x, y]) => control.contains(document.elementFromPoint(x, y)));
+      const finger = (control: Element) => {
+        const { height, left, right, top, width } = control.getBoundingClientRect();
+        const [x, y] = [left + width / 2, top + height / 2];
+        return reach(control, [
+          [left + 1, y],
+          [right - 1, y],
+          [x - 21, y],
+          [x + 21, y],
+          [x, y - 21],
+          [x, y + 21],
+        ]);
+      };
+      show(sort);
+      if (touch && !finger(sort)) faults.push(`${column}: a finger misses its sort button`);
+      if (!funnels.includes(column)) continue;
+      const funnel = heading?.querySelector('[aria-label^="Filter "]');
+      const icon = funnel?.querySelector("svg");
+      if (!funnel || !icon) {
+        faults.push(`${column}: no funnel`);
+        continue;
+      }
+      show(funnel);
+      const { bottom, left, right, top } = icon.getBoundingClientRect();
+      const corners = [left + 1, right - 1].flatMap((x) =>
+        [top + 1, bottom - 1].map((y) => [x, y] as const)
+      );
+      if (!reach(funnel, corners)) faults.push(`${column}: its funnel is not whole`);
+      if (touch && !finger(funnel)) faults.push(`${column}: a finger misses its funnel`);
+    }
+    return faults;
+  }, asked);
+}
+
+for (const touch of [true, false]) {
+  // SLOW(>=2s): four page loads, each read in seven widths.
+  test(`${touch ? "by touch" : "with a mouse"}, from 390 to 1280 px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
+    browser,
+  }) => {
+    await createPriority({ owner: "alice", title: "Heading row" });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Heading issue" });
+    const context = await asUser(browser, "alice", { hasTouch: touch });
+    try {
+      const page = await context.newPage();
+      for (const { columns, funnels, path, phone, row, sort } of TABLES_WITH_HEADINGS)
+        for (const by of [[], columns]) {
+          await page.setViewportSize({ height: 844, width: 1280 });
+          await page.goto(`${path}?${sort}=${by.join(",")}`);
+          await expect(page.getByRole("link", { name: row }).first()).toBeVisible();
+          await expect(page.locator("th[aria-sort]")).toHaveCount(by.length);
+          for (const width of HEADING_WIDTHS) {
+            await page.setViewportSize({ height: 844, width });
+            await nextFrames(page);
+            const faults = await headingFaults(page, {
+              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels }),
+              lacks: by.length === 0 ? {} : SORTED_NAME_LACKS,
+              touch,
+            });
+            expect.soft(faults, `${path} at ${width} px, sorted by [${by.join(", ")}]`).toEqual([]);
+          }
+        }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
 test("a group's fold arrow, Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({

@@ -72,7 +72,7 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	query := url.Values{"q": {"lighthouse"}}
 	parameters := searchParametersOf(t, served.Server, query)
 	response := serveSearchRoute(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
-	meaning, _ := core.MeaningStatementForForTest(core.SearchParametersStatementsForTest(parameters), parameters.Project, core.SearchParametersFilteredForTest(parameters))
+	meaning, _ := core.MeaningStatementForForTest(core.SearchStatementsSearchMeaningFormsForTest(core.SearchParametersStatementsForTest(parameters)), parameters.Project, core.SearchParametersFilteredForTest(parameters))
 	openings := trace.routeOpenings(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
 	want := trace.methodOpening(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
 		bound, _ := api.ServerSearchBoundsForTest(served, ctx)

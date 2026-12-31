@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -861,6 +862,67 @@ test("a live unseen ancestor keeps the same scroll box and marks unknown ancestr
   expect(box.scrollLeft).toBe(300);
 });
 
+test.each([
+  ["a refresh of the issues", "with"],
+  ["a refresh of the issues", "without"],
+  ["the epics above them", "with"],
+  ["the epics above them", "without"],
+  ["the first read of the issues", "with"],
+  ["the first read of the issues", "without"],
+] as const)(
+  "Retry of %s that failed hands the focus on in the table, %s a connection",
+  async (failed, connection) => {
+    const parent = failed === "the epics above them" ? "CORE-9" : undefined;
+    const get = spyOn(api, "getIssue").mockRejectedValue(new Error("unreachable"));
+    restores.push(() => get.mockRestore());
+    const online = onlineManager.isOnline();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { client, listing } = table([issue("CORE-1")], "", {
+      inMain: true,
+      open:
+        failed === "the first read of the issues"
+          ? Promise.reject(new Error("unreachable"))
+          : undefined,
+    });
+    try {
+      if (failed === "a refresh of the issues") {
+        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+        listing.mockRejectedValue(new Error("unreachable"));
+        await act(() => client.refetchQueries());
+      } else if (parent !== undefined) {
+        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+        act(() => {
+          client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+            issue("CORE-1", { parent }),
+          ]);
+        });
+      }
+      const retry = await screen.findByRole("button", { name: /^Retry/ });
+      const answer = Promise.withResolvers<void>();
+      listing.mockImplementation(() => answer.promise.then(() => [issue("CORE-1")]));
+      get.mockImplementation((key) => answer.promise.then(() => savedIssue(key) as never));
+      act(() => {
+        retry.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await userEvent.setup().keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(retry.isConnected).toBe(failed !== "the first read of the issues");
+      await act(async () => onlineManager.setOnline(true));
+      await act(async () => answer.resolve());
+      await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      stopFocusFixup();
+    }
+  }
+);
+
 test("a late Done listing applies the requested URL page instead of clamping it early", async () => {
   const done = Promise.withResolvers<IssueSummary[]>();
   table([issue("CORE-1")], "?status=done&page=3&size=25", { full: done.promise });
@@ -1415,9 +1477,9 @@ async function askedToReopen(user: UserEvent) {
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
   await pick(user, "Move to epic", "Platform");
   await closeOncePicked(user, client, issues, "CORE-99", "Platform");
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   await user.click(screen.getByRole("button", { name: "Move" }));
   const asked = await screen.findByRole("dialog", { name: "Reopen CORE-99 too?" });
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   return { asked, bar, issues, last, listing, marked, next, sent };
 }
 
@@ -1624,7 +1686,9 @@ const stripLines = () =>
     .filter((line) => !line.classList.contains("invisible"))
     .map((line) =>
       [...line.classList]
-        .filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading|overflow)-/.test(name))
+        .filter((name) =>
+          /^(?:[\w-]+:)*(?:(?:h|mt|mb|leading|overflow)-|text-(?:xs|sm|lg|xl)$)/.test(name)
+        )
         .sort()
     );
 
@@ -1671,9 +1735,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
     const waiting = stripLines();
     expect(waiting).toEqual([
-      ["h-7", "leading-7", "mb-2"],
+      ["h-7", "mb-2"],
       ["h-11", "md:h-7", "touch-floor:h-11"],
-      ["leading-4", "mt-2"],
+      ["mt-2", "text-xs"],
     ]);
     const reserve = {
       cells: [
@@ -1686,7 +1750,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
       text: "",
     };
     expect(legendReserve()).toEqual(reserve);
-    expect(counts.className).toContain("truncate");
+    const countsLine = () => screen.getByTestId(STRIP_TEST_ID).firstElementChild?.firstElementChild;
+    expect(countsLine()).toBe(counts);
+    expect([...counts.classList].sort()).toEqual(["min-w-0", "text-sm", "truncate"]);
     expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
       "truncate"
     );
@@ -1698,7 +1764,7 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(legendNames(bar)?.className.split(" ")).toEqual(
       expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
     );
-    expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
+    expect(countsLine()?.className).toBe(counts.className);
   } finally {
     await act(async () => later.resolve());
   }
@@ -3339,7 +3405,7 @@ test.each(sortedPicks)(
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
-      await user.keyboard("{Enter}");
+      if (picked === "Unset") await user.keyboard("{Enter}");
       const level = picked === "Unset" ? null : 3;
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
       rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
@@ -3367,6 +3433,71 @@ test.each(sortedPicks)(
     }
   }
 );
+
+async function longSortedList(own = 1, others: readonly number[] = [2]) {
+  const rows = [
+    issue("CORE-1", { priority: own }),
+    ...others.flatMap((priority, level) =>
+      Array.from({ length: 40 }, (_, index) =>
+        issue(`CORE-${level * 40 + index + 2}`, { priority })
+      )
+    ),
+  ];
+  const { client } = table(rows, "?sort=priority,key&size=100", { inMain: true });
+  await tick(100);
+  const box = tableBox();
+  if (box === null) throw new Error("The List drew no box for its rows");
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
+  const scrolledTo: number[] = [];
+  const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
+    (options?: ScrollToOptions | number, y?: number) => {
+      const top = typeof options === "number" ? y : options?.top;
+      if (top !== undefined) scrolledTo.push(top);
+    }
+  );
+  restores.push(() => scrollToSpy.mockRestore());
+  const priority = () =>
+    within(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).getByRole("button", {
+      name: pickNamed("Priority of CORE-1"),
+    });
+  return { box, client, end: rows.length * 64 - 600, priority, rows, scrolledTo };
+}
+
+test("in the List sorted by priority, a pick that Dispatch refuses with the list closed takes the focus back with its row, and another person's change after it does not", async () => {
+  sizeVirtualRows();
+  jest.useFakeTimers();
+  try {
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    restores.push(() => patchIssue.mockRestore());
+    const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
+    const user = userOnFakeClock();
+    act(() => priority().focus());
+    await user.keyboard("{Enter}3");
+    await tick(100);
+    scrollListBoxTo(box, end);
+    await tick(100);
+    const picked = priority();
+    expect(document.activeElement === picked, `Focus was ${focusedName()}`).toBe(true);
+    scrolledTo.length = 0;
+    await act(async () => {
+      save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+    });
+    await tick(1_000);
+    expect(picked).not.toBeInTheDocument();
+    expect(scrolledTo.at(-1), "Where the List scrolled to").toBe(0);
+    scrollListBoxTo(box, 0);
+    await tick(100);
+    expect(document.activeElement === priority(), `Focus was ${focusedName()}`).toBe(true);
+    scrolledTo.length = 0;
+    rows[0] = issue("CORE-1", { priority: 3 });
+    await act(() => client.invalidateQueries());
+    await tick(1_000);
+    expect(scrolledTo, "Where the List scrolled to").toEqual([]);
+  } finally {
+    realClock();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("a scoped table lists the issues the server answers for the priority, over every project, its first page while its whole read is out", async () => {
@@ -3717,10 +3848,12 @@ async function mergeInto(
   const link = await screen.findByRole("link", { name: new RegExp(`^${source} · `) });
   const heading = link.closest("tr");
   if (!heading) throw new Error(`The epic ${source} has no heading row`);
-  await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
+  const trigger = within(heading).getByRole("button", { name: "Epic actions" });
+  await user.click(trigger);
   await pick(user, "Merge into another epic", target);
   await picked?.();
   await user.click(screen.getByRole("button", { name: "Merge…" }));
+  return { heading, trigger };
 }
 
 async function noticeOnceDone(text: string, region = "Project issues") {
@@ -4213,13 +4346,9 @@ test.each([
     const rows = merge.rows();
     answerOnRows(rows);
     table(rows, "?group=epic", { inMain: true });
-    await mergeInto(user, merge.source, "Target");
-    const source = screen
-      .getByRole("link", { name: new RegExp(`^${merge.source} · `) })
-      .closest("tr");
-    if (!source) throw new Error("The source epic has no heading row");
-    const trigger = within(source).getByRole("button", { name: "Epic actions" });
+    await screen.findByRole("link", { name: new RegExp(`^${merge.source} · `) });
     const toggles = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
+    const { heading: source, trigger } = await mergeInto(user, merge.source, "Target");
     expect(toggles.at(-1)?.closest("tr") === source).toBe(merge.drawnLast);
     const landed: EventTarget[] = [];
     const note = ({ target }: FocusEvent) => {
@@ -4228,6 +4357,7 @@ test.each([
     document.addEventListener("focusin", note);
     restores.push(() => document.removeEventListener("focusin", note));
     const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
+    expect(within(source).queryByRole("button", { name: "Epic actions" })).toBeNull();
     await user.click(within(question).getByRole("button", { name: "Merge" }));
     await noticeOnceDone("Merged “Source” into “Target”.");
     await waitFor(() => expect(trigger.isConnected).toBe(false));
@@ -4268,12 +4398,9 @@ async function mergeDrawnBeforeClose(
     return savedIssue(key);
   });
   const { client } = table(rows, "?group=epic", { inMain: true });
-  await mergeInto(user, sourceKey, "Target");
+  const { heading: source, trigger } = await mergeInto(user, sourceKey, "Target");
   const lineOf = (key: string) =>
     screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
-  const source = lineOf(sourceKey);
-  if (!source) throw new Error("The source epic has no heading row");
-  const trigger = within(source).getByRole("button", { name: "Epic actions" });
   const landed: Element[] = [];
   const note = ({ target }: FocusEvent) => {
     if (target instanceof Element) landed.push(target);

@@ -180,7 +180,24 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-var errReversalMetAnother = errors.New("another write met the reversal of a row in the database")
+const reversalMetAnother = "another write was in the way of this reversal; the same request goes on with the rest"
+
+type reversalConflict struct {
+	refusal *apicode.Refused
+	ended   error
+}
+
+func (e *reversalConflict) Error() string { return e.refusal.Error() }
+
+func (e *reversalConflict) Unwrap() error { return e.refusal }
+
+func conflictAfterARow(ctx context.Context, err error) error {
+	attempt := store.AttemptFrom(ctx)
+	if !attempt.RefusedWith(err) || len(attempt.Durable()) == 0 {
+		return err
+	}
+	return &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother), ended: err}
+}
 
 func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
@@ -191,19 +208,19 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
-	attempt := store.AttemptFrom(r.Context())
+	var conflict *reversalConflict
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
-	case errors.Is(err, errReversalMetAnother) || attempt.RefusedWith(err) && len(attempt.Durable()) != 0:
-		if attempt.RefusedWith(err) {
-			s.LogHandlerError(r, slog.LevelError, "dispatch: a reversal's row ended in a conflict", err, "code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(err))
+	case errors.As(err, &conflict):
+		if conflict.ended != nil {
+			s.LogHandlerError(r, slog.LevelError, "dispatch: a reversal's row ended in a conflict", conflict.ended, "code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(conflict.ended))
 		}
 		if route, ok := core.MountedRoute(r.Context()); ok {
 			s.WriteConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		s.WriteHandlerError(w, r, core.WriteConflictRefusal("another write met this reversal in the database: send the same request again to finish it"))
+		s.WriteHandlerError(w, r, conflict.refusal)
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
@@ -211,11 +228,76 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type goingReversal struct {
+	line   goingplan.UndoLine
+	keys   []string
+	effect *goingplan.Effect
+}
+
+func (s *Server) visibleGoingReversals(ctx context.Context, person model.Actor, signIn core.GoingGrant, landed []goingReversal) ([]goingReversal, error) {
+	pool := s.Deps.Store.Pool
+	if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
+		return nil, err
+	}
+	if len(landed) == 0 {
+		return nil, nil
+	}
+	reader, err := s.GoingPlanReader(ctx, pool, person)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, reversal := range landed {
+		keys = append(keys, reversal.keys...)
+	}
+	visible, err := reader.VisibleIssues(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	var seen []goingReversal
+	for _, reversal := range landed {
+		if !goingReversalTargetsVisible(visible, reversal.keys) {
+			continue
+		}
+		stillVisible, err := goingReversalArtifactVisible(ctx, reader, reversal.effect)
+		if err != nil {
+			return nil, err
+		}
+		if stillVisible {
+			seen = append(seen, reversal)
+		}
+	}
+	return seen, nil
+}
+
+func (s *Server) nameReversedIssues(ctx context.Context, err error, person model.Actor, signIn core.GoingGrant, landed []goingReversal) error {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	if !ok || refused.Code != apicode.WriteConflict {
+		return err
+	}
+	seen, readErr := s.visibleGoingReversals(ctx, person, signIn, landed)
+	if readErr != nil {
+		return readErr
+	}
+	var reversed []string
+	for _, reversal := range seen {
+		putBack := slices.ContainsFunc(reversal.line.Fields, func(field goingplan.UndoField) bool { return field.OK })
+		if putBack && !slices.Contains(reversed, reversal.effect.Item) {
+			reversed = append(reversed, reversal.effect.Item)
+		}
+	}
+	refused.Message = reversalMetAnother
+	if len(reversed) != 0 {
+		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
+			strings.Join(reversed, ", "))
+	}
+	return err
+}
+
 func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
-	login := model.CanonicalLogin(person.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	run, err := goingrun.Read(ctx, pool, id, person)
 	if err != nil {
 		return out, err
 	}
@@ -226,12 +308,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err != nil {
 		return out, err
 	}
-	var keys []string
-	type reversalTargets struct {
-		end    int
-		effect *goingplan.Effect
-	}
-	var targets []reversalTargets
+	var landed []goingReversal
 	for i := len(landings) - 1; i >= 0; i-- {
 		l := landings[i]
 		if l.Effect == nil {
@@ -239,45 +316,20 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
-			return out, err
+			return out, s.nameReversedIssues(ctx, conflictAfterARow(ctx, err), person, signIn, landed)
 		}
 		if visible {
-			next, ok := appendGoingReversalTargets(keys, l, &line)
-			if ok {
-				keys = next
-				targets = append(targets, reversalTargets{end: len(keys), effect: l.Effect})
-				out.Lines = append(out.Lines, line)
+			if keys, ok := appendGoingReversalTargets(nil, l, &line); ok {
+				landed = append(landed, goingReversal{line: line, keys: keys, effect: l.Effect})
 			}
 		}
 	}
-	if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
-		return out, err
+	seen, err := s.visibleGoingReversals(ctx, person, signIn, landed)
+	if err != nil {
+		return out, conflictAfterARow(ctx, err)
 	}
-	if len(keys) != 0 {
-		reader, err := s.GoingPlanReader(ctx, pool, person)
-		if err != nil {
-			return out, err
-		}
-		visible, err := reader.VisibleIssues(ctx, keys)
-		if err != nil {
-			return out, err
-		}
-		lines := out.Lines[:0]
-		start := 0
-		for i, line := range out.Lines {
-			end := targets[i].end
-			if goingReversalTargetsVisible(visible, keys[start:end]) {
-				stillVisible, err := goingReversalArtifactVisible(ctx, reader, targets[i].effect)
-				if err != nil {
-					return out, err
-				}
-				if stillVisible {
-					lines = append(lines, line)
-				}
-			}
-			start = end
-		}
-		out.Lines = lines
+	for _, reversal := range seen {
+		out.Lines = append(out.Lines, reversal.line)
 	}
 	return out, nil
 }
@@ -304,7 +356,6 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.GoingPlanReader(ctx, pool, person)
@@ -328,7 +379,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.BeforeIssue = prepare
 		mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, _, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
 			}
@@ -385,8 +436,12 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
+			case code == apicode.DocServiceUnavailable:
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(answer))
 			case code == apicode.WriteConflict:
-				refused = errReversalMetAnother
+				refused = &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother)}
+			case code == apicode.IssueChecksChanged:
+				refused = s.WriteConflict(ctx, "the checks of an issue that it reverses changed at each attempt", "row", l.Row)
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight:

@@ -107,6 +107,13 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
+// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+// It leaves the fence's step (WithFenceStep) too.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = WithBeforeWrite(ctx, nil)
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+}
+
 // WithBeforeCommit returns ctx carrying step, which every transaction a Pool opens under ctx, or a
 // context derived from it, takes before it commits, but a ReadSnapshot, which is read-only and takes
 // none. A transaction takes its steps only where its record holds a write (Write, Copy) that no
@@ -121,6 +128,33 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// transaction that writes none of the request's own work, and whose commit leaves the limit on the
+// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
+// the request's write, a crash between the two must leave the key for the repeat to run rather
+// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+// of the request's write and no part of that write, so its transaction must not take the step
+// that marks the request's key committed.
+// The records of a write's related checks and suggestions (api's insertRelatedChecks and
+// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
+// It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
+// request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
+// The writing-check log uses a detached context without the request's fence.
+func WithoutBeforeCommit(ctx context.Context) context.Context {
+	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
+}
+
+type commitCheckKey struct{}
+
+// WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's
+// transaction calls it after every BeforeCommit step, with only the database's COMMIT left to send,
+// since a step runs statements and what check compares can change while they run. An error rolls the
+// transaction back, and Commit returns it as a *BeforeCommitError.
+func WithCommitCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, commitCheckKey{}, check)
 }
 
 // AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
@@ -324,6 +358,12 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		_ = t.Rollback(ctx)
 		return &CommitNotSentError{Err: err}
 	}
+	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
+		if err := check(); err != nil {
+			_ = t.Rollback(ctx)
+			return &BeforeCommitError{Err: err}
+		}
+	}
 	err := t.state.commit(ctx, wrote)
 	t.state.end()
 	return err
@@ -388,13 +428,18 @@ var ErrNotSavepoint = errors.New("store: RollbackAndRelease takes a savepoint th
 // where Rollback alone leaves it open in Postgres until the transaction ends. Where Postgres
 // cancels it (SQLSTATE 57014) the savepoint is still open, and calling it again ends it.
 func RollbackAndRelease(ctx context.Context, savepoint pgx.Tx) error {
-	open, ok := savepoint.(interface {
-		RollbackAndRelease(ctx context.Context) error
-	})
-	if !ok {
-		return ErrNotSavepoint
+	for {
+		if open, ok := savepoint.(interface {
+			RollbackAndRelease(ctx context.Context) error
+		}); ok {
+			return open.RollbackAndRelease(ctx)
+		}
+		wrapped, ok := savepoint.(WrappedTx)
+		if !ok {
+			return ErrNotSavepoint
+		}
+		savepoint = wrapped.Unwrapped()
 	}
-	return open.RollbackAndRelease(ctx)
 }
 
 func (t *classedTx) RollbackAndRelease(ctx context.Context) error {
@@ -515,6 +560,7 @@ func (s *transactionState) record(sql string, class Class) {
 	if writesRows(class) {
 		s.active.wrote = true
 	}
+	watchRows(s.root.inner, sql)
 	s.oracle.add(sql, class)
 }
 

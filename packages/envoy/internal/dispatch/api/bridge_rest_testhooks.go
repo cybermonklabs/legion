@@ -139,9 +139,7 @@ const ReasonInputRefusedForTest = reasonInputRefused
 
 const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
-type RequestPartForTest = requestPart
-
-var RouteFromPolicyForTest = routeFromPolicy
+type RequestPartForTest = core.RequestPart
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 

@@ -135,6 +135,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	repositoryID := identity.Observed.RepositoryID
 	var token string
 	if compare {
+		write.readGitHub = true
 		fetchToken, contentsID, err := client.RepositoryContentsAccess(ctx, owner, repo)
 		if err == nil {
 			if repositoryID > 0 && contentsID != repositoryID {
@@ -146,6 +147,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	if repositoryID <= 0 {
 		return
 	}
+	write.readGitHub = true
 	currentBase, err := client.ReadReviewPullBase(ctx, owner, repo, repositoryID, identity.Observed.PullID,
 		comparison.PullRequest, comparison.Head)
 	if err != nil {

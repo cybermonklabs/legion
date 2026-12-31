@@ -152,13 +152,18 @@ test("drops local topics named by a human Dispatch subscription removal", async 
     await session.follow([topic])
     relayRemoval(nats, "remove-1", [topic])
     await waitFor(
-      async () => !session.topics().includes(topic),
-      "the removed topic to leave the session",
+      async () => calls.some((call) => call.startsWith("unsubscribe")),
+      "the unsubscribe at the listener",
     )
 
     expect(session.topics()).toEqual([directSubject])
     expect(calls.filter((call) => call.startsWith("unsubscribe"))).toEqual([
-      "unsubscribe ses_claude notifications.dispatch.issue.DSP-3.>",
+      `unsubscribe ses_claude ${[
+        "notifications.dispatch.issue.DSP-3",
+        "notifications.dispatch.issue.DSP-3.>",
+        "notifications.dispatch.issue.DSP.DSP-3",
+        "notifications.dispatch.issue.DSP.DSP-3.>",
+      ].join(",")}`,
     ])
   } finally {
     await session.shutdown()
@@ -637,6 +642,17 @@ test("a registration that reached no listener, and the end of that outage, are t
     { notice: "Envoy inbound unavailable", status: true },
     { notice: "Envoy inbound restored", status: true },
   ])
+})
+
+test("both status lines of an outage of the listener name the session and the same outage", async () => {
+  const { told } = await registrationsThroughOutage(0)
+  const [began, ended] = told.map(({ line }) => line)
+  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) } as const
+  expect({ began, ended }).toEqual({
+    began: { ...about, isOver: false },
+    ended: { ...about, isOver: true },
+  })
+  expect(ended?.outage).toBe(began?.outage)
 })
 
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {

@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A merge-only hold from the train, `merge-window`, `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
+| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
@@ -13,8 +13,14 @@
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
+- **A base merge into an approved pull request, on every route below.**
+  After you push a merge of `main` or of a stack's lower layer, read `reviewDecision` at that head.
+  If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval.
+  If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
+  If GitHub requires a new approval, or the pull request holds changes that the earlier review did not cover, follow the ordinary review procedure.
+
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
-  If `main` requires `merge-bot`, Dispatch’s merge bot merges: select it without looking up or contacting the train.
+  If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
   Otherwise the train merges: call `envoy_role_get` with `{"role":"_.infra-7964-train"}` alone, and wait for its answer before any other call.
   Use that literal repository-wide role name for every pull request. The issue key never changes it.
   A holder last seen within the hour, live or unresponsive, selects the train.
@@ -50,10 +56,11 @@
 
 - **If you selected Dispatch’s merge bot, it tests groups of ready heads and merges the members of each passing group.**
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
-  Use `handoff_complete` on this route only to report a merge GitHub confirms, or to return a failed required check as “Return” in the merger prompt describes.
+  Use `handoff_complete` on this route only to report a merge GitHub confirms, or to return a failed required CI check as “Return” in the merger prompt describes.
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
-  For a failed required check other than `merge-bot` and `merge-window`, follow “Diagnosis” and “Return”.
-  A failed `merge-window` is a hold of the merge window: wait on it.
+  For a failed required check other than `merge-bot` and the window’s check, follow “Diagnosis” and “Return”.
+  Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
+  A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
   If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.

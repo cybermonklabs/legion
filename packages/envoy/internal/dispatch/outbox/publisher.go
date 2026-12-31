@@ -50,7 +50,8 @@ const (
 	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
 	// takes longer is left undone, and the batch, or the row, is read again. It bounds the one read
 	// a turn starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile,
-	// so it gives the turn up.
+	// so it gives the turn up. The ends of a batch's refused copies (endRefusedSends) have it once
+	// together, before the batch's record has it.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -80,12 +81,16 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store           *store.Store
-	UnsentReads     *store.Pool
+	Store       *store.Store
+	UnsentReads *store.Pool
+	// Instance is the identity that the process's database sessions carry (store.WithIdentity), which
+	// the publisher hold's row then names, so that a process that replaces it can find them.
+	Instance        uuid.UUID
 	Publisher       Publisher
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
+	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
@@ -126,14 +131,14 @@ type Deps struct {
 	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
 	// sets either.
 	RoleSender rolesend.Sender
-	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	Undelivered rolesend.UndeliveredWriter
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueUndelivered noted as
+	// stored: the message about the events that the build before Undelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
@@ -502,9 +507,12 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
 		deps.prior.note(owned)
 		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
-		// accepted and releases the rest.
-		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		defer cancel()
+		// accepted and releases the rest. The ends of the refused copies wait for their issues, and
+		// have one time together, since each keeps the publisher's lane lock while it waits. The
+		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
+		written := context.WithoutCancel(ctx)
+		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
+		defer endsOver()
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
@@ -516,7 +524,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			if !result.fenced {
-				endRefusedSends(record, deps, holder, event)
+				endRefusedSends(ends, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
@@ -535,6 +543,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				"events", len(outcomes))
 			return done, nil
 		}
+		record, cancel := context.WithTimeout(written, recordTimeout)
+		defer cancel()
 		inARole, err := sessionsInARole(record, deps, settled)
 		if err != nil {
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1357,6 +1367,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	ownSources := make(map[string]struct{})
 	var taskChanges, finalized []int64
 	want := newWanted()
+	var notices placedNotices
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
 			continue
@@ -1372,6 +1383,10 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			continue
 		}
 		event.item = item
+		if err := notices.add(event); err != nil {
+			event.resolveErr = err
+			continue
+		}
 		resolvable = append(resolvable, event)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
 			dependencySources[source] = struct{}{}
@@ -1410,6 +1425,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
 		}
+		notices.hideOrigins(ctx, deps)
 		return nil
 	}); err != nil {
 		return err
@@ -2353,14 +2369,24 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType &&
-		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
+	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
+}
+
+func undeliveredEventType(event model.Event) string {
+	switch undelivered := model.DecodedEventPayload(event).(type) {
+	case model.RoleUndeliveredEventPayload:
+		return undelivered.EventType
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(undelivered, "event_type")
+	default:
+		return ""
+	}
 }
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")

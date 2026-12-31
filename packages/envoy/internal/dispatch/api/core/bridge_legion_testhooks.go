@@ -13,8 +13,6 @@ import (
 
 var AdmitsDelegationForTest = AdmitsDelegation
 
-var ApplyDelegationPolicyForTest = ApplyDelegationPolicy
-
 type CheckStateCIFieldsForTest struct {
 	Ci     *model.CheckCI
 	Result *displaymodel.CheckResult

@@ -21,12 +21,17 @@ import (
 
 const TaskFixFindingIntentPrefix = "task-ci-finding:"
 
+// taskTesterUntracedPrefix begins the dedupe id of the one message that tells the architect a
+// tester report's failure returns no task. The delivery intent under that id is also the record
+// that the message was sent.
+const taskTesterUntracedPrefix = "task-tester-untraced:"
+
 type TaskNoticeMessage struct {
 	Session   string `json:"-" dispatch:"private"`
 	Body      string `json:"-" dispatch:"private"`
 	sourceID  int64
 	sourceSeq int64
-	dedupeID  string
+	DedupeID  string `json:"-" dispatch:"private"`
 }
 
 type TaskFixNoticeSource struct {
@@ -48,6 +53,16 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	for _, notice := range notices {
 		messages = append(messages, TaskNoticeMessage{Session: notice.Session, Body: taskDependentNoticeBody(notice)})
 	}
+	defects, err := TaskDefectNotices(ctx, tx, issue, workflow, before)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, defects...)
+	untraced, err := TaskUntracedTestNotices(ctx, tx, issue, workflow)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, untraced...)
 	for _, finding := range findings {
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
@@ -58,7 +73,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			}
 			messages = append(messages, TaskNoticeMessage{
 				Session: fix.LatestLaunch().Session, Body: body, sourceID: finding.Event.ID, sourceSeq: int64(finding.Event.Seq),
-				dedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
+				DedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
 			})
 		}
 		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
@@ -87,6 +102,72 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		}
 	}
 	return AppendTaskNotices(ctx, tx, broker, issue, messages)
+}
+
+func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]TaskNoticeMessage, error) {
+	defects := workflow.NewDefects(before)
+	if len(defects) == 0 {
+		return nil, nil
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]TaskNoticeMessage, 0, len(defects))
+	for _, defect := range defects {
+		task, merge := defect.Attempt, ""
+		if attempt := workflow.Attempt(defect.Attempt); attempt != nil {
+			task, merge = attempt.Task, workflow.AttemptDeliveryMerge(attempt)
+		}
+		body := fmt.Sprintf("Dispatch recorded a defect in delivered task `%s` (attempt `%s`", task, defect.Attempt)
+		if merge != "" {
+			body += fmt.Sprintf(", merged at `%s`", merge)
+		}
+		body += fmt.Sprintf(") from report `%s`. Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
+			defect.Receipt, defect.Receipt)
+		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body})
+	}
+	return messages, nil
+}
+
+// TaskUntracedTestNotices tells the issue's architect once per report about each current tester
+// report whose failure returns no task (workflowstore.UntracedTestFailures): its checks failed
+// where no attested input owns the failure, and it names no failed task.
+func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow) ([]TaskNoticeMessage, error) {
+	failures := workflow.UntracedTestFailures()
+	if len(failures) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(failures))
+	for i, failure := range failures {
+		keys[i] = taskTesterUntracedPrefix + failure.Attempt.Report.ID
+	}
+	var sent []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
+		return nil, err
+	}
+	if len(sent) == len(keys) {
+		return nil, nil
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]TaskNoticeMessage, 0, len(failures))
+	for i, failure := range failures {
+		if slices.Contains(sent, keys[i]) {
+			continue
+		}
+		a := failure.Attempt
+		body := fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) failed at revision `%s`, and no attested task's pull request holds the failure.",
+			a.Report.ID, a.Task, a.ID, failure.Head)
+		if len(failure.Checks) > 0 {
+			body += fmt.Sprintf(" Checks that did not pass: `%s`.", strings.Join(failure.Checks, "`, `"))
+		}
+		body += " The report names no failed task, so no task returns. The task stays in testing until its checks change or a new report names the tasks it failed."
+		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body, DedupeID: keys[i]})
+	}
+	return messages, nil
 }
 
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
@@ -155,8 +236,8 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			EventOwner: MessageEventOwnerKey(message, target), Addressee: notice.Session,
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
 		}
-		if notice.dedupeID != "" {
-			intent.DedupeID = notice.dedupeID
+		if notice.DedupeID != "" {
+			intent.DedupeID = notice.DedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			batch.Queue("insert task notice message", `
@@ -201,6 +282,10 @@ func taskDependentNoticeBody(notice workflowstore.TaskDependentNotice) string {
 	if notice.Check != "" {
 		input += fmt.Sprintf(" on check `%s`", notice.Check)
 	}
-	return fmt.Sprintf("%s. Report `%s`. Your task `%s` (attempt `%s`) continues with its original inputs.",
-		input, notice.Receipt, notice.DependentTask, notice.DependentAttempt)
+	input += fmt.Sprintf(". Report `%s`.", notice.Receipt)
+	if notice.Fix != "" {
+		input += fmt.Sprintf(" Its CI fix, attempt `%s`, is active: Dispatch sends the findings of your report to it, and only its agent pushes to the input's branch until it reports.", notice.Fix)
+	}
+	return fmt.Sprintf("%s Your task `%s` (attempt `%s`) continues with its original inputs.",
+		input, notice.DependentTask, notice.DependentAttempt)
 }

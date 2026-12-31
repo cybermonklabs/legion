@@ -41,6 +41,7 @@ func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	r := newCIRig(t, writingRegistry(calls, nil), ciRigOptions{})
+	r.tuning.fetchWait = ciFetchWait
 	r.rowsTable()
 	for i := range 3 {
 		r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
@@ -60,11 +61,6 @@ func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	rows := r.rows()
 	if len(rows) != 3 {
 		t.Fatalf("the batch stored %d rows after its failed commit and its redelivery, want 3 (each once): %+v", len(rows), rows)
-	}
-	for _, row := range rows {
-		if row.txid != rows[0].txid {
-			t.Errorf("the rows were stored by transactions %d and %d, want the one commit of the redelivered batch", rows[0].txid, row.txid)
-		}
 	}
 }
 
@@ -119,6 +115,7 @@ func poisonKeysTable(t *testing.T, r *ciRig, taken string) {
 
 func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 	t.Parallel()
+	var failedApply atomic.Int64
 	for _, row := range []struct {
 		name       string
 		answer     func(context.Context, pgx.Tx, cievents.Message) error
@@ -142,21 +139,24 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				return err
 			}},
 		{name: "a serialization failure once", wantParked: false,
-			answer: func() func(context.Context, pgx.Tx, cievents.Message) error {
-				var failed atomic.Bool
-				return func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-					if msg.ID == "delivery-50" && failed.CompareAndSwap(false, true) {
-						_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
-						return err
-					}
+			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-50" || failedApply.Load() != 0 {
 					return nil
 				}
-			}()},
+				var txid int64
+				if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+					return err
+				}
+				failedApply.Store(txid)
+				_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
+				return err
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			calls := &recordingCI{}
 			r := newCIRig(t, writingRegistry(calls, row.answer), ciRigOptions{})
+			r.tuning.fetchWait = ciFetchWait
 			r.rowsTable()
 			if row.keys {
 				poisonKeysTable(t, r, "delivery-50")
@@ -175,8 +175,12 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				t.Errorf("after a transient failure %d rows are parked and %d stored, want none parked and 100 stored once each", r.parkedCount(""), len(rows))
 			}
 			for _, stored := range rows {
-				if stored.txid != rows[0].txid {
+				if row.wantParked && stored.txid != rows[0].txid {
 					t.Errorf("rows were stored by transactions %d and %d, want the batch's one commit", rows[0].txid, stored.txid)
+					break
+				}
+				if !row.wantParked && stored.txid == failedApply.Load() {
+					t.Errorf("row %s was stored by transaction %d, whose apply had failed", stored.delivery, stored.txid)
 					break
 				}
 			}

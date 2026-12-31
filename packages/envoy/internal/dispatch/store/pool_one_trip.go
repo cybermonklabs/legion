@@ -43,6 +43,9 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 	if err := refuseOneTripOptions(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
+	if turn, ok := tx.(*turnTx); ok {
+		tx = turn.Tx
+	}
 	return p.conn.SendTxBatchInOneTrip(ctx, tx, batch)
 }
 

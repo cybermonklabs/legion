@@ -72,7 +72,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		waits := make(chan loopWait, 64)
-		service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: recordWaits(service, waits)}
+		service.taskProgressTest = &taskProgressTest{bounds: bounds, taskProgressSeams: taskProgressSeams{waiting: recordWaits(service, waits)}}
 		loop := runTaskProgressLoopIn(t, context.WithValue(t.Context(), loopMark{}, true), service)
 		lastWait := func() loopWait {
 			synctest.Wait()

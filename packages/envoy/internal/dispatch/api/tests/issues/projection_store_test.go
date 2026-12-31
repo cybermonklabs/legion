@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -60,7 +61,7 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("a write rolled back leaves no row committed", func(t *testing.T) {
 		requireOneTransactionPerWrite(t, ctx, run)
 	})
-	t.Run("no deferred check on a projected table beyond the allowed cache and watermark marks", func(t *testing.T) {
+	t.Run("no deferred check on a projected table beyond the allowed marks and copies", func(t *testing.T) {
 		requireNoUnexpectedDeferredCheckOnAProjection(t, ctx, run)
 	})
 	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
@@ -250,11 +251,15 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 	expected := []string{
 		"comments constraint comments_scope_marks deferred=true type=t",
 		"comments constraint comments_watermark deferred=true type=t",
+		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
+		"comments constraint meaning_vectors_comment_hidden_delete deferred=true type=t",
 		"comments trigger comments_scope_marks function=public.comments_scope_marks enabled=A deferred=true events=29",
 		"comments trigger comments_watermark function=public.comments_watermark enabled=A deferred=true events=29",
+		"comments trigger meaning_vectors_comment_hidden function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=17",
+		"comments trigger meaning_vectors_comment_hidden_delete function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=9",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters and the two that take a hidden comment out of meaning_vectors %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
@@ -936,7 +941,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 			graphstore.AttributeVisibility: graphstore.VisibilityProject,
 			graphstore.AttributeState:      graphstore.StateLive,
 		} {
-			value, held, err := graphstore.CurrentValue(ctx, run.database.Pool, graphstore.KindComment, comment, attribute)
+			value, held, err := graphstoretest.CurrentValue(ctx, run.database.Pool, graphstore.KindComment, comment, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of comment %s: %v", attribute, comment, err)
 			}

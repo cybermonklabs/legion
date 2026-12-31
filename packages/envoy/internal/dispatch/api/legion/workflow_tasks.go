@@ -70,7 +70,8 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
+	s.holdProductionTasks(r.Context(), answer.TaskWorkflow)
+	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
@@ -100,6 +101,11 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 // A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
+type taskAnswerWithEvents struct {
+	answer any
+	Events []model.Event
+}
+
 var errTaskTeamIssue = core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
 
 type taskTeam struct {
@@ -116,6 +122,12 @@ func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personA
 }
 
 func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.mutateTeamTask(w, r, team, personAllowed, lock, run)
+		})
+		return
+	}
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
@@ -190,9 +202,8 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	var appending []model.Event
-	if imported, ok := answer.(taskImportWithWait); ok {
-		appending = append(appending, imported.declared)
-		answer = imported.TaskWorkflowImportReceipt
+	if withEvents, ok := answer.(taskAnswerWithEvents); ok {
+		answer, appending = withEvents.answer, withEvents.Events
 	}
 	if changed {
 		changedTask := taskKey
@@ -278,6 +289,10 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
+		if err == nil && changed && workflowstore.IsGeneratedProductionTask(slot.Key) {
+			// A new grant needs a check to run. An exact retry (changed false) returns its saved grant.
+			err = s.confirmProductionTake(ctx, tx, workflow.Issue, slot.Key)
+		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale

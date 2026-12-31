@@ -16,8 +16,13 @@ func parentApprovalsTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/parent-approvals", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				parent := tour.Issue(t)
-				request, spec := ParentApprovalCreateRequest(t, tour.Handler, parent.Key, tour.BrokerSays)
+				parent := tour.stepIssue(t)
+				var fresh TourCaller
+				approver := &fresh
+				if tour.stepFixture != nil {
+					approver = &tour.stepFixture.parentApprover
+				}
+				request, spec := parentApprovalCreateRequest(t, tour.Handler, parent.Key, tour.BrokerSays, approver)
 				AwaitSettled(t, tour.Database, spec)
 				return request
 			},

@@ -27,10 +27,9 @@ import (
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
 var listedFencedReads = []string{
-	"record Postgres.ControllerNoticePending",
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
-	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
+	"record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
@@ -131,7 +130,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
 			return err
 		},
-		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, fenceSeed+`;
@@ -275,8 +273,8 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
-		"record Postgres.countIntakeGiveUp": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.countIntakeGiveUp(ctx, tx, "TEST", NoticeGiveUp{ID: 1, Consumer: "legion-go-TEST-dispatch"}, time.Now())
+		"record Postgres.tellGiveUp": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.tellGiveUp(ctx, tx, "TEST-1", 1, time.Now())
 			return err
 		},
 		"record Postgres.PauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
@@ -355,6 +353,42 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return nil
 		},
+		"store Store.ReserveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.ReserveActorOwner(ctx, store.ActorOwner{Atespace: "legion-test", Name: "test-1-aaaaaaaa", Project: testpg.Project,
+				Kind: store.ActorOwnerIssue, Key: "TEST-1",
+				ActorOwnerState: store.ActorOwnerState{Template: "legion-actor", IntendedState: store.ActorRunning}})
+			return err
+		},
+		"store Store.BindActorUID": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.BindActorUID(ctx, testpg.Project, "legion-test", "test-1-aaaaaaaa", "uid-1")
+			return err
+		},
+		"store Store.ActorOwnerByUID": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.ActorOwnerByUID(ctx, testpg.Project, "uid-1")
+			return err
+		},
+		"store Store.LiveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.LiveActorOwner(ctx, testpg.Project, store.ActorOwnerIssue, "TEST-1")
+			return err
+		},
+		"store Store.ActorOwners": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ActorOwners(ctx, testpg.Project)
+			return err
+		},
+		"store Store.ChangeActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ChangeActorOwner(ctx, testpg.Project, "uid-1", 1, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+				return state, nil
+			})
+			return err
+		},
+		"store Store.MarkActorDeleted": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.MarkActorDeleted(ctx, testpg.Project, "uid-1", store.ActorDeleteCleanup)
+			return err
+		},
+		"store Store.CloseUnboundActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.CloseUnboundActorOwner(ctx, testpg.Project, "legion-test", "test-1-aaaaaaaa")
+			return err
+		},
 	}
 }
 
@@ -394,6 +428,7 @@ var silentRefusals = []string{
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
 	"record Postgres.KeepRead",
+	"record Postgres.KeepPendingStartTotals",
 	"record Postgres.KeepStartTotals",
 	"record Postgres.LandOwnWriteAsker",
 	"record Postgres.LatestRunPullRequest",

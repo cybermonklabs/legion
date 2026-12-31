@@ -116,7 +116,8 @@ func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Cl
 		opening.QueuedQueries = append(opening.QueuedQueries, viewer.statement())
 	}
 	if viewer != nil && source == nil {
-		opening.QueuedQueries = append(opening.QueuedQueries, observeViewedBatch(ctx, beginText(snapshotOptions))...)
+		observation, _ := observeViewedBatch(ctx, beginText(snapshotOptions))
+		opening.QueuedQueries = append(opening.QueuedQueries, observation...)
 	}
 	if source == nil {
 		opening.QueuedQueries = append(opening.QueuedQueries, AttemptFrom(ctx).faultedBatch(first).QueuedQueries...)

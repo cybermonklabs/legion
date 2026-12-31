@@ -124,6 +124,10 @@ export const BROKER_REDIAL_OUTAGE_GAP_MS = 60_000;
 export const BROKER_REDIAL_POLL_MS = 1_000;
 
 const DUE_SLACK_MS = 50;
+const TEST_BROKER_REDIAL_WAIT = Symbol.for("legion.test.nats-broker-redial-wait");
+type RedialTestGlobal = typeof globalThis & {
+  [TEST_BROKER_REDIAL_WAIT]?: typeof brokerRedialWaitMs;
+};
 
 export function brokerRedialWaitBounds(wait: number): { lowestMs: number; highestMs: number } {
   const highestMs = Math.min(
@@ -138,17 +142,23 @@ export function brokerRedialWaitMs(wait: number, random: () => number): number {
   return Math.round(lowestMs + random() * (highestMs - lowestMs));
 }
 
+function nextBrokerRedialWait(waits: number, listHeld: boolean): number {
+  return listHeld ? 1 : waits + 1;
+}
+
 export type RedialCredential = Pick<
   BrokerNatsCredential,
-  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "file"
+  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "listDiffers" | "file"
 >;
 
 export function brokerRedialDelays(
-  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions">,
+  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions" | "listDiffers">,
   random: () => number = Math.random,
   now: () => number = Date.now,
   pollMs: number = BROKER_REDIAL_POLL_MS
 ): () => number {
+  const waitMs =
+    (globalThis as RedialTestGlobal)[TEST_BROKER_REDIAL_WAIT] ?? brokerRedialWaitMs;
   let lastCall = Number.NEGATIVE_INFINITY;
   let dialedAt = 0;
   let dueAt = Number.NEGATIVE_INFINITY;
@@ -175,6 +185,10 @@ export function brokerRedialDelays(
     const trade = credential.file ? undefined : credential;
     const unpresented = trade?.needsReconnect() ? trade.tokenGeneration() : undefined;
     const session = trade?.tokenSession();
+    if (credential.listDiffers() !== undefined && dueAt - dialedAt > BROKER_REDIAL_FIRST_MS) {
+      waits = 1;
+      dueAt = dialedAt + brokerRedialWaitMs(waits, random);
+    }
     if (at < dueAt - DUE_SLACK_MS) {
       if (trade === undefined) return dueAt - dialedAt;
       const renewal = session === dialedSession;
@@ -190,9 +204,9 @@ export function brokerRedialDelays(
     if (unpresented !== undefined) rushed = unpresented;
     dialedSession = session;
     rushedInWait = false;
-    waits += 1;
+    waits = nextBrokerRedialWait(waits, credential.listDiffers() !== undefined);
     dialedAt = at;
-    dueAt = at + brokerRedialWaitMs(waits, random);
+    dueAt = at + waitMs(waits, random);
     return 0;
   };
 }
@@ -366,7 +380,7 @@ function brokerDialRefusals(
         },
         ended: () => {
           if (!refused) return undefined;
-          refusedRounds += 1;
+          refusedRounds = nextBrokerRedialWait(refusedRounds, listHeld !== undefined);
           const waitMs = brokerRedialWaitMs(refusedRounds, random);
           const due = asksAgain && !broker.file ? broker.renewsAt?.() : undefined;
           const dueMs = due === undefined ? 0 : due.getTime() - Date.now();

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -75,6 +76,12 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.createNoticeCommentV2(w, r, recovery)
+		})
+		return
+	}
 	caller, _, _ := core.AdmittedCallerOf(r)
 	input := core.V2Body[noticeCommentInput](r)
 	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != caller.ID {
@@ -126,7 +133,7 @@ func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request, r
 			return
 		}
 	}
-	comment := core.CommentInput{Body: rendered, Actor: input.Actor}
+	comment := core.CommentInput{CommentCreate: posts.CommentCreate{Body: rendered}, Actor: input.Actor}
 	delivery, parties, err := core.ValidateCommentMentions(comment, bodyParties)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

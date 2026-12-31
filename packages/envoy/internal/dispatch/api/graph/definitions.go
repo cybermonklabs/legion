@@ -46,6 +46,12 @@ var (
 )
 
 func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.DefinitionRecovery]) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.createDefinition(w, r, recovery)
+		})
+		return
+	}
 	started := s.Clock().Now()
 	deadline := started.Add(s.DefineBound())
 	bounded, cancel := s.Clock().WithDeadline(r.Context(), deadline)

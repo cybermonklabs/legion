@@ -40,7 +40,9 @@ function handled(draw: () => number) {
   let session = "ses_a";
   let presented = true;
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  let listDiffers: string | undefined;
   const credential: RedialCredential = {
+    listDiffers: () => listDiffers,
     needsReconnect: () => !presented,
     tokenGeneration: () => generation,
     tokenSession: () => session,
@@ -60,6 +62,9 @@ function handled(draw: () => number) {
       generation = next;
       session = forSession;
       presented = false;
+    },
+    anotherList(differs: string | undefined) {
+      listDiffers = differs;
     },
     admit(dialedMs?: number) {
       admissions = {
@@ -121,6 +126,35 @@ describe("brokerRedialDelays", () => {
 
   test("and its highest at the highest draw", () => {
     expect(gaps(plannedDials(() => 1 - 1e-12, 6))).toEqual([4_000, 8_000, 16_000, 20_000, 20_000]);
+  });
+
+  test("a refusal for another list in the middle of a longer wait ends that wait 4 s after the last dial", () => {
+    const clock = handled(() => 1 - 1e-12);
+    for (const at of [0, 4_000, 12_000]) expect(clock.ask(at)).toBe(0);
+    clock.hold(2);
+    expect(clock.ask(15_000)).toBe(0);
+    clock.hold(undefined);
+    clock.anotherList("projects");
+    expect(clock.ask(15_030)).toBe(1_030);
+    expect(clock.ask(16_030)).toBe(2_030);
+    expect(clock.ask(18_900)).toBe(4_000);
+    for (const at of [19_000, 23_000, 27_000]) expect(clock.ask(at), `at ${at}`).toBe(0);
+    clock.anotherList(undefined);
+    expect(clock.ask(31_000)).toBe(0);
+    expect(clock.ask(35_000)).toBeGreaterThan(0);
+  });
+
+  test("while the token is of another list each wait is 4 s at most, and the next refusal for another cause waits longer again", () => {
+    const highest = () => 1 - 1e-12;
+    const clock = handled(highest);
+    for (const at of [0, 4_000, 12_000]) expect(clock.ask(at)).toBe(0);
+    clock.anotherList("");
+    expect(clock.ask(28_000)).toBe(0);
+    for (let at = 32_000; at < 72_000; at += 4_000) expect(clock.ask(at), `at ${at}`).toBe(0);
+    clock.anotherList(undefined);
+    expect(clock.ask(72_000)).toBe(0);
+    expect(clock.ask(76_000)).toBeGreaterThan(0);
+    expect(clock.ask(80_000)).toBe(0);
   });
 
   test("each wait reads a draw of its own, placed across its own range", () => {
@@ -246,24 +280,55 @@ const untraded = {
     tokenGeneration: () => 0,
     tokenSession: () => "ses_a",
     admissions: () => ({ count: 0, dialedAt: undefined }),
+    listDiffers: () => undefined,
   } as unknown as BrokerNatsCredential,
 } as const;
 
 describe("natsConnectionOptions' redials", () => {
-  // If this test fails because it is brittle, delete it.
-  test("each call makes a handler of its own, which one connection's outage does not move", () => {
-    const options = () =>
-      natsConnectionOptions({
-        servers: ["nats://127.0.0.1:4222"],
-        name: "test",
-        credential: untraded,
-      }).reconnectDelayHandler as () => number;
-    const one = options();
-    const two = options();
-    expect(one).not.toBe(two);
-    expect(one()).toBe(0);
-    expect(one()).toBeGreaterThanOrEqual(BROKER_REDIAL_POLL_MS);
-    expect(two()).toBe(0);
+  function handler() {
+    const redial = natsConnectionOptions({
+      servers: ["nats://127.0.0.1:4222"],
+      name: "test",
+      credential: untraded,
+    }).reconnectDelayHandler;
+    if (redial === undefined) throw new Error("the broker's redial handler is missing");
+    return redial;
+  }
+
+  test("a callout scenario can give broker connection options a shorter redial wait", () => {
+    const key = Symbol.for("legion.test.nats-broker-redial-wait");
+    const globals = globalThis as typeof globalThis & { [key]?: () => number };
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    globals[key] = () => 250;
+    try {
+      const redial = handler();
+      expect(redial()).toBe(0);
+      now.mockReturnValue(1_000_100);
+      expect(redial()).toBe(250);
+      now.mockReturnValue(1_000_250);
+      expect(redial()).toBe(0);
+    } finally {
+      delete globals[key];
+      now.mockRestore();
+    }
+  });
+
+  test("each broker connection gets its own production redial handler", () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const draw = jest.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const one = handler();
+      const two = handler();
+      expect(one).not.toBe(two);
+      expect(one()).toBe(0);
+      expect(one()).toBeGreaterThanOrEqual(BROKER_REDIAL_POLL_MS);
+      now.mockReturnValue(1_001_900);
+      expect(one()).toBe(2_000);
+      expect(two()).toBe(0);
+    } finally {
+      draw.mockRestore();
+      now.mockRestore();
+    }
   });
 });
 
@@ -525,6 +590,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     tokenGeneration: () => 0,
     tokenSession: () => "",
     admissions: () => ({ count: 0, dialedAt: undefined }),
+    listDiffers: () => undefined,
   };
   const switchingBlind = await dial("redial-switch-blind", (options) => ({
     ...options,
@@ -554,6 +620,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
         tokenGeneration: () => credential.tokenGeneration(),
         tokenSession: () => "",
         admissions: () => ({ count: 0, dialedAt: undefined }),
+        listDiffers: () => credential.listDiffers(),
       },
       highest,
       clock
@@ -830,8 +897,13 @@ describe("a broker-token session's first dials refused by its hub", () => {
     });
   }
 
-  async function roundsRefused(servers: readonly string[], rounds: number) {
+  async function roundsRefused(
+    servers: readonly string[],
+    rounds: number,
+    told: { pathProblem?: string; listDiffers?: string } = {}
+  ) {
     const broker = stubBroker(600);
+    Object.assign(broker.state, told);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_two_servers");
     await credential.ready();
     const presenting = { kind: "broker", broker: credential } as const;
@@ -878,6 +950,20 @@ describe("a broker-token session's first dials refused by its hub", () => {
       expect(run.dropped).toEqual([
         [2, expect.objectContaining({ message: "Authorization Violation" })],
       ]);
+    } finally {
+      hub.stop();
+    }
+  });
+
+  test("wait as after the first one each time, while the token is of another list", async () => {
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    try {
+      const run = await roundsRefused([hub.url], 5, {
+        pathProblem: "another_list",
+        listDiffers: "projects",
+      });
+      expect(run.waits).toEqual([2_000, 2_000, 2_000, 2_000]);
     } finally {
       hub.stop();
     }

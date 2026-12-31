@@ -74,6 +74,7 @@ interface Server {
   answerAfter?: Promise<void>;
   readAfter?: Promise<void>;
   asks?: IssueAskRow[];
+  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -123,6 +124,7 @@ async function withTree(
     readonly user: ReturnType<typeof userEvent.setup>;
     readonly retarget: (target: string | null) => void;
     readonly leave: () => void;
+    readonly leavePage: () => void;
   }) => Promise<void>,
   { isClosed = false }: { readonly isClosed?: boolean } = {}
 ): Promise<void> {
@@ -131,7 +133,10 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
+    http.get("/api/v1/issues/:key/asks", async () => {
+      await given.asksHeld;
+      return Response.json(asks());
+    }),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
@@ -172,9 +177,10 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ client, leave: view.unmount, retarget, row, user });
+    await body({ client, leave: view.unmount, leavePage: view.unmount, retarget, row, user });
   } finally {
     view.unmount();
+    await act(() => Bun.sleep(0));
     get.mockRestore();
     send.mockRestore();
   }
@@ -357,6 +363,47 @@ test("an open question the person asked back on says asked back in its by-line, 
   });
 });
 
+test("Contents marks an open question as waiting for the person until the person asks back on it", async () => {
+  const marked = () =>
+    document.querySelector(
+      `[data-tree-map="ask/${IDS.q2}"] [role=img][aria-label="${TREE_WORDS.waits}"]`
+    );
+  await withTree(server(), async () => {
+    await waitFor(() => expect(marked()).not.toBeNull());
+  });
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  await withTree(given, async () => {
+    await waitFor(() => expect(marked()).toBeNull());
+  });
+});
+
+test("the questions' answer that says a question waits for the agent clears its mark in Contents and leaves the current row where the tree opened", async () => {
+  const page = samplePage();
+  const answered = Promise.withResolvers<void>();
+  const given = server({
+    ...page,
+    nodes: page.nodes.filter((node) => node.id === IDS.q2 || node.id === IDS.post),
+  });
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  given.asksHeld = answered.promise;
+  const waits = () => entry(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`);
+  await withTree(given, async ({ row }) => {
+    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+    expect(markedEntry()).toBe(Q2);
+    expect(waits()).not.toBeNull();
+    await act(async () => answered.resolve());
+    await waitFor(() => expect(waits()).toBeNull());
+    expect(markedEntry(), "the current row moved when the questions arrived").toBe(Q2);
+    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(row(Q2));
+  });
+});
+
 const EDIT_PAUSE_MS = 1100;
 
 test("Edit saves the words when the writer leaves the row, never after a pause, and Ctrl+Z puts the old words back", async () => {
@@ -379,6 +426,25 @@ test("Edit saves the words when the writer leaves the row, never after a pause, 
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]?.[0]).toMatchObject({ node: R1_ADDRESS, op: "text", text: before });
   });
+});
+
+test("words typed into a row that is being edited are saved when the page is left without leaving the row first, and a row left as it was sends nothing", async () => {
+  for (const typed of [" Always.", ""]) {
+    const given = server();
+    await withTree(given, async ({ leavePage, row, user }) => {
+      const before = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+      await user.click(button(row(R1), TREE_WORDS.acts.edit));
+      const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
+      if (typed !== "") await user.type(field, typed);
+      leavePage();
+      await act(() => Bun.sleep(50));
+      expect(given.sent).toEqual(
+        typed === ""
+          ? []
+          : [[{ node: R1_ADDRESS, op: "text", revision: "41", text: `${before}${typed}` }]]
+      );
+    });
+  }
 });
 
 const OTHER_WORDS = "Another writer saved these words first.";
@@ -797,6 +863,31 @@ test("a refusal that comes while the writer types in another row leaves that fie
     expect(open.value).toBe(`${before}Half and the rest.`);
     expect(within(row(R1)).queryByRole("textbox")).toBeNull();
     expect(wordsOf(row(R1)).textContent).toBe(mine);
+  });
+});
+
+test("an edit of an accepted proposal goes out at its revision when the writer leaves the row, the row waits again in its place with the new words, and Ctrl+Z puts the old words back", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const before = drawnRows();
+    const words = samplePage().nodes.find((node) => node.id === IDS.r2)?.text ?? "";
+    expect(stateOf(row(R2))).toBe("settled");
+    act(() => row(R2).focus());
+    await waitFor(() => expect(row(R2).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    const field = within(row(R2)).getByRole("textbox", { name: TREE_WORDS.editLabel });
+    await user.type(field, " Again.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([
+      { node: R2_ADDRESS, op: "text", revision: "47", text: `${words} Again.` },
+    ]);
+    await waitFor(() => expect(stateOf(row(R2))).toBe("proposed"));
+    expect(row(R2).textContent).toContain(`${words} Again.`);
+    expect(drawnRows(), "no row moved").toEqual(before);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.[0]).toMatchObject({ node: R2_ADDRESS, op: "text", text: words });
   });
 });
 
@@ -1683,6 +1774,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Next open question",
         "Next proposal that waits for you",
         "Put the row under the one above it",
+        "Answer; write beside a post, under a post you zoomed into, or under any other row",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }

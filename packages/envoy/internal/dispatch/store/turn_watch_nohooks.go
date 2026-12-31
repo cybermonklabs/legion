@@ -9,11 +9,15 @@ import (
 
 func watchOpened(*pgconn.PgConn) (forget func()) { return nil }
 
+func watchOpening(pgx.Tx, bool) {}
+
+func watchRows(pgx.Tx, string) {}
+
 func watchInTurn(*Pool) {}
 
 func watchLocks(any, []Owner) {}
 
-func watchWait(any, string) {}
+func watchWaits(any, []*pgx.QueuedQuery) {}
 
 type queuedLocks struct{}
 

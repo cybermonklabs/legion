@@ -113,8 +113,8 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			if client.Err() != nil {
 				accesslog.MarkClosedByClient(answer.W)
 			} else {
-				s.LogHandlerError(r, slog.LevelError, "dispatch: a write's attempts ended in a conflict", answered.Err,
-					"code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(answered.Err), "attempt", number)
+				s.Log().Error("dispatch: a write's attempts ended in a conflict", "route", route[1], "code", apicode.WriteConflict.Name(),
+					"cause", core.ConflictCause(answered.Err), "attempt", number, "error", docs.LoggedFault(answered.Err))
 			}
 			answer.Reset()
 			answer.Header().Set("Cache-Control", "no-store")

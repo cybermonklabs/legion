@@ -101,7 +101,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
-				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				stored, err := goingrun.Read(ctx, tx, run, person)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -126,8 +126,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 				if reversal {
-					stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-						testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+					stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+						header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+					stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					stopped := httptest.NewRecorder()
+					signed.handler.ServeHTTP(stopped, stop)
 					if stopped.Code != http.StatusOK {
 						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 					}
@@ -175,10 +178,14 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	if build, ok := requests["POST /api/v2/issues/{key}/parent-approvals"]; ok {
 		requests["POST /api/v2/issues/{key}/parent-approvals"] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
+			held := false
 			return func(t *testing.T) callerBuilt {
 				built := made(t)
-				child := m.pathValue(built.send.target, "{key}")
-				w.holdParentArchitect(t, child, w.session)
+				if !held {
+					child := m.pathValue(built.send.target, "{key}")
+					w.holdParentArchitect(t, child, w.session)
+					held = true
+				}
 				return built
 			}
 		}
@@ -191,6 +198,20 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					w.reopenPrivacyPreparation(t, built.target.project)
+					return built
+				}
+			}
+		}
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPost + " " + version + "/broadcasts"
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					w.tour.Project(t)
+					built := made(t)
+					w.placeSession(t, apitest.TourRecipient, built.target.project)
 					return built
 				}
 			}
@@ -438,7 +459,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 			send.header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		}
 		made := w.privatize(t)
-		project := callerPathProject(send.target)
+		project := cmp.Or(callerPathProject(send.target), send.project)
 		if project == "" && len(made) > 0 {
 			project = made[len(made)-1]
 		}
@@ -608,10 +629,11 @@ func callerTourWrites() map[string]testserver.TourStep {
 func callerTourWrite(step testserver.TourStep, mount string) callerRequest {
 	method, pattern, _ := strings.Cut(mount, " ")
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		var fixture testserver.TourFixture
 		return w.writesBuild(m, func(t *testing.T) callerSend {
 			t.Helper()
-			request := step.Setup(t, w.tour)
-			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone()}
+			request := w.tour.WithStepFixtures(&fixture, func() testserver.TourRequest { return step.Setup(t, w.tour) })
+			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone(), project: fixture.Project}
 			if request.Key != "" {
 				if send.header == nil {
 					send.header = http.Header{}

@@ -19,11 +19,10 @@ type ServerWriteState struct {
 	RepeatFoundInFlight                                    func()                                `json:"-" dispatch:"private"`
 	NameSteps                                              NameSteps                             `json:"-" dispatch:"private"`
 	StatusChangeAfterStep                                  func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
+	DecodedWriteStepped                                    func()                                `json:"-" dispatch:"private"`
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
 	WriteAttemptsRetried, WriteConflicts                   *metrics.Counter                      `json:"-" dispatch:"private"`
 	WriteAttemptWait                                       func() time.Duration                  `json:"-" dispatch:"private"`
 	WriteConflicted                                        func(route string, err error)         `json:"-" dispatch:"private"`
-	TreeLocks                                              TreeLockSeries                        `json:"-" dispatch:"private"`
-	LockBackOffs                                           LockBackOffSeries                     `json:"-" dispatch:"private"`
 }

@@ -34,9 +34,6 @@ Run each command from `packages/envoy`, unless it names another directory.
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
   See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
 
-- `Conn` and `LargeObjects` of a transaction of `store.Pool`, and `Conn` of its rows, panic: a call of one compiles and passes `go vet`, so search for it.
-  Use `store.BackendPID`, `store.TxStatus` or `store.ConnClosed` ([what a transaction wrote](internal/dispatch/store/README.md#what-a-transaction-wrote)).
-
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
 - No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
@@ -107,7 +104,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise an old listener drops the message.
 
   - A change or a deletion of a comment, a message or an ask: can one of two changes made at once be lost?
-    Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
+    Compare `lockedComment` (`internal/dispatch/api/conversations/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
     Compare `keyedWrites` (`internal/dispatch/api/request_keys.go`).
@@ -116,16 +113,8 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
     A statement on the pool itself marks no key.
 
-  - Work of a write route outside its own transactions and before its last commit, such as a call to another service or a write under `store.AsideFromRequest`: does the pull request say why a new attempt can do it again?
-    Compare `writeAttempts` (`internal/dispatch/api/write_attempts.go`).
-    Work that goes on after the request starts through `GoDetached`, which ends the attempts.
-
-  - A variable, a pointer or a context value that a write route's handler, a commit callback or a row callback sets: is it made inside the attempt?
-    A new attempt finds what the last one left in it, though Postgres rolled that attempt back.
-    Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
-
   - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
-    Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
+    Compare the removal of a document (`internal/dispatch/api/documents/artifact_removal.go`).
