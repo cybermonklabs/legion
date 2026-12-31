@@ -842,7 +842,7 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 	}
 	if err != nil {
 		for _, held := range locked {
-			s.serviceSeams.runAfterCommitFailed(held.room)
+			s.runAfterCommitFailed(held.room)
 		}
 	}
 	for _, failure := range replaced {
