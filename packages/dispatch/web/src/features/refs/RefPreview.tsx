@@ -173,6 +173,18 @@ function attachTriggers(): () => void {
   let anchorWas: { anchor: HTMLElement; left: number; top: number } | undefined;
   let keptUnderAStillPointer = false;
   let pointerWas: { x: number; y: number } | undefined;
+  let broughtUnderAStillPointer: HTMLElement | undefined;
+  const hover = (trigger: HTMLElement) => {
+    if (previewCard.hoverPreviewsOff(trigger)) {
+      return;
+    }
+    const route = routeOf(trigger);
+    if (route !== undefined) {
+      keptUnderAStillPointer = false;
+      anchorWas = { anchor: trigger, ...placeOf(trigger) };
+      refPreview.hoverStart(trigger, route);
+    }
+  };
   const onReaderInput = (event: Event) => {
     lastInputAt = event.timeStamp;
   };
@@ -184,6 +196,18 @@ function attachTriggers(): () => void {
       return;
     }
     lastInputAt = event.timeStamp;
+    const brought = broughtUnderAStillPointer;
+    broughtUnderAStillPointer = undefined;
+    if (
+      brought !== undefined &&
+      brought === triggerOf(event.target) &&
+      event.pointerType !== "touch" &&
+      event.buttons === 0 &&
+      !inHoverZone(event.target)
+    ) {
+      hover(brought);
+      return;
+    }
     if (!keptUnderAStillPointer) {
       return;
     }
@@ -193,6 +217,10 @@ function attachTriggers(): () => void {
     }
   };
   const onPointerOver = (event: PointerEvent) => {
+    const trigger = triggerOf(event.target);
+    if (trigger === null || trigger !== triggerOf(event.relatedTarget)) {
+      broughtUnderAStillPointer = undefined;
+    }
     if (inHoverZone(event.target)) {
       if (!inHoverZone(event.relatedTarget)) {
         keptUnderAStillPointer = false;
@@ -203,19 +231,14 @@ function attachTriggers(): () => void {
     if (event.pointerType === "touch" || event.buttons !== 0) {
       return;
     }
-    const trigger = triggerOf(event.target);
     if (trigger === null || trigger === triggerOf(event.relatedTarget)) {
       return;
     }
-    if (previewCard.hoverPreviewsOff(trigger)) {
+    if (event.clientX === pointerWas?.x && event.clientY === pointerWas.y) {
+      broughtUnderAStillPointer = trigger;
       return;
     }
-    const route = routeOf(trigger);
-    if (route !== undefined) {
-      keptUnderAStillPointer = false;
-      anchorWas = { anchor: trigger, ...placeOf(trigger) };
-      refPreview.hoverStart(trigger, route);
-    }
+    hover(trigger);
   };
   const onPointerOut = (event: PointerEvent) => {
     if (!inHoverZone(event.target) || inHoverZone(event.relatedTarget)) {

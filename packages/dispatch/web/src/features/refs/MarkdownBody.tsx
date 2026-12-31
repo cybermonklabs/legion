@@ -250,6 +250,7 @@ type MarkdownBodyProps = {
   localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
@@ -287,6 +288,7 @@ function PaintedBody({
   localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
+  pictures,
   onRendered,
   onPaintFailed,
   preservePaintedNodes = false,
@@ -371,7 +373,7 @@ function PaintedBody({
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
       localizeAgentTimestamps: !inline && localizeTimestamps,
-      pictures: inline ? "inline" : "block",
+      pictures: inline ? "inline" : (pictures ?? "block"),
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
       ...sliceOptions,

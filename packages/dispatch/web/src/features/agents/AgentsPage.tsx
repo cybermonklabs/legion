@@ -1047,6 +1047,7 @@ function AgentFilterBar({
     <ControlRow
       chips={chosen}
       className="mb-3"
+      keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",

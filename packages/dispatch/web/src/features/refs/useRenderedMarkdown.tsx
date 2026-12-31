@@ -25,7 +25,15 @@ import { drawAgentTimestamps } from "./agent-timestamps";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
-import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import {
+  collectPictureAnchors,
+  DispatchPicture,
+  FramedPicture,
+  PICTURE_CAPTION,
+  PICTURE_SOURCE,
+  type PictureAnchor,
+  pictureFrameClassName,
+} from "./DispatchPicture";
 import { focusCopy } from "./focus-copies";
 import { drawGitHubSnippets } from "./github-snippets";
 import { HELD_IMAGE_SOURCE, releaseHeldImages, useHeldMarkdown } from "./held-markdown";
@@ -219,7 +227,7 @@ function paintAcrossTasks(
 }
 
 export type RenderedMarkdownOptions = {
-  pictures?: "block" | "inline";
+  pictures?: "block" | "framed" | "inline";
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
@@ -285,6 +293,21 @@ function prepareDraftMarkdown(body: ParentNode): void {
     ) {
       link.replaceWith(...link.childNodes);
     }
+  }
+}
+
+function framePictures(body: HTMLElement): void {
+  for (const anchor of body.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+    anchor.className = pictureFrameClassName;
+  }
+  for (const picture of body.querySelectorAll("img")) {
+    const src = picture.getAttribute("src") ?? picture.getAttribute(HELD_IMAGE_SOURCE);
+    if (src === null) continue;
+    const frame = picture.ownerDocument.createElement("span");
+    frame.className = pictureFrameClassName;
+    frame.setAttribute(PICTURE_SOURCE, src);
+    frame.setAttribute(PICTURE_CAPTION, picture.getAttribute("alt") ?? "");
+    picture.replaceWith(frame);
   }
 }
 
@@ -425,6 +448,7 @@ function holdFocus(
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
+  framed: boolean,
   transformReferences: TransformReferenceAnchors | undefined,
   references: ReferenceLinking | undefined,
   host: ReferenceHost,
@@ -440,6 +464,7 @@ function portalAnchors(
   const drawn = transformReferences?.(element, live) ?? live;
   for (const { anchor, text } of drawn) referenceWords.set(anchor, text);
   decorate?.(element);
+  if (framed) framePictures(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
@@ -648,6 +673,7 @@ export function useRenderedMarkdown(
     transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const framed = pictures === "framed";
   const previousTree = useRef(incomingTree);
   const tree = useMemo(
     () =>
@@ -797,6 +823,7 @@ export function useRenderedMarkdown(
       const anchors = portalAnchors(
         element,
         decorate,
+        framed,
         transformReferences,
         references,
         host,
@@ -870,7 +897,15 @@ export function useRenderedMarkdown(
           (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument));
         const anchors =
           prepared ??
-          portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow);
+          portalAnchors(
+            element,
+            decorate,
+            framed,
+            transformReferences,
+            references,
+            host,
+            holdsTreeRow
+          );
         setAskHosts(asks);
         setAnchors(anchors);
         let stopDecorations: (() => void) | undefined;
@@ -995,7 +1030,15 @@ export function useRenderedMarkdown(
         beforeAttach?.(draft);
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, transformReferences, references, host, holdsTreeRow),
+          ...portalAnchors(
+            draft,
+            decorate,
+            framed,
+            transformReferences,
+            references,
+            host,
+            holdsTreeRow
+          ),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -1079,6 +1122,7 @@ export function useRenderedMarkdown(
     Card,
     buildInSlices,
     decorate,
+    framed,
     holdsTreeRow,
     host,
     localizeAgentTimestamps,
@@ -1148,17 +1192,26 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...portals.pictures.map(({ anchor, caption, key, linked, linkRoute, route }) =>
+      ...portals.pictures.map((picture) =>
         createPortal(
-          <DispatchPicture
-            caption={caption}
-            linked={linked}
-            linkRoute={linkRoute}
-            route={route}
-            variant={pictures}
-          />,
-          anchor,
-          preserving ? `picture-${portalKey(anchor)}` : key
+          picture.route === undefined ? (
+            <FramedPicture
+              caption={picture.caption}
+              linked={picture.linked}
+              linkRoute={picture.linkRoute}
+              src={picture.src}
+            />
+          ) : (
+            <DispatchPicture
+              caption={picture.caption}
+              linked={picture.linked}
+              linkRoute={picture.linkRoute}
+              route={picture.route}
+              variant={pictures}
+            />
+          ),
+          picture.anchor,
+          preserving ? `picture-${portalKey(picture.anchor)}` : picture.key
         )
       ),
       ...(Card === undefined

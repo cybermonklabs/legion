@@ -86,7 +86,8 @@ test("approval-ask-question: an approval's question in the reading column draws 
 
   await page.goto("/");
   await selectRow(page, approval.ask.id);
-  const question = inboxPane(page).getByTestId("pane-approval-question");
+  const question = inboxPane(page).locator("[data-ask-card-words][data-ask-question]");
+  await expect(question).toHaveCount(1);
   await expectReadsReferences(question, world, "link");
 });
 
@@ -149,7 +150,9 @@ test("inbox-thread-title: the Inbox localizes a session's subject and message bo
   await expect(row.locator("a[data-inbox-owner]").locator(stamp)).toBeVisible();
   await selectRow(page, replyRowId(agent.id));
   const pane = inboxPane(page);
-  await expect(pane.locator("[data-inbox-thread-subject]").locator(stamp)).toBeVisible();
+  const card = pane.locator(`article[data-inbox-thread-card="${agent.id}"]`);
+  const first = card.locator(`[data-inbox-thread-turn="${agent.id}"]`);
+  await expect(first.locator(stamp)).toBeVisible();
   await expect(pane.locator(`[data-inbox-thread-turn="${reply.id}"]`).locator(stamp)).toBeVisible();
   const humanTurn = pane.locator(`[data-inbox-thread-turn="${human.id}"]`);
   await expect(humanTurn).toContainText("2026-03-08T06:30:00Z");
