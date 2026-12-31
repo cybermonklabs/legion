@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,11 +35,13 @@ func TestAMessageHeldAtTheMoveToCodexGoesOverEnvoy(t *testing.T) {
 		before runtime.Backend
 		held   supervise.RequestDeliver
 		says   int
+		fails  bool
 	}{
-		{"a claim with no process", "", message, 1},
-		{"a process of Oh My Pi that ended", runtime.BackendOmp, message, 1},
-		{"a process of Claude Code that ended", runtime.BackendClaude, message, 1},
-		{"the phase's own task, which Dispatch has", "", assignment, 0},
+		{"a claim with no process", "", message, 1, false},
+		{"a process of Oh My Pi that ended", runtime.BackendOmp, message, 1, false},
+		{"a process of Claude Code that ended", runtime.BackendClaude, message, 1, false},
+		{"the phase's own task, which Dispatch has", "", assignment, 0, false},
+		{"a store that fails once", "", message, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -72,7 +75,13 @@ func TestAMessageHeldAtTheMoveToCodexGoesOverEnvoy(t *testing.T) {
 			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
 				return taskByCommand(c, heldGoesByEnvoy(backend(c.Role)), moved.Load(), runs.ordered(c.Token, c.Generation))
 			}
-			r.sup.deps.TellHeld = runner.tellHeld
+			failing := tc.fails
+			r.sup.deps.TellHeld = func(ctx context.Context, c supervise.Claim, d supervise.Delivery, words string) error {
+				if failing {
+					return errors.New("the store does not answer")
+				}
+				return runner.tellHeld(ctx, c, d, words)
+			}
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -137,6 +146,14 @@ func TestAMessageHeldAtTheMoveToCodexGoesOverEnvoy(t *testing.T) {
 			}
 			r.sayReady(token, machine)
 			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+			if tc.fails {
+				if c := machine.Claim(); c.Pending == nil || c.Pending.ID != tc.held.ID || c.State != supervise.StateReady {
+					t.Fatalf("after a store that failed the claim is %s with the held message %+v; want it ready and the message held", c.State, c.Pending)
+				}
+				failing = false
+				handle(supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Alive, At: time.Now()}})
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+			}
 			if c := machine.Claim(); c.Pending != nil || c.GivenEntry != tc.held.Entry {
 				t.Fatalf("the ready Codex has the held message %+v and the given entry %d; want none, and the entry %d", c.Pending, c.GivenEntry, tc.held.Entry)
 			}
@@ -163,6 +180,26 @@ func TestAMessageHeldAtTheMoveToCodexGoesOverEnvoy(t *testing.T) {
 				t.Fatalf("the task from Dispatch made start %d, want it in the process that runs", after)
 			}
 		})
+	}
+}
+
+func TestAHeldMessageThatGoesOverEnvoyTellsItsNewsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	runner := &outbox{pool: st.Pool(), records: record.NewStore(), now: time.Now, log: quietLogger()}
+	news := []byte(`{"task": "Keep these exact words.", "items": [{"issue": "` + custodyTestIssue + `", "audience": "holder", "step": "spec", "from": null, "to": 5}]}`)
+	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Role: claim.RoleImplementer}
+	if err := runner.tellHeld(ctx, c, supervise.Delivery{ID: "held-with-news", News: news}, "Keep these exact words."); err != nil {
+		t.Fatal(err)
+	}
+	if queued := agentMessages(t, st.Pool()); len(queued) != 1 {
+		t.Fatalf("the messages to the agent are %v, want one", queued)
+	}
+	var version int
+	if err := st.Pool().QueryRow(ctx, `select (versions ->> 'spec')::int from design_news_told where issue = $1 and audience = 'holder'`,
+		custodyTestIssue).Scan(&version); err != nil || version != 5 {
+		t.Fatalf("the holder counts as told of version %d of the spec (%v), want 5", version, err)
 	}
 }
 
