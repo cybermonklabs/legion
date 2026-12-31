@@ -150,7 +150,7 @@ The backlog lane, which reads the files stored before this server started, pause
 
 ### The version pass
 
-Each process with the `worker` role runs the version pass (`versions.Pass`, the job `version pass`, started by `startVersionPass` in `cmd/dispatch/startup_version_pass.go`), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
+Each process with the `worker` role runs the version pass (`versions.Pass`, the job `version pass`, started by `startVersionPass` in `cmd/dispatchd/startup_version_pass.go`), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
 The newest version of each document stays whole in `markdown`.
 A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
 Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.

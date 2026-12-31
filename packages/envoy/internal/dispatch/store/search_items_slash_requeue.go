@@ -31,7 +31,7 @@ const slashNamedSearchItemsQuery = `
 // that lock. The queue is taken in the order it was written, so a write committed after the requeue
 // waits for the worker to write every requeued item first, once.
 //
-// cmd/dispatch runs it in the startup announcer's transaction once every live server process serves
+// cmd/dispatchd runs it in the startup announcer's transaction once every live server process serves
 // this build (startup.Deps.Agreed). No live worker of a build before this one is left to take the
 // rows and write the old names again, as one would during a roll, and the names such a worker wrote
 // during the roll are queued with the rest. That transaction holds the announcer's lock, so no two

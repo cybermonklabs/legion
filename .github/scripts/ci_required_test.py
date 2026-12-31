@@ -285,7 +285,7 @@ class RequiredTest(RequiredFixture):
                      'docs/kubernetes.md', 'docs/rollbacks/a.md', 'docs/testing/a.md',
                      'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
                      'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
-                     'packages/envoy/cmd/dispatch/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
+                     'packages/envoy/cmd/dispatchd/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
             self.assertTrue(guide(path, 'scripts'), path)
         for path in ('README.md', 'pkg/AGENTS.md', 'docs/testing.md.bak', 'docs/testing/sub/a.md',
                      'docs/testing-other/a.md', 'docs/rollbacks/a.txt', 'pkg/NOT_ARCHITECTURE.md',

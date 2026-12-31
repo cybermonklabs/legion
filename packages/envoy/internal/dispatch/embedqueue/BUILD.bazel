@@ -227,7 +227,7 @@ exports_files(
         "testdata/main_route_coverage_statement.sql",
     ],
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/dispatch/upkeep:__pkg__",
     ],
 )

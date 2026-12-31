@@ -151,7 +151,7 @@ if ! jq -se --arg sha "$sha" --arg stack "$stack" --argjson shard "$shard" --arg
       all(.rows[]; (.js | mapped) and (.goRow | mapped)) and
       any(.rows[]; .status == "passed" and (
         (.js | length) > 0 or
-        ($stack == "real" and any(.goRow[]; $files[.] != "github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go"))
+        ($stack == "real" and any(.goRow[]; $files[.] != "github.com/sjawhar/envoy/cmd/dispatchd/zz_browserselect_cover.go"))
       ))
     )
   )

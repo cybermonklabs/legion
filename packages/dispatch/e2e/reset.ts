@@ -366,7 +366,7 @@ const kept: Readonly<Record<string, string>> = {
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
   workflow_task_readiness_repositories:
-    "the repositories each live server process's GitHub readiness reader watches, which it writes at boot from DISPATCH_MERGE_WINDOW_REPOS (cmd/dispatch/startup_database.go), keyed by no row a scenario writes: emptied, no readiness would be owed and no base tip advanced for a watched repository until a process restarted",
+    "the repositories each live server process's GitHub readiness reader watches, which it writes at boot from DISPATCH_MERGE_WINDOW_REPOS (cmd/dispatchd/startup_database.go), keyed by no row a scenario writes: emptied, no readiness would be owed and no base tip advanced for a watched repository until a process restarted",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   duty_holds:

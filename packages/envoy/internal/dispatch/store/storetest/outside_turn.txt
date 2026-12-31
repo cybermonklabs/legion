@@ -1,7 +1,7 @@
 cmd/dispatch-seed.(*seedRun).ensureMeaningVectorPartitions
 cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
-cmd/dispatch.giveProject
+cmd/dispatchd.giveProject
 going/eval.WriteSeed
 internal/dispatch/api.(*GateReader).confirmJoinedApproval
 internal/dispatch/api.(*GateReader).recordLandedTaskCarry

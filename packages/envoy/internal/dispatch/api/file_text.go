@@ -26,7 +26,7 @@ const (
 )
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
-// listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
+// listener hub before the hub runs (cmd/dispatchd's configureWakes): Fresh and Backlog each on
 // events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
 // Membership on processes.MembershipChannel.
 type FileTextWakes struct {
@@ -42,7 +42,7 @@ type FileTextWakes struct {
 // versions owed since then, the backlog lane those owed before, so a new version never waits behind
 // the files stored before the migration. objects is the file store a row with no bytes is read
 // from, nil where none is configured, and commit the build this process serves. The boot starts it
-// in every process whose roles include worker (cmd/dispatch/roles.go), as it starts the search items
+// in every process whose roles include worker (cmd/dispatchd/roles.go), as it starts the search items
 // worker that writes what it queues.
 //
 // Each lane runs one pass at start, one on each of its wakes, and one when its rows are next due

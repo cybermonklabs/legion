@@ -2,7 +2,7 @@
 // from GitHub's events: a pull request's head row, which the delivery intake writes from each
 // pull_request event (delivery.UpsertPullRequestHead), and a head's CI record, which the CI intake
 // writes from the CI lane's deliveries (cievents). It sits beside the packages that write those
-// tables, and only cmd/dispatch imports it, so the proxy depends on neither.
+// tables, and only cmd/dispatchd imports it, so the proxy depends on neither.
 package githubfacts
 
 import (

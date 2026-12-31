@@ -13,7 +13,7 @@
 // project's event, and the outbox publishes only those.
 //
 // The pass that finds the fleet agreeing on its own commit is also where a change that must wait
-// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's requeue of the
+// for every live process to serve one build happens (Deps.Agreed): cmd/dispatchd's requeue of the
 // search items a build before named with a '/' in a word, and its delivery-rank cutover, which
 // commit with that agreement in the same transaction.
 package startup
@@ -138,7 +138,7 @@ type Deps struct {
 	// lists none.
 	TupleKinds func() []string
 	// MembershipWake and AnnouncedWake are the announcer's wakes, on processes.MembershipChannel
-	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatch's
+	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatchd's
 	// configureWakes). A nil wake is never signalled, so an Announcer with neither passes at start
 	// and at the due times its passes ask for alone.
 	MembershipWake <-chan struct{}
@@ -157,7 +157,7 @@ type Deps struct {
 	// writes in tx commits with the agreement the pass read, or not at all: an error rolls the
 	// whole transaction back, the announcement with it, and the next pass tries again, except one
 	// that wraps ErrAgreedUndone. It answers what to run once the transaction has committed (nil for
-	// nothing), such as handing the events it appended to the broker. cmd/dispatch sets it to the
+	// nothing), such as handing the events it appended to the broker. cmd/dispatchd sets it to the
 	// requeue of the search items a build before named with a '/' in a word
 	// (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover (api.DeliveryRankCutover),
 	// so this package imports no part of the API server.

@@ -24,7 +24,7 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
 const (
-	dispatchCommand = "./cmd/dispatch"
+	dispatchCommand = "./cmd/dispatchd"
 	dispatchTestTag = "testhooks"
 )
 
@@ -111,12 +111,16 @@ func buildEnvoy(command string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	binary := filepath.Join(dir, path.Base(command))
+	binary := filepath.Join(dir, binaryName(command))
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
+	target := command
 	switch command {
 	case dispatchCommand:
 		args = append(args, "-tags", dispatchTestTag)
+		if info, err := os.Stat(filepath.Join(module, "cmd", "dispatchd")); err != nil || !info.IsDir() {
+			target = "./cmd/dispatch"
+		}
 	case "./internal/testnats/cmd/natsd", "./internal/testnats/cmd/fixturebuckets":
 		stamp, err := NATSServerStamp(module)
 		if err != nil {
@@ -124,7 +128,7 @@ func buildEnvoy(command string) (string, error) {
 		}
 		args = append(args, stamp...)
 	}
-	build := exec.Command("go", append(args, command)...)
+	build := exec.Command("go", append(args, target)...)
 	if _, err := testgo.Output(build); err != nil {
 		return "", fmt.Errorf("build %s in %s: %v", command, module, err)
 	}
@@ -151,9 +155,9 @@ func NATSServerStamp(module string) ([]string, error) {
 }
 
 func prebuiltBinary(prebuilt, command string) (string, error) {
-	binary := filepath.Join(prebuilt, path.Base(command))
+	binary := filepath.Join(prebuilt, binaryName(command))
 	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
+		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, binaryName(command))
 	}
 	if command == dispatchCommand {
 		info, err := buildinfo.ReadFile(binary)
@@ -168,6 +172,13 @@ func prebuiltBinary(prebuilt, command string) (string, error) {
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
 	return binary, nil
+}
+
+func binaryName(command string) string {
+	if command == dispatchCommand {
+		return "dispatch"
+	}
+	return path.Base(command)
 }
 
 func builtWithTesthooks(info *debug.BuildInfo) bool {
@@ -191,7 +202,7 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 	}
 	var variable string
 	switch command {
-	case "./cmd/dispatch":
+	case "./cmd/dispatchd":
 		variable = "LEGION_TEST_BUILD_DISPATCH"
 	case "./cmd/listener":
 		variable = "LEGION_TEST_BUILD_LISTENER"
@@ -259,7 +270,7 @@ func envoyModule() (string, error) {
 		for !envoyCheckout(dir) {
 			parent := filepath.Dir(dir)
 			if parent == dir {
-				return "", fmt.Errorf("no checkout of Envoy's sources (packages/envoy/go.mod, or a go.mod beside packages/envoy/cmd/dispatch) above the working directory; set %s to the checkout to build", RootEnv)
+				return "", fmt.Errorf("no checkout of Envoy's sources (packages/envoy/go.mod, or a go.mod beside packages/envoy/cmd/dispatchd) above the working directory; set %s to the checkout to build", RootEnv)
 			}
 			dir = parent
 		}
@@ -279,7 +290,7 @@ func envoyCheckout(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(dir, "packages", "envoy", "cmd", "dispatch"))
+	info, err := os.Stat(filepath.Join(dir, "packages", "envoy", "cmd", "dispatchd"))
 	return err == nil && info.IsDir()
 }
 

@@ -101,6 +101,7 @@ The script builds the checkout's `envoy-dispatch` without a tag to answer the pa
 `DISPATCH_BIN` and `DISPATCH_HOOKED_BIN` supply those two builds instead; the script stops where only one of them is set.
 Each `go test` builds the `dev-oidc-issuer` of the tree it runs in.
 The script reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), and builds it without a tag as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
+Where the merge base predates the move to `cmd/dispatchd`, the script copies the tester files into, builds and tests the server's directory before the move.
 It needs Go, Python 3, libpq, Git and tar.
 
 It never runs on push or on a pull request and is not a required check.
@@ -112,7 +113,7 @@ A failing local run names the failing step and prints the directory that holds i
 Each negative control runs in a scratch copy, built without a tag and set as `DISPATCH_BIN`, and built with `-tags testhooks` and set as `DISPATCH_HOOKED_BIN`, and stops at the head's tests.
 For a worker-removal control, disable only the outer sight hold on that route in both the normal and mutant scratch builds; otherwise it masks removal of the worker's read check.
 Keep credential, project, prefix, decoder and keyed layers unchanged, and keep that shared setup patch separate from the worker-removal mutation.
-Run the worker's affected pairs directly with `UNREADABLE_ROWS_OUTER_SIGHT=bypassed go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -tags e2e,testhooks -count=1 -v -run '^TestUnreadableRowsLiveTester$/^hidden$/^v1-comment-edit$' ./cmd/dispatch`, with the test's other required settings and the corresponding scratch build in `DISPATCH_TEST_HEAD_BIN`.
+Run the worker's affected pairs directly with `UNREADABLE_ROWS_OUTER_SIGHT=bypassed go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -tags e2e,testhooks -count=1 -v -run '^TestUnreadableRowsLiveTester$/^hidden$/^v1-comment-edit$' ./cmd/dispatchd`, with the test's other required settings and the corresponding scratch build in `DISPATCH_TEST_HEAD_BIN`.
 Use the same mode for the normal and worker-removal scratch builds; the wrapper unsets inherited `UNREADABLE_ROWS_*` settings, so it cannot carry this control mode.
 The unmodified native proof uses neither scratch patch nor this mode.
 With the head's program named for both builds (`DISPATCH_TEST_BASE_BIN` set to the file that `DISPATCH_TEST_HEAD_BIN` names, in a `go test` run without the script), `TestUnreadableRowsLive` stops before its first subtest and names the one SHA-256.

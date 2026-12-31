@@ -438,13 +438,13 @@ func WithCallDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.callDeadline = deadline }
 }
 
-// WithToken sets the bearer every listener call sends (cmd/dispatch: ENVOY_TOKEN). Without it, or
+// WithToken sets the bearer every listener call sends (cmd/dispatchd: ENVOY_TOKEN). Without it, or
 // with an empty token, a call sends no Authorization header.
 func WithToken(token string) Option {
 	return func(c *Client) { c.apiToken = token }
 }
 
-// WithAccountTokenFile makes every listener call present Dispatch's own identity (cmd/dispatch:
+// WithAccountTokenFile makes every listener call present Dispatch's own identity (cmd/dispatchd:
 // ENVOY_ACCOUNT_TOKEN_FILE): the projected Kubernetes service-account token the kubelet writes into
 // the file at path for the listener's audience and rewrites before it expires. The client holds the
 // token as ciphertoken.AccountToken does, at most 30 seconds, and presents none within 10 seconds
@@ -460,13 +460,13 @@ func WithAccountTokenFile(path string) Option {
 }
 
 // WithGoogleIdentity makes every listener call present Dispatch's own identity as the service
-// account of the Google Cloud machine it runs on (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE): an
+// account of the Google Cloud machine it runs on (cmd/dispatchd: ENVOY_ACCOUNT_GOOGLE_AUDIENCE): an
 // identity token for audience, the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, which the metadata server
 // mints (googleidentity.Token) and the client holds as it holds the token of WithAccountTokenFile
 // (ciphertoken.GoogleAccount), and drops when the listener refuses it (do). A mint that failed is
 // that call's failure (ErrAccountToken), which the delivery tries again; whether the machine has a
 // metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
-// WithAccountTokenFile are one identity each; cmd/dispatch refuses both at once.
+// WithAccountTokenFile are one identity each; cmd/dispatchd refuses both at once.
 func WithGoogleIdentity(audience string) Option {
 	return func(c *Client) { c.identity = newGoogleIdentity(audience) }
 }

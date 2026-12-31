@@ -81,7 +81,7 @@ For a Bun or shell test that invokes the declared Go tool, use `go_srcs` (`bazel
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
 A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from the build graph, not by running `go` itself.
-Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatchd/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_test`.
 A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
 `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
 For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
@@ -153,7 +153,7 @@ For a target configured with `shards`, ask its checker for the case's exact name
 
 ```sh
 bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
-  //packages/envoy/cmd/dispatch:dispatch_test_shards_test
+  //packages/envoy/cmd/dispatchd:dispatchd_test_shards_test
 ```
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
@@ -161,7 +161,7 @@ Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispa
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
-`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists every test target of `cmd/dispatch`: the shards and the other targets, such as `dispatch_memory_test`.
+`bazel query 'tests(//packages/envoy/cmd/dispatchd:all)'` lists every test target of `cmd/dispatchd`: the shards and the other targets, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.

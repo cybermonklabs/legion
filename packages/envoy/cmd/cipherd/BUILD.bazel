@@ -187,7 +187,7 @@ go_binary(
         "testhooks",
         "twobuild",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"

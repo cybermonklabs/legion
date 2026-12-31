@@ -1,7 +1,7 @@
 package core
 
 type ProjectsDeps struct {
-	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
+	// Admins are the deployment's administrators (cmd/dispatchd: DISPATCH_ADMINS), each a lowercase
 	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
 	// and reads and changes every project's access record (routeRow.AdminsReach,
 	// project_access.go), though none of a private project's content its list does not give them;
@@ -9,7 +9,7 @@ type ProjectsDeps struct {
 	// nobody.
 	Admins []string
 	// AccessAccounts are the verified service-account tokens that read the project and person
-	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatch:
+	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatchd:
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
@@ -17,7 +17,7 @@ type ProjectsDeps struct {
 	PrivacyStores PrivacyStores
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
-	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
+	// (cmd/dispatchd: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
 	// SessionMoveConsumers are the service accounts that may consume or record a session move

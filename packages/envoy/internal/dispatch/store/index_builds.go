@@ -22,7 +22,7 @@ import (
 // in the release path. The migration runner builds a marked build of a table at or below it in the
 // step, and records one of a larger table as owed, for the background job to build; the boot
 // builds the search indexes before it serves where search_items is at or below it, and leaves them
-// to a background task where it is larger (cmd/dispatch's buildSearchIndexesAtBoot). A build over a
+// to a background task where it is larger (cmd/dispatchd's buildSearchIndexesAtBoot). A build over a
 // table of this size does seconds of work (the ten builds of the search indexes took 6.3 s on a
 // synthetic search_items of 63 MB), so at or below it a build's time is almost all its waits, which
 // the step's budget bounds (SmallIndexBuildBudget). A store reads it through its own
@@ -53,7 +53,7 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 const IndexBuildApplication = "dispatch-index-build"
 
 // WithLargeTableBytes replaces LargeTableBytes as the store's bound (Store.LargeTableBytes), so a
-// test's table of a few rows reads as large. cmd/dispatch passes it only from a setting of
+// test's table of a few rows reads as large. cmd/dispatchd passes it only from a setting of
 // dispatchd-test, the build with -tags testhooks. A bound that is not positive is refused.
 func WithLargeTableBytes(bytes int64) OpenOption {
 	return func(options *openOptions) {
@@ -67,7 +67,7 @@ func WithLargeTableBytes(bytes int64) OpenOption {
 // embedded set, so a test process applies, and owes, marked builds of its own beside the release's.
 // Open loads the joined set once for the store (extendedMigrations), and Migrate and MigrateThrough
 // apply it; it refuses what pgmigrate.LoadBuilt refuses of fsys, and a file of a version an embedded
-// file carries, a file of an embedded file's name among them. cmd/dispatch passes it only from a
+// file carries, a file of an embedded file's name among them. cmd/dispatchd passes it only from a
 // setting of dispatchd-test, the build with -tags testhooks.
 func WithExtraMigrations(fsys fs.FS) OpenOption {
 	return func(options *openOptions) {

@@ -217,7 +217,7 @@ type Reconciler struct {
 	// records its row under (beginPass), and the registry row it names is what says later
 	// whether a pass with no end time is still running (RecentPasses).
 	//
-	// It is a function rather than the id itself because cmd/dispatch starts the loops before it
+	// It is a function rather than the id itself because cmd/dispatchd starts the loops before it
 	// registers the process: registration waits out a live peer whose signing keys do not match
 	// this one's, and a loop must not wait on that. A nil Instance, and one that answers "", is
 	// a pass that records no row at all.
@@ -405,7 +405,7 @@ func (r *Reconciler) perPass() int {
 }
 
 // period is the period of the loop the pass runs in, the interval it runs the pass on:
-// PassTimeout, which its caller sets to that interval (cmd/dispatch), else Interval.
+// PassTimeout, which its caller sets to that interval (cmd/dispatchd), else Interval.
 func (r *Reconciler) period() time.Duration {
 	if r.PassTimeout > 0 {
 		return r.PassTimeout

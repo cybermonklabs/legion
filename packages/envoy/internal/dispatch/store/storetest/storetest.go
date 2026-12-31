@@ -135,7 +135,7 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 // WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
-// that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
+// that starts processes on its databases: cmd/dispatchd's starts each with the index build job off,
 // so no process builds the dropped indexes again. In a build without testhooks it is false, and every
 // index stands.
 func WithoutOwableIndexes() bool { return withoutOwableIndexes }
@@ -1592,12 +1592,12 @@ func Run(run func() int) int {
 }
 
 // RunProcesses is RunEager for a package whose tests start Dispatch server processes beside their
-// tests (cmd/dispatch): it takes, with the binary's tests, a slot for each of up to most processes
+// tests (cmd/dispatchd): it takes, with the binary's tests, a slot for each of up to most processes
 // at once, and runs with no fewer than fewest however few slots it took (testdb.MainSlots), then
 // makes Open's template and each of filled's as RunEager does, unless eager is false. In that case
 // every template is built only if a test asks for it. run gets how many processes it
 // may run at once after the take: the take's Processes, and most where Run takes nothing (no
-// server, -test.list) or the binary is a copy of one that holds slots. cmd/dispatch's TestMain
+// server, -test.list) or the binary is a copy of one that holds slots. cmd/dispatchd's TestMain
 // sizes its process slots by it (dispatchSlots).
 func RunProcesses(most, fewest int, run func(processes int) int, eager bool, filled ...Filled) int {
 	return runPackage(most, fewest, run, eager, nil, filled, nil)

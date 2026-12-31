@@ -25,7 +25,7 @@ answer past the role's default, and its output to what psql wrote for it
 
 ## Running
 
-With the subcommand, from the image or a build of `packages/envoy/cmd/dispatch`, `DATABASE_URL`
+With the subcommand, from the image or a build of `packages/envoy/cmd/dispatchd`, `DATABASE_URL`
 naming the database:
 
 ```bash

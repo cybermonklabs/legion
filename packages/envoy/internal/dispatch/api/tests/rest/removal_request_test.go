@@ -737,7 +737,7 @@ func newRemovalRig(t *testing.T) *removalRig {
 		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener, removalListenerToken),
 		front: apitest.NewListenerFront(t, listenerAs(t, listener, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
 		dispatch: cmdtest.BuildCommand(t, cmdtest.Command{
-			Name: "envoy-dispatch", Dir: "../../../../../cmd/dispatch", Flags: []string{"-tags", "testhooks"},
+			Name: "envoy-dispatch", Dir: "../../../../../cmd/dispatchd", Flags: []string{"-tags", "testhooks"},
 		}),
 	}
 	rig.server, rig.handler, _ = rig.Serve(t, storetest.Open(t))

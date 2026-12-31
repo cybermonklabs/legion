@@ -21,7 +21,7 @@ that envoy-dispatch gives the reader's hold up when it stops.
   --out <dir>             evidence directory, which must not exist or must be empty
                           (default: a new directory under TMPDIR)
   --listener-bin <path>   run this listener instead of building ./cmd/listener
-  --dispatch-bin <path>   run this envoy-dispatch instead of building ./cmd/dispatch
+  --dispatch-bin <path>   run this envoy-dispatch instead of building ./cmd/dispatchd
   --until <step>          end the run with success after this step, shutdown and query-pace. One of:
                           ${steps[*]}
 
@@ -203,7 +203,7 @@ pass
 begin build
 {
   [ -n "$listener_bin" ] || go -C "$envoy_dir" build -o "$work/bin/listener" ./cmd/listener
-  [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
+  [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatchd
   go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
   go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"

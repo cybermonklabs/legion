@@ -23,7 +23,7 @@ import (
 )
 
 // TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled proves a live query embedding priority over
-// background work: cmd/dispatch paces every call embedqueue makes (embedqueue.Deps.Paced keeps an
+// background work: cmd/dispatchd paces every call embedqueue makes (embedqueue.Deps.Paced keeps an
 // embed.RateLimitedEmbedder as the queue's pace) and never wraps the client api.Deps holds, so a
 // live search request's own query embedding is never paced or blocked by that limiter, however
 // deep into backoff it currently is. This drives that exact scenario with one shared fake embedder

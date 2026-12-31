@@ -711,7 +711,7 @@ exports_files(
         "go-tests-passed.sh",
         "print-log.sh",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 exports_files(

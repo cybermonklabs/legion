@@ -31,7 +31,7 @@ import (
 // a second build writes that build into the project's record (build_whole_read_test.go's
 // otherBuild) or runs a second loop under it (roll_test.go), and the check of the build a
 // released binary carries starts two stamped binaries rather than one process
-// (cmd/dispatch's TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit).
+// (cmd/dispatchd's TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit).
 const testBuild = "legion-envoy-v0.0.0-test-build"
 
 // consumer is one test's loop: the seeded history, the Deps a pass reads through, and the clock

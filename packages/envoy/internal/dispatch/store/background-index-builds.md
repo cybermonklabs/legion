@@ -11,7 +11,7 @@ An index an operator built by hand is not owed where the catalog reads it as bui
 A marked build whose version is not recorded is not owed.
 
 **The job holds a key of its own and builds one index at a time, on one session.**
-`api.RunOwedIndexBuild` runs as the `owed index build` job of a process whose roles include `worker` (`jobs` in `cmd/dispatch/roles.go`), which every process is where no roles are set.
+`api.RunOwedIndexBuild` runs as the `owed index build` job of a process whose roles include `worker` (`jobs` in `cmd/dispatchd/roles.go`), which every process is where no roles are set.
 It starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`api.OwedIndexBuildRetry`) until the process stops.
 Each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
 Otherwise it tries `store.OwedIndexLockKey` once, session-level, on one connection of the background index builds' pool (`Pool.IndexBuilds`), and builds nothing where another session holds it (`store.ErrOwedIndexBuildHeld`); it never waits for the key.

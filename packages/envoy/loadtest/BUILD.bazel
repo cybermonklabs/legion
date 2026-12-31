@@ -446,8 +446,8 @@ go_test(
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
+        "//packages/envoy/cmd/dispatchd",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
@@ -475,7 +475,7 @@ go_test(
                 "command": "envoy-dispatch",
                 "binaries": [{
                     "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatchd)",
                 }],
             },
             {
@@ -868,6 +868,7 @@ tool_harness_test(
         "go_sdk",
         "go_stdlib",
         "jq",
+        "tar",
     ],
 )
 

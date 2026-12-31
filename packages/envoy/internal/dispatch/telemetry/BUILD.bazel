@@ -850,7 +850,7 @@ filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/infra/eventstore:__pkg__",
     ],

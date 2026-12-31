@@ -793,7 +793,7 @@ func committedType(eventType string) string {
 }
 
 // Count registers CommittedMetric on registry and counts on it every event the broker is handed as
-// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
+// committed from then on (Committed). cmd/dispatchd calls it before the boot's first commit.
 func (b *Broker) Count(registry *metrics.Registry) {
 	b.committed.Store(registry.NewCounter(CommittedMetric,
 		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))

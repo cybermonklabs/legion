@@ -524,8 +524,8 @@
         "packages/envoy/internal/webhook/github.go",
         "packages/envoy/internal/dispatch/githubapp/client.go",
         "packages/envoy/cmd/listener/merge_state.go",
-        "packages/envoy/cmd/dispatch/merge_state.go",
-        "packages/envoy/cmd/dispatch/startup_github_loops.go"
+        "packages/envoy/cmd/dispatchd/merge_state.go",
+        "packages/envoy/cmd/dispatchd/startup_github_loops.go"
       ],
       "quint": {
         "main": "stall_notice_envoy.qnt",

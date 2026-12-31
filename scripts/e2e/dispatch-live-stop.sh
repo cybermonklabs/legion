@@ -293,7 +293,7 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   build_environment
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
-    go build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch &&
+    go build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatchd &&
     go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 

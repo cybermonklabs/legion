@@ -77,7 +77,7 @@ type Publisher interface {
 
 type Deps struct {
 	// Store is what the outbox reads and records events through, and its pool is the one the
-	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
+	// publisher hold is taken and renewed on. cmd/dispatchd gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
 	Store           *store.Store
@@ -86,7 +86,7 @@ type Deps struct {
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatchd uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
@@ -96,7 +96,7 @@ type Deps struct {
 	StoodBy func()
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
-	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
+	// session bucket, neither of which the resolution writes to. cmd/dispatchd passes one
 	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
 	// so the publisher hold's test of that connection covers these reads too.
 	RoleClaims roles.ClaimStore
@@ -104,7 +104,7 @@ type Deps struct {
 	// WatchControllerClaims calls wake with a project whose controller role a session claims,
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
-	// outbox and decides no send, so cmd/dispatch runs it on the shared client
+	// outbox and decides no send, so cmd/dispatchd runs it on the shared client
 	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
 	// does when that client replaces a closed connection, is called again after
 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
@@ -114,7 +114,7 @@ type Deps struct {
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
-	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the
+	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatchd passes the
 	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads, so the
 	// publisher hold's test of that connection covers them too. A nil reader makes no handover at
 	// all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the listener's
@@ -131,14 +131,14 @@ type Deps struct {
 	RoleSender rolesend.Sender
 	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// that end. cmd/dispatchd passes the API server's own (api.Background.QueueUndelivered). It is set
 	// wherever KeptLanes or RoleSender is.
 	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message about the events that the build before QueueUndelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
-	// second message. cmd/dispatch passes the API server's own writer of an issue message
+	// second message. cmd/dispatchd passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
@@ -146,7 +146,7 @@ type Deps struct {
 	// direct message or a broadcast's copy and settles its attempt.
 	Intents model.RelayFunc
 	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
-	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
+	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatchd passes.
 	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
 	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
 	// shared pool where no relay pool is open, as this package's tests run them.
@@ -158,7 +158,7 @@ type Deps struct {
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, an event's or an expired copy's, by that holder's state
-	// (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
+	// (countRoleForwardHeld). cmd/dispatchd registers both on the process's metrics registry, so a
 	// denied or refused destination shows on /metrics rather than only in the log, and an event
 	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
 	// alerts on publish failures.
@@ -180,7 +180,7 @@ type Deps struct {
 	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
 	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
-	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
+	// the real clock, as cmd/dispatchd leaves it; a test outside this package sets a fake here and
 	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
 	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
@@ -194,7 +194,7 @@ type Deps struct {
 	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
 	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
 	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
-	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is written, as cmd/dispatchd runs it; every other line of the outbox goes there whatever Logger
 	// is. A test that reads those lines passes one of its own, so it runs beside the others.
 	Logger *slog.Logger
 
@@ -210,13 +210,13 @@ type Deps struct {
 	// the publisher hold found the hold this process's (inHolderTransaction), before the
 	// transaction writes anything. A test takes the hold over there, so the transaction's final
 	// lock (lockPublisherHold) must see the takeover and roll back; it is unexported, and nil in
-	// cmd/dispatch.
+	// cmd/dispatchd.
 	holdRead func()
 	// holdLocked, when set, runs inside a holder transaction right after its final lock of the
 	// publisher hold's row found the hold this process's (lockPublisherHold, inHolderTransaction),
 	// and holds the transaction there, before its commit, until it returns. A test opens a
 	// takeover of the hold while a transaction holds that lock, which no test could time
-	// otherwise; it is unexported, and nil in cmd/dispatch.
+	// otherwise; it is unexported, and nil in cmd/dispatchd.
 	holdLocked func()
 	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry

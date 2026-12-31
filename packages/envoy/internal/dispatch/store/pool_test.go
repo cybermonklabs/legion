@@ -431,7 +431,7 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 
 // RoomAppends hands out connections of a pool of its own: a connection taken there is not one of
 // the shared pool's, names itself dispatch-room-appends to Postgres, and is counted by Use, which
-// the process drain waits on (cmd/dispatch's waitUntilIdle) before it closes the pool. A rooms
+// the process drain waits on (cmd/dispatchd's waitUntilIdle) before it closes the pool. A rooms
 // connection names itself dispatch-rooms, so pg_stat_activity tells a load from a room's append
 // and both from a request.
 func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
@@ -494,7 +494,7 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 }
 
 // Close waits for every connection in use to come back, and the health probe answers for as long
-// as it waits: a caller waiting on Close (cmd/dispatch's closePool) asks it whether the connection
+// as it waits: a caller waiting on Close (cmd/dispatchd's closePool) asks it whether the connection
 // it waits on will ever come back. Use keeps counting that connection, and once Close has returned
 // the health probe's pool has closed too.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {

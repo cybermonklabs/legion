@@ -147,6 +147,6 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, load func() (*TourContract, erro
 		fmt.Fprintf(&out, "  %s, %d answer(s); the first: %s\n", key, mismatch.Count, strings.ReplaceAll(mismatch.First, "\n", "\n    "))
 	}
 	out.WriteString("A row declares each refusal body its handler answers in its shape (routeShape.Refusals), at each status it answers it;\n")
-	out.WriteString("the documents are regenerated with `go run ./cmd/dispatch openapi` in packages/envoy.\n")
+	out.WriteString("the documents are regenerated with `go run ./cmd/dispatchd openapi` in packages/envoy.\n")
 	return out.String(), true
 }

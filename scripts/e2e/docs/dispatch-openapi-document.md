@@ -1,6 +1,6 @@
 # dispatch-openapi-document.sh
 
-Run `bazel test //packages/envoy/cmd/dispatch:dispatch_openapi_document_test` or `bash scripts/e2e/dispatch-openapi-document.sh` from the repository root.
+Run `bazel test //packages/envoy/cmd/dispatchd:dispatch_openapi_document_test` or `bash scripts/e2e/dispatch-openapi-document.sh` from the repository root.
 Bazel supplies the Dispatch binary and PostgreSQL.
 
 The test starts Dispatch with and without test hooks.

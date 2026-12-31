@@ -51,7 +51,7 @@ const (
 	messageSession = "ses_messaged"
 )
 
-// writersRig is the Dispatch API as cmd/dispatch builds it (api.NewDeps, api.Register) over a
+// writersRig is the Dispatch API as cmd/dispatchd builds it (api.NewDeps, api.Register) over a
 // database of its own and the document service beside it (docs.New), with a stand-in Envoy
 // listener, the outbox's relay of the delivery intents the API's writes commit, and the rows its
 // drives leave for the drives after them. The document service settles nothing on a timer of its
@@ -207,7 +207,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	background := api.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
 	// The relay of the delivery intents the drives' writes commit (dispatch://INFRA-7343): the
-	// outbox's relay-only loop, the one cmd/dispatch runs where NATS is off, which sends each
+	// outbox's relay-only loop, the one cmd/dispatchd runs where NATS is off, which sends each
 	// intent through the stand-in listener and settles it (api.Background.RelayIntent) and
 	// publishes no event. So the tuples a drive appends are its writes' and their relay's settle,
 	// and no batch of an event's is recorded in another drive's window.

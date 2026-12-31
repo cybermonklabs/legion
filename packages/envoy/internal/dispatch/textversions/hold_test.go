@@ -394,7 +394,7 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	requireOneTake(t, second, "the standby")
 }
 
-// TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick runs the standby as cmd/dispatch runs the fill,
+// TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick runs the standby as cmd/dispatchd runs the fill,
 // with no Config.Clock, so its ticker of standbyRetry and its hold run on clock.Real(). The first
 // holder runs on a fake clock the test never moves: the wait for its take reads the hold's row
 // whether or not it has lapsed, its expiry is then planted a day ahead, and its first transaction

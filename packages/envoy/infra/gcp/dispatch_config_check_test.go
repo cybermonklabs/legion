@@ -198,7 +198,7 @@ func renderedDispatchVariables(m *pulumitest.Mocks) map[string]string {
 
 func configCheckClasses(t *testing.T, names []string) map[string]string {
 	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatchd")})
 	home := t.TempDir()
 	cmd := exec.CommandContext(testwait.Context(t), binary, "config", "check")
 	cmd.Dir = home

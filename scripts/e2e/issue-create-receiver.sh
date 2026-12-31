@@ -84,17 +84,19 @@ elif [ -z "$base_bin" ]; then
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
-  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
+  pkg=./cmd/dispatchd
+  [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" "$pkg"
 else base_bin=$(absolute_binary "$base_bin"); fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
+  go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatchd
 else dispatch_bin=$(absolute_binary "$dispatch_bin"); fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
-go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatchd
 
 run_case() {
   local label=$1 binary=$2 broker=${3:-$broker_bin}
@@ -109,7 +111,7 @@ run_case() {
     export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
     if [ "$scope" = true ]; then export ISSUE_CREATE_SCOPE_CASE="$label"; fi
     export ISSUE_CREATE_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
-    cd "$root/packages/envoy/cmd/dispatch"
+    cd "$root/packages/envoy/cmd/dispatchd"
     "$work/bin/receiver.test" -test.v -test.run '^TestIssueCreateReceiverLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
 }
@@ -123,7 +125,7 @@ apply_control() {
     go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'control did not build; no behavioral result'
   else
     binary=$work/bin/dispatch-$control
-    go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+    go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatchd || fail 'control did not build; no behavioral result'
   fi
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
 }

@@ -66,7 +66,7 @@ Each item below names an input and its default, then what it means.
 
 ## The processes
 
-The servers are the real `envoy-dispatch`: the head, built from the checkout, and the baseline, built from an archive of the baseline commit's `packages/envoy`.
+The servers are the real `envoy-dispatch`: the head, built from the checkout, and the baseline, built from an archive of the baseline commit's `packages/envoy` (from the server's directory before the move where that commit predates the move to `cmd/dispatchd`).
 The run prints each one's commit and SHA-256.
 
 The clients are the packaged `dispatch` command, each run from its own package's `bin/dispatch` and never from `bin/dispatch.ts`:

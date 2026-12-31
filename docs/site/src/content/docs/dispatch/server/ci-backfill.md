@@ -26,7 +26,7 @@ It exits 2 and names the time after which it starts.
 
 ## Starting a run
 
-[`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database, NATS and GitHub as the app does:
+[`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatchd/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database, NATS and GitHub as the app does:
 
 - the pod runs as the app's service account, with the app's pod security context;
 
@@ -44,7 +44,7 @@ Where a deployment gives that only through a cluster-admin entitlement, take the
 
 ```sh
 kubectl -n <namespace> get deployment <hostname> -o json |
-  jq -f packages/envoy/cmd/dispatch/ci-backfill-job.jq --args -- --steady-hour <owner>=<core_used> --hours <HH-HH> |
+  jq -f packages/envoy/cmd/dispatchd/ci-backfill-job.jq --args -- --steady-hour <owner>=<core_used> --hours <HH-HH> |
   kubectl -n <namespace> create -f -
 ```
 

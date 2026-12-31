@@ -903,7 +903,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 // up for NATS lost. It does not take the hold back while its connection stays silent, although the
 // connection still reports itself connected, also once the other process, whose NATS works, has
 // taken the hold, published the event and stopped. How soon the other process publishes is
-// TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
+// TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatchd/multiprocess_test.go),
 // which bounds it at 10 s across two processes.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).

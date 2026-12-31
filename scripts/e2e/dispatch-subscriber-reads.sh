@@ -96,8 +96,8 @@ else
 fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch >>"$evidence/logs/build-go.log" 2>&1 ||
-    fail "./cmd/dispatch did not build; see $evidence/logs/build-go.log"
+  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatchd >>"$evidence/logs/build-go.log" 2>&1 ||
+    fail "./cmd/dispatchd did not build; see $evidence/logs/build-go.log"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"

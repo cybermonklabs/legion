@@ -316,7 +316,7 @@
     "Function": "Client.streamReadWatch",
     "Helper": "bus.namedRequests",
     "Calls": 1,
-    "RecoversIn": "cmd/dispatch checkStreamAtStart and streamPresence.follow; presence stays unknown, and follow reads again after the reconnect",
+    "RecoversIn": "cmd/dispatchd checkStreamAtStart and streamPresence.follow; presence stays unknown, and follow reads again after the reconnect",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

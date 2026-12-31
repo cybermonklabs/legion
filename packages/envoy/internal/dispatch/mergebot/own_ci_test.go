@@ -671,7 +671,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		}},
 		{name: "build_stream_failed_then_test_cut", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t),
-				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
+				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatchd:dispatchd"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
 				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`), "bep.json": ownCITestStream()})
 		}},
 		{name: "test_stream_without_build_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {

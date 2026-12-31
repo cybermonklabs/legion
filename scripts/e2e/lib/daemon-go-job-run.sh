@@ -533,7 +533,7 @@ daemon_go_selected_runs() {
 }
 
 daemon_go_build_dispatch() {
-  local name=$1 commit=$2 origin=$3 dir=$4 tree bin sha
+  local name=$1 commit=$2 origin=$3 dir=$4 tree bin sha pkg=./cmd/dispatchd
   tree=$dir/$name/src bin=$dir/bin/$name
   mkdir -p "$dir/bin" && git init -q "$tree" && git -C "$tree" remote add origin "$origin" || return 1
   if ! git -C "$tree" fetch -q --depth 1 origin "$commit"; then
@@ -545,7 +545,8 @@ daemon_go_build_dispatch() {
     echo "--build-dispatch $name: the fetch of $commit checked out $(git -C "$tree" rev-parse HEAD)" >&2
     return 1
   }
-  if ! GOTOOLCHAIN=auto go -C "$tree/packages/envoy" build -tags testhooks -o "$bin" ./cmd/dispatch >&2; then
+  [ -d "$tree/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  if ! GOTOOLCHAIN=auto go -C "$tree/packages/envoy" build -tags testhooks -o "$bin" "$pkg" >&2; then
     echo "--build-dispatch $name: envoy-dispatch did not build from commit $commit" >&2
     return 1
   fi

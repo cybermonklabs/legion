@@ -6,7 +6,7 @@ import (
 
 type GoingDepsInput struct {
 	// Answerer answers a going request's question; nil means no model is
-	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
+	// configured. See Deps.Answerer; cmd/dispatchd builds it (newAnswerer).
 	Answerer core.Answerer
 	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
 	AnswerModel string

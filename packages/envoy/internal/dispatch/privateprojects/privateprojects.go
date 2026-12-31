@@ -59,7 +59,7 @@ var errLocked = errors.New("another transaction holds a lock that the repair nee
 // A refusal of the bucket by the NATS hub's grant is a state the deployment can be in, an auth
 // service whose build does not yet grant it, and not a failure: the Writer logs it once and runs
 // on. A Dispatch that runs without NATS (DISPATCH_NATS_DISABLED=1), or that connects as a static
-// user, runs no Writer (cmd/dispatch, startPrivateProjects).
+// user, runs no Writer (cmd/dispatchd, startPrivateProjects).
 type Writer struct {
 	Bucket   *envoybus.PrivateProjects
 	DB       *store.Pool

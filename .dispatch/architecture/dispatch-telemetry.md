@@ -5,5 +5,5 @@ depends_on:
   clock: build
   contracts: build
   pgmigrate: build
-paths: [packages/envoy/internal/dispatch/telemetry, packages/envoy/cmd/dispatch/settings_clickhouse.go, packages/envoy/cmd/dispatch/settings_clickhouse_test.go]
+paths: [packages/envoy/internal/dispatch/telemetry, packages/envoy/cmd/dispatchd/settings_clickhouse.go, packages/envoy/cmd/dispatchd/settings_clickhouse_test.go]
 ---

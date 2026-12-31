@@ -51,12 +51,12 @@ def dispatch_test_servers():
     stack bundles (//packages/envoy) and pi-legion's rows, the stamped build of each name of
     STAMPED, and the build of each name of LINE_SERVERS, whose settings its event line tests need.
     Each is built with testhooks, the build that holds the test hooks and the
-    DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no tag.
+    DISPATCH_TEST_* settings those tests set; :dispatchd, the production build, has no tag.
     """
     go_binary(
         name = "dispatch_test_plain",
         basename = "dispatch",
-        embed = [":dispatch_lib"],
+        embed = [":dispatchd_lib"],
         gotags = [SERVER_TAG],
         race = "off",
         visibility = [
@@ -72,7 +72,7 @@ def dispatch_test_servers():
     for name, stamp in STAMPED.items():
         go_binary(
             name = name,
-            embed = [":dispatch_lib"],
+            embed = [":dispatchd_lib"],
             gotags = [SERVER_TAG],
             race = "off",
             visibility = ["//packages/envoy:__pkg__"],
@@ -81,7 +81,7 @@ def dispatch_test_servers():
     for name, (_, settings) in LINE_SERVERS.items():
         go_binary(
             name = name,
-            embed = [":dispatch_lib"],
+            embed = [":dispatchd_lib"],
             gotags = [SERVER_TAG],
             race = "off",
             x_defs = settings,

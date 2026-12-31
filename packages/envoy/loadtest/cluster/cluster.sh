@@ -191,17 +191,19 @@
 #
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
-# renderer is the one Dispatch runs. A dispatch tree without the stored-order command
-# (packages/envoy/cmd/dispatch/storedorder.go) needs --stored-order-source SHA, refused otherwise:
-# that commit's INFRA-707 files (internal/dispatch/docs/storedorder.go,
-# cmd/dispatch/storedorder.go) are copied into the scratch copy, and its stored-order entry of
-# cmd/dispatch/subcommands.go's table is inserted after the dispatch tree's table opener `var
+# renderer is the one Dispatch runs. Each commit's server package is its packages/envoy/cmd/dispatchd,
+# or, in a commit from before the package moved there, its earlier path. A dispatch tree without the
+# stored-order command (storedorder.go in its server package) needs --stored-order-source SHA,
+# refused otherwise: that commit's INFRA-707 files (internal/dispatch/docs/storedorder.go and its
+# server package's storedorder.go) are copied into the scratch copy, the second into the dispatch
+# tree's server package, and its stored-order entry of its server package's subcommands.go table
+# is inserted after the dispatch tree's table opener `var
 # subcommands = []subcommand{` (refused when that line is not there exactly once). The escape
 # --stored-order-checker-commit SHA builds the checker wholly from SHA instead; up warns that its
 # renderer may differ from Dispatch's and records renderer_matches false. state.json stored_order
 # records dispatch_commit, built_from (the commit whose tree was built), overlay_source (or null),
-# overlay_files, registration (the file the overlay edited, or null), renderer_matches and the
-# binary's sha256; up builds the checker before it takes the lock.
+# overlay_files (as the source commit names them), registration (the file the overlay edited, or
+# null), renderer_matches and the binary's sha256; up builds the checker before it takes the lock.
 #
 # Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
@@ -472,9 +474,7 @@ REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
 OUTAGE_CORES=11.1,13.8
 OUTAGE_MEMORY_GIB=13.8
-STORED_ORDER_COMMAND=packages/envoy/cmd/dispatch/storedorder.go
-STORED_ORDER_FILES=(packages/envoy/internal/dispatch/docs/storedorder.go "$STORED_ORDER_COMMAND")
-STORED_ORDER_REGISTRY=packages/envoy/cmd/dispatch/subcommands.go
+STORED_ORDER_DOCS=packages/envoy/internal/dispatch/docs/storedorder.go
 STORED_ORDER_ANCHOR='var subcommands = []subcommand{'
 CHECKER_TMP="" STORED_ORDER_STATE=""
 STORED_ORDER_SECONDS=${LOADTEST_STORED_ORDER_SECONDS:-7200}
@@ -1840,6 +1840,12 @@ commit_source() {
 
 tree_has() { git -C "$REPO_DIR" cat-file -e "$1:$2" 2>/dev/null; }
 
+server_dir() {
+  local dir=packages/envoy/cmd/dispatchd
+  tree_has "$1" packages/envoy/cmd/dispatchd || dir=packages/envoy/cmd/dispatch
+  printf '%s\n' "$dir"
+}
+
 prebuilt_valid() {
   local path=${!1:-}
   [ -z "$path" ] || { [ -f "$path" ] && [ -x "$path" ]; } ||
@@ -1864,81 +1870,86 @@ build_at_commit() {
 
 stored_order_entry() {
   local table
-  table=$(git -C "$REPO_DIR" cat-file -p "$1:$STORED_ORDER_REGISTRY" 2>/dev/null) || return 1
+  table=$(git -C "$REPO_DIR" cat-file -p "$1:$(server_dir "$1")/subcommands.go" 2>/dev/null) || return 1
   awk '/^\t\{"stored-order", func\(/ { n++; on = 1 } on { print } on && $0 == "\t}}," { on = 0; closed++ }
     END { exit !(n == 1 && closed == 1) }' <<<"$table"
 }
 
 stored_order_register() {
-  local file=$1 entry=$2 commit=$3 n opener=$'^\t{"stored-order", func('
+  local file=$1/$2 registry=$2 entry=$3 commit=$4 n opener=$'^\t{"stored-order", func('
   if [ ! -f "$file" ]; then
-    printf 'the overlay: dispatch commit %s has no %s, the subcommand table that registers stored-order\n' "$commit" "$STORED_ORDER_REGISTRY" >&2
+    printf 'the overlay: dispatch commit %s has no %s, the subcommand table that registers stored-order\n' "$commit" "$registry" >&2
     return 1
   fi
   n=$(grep -cxF -- "$STORED_ORDER_ANCHOR" "$file") || true
   if ((n != 1)); then
     printf "the overlay: dispatch commit %s's %s holds the registration's anchor \`%s\` on %s lines, not 1, so the overlay cannot register stored-order there\n" \
-      "$commit" "$STORED_ORDER_REGISTRY" "$STORED_ORDER_ANCHOR" "$n" >&2
+      "$commit" "$registry" "$STORED_ORDER_ANCHOR" "$n" >&2
     return 1
   fi
   if grep -q -- "$opener" "$file"; then
-    printf "the overlay: dispatch commit %s's %s registers stored-order already\n" "$commit" "$STORED_ORDER_REGISTRY" >&2
+    printf "the overlay: dispatch commit %s's %s registers stored-order already\n" "$commit" "$registry" >&2
     return 1
   fi
   ENTRY=$entry awk -v anchor="$STORED_ORDER_ANCHOR" '{ print } $0 == anchor { print ENVIRON["ENTRY"] }' "$file" >"$file.tmp" &&
     mv -- "$file.tmp" "$file" || return 1
   n=$(grep -c -- "$opener" "$file") || true
   if ((n != 1)); then
-    printf "the overlay: dispatch commit %s's %s registers stored-order on %s lines after the edit, not 1\n" "$commit" "$STORED_ORDER_REGISTRY" "$n" >&2
+    printf "the overlay: dispatch commit %s's %s registers stored-order on %s lines after the edit, not 1\n" "$commit" "$registry" "$n" >&2
     return 1
   fi
 }
 
 stored_order_overlay() {
-  local dir=$1 commit=$2 source=$3 entry envoy_prefix
+  local dir=$1 commit=$2 source=$3 entry envoy_prefix from to
   local target_go_dir=${1%/*}/.target-go
+  from=$(server_dir "$source")
+  to=$(server_dir "$commit")
   if ! entry=$(stored_order_entry "$source"); then
-    printf "the overlay: source commit %s's %s holds no single stored-order entry to register\n" "$source" "$STORED_ORDER_REGISTRY" >&2
+    printf "the overlay: source commit %s's %s holds no single stored-order entry to register\n" "$source" "$from/subcommands.go" >&2
     return 1
   fi
-  if ! git -C "$REPO_DIR" archive "$source" "${STORED_ORDER_FILES[@]}" | tar -C "$dir" -xf -; then
-    printf 'the overlay: git archive of %s from source commit %s failed\n' "${STORED_ORDER_FILES[*]}" "$source" >&2
+  if ! { git -C "$REPO_DIR" archive "$source" "$STORED_ORDER_DOCS" | tar -C "$dir" -xf - &&
+    git -C "$REPO_DIR" archive "$source:$from" storedorder.go | tar -C "$dir/$to" -xf -; }; then
+    printf 'the overlay: git archive of %s from source commit %s failed\n' "$STORED_ORDER_DOCS $from/storedorder.go" "$source" >&2
     return 1
   fi
   # shellcheck source=scripts/e2e/lib/target-go.sh
   declare -F target_go_prefix >/dev/null || . "$ENVOY_DIR/../../scripts/e2e/lib/target-go.sh"
   envoy_prefix=$(target_go_prefix "$dir" packages/envoy) || return 1
   local -a sources=()
-  target_go_pairs sources "$dir" "$dir" "${STORED_ORDER_FILES[@]}"
+  target_go_pairs sources "$dir" "$dir" "$STORED_ORDER_DOCS" "$to/storedorder.go"
   target_go_rewrite github.com/sjawhar/envoy "$envoy_prefix" "${sources[@]}" || return 1
   target_go_rewrite github.com/cybermonklabs/legion/packages/envoy "$envoy_prefix" "${sources[@]}" || return 1
-  stored_order_register "$dir/$STORED_ORDER_REGISTRY" "$entry" "$commit"
+  stored_order_register "$dir" "$to/subcommands.go" "$entry" "$commit"
 }
 
 stored_order_args() {
-  local commit=$1 source=$2 checker=$3 f
+  local commit=$1 source=$2 checker=$3 f command from
   git -C "$REPO_DIR" cat-file -e "$commit^{commit}" 2>/dev/null ||
     die "up: --dispatch-commit $commit is not a commit in this checkout's git store ($REPO_DIR), and the stored-order checker is built from its tree; fetch it (jj git fetch)"
+  command=$(server_dir "$commit")/storedorder.go
   if [ -n "$checker" ]; then
     [ -z "$source" ] || die "up: --stored-order-source and --stored-order-checker-commit exclude each other: the source adds INFRA-707's files to the dispatch tree, the checker commit replaces that tree; give one"
     valid commit "$checker" || die "up: --stored-order-checker-commit '$checker' is not a full 40-hex commit sha"
     [ "$checker" != "$commit" ] || die "up: --stored-order-checker-commit $checker is --dispatch-commit itself; drop it: the checker is built from the dispatch commit by default"
-    commit_source stored-order-checker-commit "$checker" "$STORED_ORDER_COMMAND" "so its envoy-dispatch has no stored-order command (INFRA-707)"
-  elif tree_has "$commit" "$STORED_ORDER_COMMAND"; then
-    [ -z "$source" ] || die "up: --stored-order-source $source is refused: --dispatch-commit $commit's tree has the stored-order command ($STORED_ORDER_COMMAND), so the checker is built from that tree alone"
+    commit_source stored-order-checker-commit "$checker" "$(server_dir "$checker")/storedorder.go" "so its envoy-dispatch has no stored-order command (INFRA-707)"
+  elif tree_has "$commit" "$command"; then
+    [ -z "$source" ] || die "up: --stored-order-source $source is refused: --dispatch-commit $commit's tree has the stored-order command ($command), so the checker is built from that tree alone"
   else
-    [ -n "$source" ] || die "up: --dispatch-commit $commit's tree has no stored-order command ($STORED_ORDER_COMMAND); give --stored-order-source <commit>, whose INFRA-707 files (${STORED_ORDER_FILES[*]}) and stored-order registration are added to it, or, naming the renderer mismatch, --stored-order-checker-commit <commit> to build the checker wholly from another commit"
+    [ -n "$source" ] || die "up: --dispatch-commit $commit's tree has no stored-order command ($command); give --stored-order-source <commit>, whose INFRA-707 files ($STORED_ORDER_DOCS $command) and stored-order registration are added to it, or, naming the renderer mismatch, --stored-order-checker-commit <commit> to build the checker wholly from another commit"
     valid commit "$source" || die "up: --stored-order-source '$source' is not a full 40-hex commit sha"
-    for f in "${STORED_ORDER_FILES[@]}" "$STORED_ORDER_REGISTRY"; do
+    from=$(server_dir "$source")
+    for f in "$STORED_ORDER_DOCS" "$from/storedorder.go" "$from/subcommands.go"; do
       commit_source stored-order-source "$source" "$f" "so it lacks INFRA-707's stored-order command"
     done
     stored_order_entry "$source" >/dev/null ||
-      die "up: --stored-order-source $source's $STORED_ORDER_REGISTRY holds no single stored-order entry (a line starting {\"stored-order\", func( and the }}, that closes it); name a commit that registers the command"
+      die "up: --stored-order-source $source's $from/subcommands.go holds no single stored-order entry (a line starting {\"stored-order\", func( and the }}, that closes it); name a commit that registers the command"
   fi
 }
 
 stored_order_build() {
-  local commit=$1 source=$2 checker=$3 from what err first files='[]' registry="" matches=true
+  local commit=$1 source=$2 checker=$3 from what err first files='[]' registry="" matches=true pkg copied=()
   (umask 077 && mkdir -p -- "$CLUSTER_ROOT") || die "up: cannot create $CLUSTER_ROOT"
   CHECKER_TMP=$(mktemp -d "$CLUSTER_ROOT/.checker.XXXXXX") || die "up: cannot create a scratch directory in $CLUSTER_ROOT"
   err=$CHECKER_TMP/build.err
@@ -1946,9 +1957,10 @@ stored_order_build() {
     from=$checker matches=false what="checker commit $checker, not dispatch commit $commit"
     note "WARNING: --stored-order-checker-commit $checker: the stored-order checker is built wholly from $checker, not from dispatch commit $commit, so its renderer may differ from Dispatch's and a mismatch it reports may be renderer skew; state.json records renderer_matches false"
   elif [ -n "$source" ]; then
-    from=$commit what="dispatch commit $commit with INFRA-707's files of source commit $source (${STORED_ORDER_FILES[*]}, registered in $STORED_ORDER_REGISTRY)"
-    files=$(printf '%s\n' "${STORED_ORDER_FILES[@]}" | jq -Rnc '[inputs]')
-    registry=$STORED_ORDER_REGISTRY
+    copied=("$STORED_ORDER_DOCS" "$(server_dir "$source")/storedorder.go")
+    registry=$(server_dir "$commit")/subcommands.go
+    from=$commit what="dispatch commit $commit with INFRA-707's files of source commit $source (${copied[*]}, registered in $registry)"
+    files=$(printf '%s\n' "${copied[@]}" | jq -Rnc '[inputs]')
   else
     from=$commit what="dispatch commit $commit"
   fi
@@ -1958,8 +1970,9 @@ stored_order_build() {
       die "up: copying the prebuilt checker $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER) failed"
   else
     note "building the stored-order checker, envoy-dispatch (static) of $what"
+    pkg=$(server_dir "$from")
   fi
-  if [ -z "${LOADTEST_CLUSTER_CHECKER:-}" ] && ! build_at_commit "$from" ./cmd/dispatch "$CHECKER_TMP/envoy-dispatch" "$source" 2>"$err"; then
+  if [ -z "${LOADTEST_CLUSTER_CHECKER:-}" ] && ! build_at_commit "$from" "./${pkg#packages/envoy/}" "$CHECKER_TMP/envoy-dispatch" "$source" 2>"$err"; then
     cat -- "$err" >&2
     first=$(grep -v -m1 -e '^#' -e '^[[:space:]]*$' "$err") || first="go build failed with no error line"
     die "up: the stored-order checker does not build (dispatch commit $commit, source commit ${source:-none}${checker:+, checker commit $checker}): $first"

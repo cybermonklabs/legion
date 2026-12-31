@@ -14,7 +14,7 @@ ROUTER = runpy.run_path(str(SCRIPT))
 LAYOUT = sorted(f'//packages/dispatch:e2e_layout_shard_{number}' for number in range(1, 25))
 DASHBOARD = sorted(f'//packages/dispatch:e2e_multiprocess_dashboard_{number}' for number in range(1, 29))
 WEB = '//packages/dispatch:browser_cover_operator_test'
-DISPATCH = '//packages/envoy/cmd/dispatch:dispatch_test'
+DISPATCH = '//packages/envoy/cmd/dispatchd:dispatchd_test'
 API = '//packages/envoy/internal/dispatch/api:api_test'
 WRITER = '//packages/envoy/infra/writerhold:writerhold_test'
 
@@ -148,7 +148,7 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
         self.assert_parts(programs=[DISPATCH], api=[delivery],
                           other=['//packages/envoy/internal/bus:test', sibling])
-        server = 'packages/envoy/cmd/dispatch'
+        server = 'packages/envoy/cmd/dispatchd'
         self.assertEqual(ROUTER['plan']({server, 'packages/envoy/internal/dispatch/apiv2'}), [])
         self.assertEqual(ROUTER['plan']({'packages/envoy/internal/dispatch/api/tests/delivery'}), [])
 
@@ -179,7 +179,7 @@ class RoutingTest(unittest.TestCase):
     def test_listener_with_cipherd_dispatch_and_api(self):
         cipherd = '//packages/envoy/cmd/cipherd:login_test'
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_kill_delivery_test'
-        delivery = '//packages/envoy/cmd/dispatch:event_store_delivery_test'
+        delivery = '//packages/envoy/cmd/dispatchd:event_store_delivery_test'
         self.assert_parts(programs=[cipherd, delivery], api=[listener, API],
                           vets=['//packages/envoy:go_vet_linux'], other=['//packages/envoy/internal/session:test'])
         for sibling in (cipherd, delivery, listener):
@@ -301,7 +301,7 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
                 self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
-        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}), ['programs', 'api', 'other'])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatchd'}), ['programs', 'api', 'other'])
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), ['tools', 'other'])
 
     def test_web_only(self):
@@ -343,7 +343,7 @@ class RoutingTest(unittest.TestCase):
                           other=['//packages/envoy/infra/core:test', bus])
         self.assertEqual(ROUTER['plan']({listener}), [])
         self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
-        self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
+        self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatchd'}),
                          ['tools', 'programs', 'other'])
 
     def test_root_scripts_and_api_split_checks_from_server(self):
@@ -372,7 +372,7 @@ class RoutingTest(unittest.TestCase):
     def test_scripts_and_dispatch_command(self):
         self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
                           other=['//packages/envoy/internal/dispatch/store:store_test', '//packages/envoy:go_vet_linux'])
-        for packages in [{'scripts', 'packages/envoy/cmd/dispatch-old'}, {'scripts-old', 'packages/envoy/cmd/dispatch'}]:
+        for packages in [{'scripts', 'packages/envoy/cmd/dispatch-old'}, {'scripts-old', 'packages/envoy/cmd/dispatchd'}]:
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])
 
@@ -399,8 +399,8 @@ class RoutingTest(unittest.TestCase):
 
     def test_small_jobs_stay_together(self):
         for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},
-                         {'packages/envoy/cmd/dispatch'}, {'packages/envoy/internal/dispatch/api'},
-                         {'packages/envoy/cmd/dispatch', 'packages/envoy/infrastructure'},
+                         {'packages/envoy/cmd/dispatchd'}, {'packages/envoy/internal/dispatch/api'},
+                         {'packages/envoy/cmd/dispatchd', 'packages/envoy/infrastructure'},
                          {'packages/dispatch-old', 'packages/envoy/scripts-old'}]:
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])

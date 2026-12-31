@@ -94,7 +94,7 @@
 # not one of the machines are each refused by name before anything is started.
 #
 # Dispatch runs with host networking because its profiling port binds 127.0.0.1 only
-# (cmd/dispatch/pprof.go), so that port answers on its own machine's loopback and nowhere else.
+# (cmd/dispatchd/pprof.go), so that port answers on its own machine's loopback and nowhere else.
 # Once a step's load has started, one reader reaches it, `loadgen run` on the load machine, and
 # everything a step keeps of that port is what it reads through the tunnel: the CPU profile of
 # the window and the three state snapshots at that window's end (run.go step.profile), and the

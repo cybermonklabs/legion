@@ -77,7 +77,7 @@ func composedReaders(t *testing.T) {
 		log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch.log")),
 	})
 	board.stop()
-	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatchd")
 	board.dir = filepath.Join(root, "packages", "envoy")
 	board.webDist = filepath.Join(root, "packages", "dispatch", "web", "dist")
 	board.start()

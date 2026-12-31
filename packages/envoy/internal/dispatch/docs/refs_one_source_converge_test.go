@@ -3,7 +3,7 @@
 // refs_one_source_converge_test.go holds the convergence test of the one source rule (INFRA-7366
 // R2): edges stored by the rule before converge to the one source rule's through rebuild-refs
 // (refs.RebuildAll) with the block-index reconciliation, and through the forms duty as
-// cmd/dispatch's main starts it (Service.RunRefsFormsReconciliation), with its idle wait shortened
+// cmd/dispatchd's main starts it (Service.RunRefsFormsReconciliation), with its idle wait shortened
 // (formsDutyIdleInTest). It reads and writes the edge tables, the forms queues the release before
 // drains and the texts' own tables. The tests of this release's own queues - its seed, its
 // relay and its drain, each with a control that takes it away - are in
@@ -327,7 +327,7 @@ func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store, idle time.Durat
 // their edges.
 //
 // rebuild-refs: the command's rebuild and the block-index reconciliation it owes (rebuildRefs).
-// The forms duty alone: no command runs, and the forms duty runs as cmd/dispatch's main starts it,
+// The forms duty alone: no command runs, and the forms duty runs as cmd/dispatchd's main starts it,
 // on a lease pool of its own (RunRefsFormsReconciliation with a zero interval), until it has caught
 // up (awaitFormsDutyCaughtUp). The row first checks that a service which leaves formsDutyIdle unset,
 // as production does, waits BlockIndexReconcileInterval; it then sets formsDutyIdleInTest and checks

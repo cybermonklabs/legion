@@ -2,7 +2,7 @@
 
 // Package safedeletehooks holds the switches a test turns off one check of a document's safe
 // delete with, or slows, pauses or fails a step with, to show what that check stops. dispatchd-test
-// (cmd/dispatch built with -tags testhooks) builds one Switches, and hands the same one to the API
+// (cmd/dispatchd built with -tags testhooks) builds one Switches, and hands the same one to the API
 // and to the document service; a test sets it through PUT
 // /api/v1/artifacts/_test/safe-delete. A nil *Switches reads every check on, no delay, no pause and
 // no failure, as the production build's struct{} Switches (nohooks.go) always does.

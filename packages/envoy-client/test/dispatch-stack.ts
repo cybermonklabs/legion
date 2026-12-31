@@ -78,13 +78,13 @@ export interface DispatchServerBuild {
 export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
   const named = {
     bin: build.bin,
-    packages: ["./cmd/dispatch"],
+    packages: ["./cmd/dispatchd"],
     stack: "Dispatch",
-    binaries: "./cmd/dispatch",
+    binaries: "./cmd/dispatchd",
     ...(build.signal === undefined ? {} : { signal: build.signal }),
   };
   if (build.checkout === undefined && build.buildEnv === undefined) {
-    return path.join(await checkoutBinaries(named), "dispatch");
+    return path.join(await checkoutBinaries(named), "dispatchd");
   }
   const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
   await buildGoBinaries({
@@ -92,7 +92,7 @@ export async function buildDispatchServer(build: DispatchServerBuild): Promise<s
     module: path.join(root, "packages", "envoy"),
     ...(build.buildEnv === undefined ? {} : { env: build.buildEnv }),
   });
-  return path.join(build.bin, "dispatch");
+  return path.join(build.bin, "dispatchd");
 }
 
 function prebuiltServer(server: string): string {

@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Dispatch is one Go program. It serves the web app, the HTTP API, live documents, and Google
-sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves is built from
+sign-in. Its source is `packages/envoy/cmd/dispatchd`, and the web app it serves is built from
 `packages/dispatch`. The container image `ghcr.io/cybermonklabs/legion/envoy` carries it as
 `/usr/local/bin/envoy-dispatch`.
 
@@ -35,7 +35,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 The [Configuration](/legion/dispatch/reference/configuration/) reference lists each setting,
 its `_FILE` form, default, whether it is required, and its description.
 It is generated from `envoy-dispatch settings`, whose rows are declared in
-`packages/envoy/cmd/dispatch/settings_<feature>.go`.
+`packages/envoy/cmd/dispatchd/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
@@ -435,7 +435,7 @@ with Docker, Bun, and Go installed:
    DISPATCH_INSECURE_COOKIE=1 \
    DISPATCH_NATS_DISABLED=1 \
    DISPATCH_WEB_DIST="$PWD/packages/dispatch/web/dist" \
-   go -C packages/envoy run ./cmd/dispatch
+   go -C packages/envoy run ./cmd/dispatchd
    ```
 
    `DISPATCH_WEB_DIST` is where the web app was built. `DISPATCH_NATS_DISABLED=1` keeps this run off
@@ -1520,7 +1520,7 @@ Send document socket requests to processes that include `rooms`, and every other
 The BM25 counts fill runs in `api` because it pauses on the answer latency that its own process's routes record.
 The keyword fill runs in `api` too, and pauses while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
-The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
+The job table in `packages/envoy/cmd/dispatchd/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.

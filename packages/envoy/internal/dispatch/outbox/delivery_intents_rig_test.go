@@ -43,9 +43,9 @@ import (
 )
 
 // The rig of dispatch://INFRA-7343's outbox tests of the delivery intents (plan v9, W1, "In
-// outbox"). Each test runs an API server of its own on its database (relayAPI), as cmd/dispatch
+// outbox"). Each test runs an API server of its own on its database (relayAPI), as cmd/dispatchd
 // runs one beside the outbox: its writes commit their delivery intents, and its relay
-// (api.Background.RelayIntent) is the outbox's Deps.Intents, as cmd/dispatch hands it over. The
+// (api.Background.RelayIntent) is the outbox's Deps.Intents, as cmd/dispatchd hands it over. The
 // server reaches a stand-in Envoy listener (standInListener), which
 // stores each send on its session's agent subject under the listener's rule, one copy per
 // agent.<session>.<idempotency key> and a repeat answered duplicate. The outbox publishes through
@@ -56,7 +56,7 @@ import (
 // relayIssue is the issue every post of the rig is written on (seedIssue's project TT).
 const relayIssue = "T-1"
 
-// relayAPI is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
+// relayAPI is a Dispatch API server of its own on database and broker, as cmd/dispatchd runs one
 // beside the outbox, reaching the Envoy listener at listener, and the Background it registered.
 // Each of options sets what a test needs on the server's inputs before they are built: an
 // AgentPublisher, a listener take-over window.
@@ -134,7 +134,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 	}
 }
 
-// deps is the outbox's Deps as cmd/dispatch wires them beside the rig's API server: the rig's
+// deps is the outbox's Deps as cmd/dispatchd wires them beside the rig's API server: the rig's
 // store, broker and LISTEN connection, its publisher, the API's relay as Deps.Intents, and role
 // claims read from the stand-in listener's holders (standInRoles).
 func (rig *relayRig) deps(t *testing.T) Deps {
