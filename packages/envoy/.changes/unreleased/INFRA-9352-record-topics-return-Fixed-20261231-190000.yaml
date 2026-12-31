@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session's 30-day record names a topic again that the listener took off the session and gave back. That happens where a registration of the session is refused for a private project's topic while a newer one allows it, and where an edge listener follows a change of a project's repositories. The record could lack the topic where another registration of the session ended in between, or where the session stopped. The record gets the topic only where the projects of the record itself allow it.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-9352

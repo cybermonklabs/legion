@@ -1065,6 +1065,56 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 	}
 }
 
+// TestARecordAllowsOnlyTheTopicsOfItsOwnProjects: a listener took topics out of a session's row and stored
+// them again, and the session's record may name those that its own projects allow. A topic that the
+// listener cannot judge by them does not come back, and one of the others still does.
+func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
+	t.Parallel()
+	const team, infra, private = "notifications.team.authorization", contracts.DispatchRecordTopicPrefix + "INFRA.>", contracts.DispatchRecordTopicPrefix + "PRIV.>"
+	const lane, two, pub = contracts.RoleTopicPrefix + "PRIV.reviewer", "notifications.github.acme.two.>", "notifications.github.acme.pub.>"
+	const principal = "person:outside@example.com"
+	topics := []string{team, infra, private, lane, two}
+	scope := func(named, refused []string, brokerToken bool) *session.KnownScope {
+		return session.NewKnownScope(principal, session.TokenProjects{Named: named, Refused: refused}).WithCredential(brokerToken)
+	}
+	both := []string{"INFRA", "PRIV"}
+	answers := func(projects ...string) *edgeRepositories {
+		repositories := map[string]string{"INFRA": "acme/two", "PRIV": "acme/priv"}
+		edge := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{}}
+		for _, project := range projects {
+			edge.answers[project] = repositoryAnswer{repositories: []string{repositories[project]}, readAt: time.Now()}
+		}
+		return edge
+	}
+	unread := newPrivateProjects(nil, logging.New("test"))
+	for _, row := range []struct {
+		name         string
+		private      *privateProjects
+		repositories *edgeRepositories
+		scope        *session.KnownScope
+		topics, want []string
+	}{
+		{"the record's projects hold the private one", listedCopy("PRIV"), nil, scope(both, nil, true), topics, topics},
+		{"the record's projects do not", listedCopy("PRIV"), nil, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"Dispatch refused the session's person the private one", listedCopy("PRIV"), nil, scope(both, []string{"PRIV"}, true), topics, []string{team, infra, two}},
+		{"a session with no token of its own", listedCopy("PRIV"), nil, scope(nil, nil, false), topics, []string{team, infra, two}},
+		{"a record with no scope", listedCopy("PRIV"), nil, nil, topics, nil},
+		{"the private projects cannot be read", unread, nil, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"an edge, and a project of the record holds the repository", nil, answers(both...), scope(both, nil, true), []string{two, pub}, []string{two}},
+		{"an edge, and no project of the record holds it", nil, answers(both...), scope([]string{"PRIV"}, nil, true), []string{two, pub}, nil},
+		{"an edge that has no answer for one project of the record", nil, answers("INFRA"), scope(both, nil, true), []string{two, pub}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			deps := &listenerDeps{privateProjects: row.private, repositories: row.repositories}
+			record := session.KnownSession{SessionID: "ses_judged_by_its_record", Principal: principal, PrincipalRecorded: true, Scope: row.scope}
+			if got := deps.allowedByRecord(row.topics)(record); !slices.Equal(got, row.want) {
+				t.Errorf("the record may name %v of %v, want %v", got, row.topics, row.want)
+			}
+		})
+	}
+}
+
 func TestAHolderWithAKnownRevisionAndNoCachedRegistrationIsStillHidden(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

@@ -38,7 +38,7 @@ type knownWrite struct {
 	seen         func(held, now int64) (int64, bool)
 	rows         func(context.Context) ([]string, bool, error)
 	rowChanged   bool
-	restored     []string
+	restored     func(record KnownSession) []string
 }
 
 func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSession, write bool) {
@@ -102,9 +102,10 @@ func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSe
 	next := held.record
 	next.Topics = slices.DeleteFunc(slices.Clone(held.record.Topics), func(topic string) bool { return !slices.Contains(held.rowTopics, topic) })
 	changed := w.rowChanged || held.damaged || len(next.Topics) < len(held.record.Topics)
-	if len(w.restored) > 0 && held.full && w.sameScope(held.record) {
+	if w.restored != nil && held.full && !held.damaged {
+		back := w.restored(held.record)
 		topics := slices.DeleteFunc(slices.Clone(held.rowTopics), func(topic string) bool {
-			return !slices.Contains(next.Topics, topic) && !slices.Contains(w.restored, topic)
+			return !slices.Contains(next.Topics, topic) && !slices.Contains(back, topic)
 		})
 		if len(topics) > len(next.Topics) {
 			next.Topics, changed = topics, true
@@ -115,10 +116,6 @@ func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSe
 		next.LastSeen = now
 	}
 	return next, changed || seen
-}
-
-func (w knownWrite) sameScope(held KnownSession) bool {
-	return held.ScopeRecorded() && w.registration.ScopeRecorded() && held.tokenProjects().Same(w.registration.TokenProjects())
 }
 
 func storedWithinRefresh(stored, written KnownSession, unknown map[string]json.RawMessage, now int64) bool {

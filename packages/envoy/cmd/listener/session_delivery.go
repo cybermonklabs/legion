@@ -1488,11 +1488,11 @@ func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, re
 	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
 		return nil
 	}
-	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
+	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil, nil)
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, nil))
 }
 
 func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
@@ -1506,13 +1506,34 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
-	entry, _ := d.sessions.Get(sessionID)
-	if len(restored) > 0 {
-		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
-			entry = stored
-		}
+func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {
+	if len(topics) == 0 {
+		return nil
 	}
+	return func(record session.KnownSession) []string {
+		if !record.ScopeRecorded() {
+			return nil
+		}
+		projects := session.TokenProjects{Named: record.ScopeProjects(), Refused: record.ScopeRefusedProjects()}.Received()
+		hold := d.privateProjects.storageHold(projects)
+		var repositories []string
+		complete := false
+		if d.repositories != nil {
+			repositories, complete = d.repositories.standing(projects)
+		}
+		return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+			if d.repositories != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+				owner, name, single := githubSubjectRepository(topic)
+				return !complete || !single || !repositoryAmong(repositories, owner, name)
+			}
+			refused, err := hold.topicRefused(record.SessionID, topic)
+			return err != nil || refused
+		})
+	}
+}
+
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored func(session.KnownSession) []string) error {
+	entry, _ := d.sessions.Get(sessionID)
 	judged := false
 	readRow := func(ctx context.Context) ([]string, bool, error) {
 		judged = true
@@ -1534,7 +1555,7 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 		}
 		return topics, true, nil
 	}
-	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
+	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}
@@ -1571,7 +1592,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		rowTopics = row.Topics
 		return rowTopics, true, nil
 	}
-	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent); err != nil {
+	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent, nil); err != nil {
 		return err
 	}
 	if !judged {

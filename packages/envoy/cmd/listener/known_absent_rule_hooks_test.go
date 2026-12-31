@@ -414,10 +414,10 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 // TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile: acme/two leaves PRIV and is INFRA's now.
 // An edge listener's pass judges that it leaves a session of PRIV, and before the pass removes the
 // topic, the session registers with INFRA as well. The topic stays, and an event stored before the
-// pass ends arrives. Where the entry cannot be read after the removal, the pass stores the
-// topic again, and a later one removes it. In the control no registration comes, and the topic leaves.
-// The known-session record is completed from the row while the topic is out of it, and holds the topic
-// after the pass where the row does.
+// pass ends arrives. Where the entry cannot be read after the removal, the pass stores the topic
+// again, and a later one removes it from a session that did not register. In the control no registration
+// comes, and the topic leaves. The known-session record is completed from the row while the topic is out
+// of it, and names the topic after the pass only where the record's own projects hold the repository.
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -426,6 +426,7 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	}{
 		{name: "the session registers with the repository's project", registers: true},
 		{name: "the leader refuses to read the entry", unread: true},
+		{name: "the session registers with the repository's project, and the leader refuses to read the entry", registers: true, unread: true},
 		{name: "control: no registration"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -466,7 +467,7 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 					if write.key != accessSession || !released.Load() || !completed.CompareAndSwap(false, true) {
 						return
 					}
-					if err := reconcileFollowedTopics(testwait.Context(t), c.rig.deps, accessSession, nil, true); err != nil {
+					if err := reconcileFollowedTopics(testwait.Context(t), c.rig.deps, accessSession, nil, true, nil); err != nil {
 						t.Errorf("complete the session's record from the row without the topic: %v", err)
 					}
 				}
@@ -494,14 +495,14 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 				t.Fatalf("the session follows %v after the pass; want %s among them: %t", topics, edgeRowTwo, row.registers || row.unread)
 			}
 			record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
-			if err != nil || !found || slices.Contains(record.Topics, edgeRowTwo) != (row.registers || row.unread) {
-				t.Fatalf("the known-session record holds topics %v after the pass (found %t, %v); want %s among them: %t", record.Topics, found, err, edgeRowTwo, row.registers || row.unread)
+			if err != nil || !found || slices.Contains(record.Topics, edgeRowTwo) != row.registers {
+				t.Fatalf("the known-session record holds topics %v after the pass (found %t, %v); want %s among them: %t", record.Topics, found, err, edgeRowTwo, row.registers)
 			}
 			if row.unread {
 				reads.disarm()
 				c.rig.tick(t)
-				if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) {
-					t.Errorf("the session still follows %v once a pass could read its entry", topics)
+				if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != row.registers {
+					t.Errorf("the session follows %v once a pass could read its entry; want %s among them: %t", topics, edgeRowTwo, row.registers)
 				}
 			}
 			if row.registers {

@@ -149,7 +149,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 				write           func(sessionID string) error
 			}{
 				{"a change of the followed topics", "ses_topics", func(sessionID string) error {
-					return known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("INFRA"), true, func(context.Context) ([]string, bool, error) { return layout.topics, true, nil }, nil)
+					return known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("INFRA"), true, func(context.Context) ([]string, bool, error) { return layout.topics, true, nil }, nil, nil)
 				}},
 				{"a clean stop's touch", "ses_touch", func(sessionID string) error {
 					return known.TouchWithin(ctx, sessionID, registrationNaming("INFRA"), nil)
@@ -561,7 +561,7 @@ func TestAWriteOverARecordThatCannotBeReadOwesItsSessionOneNotice(t *testing.T) 
 			return register(t, known, registered("person:grace@example.com"))
 		}},
 		{"a change of the followed topics", false, "", func(_ *testing.T, ctx context.Context, known *KnownSessions) error {
-			return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return append(slices.Clone(topics), added), true, nil }, nil)
+			return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return append(slices.Clone(topics), added), true, nil }, nil, nil)
 		}},
 		{"a clean stop's touch", false, "", func(_ *testing.T, ctx context.Context, known *KnownSessions) error {
 			return known.TouchWithin(ctx, sessionID, registrationNaming(), nil)
@@ -802,7 +802,7 @@ func TestAnInterestRemovalStillFencesARegistrationAfterExpiryWrites(t *testing.T
 				t.Fatal(err)
 			}
 			rowTopics := slices.Clone(topics)
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			for _, sequence := range []uint64{57, 58} {
