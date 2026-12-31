@@ -32,6 +32,7 @@ import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { inboxRead } from "./pick-writes";
+import { safariPress } from "./safari-press";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -790,3 +791,28 @@ test("on a phone an open question another session withdraws brings the list back
     await alice.close();
   }
 });
+
+for (const place of ["the Inbox", "an issue's page"]) {
+  // SLOW(>=2s): a scratch test, not for main.
+  test(`scratch: Open navigation on ${place}, pressed as Safari presses it, gets the focus back @webkit @phone`, async ({
+    browser,
+  }) => {
+    await seedPhoneInbox();
+    const issue = await createIssue({ project: "CORE", title: "A page of its own" });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await openPhoneInbox(alice);
+      if (place !== "the Inbox") await page.goto(`/CORE/issues/${issue.key}`);
+      const button = page.getByRole("button", { exact: true, name: "Open navigation" });
+      await expect(button).toHaveCount(1);
+      await safariPress(button);
+      const close = page.getByRole("button", { name: "Close navigation" });
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(close).toHaveCount(0);
+      await expect(button, `the focus did not come back on ${place}`).toBeFocused();
+    } finally {
+      await alice.close();
+    }
+  });
+}
