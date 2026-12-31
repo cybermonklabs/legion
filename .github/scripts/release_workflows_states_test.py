@@ -54,6 +54,8 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
                     self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
 
+
+class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
     def test_cli_rollout_switches(self):
         others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
         for name, plugins in (("empty", None), ("assets", []), ("carry", ENVOY_PLUGINS)):
@@ -123,6 +125,8 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     self.assertIn("legion-cli-assets=", contexts)
                     self.assertIn("LEGION_CLI_VERSION=" + resolved, build)
 
+
+class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
     def test_cli_missing_npm_or_failed_ship_check_withholds_only_dependents(self):
         for name, options in (
             ("npm", {"missing_npm": "@sjawhar/legion-cli-darwin-arm64"}),
