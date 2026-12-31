@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,8 @@ type sentLine struct {
 	MS           float64   `json:"ms"`
 	BadSignature bool      `json:"bad_signature,omitempty"`
 	Error        string    `json:"error,omitempty"`
+	Repo         string    `json:"repo,omitempty"`
+	HeadSHA      string    `json:"head_sha,omitempty"`
 }
 
 type ratesFile struct {
@@ -77,6 +80,8 @@ type delivery struct {
 	Action  string
 	Body    []byte
 	Headers map[string]string
+	Repo    string
+	HeadSHA string
 }
 
 type stream struct {
@@ -111,6 +116,7 @@ func replayThrough(ctx context.Context, args []string, transport func(concurrenc
 	phaseName := fs.String("phase", "", "the rates file's phase to send")
 	sentPath := fs.String("sent", "", "the sent.jsonl to write")
 	badAt := fs.Int64("bad-signature-at", 0, "sign this request (counted from 1) with a wrong signature; 0 signs every request correctly")
+	firstHead := fs.Int64("first-head", 0, "the number of the first head to send; the ids of the objects follow from it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -119,6 +125,9 @@ func replayThrough(ctx context.Context, args []string, transport func(concurrenc
 	}
 	if *badAt < 0 {
 		return errors.New("-bad-signature-at must not be negative")
+	}
+	if *firstHead < 0 {
+		return errors.New("-first-head must not be negative")
 	}
 	secret, err := os.ReadFile(*secretPath)
 	if err != nil {
@@ -158,7 +167,7 @@ func replayThrough(ctx context.Context, args []string, transport func(concurrenc
 		url:    *url,
 		secret: string(secret),
 		client: client,
-		heads:  &heads{every: rates.HeadsEvery},
+		heads:  headsFrom(rates.HeadsEvery, *firstHead),
 		badAt:  *badAt,
 		slots:  make(chan struct{}, concurrency),
 		out:    bufio.NewWriterSize(f, 1<<20),
@@ -400,10 +409,25 @@ func newPicker(class string, bodies []delivery, weights map[string]int) (func(in
 type heads struct {
 	every     int64
 	checkRuns atomic.Int64
+	jobs      atomic.Int64
+}
+
+func headsFrom(every, first int64) *heads {
+	h := &heads{every: every}
+	h.checkRuns.Store(first * every)
+	h.jobs.Store(2 * first * every)
+	return h
+}
+
+var variedEvents = map[string]bool{"check_run": true, "check_suite": true, "workflow_job": true}
+
+func headSHA(head int64) string {
+	sum := sha1.Sum([]byte("ci-webhook-replay-head-" + strconv.FormatInt(head, 10)))
+	return hex.EncodeToString(sum[:])
 }
 
 func (h *heads) vary(d delivery) (delivery, error) {
-	if h.every <= 0 || d.Event != "check_run" && d.Event != "check_suite" {
+	if h.every <= 0 || !variedEvents[d.Event] {
 		return d, nil
 	}
 	var n int64
@@ -413,8 +437,7 @@ func (h *heads) vary(d delivery) (delivery, error) {
 		n = h.checkRuns.Load()
 	}
 	head := n / h.every
-	sum := sha1.Sum([]byte("ci-webhook-replay-head-" + strconv.FormatInt(head, 10)))
-	sha := hex.EncodeToString(sum[:])
+	sha := headSHA(head)
 	suiteID := json.Number(strconv.FormatInt(80_000_000_000+head, 10))
 	dec := json.NewDecoder(bytes.NewReader(d.Body))
 	dec.UseNumber()
@@ -427,13 +450,22 @@ func (h *heads) vary(d delivery) (delivery, error) {
 		return d, fmt.Errorf("vary a %s body: it holds no %s object", d.Event, d.Event)
 	}
 	object["head_sha"] = sha
-	if d.Event == "check_run" {
+	d.HeadSHA = sha
+	if repository, ok := body["repository"].(map[string]any); ok {
+		name, _ := repository["full_name"].(string)
+		d.Repo = strings.ToLower(name)
+	}
+	switch d.Event {
+	case "check_run":
 		object["id"] = json.Number(strconv.FormatInt(90_000_000_000+n/2, 10))
 		if suite, ok := object["check_suite"].(map[string]any); ok {
 			suite["head_sha"] = sha
 			suite["id"] = suiteID
 		}
-	} else {
+	case "workflow_job":
+		object["id"] = json.Number(strconv.FormatInt(70_000_000_000+(h.jobs.Add(1)-1)/2, 10))
+		object["run_id"] = json.Number(strconv.FormatInt(75_000_000_000+head, 10))
+	default:
 		object["id"] = suiteID
 	}
 	if pulls, ok := object["pull_requests"].([]any); ok {
@@ -523,7 +555,7 @@ func (r *replayer) miss(count *classCount, err error) {
 func (r *replayer) post(ctx context.Context, class string, d delivery, due time.Time) sentLine {
 	id := uuid.NewString()
 	sum := sha256.Sum256(d.Body)
-	line := sentLine{GUID: id, SHA256: hex.EncodeToString(sum[:]), Event: d.Event, Action: d.Action, Class: class, Due: due.UTC()}
+	line := sentLine{GUID: id, SHA256: hex.EncodeToString(sum[:]), Event: d.Event, Action: d.Action, Class: class, Due: due.UTC(), Repo: d.Repo, HeadSHA: d.HeadSHA}
 	signature := webhooksig.GithubSignature(r.secret, d.Body)
 	if r.sends.Add(1) == r.badAt {
 		signature = breakSignature(signature)

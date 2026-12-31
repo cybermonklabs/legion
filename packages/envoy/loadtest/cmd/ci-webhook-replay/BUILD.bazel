@@ -4,17 +4,22 @@ go_library(
     name = "ci-webhook-replay_lib",
     srcs = [
         "answers.go",
+        "heads.go",
         "keeper.go",
         "main.go",
         "observe.go",
+        "relay.go",
         "replay.go",
         "report.go",
+        "trip.go",
         "verify.go",
+        "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest/cmd/ci-webhook-replay",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/loadtest/exactwait",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topicmatch",
         "//packages/envoy/webhooksig",
@@ -35,10 +40,13 @@ go_test(
     size = "small",
     srcs = [
         "answers_test.go",
+        "heads_test.go",
         "keeper_test.go",
+        "relay_test.go",
         "replay_test.go",
         "report_test.go",
         "verify_test.go",
+        "window_test.go",
     ],
     data = [
         "//packages/envoy/loadtest/cievents:rates",  # keep
@@ -48,6 +56,7 @@ go_test(
     deps = [
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/loadtest/exactwait",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
     ],

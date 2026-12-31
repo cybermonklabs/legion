@@ -202,6 +202,9 @@ When the copies are to carry every delivery again:
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
+7. In the first full hour after `ci-lane serve`, read in Cloud SQL's Query Insights how long the database works on each of the CI intake's own writes, and compare it with the time calculated for that write before the serve.
+   If a write is slower than calculated, say so on the issue that tracks the switch.
+
 ## Before the first serve
 
 <a id="needs-by-changed-commits"></a>Run no full CI backfill and no `ci-lane serve` until every Dispatch process runs a release whose changelog says that the repair searches its needs by changed commits.
