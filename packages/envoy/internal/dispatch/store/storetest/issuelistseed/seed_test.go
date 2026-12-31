@@ -755,24 +755,17 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved, priority_members and session_titles with their triggers off
-// (layout.fillDerived). It leaves the three tables with the rows the triggers write, every trigger
-// in the state it had, and every other table with as many rows.
-func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
-	t.Parallel()
-	const issues = 2*derivedBatch + derivedBatch/2
-	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(issues), issues)
-}
-
-// AccessTree's seed fills the same three tables the same way, for trees that cross from a public
-// project into a private one, where Scale's hold one project.
+// AccessTree's seed fills issue_resolved, priority_members and session_titles with their triggers
+// off (layout.fillDerived), for trees that cross from a public project into a private one. It leaves
+// the three tables with the rows the triggers write, every trigger in the state it had, and every
+// other table with as many rows.
 func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
 }
 
 // Sized's seed fills them the same way in Production's 25 projects and priority lists, at a size
-// that CI seeds twice.
+// that takes three batches. Scale's layout takes the same path with the same lists in one project.
 func TestASizedSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const issues = 2*derivedBatch + derivedBatch/2

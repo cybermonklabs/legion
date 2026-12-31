@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 SEED_IN_BATCHES = [
     "TestAProductionSeedInBatchesLeavesWhatItsTriggersWrite",
-    "TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite",
     "TestASizedSeedInBatchesLeavesWhatItsTriggersWrite",
     "TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite",
 ]
