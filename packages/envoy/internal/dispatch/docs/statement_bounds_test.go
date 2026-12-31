@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -586,6 +587,54 @@ func blockIndexServiceAtTheGiveUp(t *testing.T, database, traced *store.Store) *
 		_ = service.Shutdown(testwait.Context(t))
 	})
 	return service
+}
+
+type recordedLockWaits struct{ database *store.Store }
+
+func recordLockWaits(t *testing.T, database *store.Store) recordedLockWaits {
+	t.Helper()
+	for _, statement := range []string{
+		`create schema lock_wait_bounds`,
+		`create table lock_wait_bounds.waits (wait bigserial primary key, milliseconds bigint not null)`,
+		`create function lock_wait_bounds.pg_advisory_lock(key bigint) returns void language plpgsql as $$
+		begin
+			insert into lock_wait_bounds.waits (milliseconds)
+			select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout';
+			perform pg_catalog.pg_advisory_lock(key);
+		end $$`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("record the statement_timeout of each lock wait: %v", err)
+		}
+	}
+	return recordedLockWaits{database: database}
+}
+
+func (w recordedLockWaits) store(t *testing.T, tracer pgx.QueryTracer) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = tracer
+		config.ConnConfig.RuntimeParams["search_path"] = "lock_wait_bounds, pg_catalog, public"
+	})
+}
+
+func (w recordedLockWaits) requireNone(t *testing.T, what string) {
+	t.Helper()
+	rows, err := w.database.Pool.Query(context.Background(), `select milliseconds from lock_wait_bounds.waits order by wait`)
+	if err != nil {
+		t.Fatalf("read the recorded lock waits: %v", err)
+	}
+	seen, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (time.Duration, error) {
+		var milliseconds int64
+		err := row.Scan(&milliseconds)
+		return time.Duration(milliseconds) * time.Millisecond, err
+	})
+	if err != nil {
+		t.Fatalf("read the recorded lock waits: %v", err)
+	}
+	if !slices.Equal(seen, []time.Duration{0}) {
+		t.Fatalf("%s ran under statement_timeout %v, want one wait, under none", what, seen)
+	}
 }
 
 type lockWaitBounds struct {
