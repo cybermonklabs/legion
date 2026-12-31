@@ -444,6 +444,7 @@ func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 
 func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	logged := capture(t)
+	Handler("/api/v1/issues", http.NotFoundHandler(), nil)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil)
 	request.Host = "B.Example.Test:8443"
 	request.RemoteAddr = "127.0.0.1:40000"

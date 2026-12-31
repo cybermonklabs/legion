@@ -59,11 +59,11 @@ var apiV1Requests = []apiV1Request{
 	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusNotFound, `</api/v2>; rel="successor-version"`},
 }
 
-type apiV1EndLoggedRequest struct{ method, path, route string }
+type apiV1EndLoggedRequest struct{ method, path, route, logged string }
 
 var apiV1EndLoggedRequests = []apiV1EndLoggedRequest{
-	{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
-	{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute},
+	{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
+	{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute, "/api/v1/{name}"},
 }
 
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -267,9 +267,9 @@ func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
 			t.Fatalf("%s %s after the end: access-log line %q does not read as its members, the status a number: %v", request.method, request.path, lines[0], err)
 		}
-		if line.Method != request.method || line.Path != request.path || line.Status != http.StatusGone || line.UserAgent != "legacy-client/1.0" {
+		if line.Method != request.method || line.Path != request.logged || line.Status != http.StatusGone || line.UserAgent != "legacy-client/1.0" {
 			t.Errorf("%s %s after the end: access-log line %q names method %q, path %q, status %d and user_agent %q, want %s, %s, 410 and legacy-client/1.0",
-				request.method, request.path, lines[0], line.Method, line.Path, line.Status, line.UserAgent, request.method, request.path)
+				request.method, request.path, lines[0], line.Method, line.Path, line.Status, line.UserAgent, request.method, request.logged)
 		}
 	}
 }

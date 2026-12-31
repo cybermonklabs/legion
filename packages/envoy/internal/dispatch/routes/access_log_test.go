@@ -177,7 +177,8 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 	placeholder := regexp.MustCompile(`\{([a-z_]+)\}`)
 	slugs := 0
 	for _, route := range api.DeclaredRoutes() {
-		if !strings.HasPrefix(route.Pattern, "/api/") && !strings.HasPrefix(route.Pattern, "/ws/") {
+		served := strings.HasPrefix(route.Pattern, "/api/") || strings.HasPrefix(route.Pattern, "/ws/")
+		if testHook := strings.Contains(route.Pattern, "/_test/"); !served || testHook {
 			continue
 		}
 		held := false
