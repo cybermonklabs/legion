@@ -65,11 +65,13 @@ CONTAINER_PARTS = {
     "telemetry_containers_experiment_reads_test": [
         "TestExperimentReads",
     ],
+    "telemetry_containers_experiment_store_attribution_test": [
+        "TestExperimentStoreAttribution",
+    ],
     "telemetry_containers_experiment_sums_overflow_test": [
         "TestExperimentSumsCountPastInt64ExactlyAndKeepAnHourTooLargeUnknown",
     ],
     "telemetry_containers_experiment_views_reference_test": [
-        "TestExperimentStoreAttribution",
         "TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists",
     ],
     "telemetry_containers_one_record_test": [
@@ -557,6 +559,7 @@ _PART_BUDGETS = {
     "telemetry_containers_experiment_cost_rule_test": ("small", 60),
     "telemetry_containers_experiment_nonfinite_cost_test": ("small", 60),
     "telemetry_containers_experiment_reads_test": ("small", 60),
+    "telemetry_containers_experiment_store_attribution_test": ("small", 60),
     "telemetry_containers_experiment_sums_overflow_test": ("small", 60),
     "telemetry_containers_experiment_views_grant_test": ("small", 60),
     "telemetry_containers_experiment_views_reference_test": ("small", 60),
@@ -710,6 +713,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_experiment_cost_rule_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_experiment_nonfinite_cost_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_experiment_reads_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_experiment_store_attribution_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_experiment_sums_overflow_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_experiment_views_grant_test": ("clickhouse_before_experiment_views_grant", 1500),
     "telemetry_containers_experiment_views_reference_test": _MIGRATED_CLICKHOUSE,

@@ -60,7 +60,7 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 	experimentViewsControls(t, string(page), views, columns[experimenttest.HoursView])
 
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	store.MigrateSchema(t)
+	migratePreparedStore(t, store)
 	store.GrantReaders(t)
 	experimenttest.Create(t, store)
 	byName := func(a, b experimentViewItem) int { return cmp.Compare(a.name, b.name) }
@@ -109,9 +109,23 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 	})
 }
 
+// migratePreparedStore applies the migrations the store lacks. Where the target's service restored a
+// migrated store (TELEMETRY_CLICKHOUSE_STATE=migrated), the store lacks none: only the first test of a
+// process takes that store, and a later one gets an empty store and migrates all of it, which under load
+// takes most of the target's 60-second limit. Such a test fails here at once rather than at its
+// deadline, so each test of this file keeps a target of its own.
+func migratePreparedStore(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	applied := store.MigrateSchema(t)
+	if os.Getenv("TELEMETRY_CLICKHOUSE_STATE") == "migrated" && len(applied) > 0 {
+		t.Fatalf("the target's service restored a migrated store, but this test applied %d migrations to it: it got an empty store, "+
+			"as each test after the first of its process does; give it a target of its own", len(applied))
+	}
+}
+
 func TestExperimentStoreAttribution(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	store.MigrateSchema(t)
+	migratePreparedStore(t, store)
 	store.GrantReaders(t)
 	experimenttest.Public(t, store, experimentsProject)
 	experimenttest.Create(t, store)
