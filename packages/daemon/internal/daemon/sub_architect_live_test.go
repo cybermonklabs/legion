@@ -444,17 +444,6 @@ func (r *subArchitectLive) terminalFailureStep(planner *subArchitectSession) {
 		t.Fatalf("%s is %s before the terminal retry is due, want still failed", architect, again.State)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
-	r.built.mu.Lock()
-	pool := r.built.store.Pool()
-	r.built.mu.Unlock()
-	release, err := pool.FactGate(ctx, true)
-	if err != nil {
-		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
-	}
-	r.clock.pass(subArchitectClockLag)
-	release()
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
 	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
