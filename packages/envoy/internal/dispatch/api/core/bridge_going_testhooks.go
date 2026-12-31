@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -62,6 +65,19 @@ type GoingAutoReviewTurnForTest = goingAutoReviewTurn
 var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
 
 var GoingAutoReviewWordsForTest = goingAutoReviewWords
+
+func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
+	call, _, err := s.goingRowCall(row)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := goingRowEvents(row, call, login, goingRowLookupsOn(ctx, q))
+	events := make([]model.Event, 0, len(listed))
+	for _, one := range listed {
+		events = append(events, one.event)
+	}
+	return events, err
+}
 
 const GoingRowMovedWordsForTest = goingRowMovedWords
 
