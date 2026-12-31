@@ -150,21 +150,4 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 			t.Errorf("after the write the document reads %q (%v), want the new wording and both links", stored, err)
 		}
 	})
-	// kept for one release: decisions-step
-	t.Run("a decision that the server writes again", func(t *testing.T) {
-		held := fmt.Sprintf(":::decision{#d1 replaced=\"false\"}\nWe chose %s first.\n:::\n", linked)
-		tree, err := pmdoc.Parse(held)
-		if err != nil {
-			t.Fatalf("read the decision: %v", err)
-		}
-		restore := pmdoc.CreateImageLinksForTest(false)
-		t.Cleanup(restore)
-		written, err := parsedTypedBlock(tree.Children[0])
-		if err != nil {
-			t.Fatalf("write the decision again: %v", err)
-		}
-		if text, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{written}}); err != nil || text != held {
-			t.Errorf("the decision written again reads %q (%v), want %q", text, err, held)
-		}
-	})
 }
