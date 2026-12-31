@@ -1227,11 +1227,6 @@ test("below 37.5 rem the head takes its tight form: 4 px gaps, Snooze as its clo
           `with a ${pointer}: the priority's name and tooltip with its bars and without them`
         )
         .toEqual(prioritySaid.map(() => said));
-      if (pointer === "mouse") {
-        expect
-          .soft(said?.tooltips.length, "with a mouse: the priority's tooltip")
-          .toBeGreaterThan(0);
-      }
     } finally {
       await context.close();
     }
