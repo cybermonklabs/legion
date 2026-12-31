@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -192,7 +194,11 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
-			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			send := func() error { return tx.SendBatch(ctx, &batch).Close() }
+			if report := OneByOne.Load(); report != nil {
+				send = func() error { return sendOneByOne(ctx, tx, queued[start:end], *report) }
+			}
+			if err := send(); err != nil {
 				if len(switches) > 0 {
 					RollbackDetached(ctx, tx)
 				}
@@ -296,4 +302,32 @@ func (b *WriteBatch) SendFailed(ctx context.Context, tx pgx.Tx, err error) error
 		return sendErr
 	}
 	return err
+}
+
+// OneByOne, when it is set, has every statement of a write batch sent alone and reported.
+var OneByOne atomic.Pointer[func(sql string, arguments int, took time.Duration, logged int64)]
+
+func sendOneByOne(ctx context.Context, tx pgx.Tx, queued []*pgx.QueuedQuery, report func(string, int, time.Duration, int64)) error {
+	position := func() (at int64, err error) {
+		err = tx.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint`).Scan(&at)
+		return at, err
+	}
+	for _, query := range queued {
+		sql, arguments := query.SQL, argumentsBytes(query.Arguments)
+		before, err := position()
+		if err != nil {
+			return err
+		}
+		start := time.Now()
+		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{query}}).Close(); err != nil {
+			return err
+		}
+		took := time.Since(start)
+		after, err := position()
+		if err != nil {
+			return err
+		}
+		report(sql, arguments, took, after-before)
+	}
+	return nil
 }
