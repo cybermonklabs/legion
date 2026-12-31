@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -122,10 +123,10 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(refused, apitest.RawDispatchRequest(http.MethodPost, "/api/v1/asks/"+id+"/rewrites", row.body, "alice"))
-		code, text := testserver.RefusalOf(t, refused)
+		refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, refused)
 		for _, name := range row.names {
-			if refused.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(text, name) {
-				t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, code, text, name)
+			if refused.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" || !strings.Contains(refusal.Error, name) {
+				t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, refusal.Code, refusal.Error, name)
 			}
 		}
 		if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
@@ -136,6 +137,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		t.Fatalf("the refused Rewrites asked the model %d times, want none", asked)
 	}
 
+	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct{ name, body string }{{"an empty body", ""}, {"white space alone", " \n\t "}} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		started := httptest.NewRecorder()
@@ -143,6 +145,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		if started.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s, want 202", row.name, started.Code, started.Body.String())
 		}
+		contract.Hold(t, rewrites, started)
 		if answer := apitest.DecodeBody[askroutes.AskRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
 			t.Fatalf("%s answered %+v, want a run started with no instructions", row.name, answer)
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -466,6 +467,12 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		revision++
 		return rig.PublishRevision(t, project, new(apitest.BrokerTestSession), revision)
 	}
+	readController := func(t *testing.T) apitest.ControllerAPIRecord {
+		t.Helper()
+		read := rig.AsPerson(t, http.MethodGet, path, nil)
+		apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
+		return apitest.ControllerAPIRecord(apitest.DecodeBody[legion.ProjectControllerRecordForTest](t, read))
+	}
 
 	bound := bind(t)
 	payloadcases.RequireNewest(t, rig.Database.Pool, apitest.RecordedPayloads+"project.controller_changed-writer-first-controller.json", map[string]any{
@@ -476,7 +483,12 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		send clearRequest
 	}{
 		{"a worker of the project", brokerToken("phase")},
-		{"a worker of the project on /api/v2", brokerTokenOn("phase", "/api/v2/projects/"+project+"/controller")},
+		{"a worker of the project on /api/v2", func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			answer := brokerTokenOn("phase", "/api/v2/projects/"+project+"/controller")(t, body)
+			testserver.NewTourContract(t).HoldStatusOrDefault(t, testserver.TableRoute(t, "PUT /api/v2/projects/{key}/controller"), answer)
+			return answer
+		}},
 		{"the project's controller", brokerToken("controller")},
 		{"another project's daemon", brokerToken("daemon-" + apitest.OtherControllerProject)},
 		{"the daemon's session without legion-status", brokerToken("without-legion-status")},
@@ -486,8 +498,11 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		t.Run("refused/"+refused.name, func(t *testing.T) {
 			before := rig.ControllerChanges(t, project)
 			answer := refused.send(t, map[string]any{"session": nil, "revision": revision + 1})
-			apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
-			requireControllerRecord(t, rig.ReadController(t, project), new(apitest.BrokerTestSession), bound.WrittenAt, new(revision))
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, answer)
+			if answer.Code != http.StatusForbidden || refusal.Code != apicode.RoleHolderForbidden.V1Name() {
+				t.Errorf("status=%d body=%s, want 403 %s", answer.Code, answer.Body.String(), apicode.RoleHolderForbidden.V1Name())
+			}
+			requireControllerRecord(t, readController(t), new(apitest.BrokerTestSession), bound.WrittenAt, new(revision))
 			if after := rig.ControllerChanges(t, project); after != before {
 				t.Errorf("a refused clear appended %d controller change events", after-before)
 			}
@@ -527,7 +542,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 			})
 			stored := rig.StoredControllerWrittenAt(t, project)
 			requireControllerRecord(t, apitest.ControllerAPIRecord(record), nil, stored, new(revision))
-			requireControllerRecord(t, rig.ReadController(t, project), nil, stored, new(revision))
+			requireControllerRecord(t, readController(t), nil, stored, new(revision))
 			if after := rig.ControllerChanges(t, project); after != before+1 {
 				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)
 			}

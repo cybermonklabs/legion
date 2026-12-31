@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -107,7 +108,7 @@ func requireChildStatusUnchanged(t *testing.T, rig *testserver.LegionStatusRig, 
 
 func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder, code, reason string) {
 	t.Helper()
-	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 	if response.Code != http.StatusForbidden || refusal.Code != code || !strings.Contains(strings.ToLower(refusal.Error), reason) {
 		t.Errorf("status=%d body=%s; want 403 %s naming %q", response.Code, response.Body.String(), code, reason)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -126,21 +127,32 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 }
 
 func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
 	daemon := rig.Class("the project's daemon", rig.Daemon)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	contract, route := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodPatch, "/issues/{key}")
 	judged := func(state string, want apitest.MatrixWant) {
 		t.Helper()
 		var sequence int64
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
 			t.Fatal(err)
 		}
-		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, map[string]any{"expected_sequence": sequence, "check_admission": true})
+		body := map[string]any{"expected_sequence": sequence, "check_admission": true}
+		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, body)
 		if step.Verdict != want.Verdict || step.Code != want.Code {
 			t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", state, step, want, call.Status, call.Body)
 		}
 		apitest.RequireStepAsCall(t, state, step, call, want)
+		answer := apitest.WantStatus(t, state+", sent again", rig.Serve(daemon.Request(t, http.MethodPatch, "/api/v2/issues/"+key, body)), call.Status)
+		contract.HoldStatusOrDefault(t, route, answer)
+		if want.Verdict != "denied" {
+			return
+		}
+		if refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, answer); refusal.Code != want.Code || refusal.Error != step.Message {
+			t.Errorf("%s: the call was refused %+v, want %s with the step's words %q", state, refusal, want.Code, step.Message)
+		}
 	}
 	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})

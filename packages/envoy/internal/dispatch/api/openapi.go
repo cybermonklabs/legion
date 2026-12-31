@@ -790,6 +790,7 @@ type RouteFacts struct {
 	Tagged            bool
 	ReportsRecipients bool
 	AmbiguousID       bool
+	DeletedDocument   bool
 	Problem           bool
 }
 
@@ -1007,7 +1008,8 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
-		Problem: route.RefusalFormForAPI() == apirefusal.V2Problem,
+		DeletedDocument: route.AnswersDeletedDocument(),
+		Problem:         route.RefusalFormForAPI() == apirefusal.V2Problem,
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")
@@ -1542,7 +1544,7 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID) {
+	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID, facts.DeletedDocument) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}

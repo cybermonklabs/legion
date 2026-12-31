@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
@@ -19,12 +21,16 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	routes := []struct{ path, suffix string }{{"/api/v1/projects", "1"}, {"/api/v2/projects", "2"}}
+	contract, v2Route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/projects")
 
 	created := func(path, key string, stored *string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]string{"key": key, "name": key}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", key, path, response.Code, response.Body.String())
+		}
+		if path == v2Route.Pattern {
+			contract.Hold(t, v2Route, response)
 		}
 		var rows int
 		var setting *string
@@ -77,7 +83,10 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		key := "HELD" + route.suffix
 		apitest.SeedExec(t, database, "a row for a key no project holds", `insert into project_rank_orders (project_key, rank_order) values ($1, 'board_rank_alone')`, key)
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, route.path, map[string]string{"key": key, "name": key}, "alice")
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "PROJECT_EXISTS" {
+		if route.path == v2Route.Pattern {
+			contract.HoldStatusOrDefault(t, v2Route, response)
+		}
+		if refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response); response.Code != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
 			t.Errorf("create %s at %s over a stored row: status=%d body=%s, want 409 PROJECT_EXISTS", key, route.path, response.Code, response.Body.String())
 		}
 		var projects, events int
@@ -106,6 +115,11 @@ func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 		}
 		if path == v2Route.Pattern {
 			contract.Hold(t, v2Route, response)
+			if answer := apitest.DecodeBody[access.ProjectV2ForTest](t, response); answer.Key != key || answer.Name != key {
+				t.Errorf("create %s at %s answered %+v, want the created project", key, path, answer)
+			}
+		} else if answer := apitest.DecodeBody[access.CreatedProjectForTest](t, response); answer.Key != key || answer.Name != key {
+			t.Errorf("create %s at %s answered %+v, want the created project", key, path, answer)
 		}
 		if answered, ok := apitest.DecodeBody[map[string]json.RawMessage](t, response)["visibility"]; ok {
 			t.Errorf("create %s at %s answered visibility %s, which a project read does not answer", key, path, answered)

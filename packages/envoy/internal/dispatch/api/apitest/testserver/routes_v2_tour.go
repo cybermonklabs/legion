@@ -219,7 +219,12 @@ type TourContract struct {
 
 func NewTourContract(t *testing.T) *TourContract {
 	t.Helper()
-	contract, err := loadTourContract(api.OpenAPIV2DocumentPath)
+	return NewTourContractOf(t, core.ApiV2ForTest)
+}
+
+func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
+	t.Helper()
+	contract, err := loadTourContract(api.OpenAPIDocumentPathOfForTest(version))
 	if err != nil {
 		t.Fatal(err)
 	}

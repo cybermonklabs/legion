@@ -746,7 +746,9 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 	}
 	t.Run("a command path no binding holds", func(t *testing.T) {
 		const command = "issue no-such-command"
-		answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil).Answer
+		answered := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil)
+		contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, answered.Response)
+		answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, answered.Response)
 		if answer.Command != command || answer.Decision != "at-call" || len(answer.Steps) != 0 ||
 			len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "NO_DECLARATION" || answer.Gaps[0].Input != command {
 			t.Errorf("%s answered %+v, want decision at-call and one NO_DECLARATION gap naming the command", command, answer)

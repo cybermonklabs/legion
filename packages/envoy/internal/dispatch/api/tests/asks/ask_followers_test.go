@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -42,9 +43,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	commentID := apitest.DecodeBody[struct {
-		ID string `json:"id"`
-	}](t, comment).ID
+	commentID := apitest.DecodeBody[core.CommentWriteResponseForTest](t, comment).ID
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Follower notes", "# Notes")
 	const sessionA, sessionB = "session-follower-a", "session-follower-b"
 	callerA, callerB := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)
@@ -53,6 +52,8 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	rig.Broker.Says("follower-a", answerA)
 	rig.Broker.Says("follower-b", answerB)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
+	contract := testserver.NewTourContract(t)
+	pathPattern := strings.NewReplacer(askID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
 	for _, route := range []struct {
 		name, method, target, event, code string
 		status                            int
@@ -75,10 +76,20 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 				contracts.DispatchDocumentSubject(document.Project, document.Slug, ">"),
 			}
 			listener.Mu.Unlock()
+			keyed := strings.HasPrefix(route.target, "/api/v2/")
+			var declared core.ApiRouteForTest
+			if keyed {
+				declared = testserver.TableRoute(t, route.method+" "+pathPattern.Replace(route.target))
+			}
 			send := func(caller *testserver.BrokerCaller, token, key string) *httptest.ResponseRecorder {
+				t.Helper()
 				request := caller.Presenting(t, route.method, route.target, token, body)
 				request.Header.Set(contracts.IdempotencyKeyHeader, key)
-				return rig.Serve(request)
+				response := rig.Serve(request)
+				if keyed {
+					contract.HoldStatusOrDefault(t, declared, response)
+				}
+				return response
 			}
 			events := func() int64 {
 				return apitest.CountRows(t, rig.Database, `
@@ -89,9 +100,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			refused := func(when string, response *httptest.ResponseRecorder) {
 				t.Helper()
-				var answer apitest.RefusalAnswer
-				err := json.Unmarshal(response.Body.Bytes(), &answer)
-				if response.Code != http.StatusForbidden || err != nil || answer.Code != route.code {
+				if refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
 					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
 				}
 				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
@@ -110,7 +119,6 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 
 			heldKey := route.name + "-held"
 			wantRows, wantEcho := int64(0), ""
-			keyed := strings.HasPrefix(route.target, "/api/v2/")
 			if keyed {
 				wantRows, wantEcho = 1, heldKey
 			}
@@ -127,10 +135,13 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			if after := events(); after != before+1 {
 				t.Fatalf("the path's session left %d matching events, want %d", after, before+1)
 			}
-			if route.status == http.StatusOK {
+			switch route.status {
+			case http.StatusOK:
 				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || follower.Since.IsZero() {
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
+			case http.StatusAccepted:
+				apitest.DecodeBody[core.UnsubscribeAnswer](t, success)
 			}
 			wrong := send(callerA, "follower-a", heldKey)
 			refused("another proved session with its owner's held key", wrong)

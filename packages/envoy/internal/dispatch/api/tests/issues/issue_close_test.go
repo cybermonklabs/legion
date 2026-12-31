@@ -685,18 +685,25 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 			}
 		}
 	}
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+	requestClose := func() *httptest.ResponseRecorder {
+		t.Helper()
+		response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		contract.HoldStatusOrDefault(t, route, response)
+		return response
+	}
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	if rig.Status(t) == "done" {
 		t.Fatalf("the refused close closed %s", rig.Issue)
 	}
 	write("closed", "")
 	wantPublished("closed", 1)
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	write("merged", apitest.MergeCommit)
 	wantPublished("merged", 2)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, requestClose(), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
@@ -830,21 +837,28 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				joiner = &other
 			}
 			apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, joiner, true)
+			contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+			requestClose := func(t *testing.T) *httptest.ResponseRecorder {
+				t.Helper()
+				response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+				contract.HoldStatusOrDefault(t, route, response)
+				return response
+			}
 			t.Run("pending without a plan", func(t *testing.T) {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
+				testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing,
 					"acme/widgets#1358", "merged through acme/widgets#1360")
 			})
 			plan := map[string]any{"tasks": []any{apitest.CloseTask("input", map[string]any{"merges": true})}}
 			apitest.WantStatus(t, "register the input task's plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
 			rig.SeedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, apitest.CloseRepo))
 			t.Run("pending with a plan", func(t *testing.T) {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
+				testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing,
 					"input", "merged through acme/widgets#1360")
 			})
 			apitest.FinishJoinedPull(t, rig.Database)
 			if joiner != nil {
 				t.Run("terminal row without the owning issue's finalization", func(t *testing.T) {
-					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "input")
+					testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing, "input")
 					tx, err := rig.Database.Pool.Begin(t.Context())
 					if err != nil {
 						t.Fatal(err)
@@ -860,7 +874,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 					if err := tx.Commit(t.Context()); err != nil {
 						t.Fatal(err)
 					}
-					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "input")
+					testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing, "input")
 				})
 				now := time.Now().UTC()
 				terminal := apitest.WithTestPullIDs(delivery.PullRequestHead{
@@ -874,7 +888,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				}
 			}
 			t.Run("delivered", func(t *testing.T) {
-				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, requestClose(t), core.CloseOutcomeClosedForTest)
 			})
 		})
 	}

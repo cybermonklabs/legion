@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -174,6 +175,8 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	caller := testserver.NewBrokerCaller(t)
 	const token = "unsub-report-session-token"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+	contract := testserver.NewTourContract(t)
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 
 	own := core.IssueOwnerForTest(fixture.Issue)
 	user := model.Actor{Kind: "user", ID: "alice"}
@@ -193,6 +196,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	if first.Code != http.StatusNoContent {
 		t.Fatalf("first report: status=%d body=%s, want 204", first.Code, first.Body.String())
 	}
+	contract.Hold(t, reportRoute, first)
 
 	live := testwait.Receive(t, "the report event on the browser feed", feed)
 	if live.Type != "subscription.removed" || live.IssueKey == nil || *live.IssueKey != fixture.Issue {
@@ -248,6 +252,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	if repeat.Code != http.StatusNoContent {
 		t.Fatalf("repeat report: status=%d body=%s, want 204", repeat.Code, repeat.Body.String())
 	}
+	contract.Hold(t, reportRoute, repeat)
 	if n := countReports(req.ID); n != 1 {
 		t.Fatalf("report count after repeat PUT = %d, want 1", n)
 	}
@@ -289,6 +294,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 		if resp.Code != http.StatusNoContent {
 			t.Fatalf("concurrent report %d: status=%d body=%s, want 204", i+1, resp.Code, resp.Body.String())
 		}
+		contract.Hold(t, reportRoute, resp)
 	}
 	if n := countReports(req2.ID); n != 1 {
 		t.Fatalf("report count after two concurrent PUTs = %d, want 1", n)
@@ -405,6 +411,7 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 	`, fixture.Issue).Scan(&issueCreatedID); err != nil {
 		t.Fatalf("find issue.created event: %v", err)
 	}
+	contract, reportRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	ctx := context.Background()
 	holder, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -452,10 +459,11 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 				}
 				return false
 			})
-			code, _ := testserver.RefusalOf(t, resp)
-			if resp.Code != http.StatusNotFound || code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
+			contract.HoldStatusOrDefault(t, reportRoute, resp)
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, resp)
+			if resp.Code != http.StatusNotFound || refusal.Code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
 				t.Fatalf("PUT %s: status=%d code=%q body=%s, want 404 UNSUBSCRIBE_REQUEST_NOT_FOUND",
-					path, resp.Code, code, resp.Body.String())
+					path, resp.Code, refusal.Code, resp.Body.String())
 			}
 		})
 	}
@@ -483,43 +491,46 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 	listPath := "/api/v2/agents/" + apitest.BrokerTestSession + "/unsubscribe-requests"
 	reportPath := listPath + "/" + fmt.Sprintf("dispatch-%d", req.ID) + "/report"
 
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	for _, tc := range []struct {
-		name string
-		send func() *httptest.ResponseRecorder
+		name  string
+		route core.ApiRouteForTest
+		send  func() *httptest.ResponseRecorder
 	}{
 		{
-			name: "GET by another proven session",
+			name: "GET by another proven session", route: listRoute,
 			send: func() *httptest.ResponseRecorder {
 				return rig.Serve(otherCaller.Presenting(t, http.MethodGet, listPath, otherToken, nil))
 			},
 		},
 		{
-			name: "GET by shared token naming another session",
+			name: "GET by shared token naming another session", route: listRoute,
 			send: func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, rig.Handler, http.MethodGet, listPath+"?session=ses_intruder", nil, "agent-token")
 			},
 		},
 		{
-			name: "GET by person cookie",
+			name: "GET by person cookie", route: listRoute,
 			send: func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, listPath, nil, "alice")
 			},
 		},
 		{
-			name: "PUT by another proven session",
+			name: "PUT by another proven session", route: reportRoute,
 			send: func() *httptest.ResponseRecorder {
 				return rig.Serve(otherCaller.Presenting(t, http.MethodPut, reportPath, otherToken, nil))
 			},
 		},
 		{
-			name: "PUT by shared token naming another session",
+			name: "PUT by shared token naming another session", route: reportRoute,
 			send: func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, rig.Handler, http.MethodPut, reportPath,
 					map[string]any{"actor": map[string]any{"kind": "session", "id": "ses_intruder"}}, "agent-token")
 			},
 		},
 		{
-			name: "PUT by person cookie",
+			name: "PUT by person cookie", route: reportRoute,
 			send: func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodPut, reportPath, nil, "alice")
 			},
@@ -527,8 +538,9 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := tc.send()
-			if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusForbidden || code != apicode.SessionScope.Name() {
-				t.Fatalf("%s: status=%d code=%q body=%s, want 403 %s", tc.name, resp.Code, code, resp.Body.String(), apicode.SessionScope.Name())
+			contract.HoldStatusOrDefault(t, tc.route, resp)
+			if refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
+				t.Fatalf("%s: status=%d code=%q body=%s, want 403 %s", tc.name, resp.Code, refusal.Code, resp.Body.String(), apicode.SessionScope.Name())
 			}
 		})
 	}
@@ -537,7 +549,7 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 	if stillOpen.Code != http.StatusOK {
 		t.Fatalf("owner GET after refusals: status=%d body=%s", stillOpen.Code, stillOpen.Body.String())
 	}
-	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), stillOpen)
+	contract.Hold(t, listRoute, stillOpen)
 	if page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, stillOpen); page.Total != 1 || page.Items[0].EventID != fmt.Sprintf("dispatch-%d", req.ID) {
 		t.Fatalf("request did not stay open after refusals: %+v", page)
 	}
