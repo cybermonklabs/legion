@@ -2538,6 +2538,8 @@ A refusal names each server, each account and the kind of what differs:
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
 So a deploy that compares opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
+One store escapes this at `first-hold`: a session listener of the hub without `streamsOperatorMade` makes `ENVOY_NOTIFICATIONS` where it is missing, and it does not wait for the comparison.
+Set `streamsOperatorMade: true` in a deploy before the first `accountLayout`.
 
 |Input|Value|
 |---|---|
