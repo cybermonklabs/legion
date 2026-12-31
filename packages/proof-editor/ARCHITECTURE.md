@@ -125,6 +125,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
+- A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
+  The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
+  While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).
+  The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
+  For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
+  A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
+  Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
+  The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.
+
 ## Build and deploy
 
 There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
