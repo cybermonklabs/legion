@@ -40,9 +40,22 @@ import { expectTimeout } from "./expect-timeout";
 import { binaryB, type DispatchProcess, entryChunkOf, webDistOf } from "./harness-processes";
 import { issuePage } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { hasSavedEdit, rowName, type SavedEditDocument, storedRows } from "./kept-edits";
+import {
+  admissionMeetsRemoval,
+  answerOf,
+  hasSavedEdit,
+  keptEditEntry,
+  missingSavedEdits,
+  openedOffline,
+  openKeptEditsFromInbox,
+  removedDocument,
+  rowName,
+  rowsStay,
+  type SavedEditDocument,
+  storedRows,
+} from "./kept-edits";
 import { outage } from "./keyed-writes";
-import { restoreProcesses, startProcess, stopProcess } from "./process-control";
+import { registeredInstance, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { documentSockets, matchProxyResponse } from "./proxy-client";
 import { databaseUrl, sql } from "./psql";
 import type { CapturedAnswers, ProxiedRequest } from "./round-robin-proxy";
@@ -187,6 +200,75 @@ function rollbackMigrationDelta(previous: string, servedHead: string) {
 
 export async function rollback({ browser }: { browser: Browser }): Promise<void> {
   await runRollback(browser, false);
+}
+
+export async function rollbackKeepsSavedEdits({ browser }: { browser: Browser }): Promise<void> {
+  test.setTimeout(60_000);
+  if (binaryB === undefined) unknown("Dispatch B has no rollback executable");
+  const previous = await observePreviousRelease(binaryB);
+  const previousEntry = entryChunkOf(join(dirname(binaryB), "web"));
+  const [document] = await savedEditDocuments("Saved edits through a rollback", ["Rollback notes"]);
+  if (document === undefined) throw new Error("rollback needs a written document");
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const current = await openedOffline(context, document);
+    await pinContext(context, "b", "b");
+    const earlier = await openedOffline(context, document);
+    const entryScript = 'head > script[type="module"][src^="/assets/"]';
+    const currentEntry = entryChunkOf(webDistOf("a"));
+    await expect(current.page.locator(entryScript)).toHaveAttribute("src", currentEntry);
+    await expect(earlier.page.locator(entryScript)).toHaveAttribute("src", previousEntry);
+
+    const currentText = "Typed in the current build.";
+    const previousText = "Typed in the previous release.";
+    const currentRows = await current.type(currentText);
+    const previousRows = await earlier.type(previousText);
+    const saved = [...currentRows, ...previousRows];
+    expect(
+      await missingSavedEdits(earlier.page, document.id, saved),
+      "both builds saved their offline typing"
+    ).toEqual([]);
+    await current.page.close();
+    await earlier.page.close();
+
+    const previousPage = await context.newPage();
+    try {
+      await stopProcess("a");
+      const instance = registeredInstance("b");
+      await expect
+        .poll(
+          async () =>
+            (await readLiveFleet(sql)).map(({ commit, instance }) => ({ commit, instance })),
+          { message: "the supported previous release is the only live server", timeout: 16_000 }
+        )
+        .toEqual([{ commit: previous, instance }]);
+      const answer = await admissionMeetsRemoval(previousPage, document.id, () =>
+        previousPage.goto(document.path)
+      );
+      const { code } = await answerOf(answer);
+      expect(code, "the previous release's text read gets the missing-document answer").toBe(
+        "404 ARTIFACT_TEXT_NOT_FOUND"
+      );
+      await expect(previousPage.locator(entryScript)).toHaveAttribute("src", previousEntry);
+      await expect(removedDocument(previousPage)).toBeVisible();
+      await rowsStay(
+        previousPage,
+        document.id,
+        saved,
+        "the previous release's 404 keeps both builds' saved rows"
+      );
+    } finally {
+      await restoreProcesses();
+    }
+
+    await pinContext(context, "a", "a");
+    const panel = await openKeptEditsFromInbox(previousPage, document.id);
+    await expect(previousPage.locator(entryScript)).toHaveAttribute("src", currentEntry);
+    await expect(keptEditEntry(panel, currentText)).toBeVisible();
+    await expect(keptEditEntry(panel, previousText)).toBeVisible();
+  } finally {
+    await context.close();
+  }
 }
 
 export async function rollbackS1Merge({ browser }: { browser: Browser }): Promise<void> {
