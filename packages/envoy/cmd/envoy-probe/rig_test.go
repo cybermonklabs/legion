@@ -75,7 +75,7 @@ func startStack(t *testing.T, machine string) *stack {
 	t.Helper()
 	server, url := testnats.Start(t)
 	token := id.New()
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: token})
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: token, FinishedPrivateProjects: true})
 	listener.WaitForOutput(t, listenerReady)
 	t.Cleanup(func() {
 		if t.Failed() {
