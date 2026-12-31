@@ -30,7 +30,7 @@ _SEPARATE_TESTS = {
     "lifecycle-start-cli": ["--timeout=40000"],
     "lifecycle-stop-cli": ["--timeout=40000"],
     "lifecycle-write-grants": [],
-    "lifecycle-write-grants-question-release": [],
+    "wake-report-limit": [],
     "wake-source-reports": ["--timeout=45000"],
 }
 
@@ -42,7 +42,6 @@ _GROUPED_TEST_FILES = {
     "lifecycle-config": [
         "__tests__/ledger-file.test.ts",
         "__tests__/lifecycle-config.test.ts",
-        "__tests__/wake-report-limit.test.ts",
     ],
 }
 
