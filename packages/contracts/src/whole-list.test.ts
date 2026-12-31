@@ -83,8 +83,8 @@ test("a list that changes during each of three readings is an error in the calle
 test.each([[null], [{}], [{ items: [] }], [{ items: "none", total: 0 }], [[]]])(
   "an answer that is no page is an error: %j",
   async (answer) => {
-    await expect(
-      everyRow<Row>(async () => answer as never, idOf, KEPT_CHANGING)
-    ).rejects.toThrow("Dispatch returned an invalid list.");
+    await expect(everyRow<Row>(async () => answer as never, idOf, KEPT_CHANGING)).rejects.toThrow(
+      "Dispatch returned an invalid list."
+    );
   }
 );
