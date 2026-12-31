@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger].
+"""Run ci-required.py BASE_SHA TESTED_SHA [required|larger|medium] from the tested checkout.
+
+Required mode needs GITHUB_WORKSPACE to point to the comparison base checkout.
 
 ci-required.py graph-key SHA prints the key of SHA's inputs of the Bazel graph of the tests that the selection takes
 from a graph (dispatch_graph), and ci-required.py graph-saved SHA prints true when the graph in the file that
 LEGION_DISPATCH_GRAPH names has those inputs. ci-required.py graph SHA, with GITHUB_WORKSPACE checked out at SHA, writes
 the graph of SHA to that file unless it has them already, for selections whose comparison base has those inputs.
 ci-required.py graph-check SHA then fails when that graph does not hold DISPATCH_TEST_INPUTS, GRAPH_FILE_READERS or
-GRAPH_GAPS."""
+GRAPH_GAPS.
+"""
 
 import ast
 import hashlib
@@ -149,6 +152,8 @@ FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
+AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
+AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
@@ -161,6 +166,7 @@ RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
+    AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
@@ -244,6 +250,19 @@ def build_service():
     return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
 
 
+def head_startup():
+    """Build and test's Bazel startup options, for a query in the tested checkout.
+
+    Build and test signs in to the build service when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE,
+    the same switch) and the job may request an OIDC token, and then ci-build-and-test.sh gives its Bazel server an
+    8 GiB heap. A query here starts that checkout's server first, so with the same option Bazel keeps that server for
+    the tests instead of restarting it. The plan's switch (build_service) decides the selection, not this.
+    """
+    signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+        os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+    return ['--host_jvm_args=-Xmx8g'] if signs_in else []
+
+
 def tree_files(commit):
     definitions, paths = {}, {}
     for entry in git('ls-tree', '-rtz', '--full-tree', commit).split('\0')[:-1]:
@@ -299,7 +318,7 @@ def is_proof_selection_input(path):
         parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
-def changed_inputs(base, head):
+def changed_inputs(base, head, *, exclude_docs=False):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
     if git('rev-parse', 'HEAD').strip() != head:
@@ -348,10 +367,14 @@ def changed_inputs(base, head):
                 sys.exit(f'No regular BUILD file owns {path!r}')
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
+            guide = is_guide(path, package)
+            if exclude_docs and (guide or PurePosixPath(path).name == 'README.md' or
+                                 (path.startswith('docs/') and path.endswith(('.md', '.mdx')))):
+                continue
             packages.add(package)
             if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
                 script_tests.add('broker_role_inputs_test')
-            if is_guide(path, package):
+            if guide:
                 script_tests.add('bun_test_semantic_line_breaks_guides')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
@@ -406,6 +429,8 @@ def related_targets(changed, definitions, script_tests):
         targets.update({plugin: RELATED_TESTS[plugin] for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
+    if any(within(name, AGENT_SESSION) for name in changed):
+        targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if GRANT in changed:
@@ -522,11 +547,12 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
-        sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
+        sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
-    loaded, labels = set(), set()
-    for row, entry in query_rows(query, cwd=cwd, attrs='tags'):
+    query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
+    loaded, labels, skipped = set(), set(), {}
+    for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
@@ -542,15 +568,20 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             if rule['ruleClass'].endswith('_test'):
                 labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
-            tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in related or extra) and not any(
-                'manual' in attr.get('stringListValue', []) for attr in tags
-            ):
-                labels.add(label)
+            tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
+                    for tag in attr.get('stringListValue', [])}
+            if (package in changed or label in related or extra) and 'manual' not in tags:
+                blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
+                if blocked:
+                    skipped[label] = ', '.join(sorted(blocked))
+                else:
+                    labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
     if packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
+    for label, tags in sorted(skipped.items()):
+        print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
 
 
@@ -574,14 +605,14 @@ def refuse_missing_extra_tests(missing):
                  'while keeping the old one. Remove the old test in a second merge.')
 
 
-def query_rows(query, *, cwd=None, attrs='', rule_inputs=False):
+def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
     """Bazel's rows for a query, each as its text and its object: from the comparison base's Bazel when cwd is the
-    base's checkout."""
+    base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup)."""
     bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
     rows = subprocess.check_output([
-        bazel, 'query', '--package_path=%workspace%', '--nokeep_going', '--order_output=no',
-        '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
-        *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), query,
+        bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
+        '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
+        *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, query,
     ], cwd=cwd, text=True)
     return [(row, json.loads(row)) for row in rows.splitlines()]
 
@@ -863,9 +894,9 @@ def gazelle_changed(base, head):
 
 
 def select(base, head, mode='required'):
-    status_pipe = vet_status_pipe()
+    status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, dispatch_inputs, script_tests) = changed_inputs(base, head)
+     notes_changed, dispatch_inputs, script_tests) = changed_inputs(base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole = set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
@@ -897,7 +928,7 @@ def select(base, head, mode='required'):
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                               triggered.keys())
     workspace_tests = ()
-    if workspace_changed(base, head):
+    if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode, related=related | guarded,
                           extra_tests=extra_tests.union(workspace_tests))
@@ -937,7 +968,12 @@ if __name__ == '__main__':
         print(graph_inputs(full_hash(sys.argv[2]))[1])
     elif len(sys.argv) == 3 and sys.argv[1] == 'graph-saved':
         print('true' if saved_graph_serves(sys.argv[2]) else 'false')
-    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
+    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger', 'medium')):
         sys.exit(__doc__)
     else:
-        select(*sys.argv[1:])
+        try:
+            select(*sys.argv[1:])
+        except (SystemExit, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+            if sys.argv[3:] != ['medium']:
+                raise
+            sys.exit(f'UNKNOWN: {error}')

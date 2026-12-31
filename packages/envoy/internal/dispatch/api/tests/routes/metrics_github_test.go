@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -899,4 +900,23 @@ func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wai
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
+}
+
+// TestASnippetWaitOfNoKnownOperationCountsAsOther: the series of a started server names no operation
+// outside its fixed list, and a server that keeps no metrics takes a wait all the same.
+func TestASnippetWaitOfNoKnownOperationCountsAsOther(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Metrics: registry})
+	for _, each := range []*dispatchapi.ServerForTest{served, testserver.DirectServer(core.Deps{})} {
+		dispatchapi.ServerTimeGitHubSnippetWaitForTest(each, "acme/widgets/alice/ghu_private")()
+	}
+	for operation, want := range map[string]float64{"refresh_token": 0, "recheck_authority": 0, "other": 1} {
+		if count := apitest.GitHubSnippetWaitValue(t, registry, "_count", `operation="`+operation+`"`); count != want {
+			t.Errorf("operation %s holds %v waits, want %v", operation, count, want)
+		}
+	}
+	if text := apitest.Scrape(t, registry); strings.Contains(text, "ghu_private") {
+		t.Errorf("the wait series names an operation outside its list:\n%s", text)
+	}
 }
