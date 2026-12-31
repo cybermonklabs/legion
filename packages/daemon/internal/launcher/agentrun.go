@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -218,6 +220,20 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: said, Stderr: said,
 	}); err != nil {
 		return fmt.Errorf("%w: %s", err, said.text())
+	}
+	return nil
+}
+
+// prepareVolume has the role itself make the directories that its environment names for temporary files and
+// caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
+// only where a role can write.
+func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
+	if argv == nil {
+		return nil
+	}
+	if err := h.Run(ctx, agentrun.Command{Argv: argv, Environment: env}); err != nil {
+		return fmt.Errorf("make the directories and the gh extensions of the role on the pod's volume: %w", err)
 	}
 	return nil
 }
@@ -645,6 +661,10 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			close(active.runEnded)
 		}
 	}()
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if err := host.prepareVolume(life, env); err != nil {
+		return err
+	}
 	var err error
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
@@ -658,7 +678,6 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
-	host := &agentHost{m: m, generation: command.Generation, active: active}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
