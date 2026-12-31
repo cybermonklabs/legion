@@ -154,12 +154,12 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			kind: "check result id", method: http.MethodPost,
+			kind: "check result id", method: http.MethodPut,
 			path: func(p apitest.ProjectFixture, spell func(string) string) string {
-				return "/api/v1/results/" + spell(p.Result) + "/retract"
+				return "/api/v2/results/" + spell(p.Result) + "/state"
 			},
-			body:          map[string]any{"reason": "The run was against the wrong commit."},
-			handlerAnswer: http.StatusCreated,
+			body:          map[string]any{"state": "retracted", "reason": "The run was against the wrong commit."},
+			handlerAnswer: http.StatusOK,
 			uuidAddressed: true,
 		},
 	}

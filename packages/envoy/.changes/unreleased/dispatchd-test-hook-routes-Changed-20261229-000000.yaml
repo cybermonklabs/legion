@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   The production build of Dispatch's server (`envoy-dispatch`) compiles no test hook route: each
-  hook path under `/api/v1` and `/api/v2/_test/` answers 404. The server built with `-tags testhooks`
-  (`dispatchd-test`) serves them. `envoy-dispatch openapi` writes the two public documents with no
+  hook path answers 410 under `/api/v1` and 404 under `/api/v2/_test/`. The server built with
+  `-tags testhooks` (`dispatchd-test`) serves them. `envoy-dispatch openapi` writes the two public documents with no
   hook, and `dispatchd-test openapi` also writes the hooks' own document,
   `packages/contracts/schemas/dispatch-openapi-test-hooks/`.
 time: 2026-12-29T00:00:00Z
