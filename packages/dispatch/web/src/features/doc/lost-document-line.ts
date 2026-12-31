@@ -7,6 +7,7 @@ import {
   held,
   heldKeysNow,
   onHeldKeys,
+  pageStillDraws,
   shownPlaceOf,
 } from "../shell/typing-hold";
 import { wordsOf } from "./HeldKeysLine";
@@ -15,9 +16,6 @@ const LOOK = `fixed inset-x-2 top-2 ${NOTICE_LAYER} mx-auto w-fit max-w-md round
 
 let region: HTMLElement | undefined;
 
-/** Shows the line of a hold at the head of the page where its document has left the page whole, and
- *  its own line with it. The region stands before that, while a document or a hold does, because a
- *  screen reader reads out only what changes in a region that it already knows. */
 export function drawLostDocumentLine(): void {
   if (region === undefined) {
     region = document.createElement("div");
@@ -36,7 +34,9 @@ export function drawLostDocumentLine(): void {
   region.toggleAttribute(HELD_KEYS_LINE, lost);
   if (lost) region.setAttribute("role", "status");
   else region.removeAttribute("role");
-  const words = document.createElement("p");
-  words.textContent = wordsOf("closed");
-  region.replaceChildren(...(lost ? [words] : []));
+  const words = lost ? wordsOf(pageStillDraws() ? "coming back" : "closed") : "";
+  if (region.textContent === words) return;
+  const line = document.createElement("p");
+  line.textContent = words;
+  region.replaceChildren(...(lost ? [line] : []));
 }
