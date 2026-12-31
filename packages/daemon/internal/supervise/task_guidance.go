@@ -22,8 +22,7 @@ const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the origin
 	"Record the earlier pass, cleanup commit, report and negative control. Read CI at the new head. " +
 	"The next deciding role that did not make the new head decides which results still apply."
 
-// StepGuidance says how to do the step of the task, or "" where the task names none.
-func (d Delivery) StepGuidance() string {
+func (d Delivery) stepGuidance() string {
 	if d.RetroRun > 0 {
 		return workerTaskGuidance
 	}

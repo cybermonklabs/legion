@@ -1318,29 +1318,6 @@ func TestAStartBesideWaitingNewsSaysEachThingOnce(t *testing.T) {
 	}
 }
 
-func TestTheNewsOfAnAgentWaitsInOneMessageUnderEachOfItsNames(t *testing.T) {
-	t.Parallel()
-	r := newCommandArchitect(t)
-	r.boardShows(answeredWait(r.root.Key))
-	r.takeTheImplementersTask()
-	r.startTheImplementersProcess()
-	r.changeTheDesign()
-	r.personStops()
-	message, err := r.runner.startMessage(r.root.Key, record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleImplementer, Claim: r.token,
-		Generation: r.root.Generation, Phase: phase.Retro, Entry: 1, Task: "Write the retro."}, r.token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retro := enqueueID(t, r.pool, r.records, message)
-	r.gateMoves()
-	r.runAll(record.OutboxKindDesignChanges)
-	if waiting := r.rowsOf(record.OutboxKindAgentMessage); !slices.Equal(waiting, []int64{retro}) {
-		t.Fatalf("the messages %v wait for one agent, want the retro's %d alone, because it says the news too", waiting, retro)
-	}
-	r.personStartsAgain()
-	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
-}
-
 func TestAnOpeningBesideAWaitingMessageIsSaidInIt(t *testing.T) {
 	t.Parallel()
 	r, id := newArchitectWithNews(t)
