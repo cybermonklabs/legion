@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 var ErrMessageMissing = Errorf(apicode.MessageNotFound, "message not found")
@@ -103,7 +102,7 @@ func (sight attemptSight) shown(attempt model.MessageDelivery) (model.MessageDel
 		attempt.ReplyID = nil
 	}
 	if sight.reasonHidden && attempt.Error != nil {
-		reason := frameprojects.HiddenDeliveryError
+		reason := contracts.HiddenDeliveryCause
 		attempt.Error = &reason
 	}
 	return attempt, true
@@ -124,7 +123,7 @@ func (sight attemptSight) kept(stored []byte) ([]byte, error) {
 		}
 		return err
 	}
-	if err := errors.Join(hide(sight.answerHidden, "reply_id", nil), hide(sight.reasonHidden, "error", frameprojects.HiddenDeliveryError)); err != nil {
+	if err := errors.Join(hide(sight.answerHidden, "reply_id", nil), hide(sight.reasonHidden, "error", contracts.HiddenDeliveryCause)); err != nil {
 		return nil, err
 	}
 	return contracts.EncodeInStoredOrder(stored, members)

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 type messageCaller struct {
@@ -468,7 +467,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		holds := func(what string, response *httptest.ResponseRecorder, reads bool) {
 			t.Helper()
 			body := response.Body.String()
-			if response.Code != http.StatusOK || strings.Contains(body, failedWord) != reads || strings.Contains(body, frameprojects.HiddenDeliveryError) == reads {
+			if response.Code != http.StatusOK || strings.Contains(body, failedWord) != reads || strings.Contains(body, contracts.HiddenDeliveryCause) == reads {
 				t.Errorf("%s, %s: %d %s, want why the delivery failed, in the hidden agent's words: %t", when, what, response.Code, body, reads)
 			}
 		}
@@ -570,10 +569,10 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		t.Errorf("control: while HIDDEN is public, the repeat of the second attempt answers %d %s, want its first answer", response.Code, response.Body.String())
 	}
 	setVisibility(model.ProjectPrivate)
-	if response := tryAgain(); response.Code != http.StatusCreated || strings.Contains(response.Body.String(), failedWord) || !strings.Contains(response.Body.String(), frameprojects.HiddenDeliveryError) {
+	if response := tryAgain(); response.Code != http.StatusCreated || strings.Contains(response.Body.String(), failedWord) || !strings.Contains(response.Body.String(), contracts.HiddenDeliveryCause) {
 		t.Errorf("HIDDEN is private: the repeat of an attempt that the hidden agent answered after its report gets %d %s, want it without the agent's words", response.Code, response.Body.String())
 	}
-	if response := serve(outsider.request(t, http.MethodGet, "/api/v1/messages/"+failing, nil)); response.Code != http.StatusOK || strings.Count(response.Body.String(), frameprojects.HiddenDeliveryError) != 1 {
+	if response := serve(outsider.request(t, http.MethodGet, "/api/v1/messages/"+failing, nil)); response.Code != http.StatusOK || strings.Count(response.Body.String(), contracts.HiddenDeliveryCause) != 1 {
 		t.Errorf("HIDDEN is private: the outsider reads the message with a failed and an answered attempt: %d %s, want a reason at the first alone", response.Code, response.Body.String())
 	}
 }
