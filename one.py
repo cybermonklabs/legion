@@ -4,7 +4,7 @@ The rule for the named ones and the fourteenths: the median of second / first ov
 import collections, hashlib, json, re, statistics as st, sys, urllib.parse as u
 import rt
 rows, out, trial = {str(x['n']): x for x in json.load(open(sys.argv[1]))}, open(sys.argv[2], 'w'), dict(l.split(' ', 1) for l in open(sys.argv[3]).read().splitlines() if ' ' in l and not l.startswith('ask '))
-who = [(x.split('=')[0], int(x.split('=')[1])) for x in sys.argv[4:]]; own = sorted((n for n, x in rows.items() if rt.real(x) and '/search/results' in x['target']), key=int); Q = []
+who = [(x.split('=')[0], int(x.split('=')[1])) for x in sys.argv[4:]]; own = sorted((n for n, x in rows.items() if rt.real(x) and x['target'].split('?')[0] in ('/api/v1/search', '/api/v1/search/results')), key=int); Q = []
 for n in trial.get('rows', '').split(','):
     if n.strip(): Q.append(('named', n.strip(), rows[n.strip()]))
 step = int(trial.get('every', 0)); taken = {n for _, n, _ in Q}
