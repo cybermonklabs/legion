@@ -8,10 +8,9 @@
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
-// A stop ends the turn that it names and no other, with one exception: ACP's session/cancel names the
-// conversation and not the turn, so when the named turn ends by itself in the same instant and the
-// program then starts a turn of its own, the stop can end that one, which then ends as completed and is
-// not continued.
+// A stop ends the turn that it names, and all that the program had or waited to do at that moment. ACP's
+// session/cancel names the conversation and not the turn, so when the program starts a turn of its own in
+// the same instant, the stop can cut off that one too.
 //
 // The runner knows no pod, no pane and no connection to the daemon: the caller brings a Host and a
 // Daemon. What differs between agent programs is in one Program each, such as package claudecode.

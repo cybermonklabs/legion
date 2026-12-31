@@ -55,7 +55,21 @@ type Agent struct {
 
 	mu       sync.Mutex
 	requests []Request
+	cancels  int
 	live     *live
+}
+
+// Cancels says how often the client asked the agent to stop.
+func (a *Agent) Cancels() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cancels
+}
+
+func (a *Agent) count() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cancels++
 }
 
 // Request is one message that the agent got from its client.
@@ -439,6 +453,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			turn.run(play)
 		})
 	case acp.AgentMethodSessionCancel:
+		l.agent.count()
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if l.turn != nil {

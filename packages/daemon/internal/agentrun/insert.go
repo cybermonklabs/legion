@@ -41,10 +41,9 @@ type item struct {
 	id     string
 	jobs   []journal.Held
 	blocks []acp.ContentBlock
-	// alone stands in the place of blocks when lost jobs start a turn.
-	alone  []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
+	lost   bool
 	// told is set when the model has the text of the item.
 	told bool
 	// asked is the last turn after which the runner asked untold again.
@@ -115,18 +114,11 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
 	text += "\n\nLook at what each job did before you start it again."
-	alone := text
 	if taskAgain {
-		text, alone = text+anew, text+goOn(true)
+		text += anew
 	}
-	return []*item{{
-		id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs,
-		blocks: []acp.ContentBlock{acp.TextBlock(text)}, alone: []acp.ContentBlock{acp.TextBlock(alone)},
-	}}
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}, lost: true}}
 }
-
-// lost says whether the item names the jobs that a death took.
-func (it *item) lost() bool { return it.alone != nil }
 
 func (r *runner) hold(jobs ...journal.Held) bool {
 	err := r.failure(r.journal.Hold(jobs...))
@@ -211,13 +203,14 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-// personStopped says whether a person stopped the turn that runs, or else the last one.
+// personStopped says whether a person stopped the turn that runs, or else the last one. A compaction after that one is no
+// message, so the agent still waits.
 func (r *runner) personStopped() bool {
 	if r.turn != nil {
 		return r.turn.stopped
 	}
 	last, _ := r.journal.LastEnd()
-	return last.Reason == launcherwire.EndReasonStopped
+	return last.Reason == launcherwire.EndReasonStopped || last.Rests
 }
 
 // before gives the text of the quiet items, of the lost jobs, and of the results that waited after a person's stop, that
@@ -232,7 +225,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	for _, it := range r.items {
 		switch {
 		case it.sought, !it.quiet && r.journal.Message(it.id).State != journal.MessageUnknown:
-		case it.quiet, it.lost():
+		case it.quiet, it.lost:
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		case r.rests() && it.result() != "":
 			items, lines = append(items, it), append(lines, UnreadNote+it.result())
@@ -254,7 +247,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 
 // result gives the text of a result that the launcher holds, and nothing for each other item.
 func (it *item) result() string {
-	if job := it.jobs[0]; it.untold != nil || it.lost() || job.State != journal.HeldEnded || len(it.blocks) != 1 || it.blocks[0].Text == nil {
+	if job := it.jobs[0]; it.untold != nil || it.lost || job.State != journal.HeldEnded || len(it.blocks) != 1 || it.blocks[0].Text == nil {
 		return ""
 	}
 	return it.blocks[0].Text.Text
@@ -327,7 +320,7 @@ func (r *runner) starts() bool {
 // another reason than the end of a job. A cancel by the controller is no such wish.
 func (r *runner) rests() bool {
 	last, _ := r.journal.LastEnd()
-	return last.Reason == launcherwire.EndReasonStopped && !last.Cancelled
+	return last.Reason == launcherwire.EndReasonStopped && !last.Cancelled || last.Rests
 }
 
 // keepResult puts the result of a job into the journal. While the agent rests, the item can wait for hours, and the
@@ -342,21 +335,19 @@ func (r *runner) keepResult(it *item) {
 	}
 }
 
-// startFor starts the turn of an item, or forgets the item when the model has its result.
+// startFor starts the turn of an item, or forgets the item when the model has its result. Another prompt can have taken
+// the item since the look that chose it.
 func (r *runner) startFor(it *item) {
 	blocks := it.blocks
 	if it.untold != nil {
 		blocks = it.untold()
 	}
 	r.mu.Lock()
-	if it.lost() && !r.personStopped() { // What the controller cancelled does not go on.
-		blocks = it.alone
-	}
 	var err error
 	switch {
 	case len(blocks) == 0:
 		r.went(it)
-	case it.told:
+	case it.told, it.sought, !slices.Contains(r.items, it):
 	case r.starts():
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)

@@ -1,4 +1,4 @@
-{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31","changed":"The prompt stands before the word running. It was sent 0.5 ms or less after it, and Claude Code got it later in both orders."}
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31","changed":"The prompt stands before the word running. It was sent less than one millisecond after it, and Claude Code got it later in both orders."}
 {"ms":0.0,"launcher":"prompt","id":"p1"}
 {"ms":62.7,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
 {"ms":62.9,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}

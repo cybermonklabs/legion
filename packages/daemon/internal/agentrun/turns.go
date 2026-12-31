@@ -352,7 +352,9 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 	r.sending.Lock()
 	defer r.sending.Unlock()
 	r.mu.Lock()
-	runs := r.turn == t && t.ending == nil && !t.resulted
+	// Claude Code can work on a message that came into the turn after the result of that turn.
+	works := !t.resulted || r.work == t || r.work != nil && r.work.settled
+	runs := r.turn == t && t.ending == nil && works
 	r.mu.Unlock()
 	if !runs {
 		return false

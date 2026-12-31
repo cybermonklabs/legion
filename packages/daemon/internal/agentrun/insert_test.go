@@ -681,16 +681,16 @@ func TestTheResultsThatADeadLauncherHeldAreToldAsLostOnce(t *testing.T) {
 		pass(time.Second)
 		r.turn("m-2", "Go on.").next()
 		pass(time.Minute)
-		wantPrompts(t, r, "Fail.", "Go on.", "- command `job:call_1`\n- command `job:call_2`\n")
-		if lost := r.prompts()[2]; strings.Contains(lost, "BGW7A3F") {
-			t.Errorf("the turn after the restart has the job's result %q, which the launcher did not keep", lost)
+		wantPrompts(t, r, "Fail.", "- command `job:call_1`\n- command `job:call_2`\n")
+		if next := r.prompts()[1]; !strings.HasSuffix(next, "\nGo on.") || strings.Contains(next, "BGW7A3F") {
+			t.Errorf("the message after the restart is %q, want the names of the jobs and no result, which the launcher did not keep", next)
 		}
 		wantHeld(t, r)
 		r.dies()
 		pass(time.Second)
 		r.turn("m-3", "And on.").next()
 		pass(time.Minute)
-		wantPrompts(t, r, "Fail.", "Go on.", "job:call_1", "And on.")
+		wantPrompts(t, r, "Fail.", "job:call_1", "And on.")
 	})
 }
 
@@ -713,7 +713,10 @@ func TestAResultWhoseTurnBeganWhenTheLauncherDiedIsToldAsLost(t *testing.T) {
 		wantHeld(t, r, "job:call_1")
 		r.dies()
 		pass(time.Hour)
-		wantPrompts(t, r, "Begin.", result, "was interrupted", "- command `job:call_1`\n")
+		wantPrompts(t, r, "Begin.", result, "- command `job:call_1`\n")
+		if next := r.prompts()[2]; !strings.Contains(next, "was interrupted") {
+			t.Errorf("the new try after the death is %q, want the name of the job before it", next)
+		}
 		wantHeld(t, r)
 	})
 }
