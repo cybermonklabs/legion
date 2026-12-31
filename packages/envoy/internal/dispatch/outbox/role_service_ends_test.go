@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -272,8 +273,8 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		expireUpTo(t, rig.roleRig, rig.outbox, unfenced{}, rig.route, event.ID, maxRoleKeeps)
 		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != maxRoleKeeps ||
 			asked[0].PublicationID != asked[0].Envelope.DedupeKey ||
-			asked[1].PublicationID != envoybustest.KeptAttemptMsgID(asked[1].Envelope.DedupeKey, rig.route, 2) ||
-			asked[2].PublicationID != envoybustest.KeptAttemptMsgID(asked[2].Envelope.DedupeKey, rig.route, 3) {
+			asked[1].PublicationID != envoybus.RolePublicationID(asked[1].Envelope.DedupeKey, rig.route, 2) ||
+			asked[2].PublicationID != envoybus.RolePublicationID(asked[2].Envelope.DedupeKey, rig.route, 3) {
 			t.Errorf("the event was kept by the requests %+v, want one for each keep, each keep again under an id of its own", asked)
 		}
 		rig.requireEventTold(t, event, notDelivered, "first kept at ", sendAgain)
