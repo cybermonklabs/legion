@@ -98,7 +98,7 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 		{name: "a call that was refused", code: apicode.AgentCallRefused.FrameName(), unread: "Dispatch refused it"},
 		{name: "a call the server does not take", code: apicode.AgentBadRequest.FrameName(), unread: "Dispatch refused it"},
 		{name: "a tool the server does not have", code: apicode.AgentUnknownTool.FrameName(), unread: "Dispatch refused it"},
-		{name: "an answer cut short", answer: agentwire.CallAnswer{Status: 200, Body: []byte(`{"items":[`), Cut: true}, unread: "its answer is too large to read", status: 200},
+		{name: "an answer cut short", answer: agentwire.CallAnswer{Status: 200, Body: []byte(`{"items":[`), Cut: true}, status: 200},
 		{name: "a fault of the server", answer: agentwire.CallAnswer{Status: 500, Body: []byte(`{"code":"INTERNAL"}`)}, unread: "Dispatch could not answer it now", status: 500},
 		{name: "no status", answer: agentwire.CallAnswer{}, unread: "Dispatch could not answer it now"},
 		{name: "a busy server", answer: agentwire.CallAnswer{Status: 503, Body: []byte(`{"code":"ENVOY_UNAVAILABLE"}`)}, status: 503},
@@ -126,6 +126,9 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 			if read.Unread != c.unread || read.Status != c.status {
 				t.Errorf("%s (holding %t) answered unread %q, status %d, want %q, %d", c.name, holding, read.Unread, read.Status, c.unread, c.status)
 			}
+			if read.Cut != c.answer.Cut || c.answer.Cut && string(read.Body) != string(c.answer.Body) {
+				t.Errorf("%s (holding %t) gave the answer the body %q, cut %t, want %q, cut %t", c.name, holding, read.Body, read.Cut, c.answer.Body, c.answer.Cut)
+			}
 			if c.unread != "" && len(read.Body) != 0 {
 				t.Errorf("%s (holding %t) gave the answer the body %s of a read that did not answer", c.name, holding, read.Body)
 			}
@@ -147,8 +150,8 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.answer.Cut && (len(saved.Body) != 0 || !saved.Cut) {
-				t.Errorf("%s saved %+v, want a cut answer without its part", c.name, saved)
+			if c.answer.Cut && (string(saved.Body) != string(c.answer.Body) || !saved.Cut) {
+				t.Errorf("%s saved %+v, want a cut answer with its first part", c.name, saved)
 			}
 			if c.code != "" && !strings.Contains(string(saved.Body), c.code) {
 				t.Errorf("%s saved the body %s, want the code of the refusal", c.name, saved.Body)
@@ -384,7 +387,10 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 					answer = at
 				}
 			}
-			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool { _, held := questions["add:DEMO-1:wontfix"]; return held })
+			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool {
+				_, held := questions["add:DEMO-1:wontfix"]
+				return held
+			})
 			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
 				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t:\n%s",
 					answer, change, tc.replies, tc.plans, strings.Join(said, "\n"))

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,7 +39,6 @@ const (
 	messagesRead         = 50
 	asksRead             = 50
 	eventsRead           = 100
-	fileBytes            = 512 * 1024
 	projectDocumentsRead = 100
 	documentsNamedRead   = 2
 	itemChars            = 3000
@@ -186,6 +186,14 @@ func newAnswer(run Run, request Request) *answer {
 }
 
 func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
+	return a.getRead(ctx, label, path, into, false)
+}
+
+func (a *answer) getPart(ctx context.Context, label, path string) (Read, bool, error) {
+	return a.getRead(ctx, label, path, nil, true)
+}
+
+func (a *answer) getRead(ctx context.Context, label, path string, into any, part bool) (Read, bool, error) {
 	read, err := a.run.Get(ctx, label, path)
 	if err != nil {
 		return read, false, err
@@ -196,6 +204,10 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 		return read, false, nil
 	}
 	if read.Status == http.StatusNotFound || read.Status == http.StatusGone {
+		return read, false, nil
+	}
+	if read.Cut && !part {
+		a.unread(label, "its answer is too large to read")
 		return read, false, nil
 	}
 	if into == nil {
@@ -1224,7 +1236,7 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 	}
 	content := artifact.Markdown
 	if artifact.Kind != "doc" {
-		read, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)), nil)
+		read, found, err := a.getPart(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)))
 		if err != nil || !found {
 			return err
 		}
@@ -1236,6 +1248,11 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 	}
 	if strings.TrimSpace(content) == "" {
 		a.cite(item, about+" is empty.")
+		return nil
+	}
+	if artifact.Kind != "doc" && (artifact.Size > len(content) || len(content) > documentChars) {
+		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s",
+			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars)))
 		return nil
 	}
 	if len(content) > documentChars {
@@ -1260,9 +1277,6 @@ func skipFile(artifact artifactRead) (string, bool) {
 	name := strings.ToLower(artifact.Name)
 	if !slices.ContainsFunc(fileText, func(end string) bool { return strings.HasSuffix(name, end) }) {
 		return "is no text file by its name, so Dispatch did not read it.", true
-	}
-	if artifact.Size > fileBytes {
-		return fmt.Sprintf("holds %d bytes, which is more than the %d Dispatch reads, so it did not read it.", artifact.Size, fileBytes), true
 	}
 	return "", false
 }
