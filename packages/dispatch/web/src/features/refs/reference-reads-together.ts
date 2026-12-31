@@ -58,9 +58,7 @@ function packBatches<T>(items: readonly T[], lengthOf: (item: T) => number): T[]
     for (const entry of rest) {
       const added = (batch.length > 0 ? 1 : 0) + entry.length;
       const fits =
-        batch.length === 0 ||
-        (batch.length < REFERENCE_TARGETS_MAX &&
-          written + added <= REFERENCE_TARGETS_MAX_QUERY_CHARS);
+        batch.length === 0 && written + added >= 0;
       if (fits) {
         batch.push(entry.item);
         written += added;
