@@ -19,6 +19,7 @@ type storedImportReceipt struct {
 // The same receipt twice stores one row. Another journal reference for the same producer is
 // refused with ErrGradeImportConflict and changes nothing.
 func TestOrdinaryGradeImportReceiptRefusesAnotherJournal(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
@@ -91,6 +92,7 @@ func TestOrdinaryGradeImportReceiptRefusesAnotherJournal(t *testing.T) {
 // The pending producer is the newest recorded producer by completion time, then run and job ID,
 // and none once that newest one has an import receipt.
 func TestOrdinaryGradePendingProducerIsTheNewestUnacknowledged(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
@@ -140,6 +142,7 @@ func TestOrdinaryGradePendingProducerIsTheNewestUnacknowledged(t *testing.T) {
 // Settling an observation records the producer it verified, once, in the same transaction; the
 // roster's pending grade then reads it. A denied settlement records nothing.
 func TestOrdinaryGradeSettlementRecordsTheVerifiedProducer(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())

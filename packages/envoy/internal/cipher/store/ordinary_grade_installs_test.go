@@ -34,6 +34,7 @@ func ordinaryInstallClaim() ordinarygrade.InstallClaim {
 }
 
 func TestOrdinaryGradeInstallClaimsRaceAcrossPools(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		alter     func(*ordinarygrade.InstallClaim)
@@ -132,6 +133,7 @@ func TestOrdinaryGradeInstallClaimsRaceAcrossPools(t *testing.T) {
 }
 
 func TestOrdinaryGradeInstallListAndForwardUseLatestPush(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	older := ordinaryInstallClaim()
@@ -168,6 +170,7 @@ func TestOrdinaryGradeInstallListAndForwardUseLatestPush(t *testing.T) {
 // A second operation with the same push time as the run's stored admission is refused, so the
 // stored admission stays current.
 func TestOrdinaryGradeInstallEqualPushTimesCannotAuthorizeForward(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	first := ordinaryInstallClaim()
@@ -196,6 +199,7 @@ func TestOrdinaryGradeInstallEqualPushTimesCannotAuthorizeForward(t *testing.T) 
 // the waiting claim misses the uncommitted competitor and both are admitted.
 // This is the test that guards the FOR UPDATE lock in the claim; it fails when the lock is removed.
 func TestOrdinaryGradeInstallClaimWaitsForAnUncommittedCompetitor(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)
 	peer, err := store.Open(ctx, st.Pool.Config().ConnString())
@@ -261,6 +265,7 @@ func TestOrdinaryGradeInstallClaimWaitsForAnUncommittedCompetitor(t *testing.T) 
 // Retiring a stored admission is idempotent and ends it being current. A newer admission of the
 // same run is current again. An unknown admission is refused every time.
 func TestOrdinaryGradeInstallRetirement(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	first := ordinaryInstallClaim()

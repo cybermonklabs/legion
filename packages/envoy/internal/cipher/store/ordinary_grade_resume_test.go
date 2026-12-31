@@ -12,6 +12,7 @@ import (
 )
 
 func TestOrdinaryGradeObservationResumesOnlyTheExactSavedClosure(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	resumer, ok := any(st).(interface {

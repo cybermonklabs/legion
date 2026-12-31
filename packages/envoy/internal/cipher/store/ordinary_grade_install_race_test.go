@@ -17,6 +17,7 @@ import (
 // claim's FOR UPDATE lock and does not guard it. The lock's test is
 // TestOrdinaryGradeInstallClaimWaitsForAnUncommittedCompetitor.
 func TestOrdinaryGradeInstallRacingOperationsAdmitOne(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)
 	peer, err := store.Open(ctx, st.Pool.Config().ConnString())
@@ -83,6 +84,7 @@ func TestOrdinaryGradeInstallRacingOperationsAdmitOne(t *testing.T) {
 // After a newer push is admitted, another operation with an older push is refused, and an
 // exact replay of the stored operation returns the same admission.
 func TestOrdinaryGradeInstallRefusesAStaleOperationAndReplaysTheStoredOne(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	older := ordinaryInstallClaim()

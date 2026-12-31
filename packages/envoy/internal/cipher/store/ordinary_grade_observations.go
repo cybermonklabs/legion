@@ -34,12 +34,6 @@ type OrdinaryGradeObservationReservation struct {
 	id        string
 }
 
-// CreateOrdinaryGradeObservation assigns an ID to a trusted scope for an admitted install.
-// The scope must omit ObservationID. The database bounds forwarding by the supplied ticket deadline and 15 minutes.
-func (s *Store) CreateOrdinaryGradeObservation(ctx context.Context, scope ordinarygrade.ForwardScope, ticketExpiresAt time.Time) (OrdinaryGradeObservation, error) {
-	return s.CreateScheduledOrdinaryGradeObservation(ctx, scope, ticketExpiresAt, nil)
-}
-
 // CheckOrdinaryGradeObservationScope validates a scope before it can take a roster slot.
 func CheckOrdinaryGradeObservationScope(scope ordinarygrade.ForwardScope) error {
 	if scope.ObservationID != "" || scope.BoundaryPosition != 1 {
@@ -181,29 +175,6 @@ func (s *Store) FinishOrdinaryGradeObservation(ctx context.Context, r OrdinaryGr
 // AbortOrdinaryGradeObservation releases an exact reservation once the caller's operation has ended without advancing evidence.
 func (s *Store) AbortOrdinaryGradeObservation(ctx context.Context, r OrdinaryGradeObservationReservation) error {
 	return s.settleOrdinaryGradeObservation(ctx, r, nil, false, nil)
-}
-
-// ReadOrdinaryGradeObservation reads the first committed closure for an exact current admission and observation.
-// Its evidence can outlive forwarding expiry. Derive a continuation from it with Forward.Continuation.
-func (s *Store) ReadOrdinaryGradeObservation(ctx context.Context, admissionID, observationID string) (OrdinaryGradeObservation, error) {
-	if !validOrdinaryGradeObservationHandle(observationID) {
-		return OrdinaryGradeObservation{}, ordinarygrade.ErrForwardDenied
-	}
-	var obs OrdinaryGradeObservation
-	err := s.withCurrentOrdinaryGradeAdmission(ctx, admissionID, func(tx pgx.Tx, admission ordinarygrade.InstallAdmission) error {
-		var err error
-		obs, err = scanOrdinaryGradeObservation(tx.QueryRow(ctx, `select scope, continuation_envelope, expires_at
-			from ordinary_grade_observations where admission_id = $1 and observation_id = $2 and continuation_envelope is not null`,
-			admissionID, observationID))
-		if err == nil && (obs.Scope.ObservationID != observationID || !ordinaryGradeObservationMatches(obs.Scope, admission)) {
-			return ordinarygrade.ErrForwardDenied
-		}
-		return err
-	})
-	if err != nil {
-		return OrdinaryGradeObservation{}, err
-	}
-	return obs, nil
 }
 
 func ordinaryGradeContinuationMatches(scope ordinarygrade.ForwardScope, closed ordinarygrade.ForwardContinuation) bool {
@@ -393,8 +364,35 @@ func scanOrdinaryGradeObservation(row pgx.Row, fields ...any) (OrdinaryGradeObse
 	return obs, nil
 }
 
-// SweepOrdinaryGradeObservations deletes up to limit observations that no reader can use any
-// more and returns how many it deleted.
+// OrdinaryGradeObservationSweepBatch is the most observations that one sweep of the broker's
+// sweeper deletes (SweepOrdinaryGradeObservations).
+const OrdinaryGradeObservationSweepBatch = 100
+
+// SweepOrdinaryGradeObservations deletes, oldest first, up to limit expired observations that no
+// reader can use any more, and returns how many it deleted. Every reader (reserve, settle, the
+// budget's hold check, resume, import) asks for a current admission, and a ticket that has not
+// expired can still be reserved, so only an expired observation goes. A superseded or retired
+// admission is never current again, so each of its expired observations goes. A current admission
+// keeps its newest ticket, which orders the roster (ReadOrdinaryGradeNewestTickets), each closure,
+// which a resume can name as its previous observation at any age, and each observation with a
+// pending grade, whose import the writer can acknowledge, or acknowledge again, after the ticket
+// expired. An expired observation never becomes usable again, so the row of one that another
+// transaction holds is skipped and goes at a later sweep.
 func (s *Store) SweepOrdinaryGradeObservations(ctx context.Context, limit int) (int64, error) {
-	return 0, nil
+	if limit < 1 {
+		return 0, errors.New("ordinary grade observation sweep limit must be positive")
+	}
+	tag, err := s.Pool.Exec(ctx, `delete from ordinary_grade_observations where observation_id in (
+		select o.observation_id from ordinary_grade_observations o
+		join ordinary_grade_installs on ordinary_grade_installs.admission_id = o.admission_id
+		where o.expires_at <= statement_timestamp() and (not (`+ordinaryGradeInstallCurrent+`)
+			or (o.continuation_envelope is null and o.pending_grade is null and o.expires_at < (
+				select max(newest.expires_at) from ordinary_grade_observations newest
+				where newest.admission_id = o.admission_id)))
+		order by o.expires_at limit $1
+		for update of o skip locked)`, limit)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }

@@ -51,7 +51,7 @@ func makeObservation(t *testing.T, st *store.Store, admission ordinarygrade.Inst
 	t.Helper()
 	scope := observationScope(admission)
 	expires := ordinaryBudgetNow(t, st).Add(time.Minute)
-	obs, err := st.CreateOrdinaryGradeObservation(t.Context(), scope, expires)
+	obs, err := st.CreateScheduledOrdinaryGradeObservation(t.Context(), scope, expires, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +137,7 @@ func closeObservationActivity(t *testing.T, st *store.Store, scope ordinarygrade
 }
 
 func TestOrdinaryGradeObservationReservesOnceAcrossPools(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)
 	peer, err := store.Open(ctx, st.Pool.Config().ConnString())
@@ -207,6 +208,7 @@ func TestOrdinaryGradeObservationReservesOnceAcrossPools(t *testing.T) {
 }
 
 func TestOrdinaryGradeObservationFinishesOnlyHeldRevision(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
@@ -242,6 +244,7 @@ func TestOrdinaryGradeObservationFinishesOnlyHeldRevision(t *testing.T) {
 }
 
 func TestOrdinaryGradeObservationBindsSuccessorToHeldPredecessor(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
@@ -283,9 +286,11 @@ func TestOrdinaryGradeObservationBindsSuccessorToHeldPredecessor(t *testing.T) {
 	requireObservationDenied(t, err)
 }
 
-// A superseded or retired admission authorizes no reservation, closed read, settlement, resume or
-// new ticket. A newer admission of the same run does.
+// A superseded or retired admission authorizes no reservation, settlement, resume or new ticket.
+// A newer admission of the same run gets new tickets, and neither reserves nor resumes from the
+// older admission's observations.
 func TestOrdinaryGradeObservationRequiresCurrentAdmission(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"superseded", "retired"} {
 		t.Run(name, func(t *testing.T) {
 			st := storetest.Open(t)
@@ -311,47 +316,46 @@ func TestOrdinaryGradeObservationRequiresCurrentAdmission(t *testing.T) {
 			}
 			_, err := st.ReserveOrdinaryGradeObservation(ctx, first.AdmissionID, queued.Scope.ObservationID)
 			requireObservationDenied(t, err)
-			_, err = st.ReadOrdinaryGradeObservation(ctx, first.AdmissionID, obs.Scope.ObservationID)
-			requireObservationDenied(t, err)
 			requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, next))
 			requireObservationDenied(t, st.AbortOrdinaryGradeObservation(ctx, held))
 			_, err = st.ResumeOrdinaryGradeObservation(ctx, first.AdmissionID, queued.Scope.ObservationID, obs.Scope.ObservationID)
 			requireObservationDenied(t, err)
-			_, err = st.CreateOrdinaryGradeObservation(ctx, observationScope(first), ordinaryBudgetNow(t, st).Add(time.Minute))
+			_, err = st.CreateScheduledOrdinaryGradeObservation(ctx, observationScope(first), ordinaryBudgetNow(t, st).Add(time.Minute), nil)
 			requireObservationDenied(t, err)
 			if second.AdmissionID == "" {
 				return
 			}
 			_, err = st.ReserveOrdinaryGradeObservation(ctx, second.AdmissionID, queued.Scope.ObservationID)
 			requireObservationDenied(t, err)
-			_, err = st.ReadOrdinaryGradeObservation(ctx, second.AdmissionID, obs.Scope.ObservationID)
+			fresh := makeObservation(t, st, second)
+			_, err = st.ResumeOrdinaryGradeObservation(ctx, second.AdmissionID, fresh.Scope.ObservationID, obs.Scope.ObservationID)
 			requireObservationDenied(t, err)
-			makeObservation(t, st, second)
 		})
 	}
 }
 
 func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
 	scope := observationScope(admission)
-	_, err := st.CreateOrdinaryGradeObservation(ctx, scope, ordinaryBudgetNow(t, st).Add(-time.Second))
+	_, err := st.CreateScheduledOrdinaryGradeObservation(ctx, scope, ordinaryBudgetNow(t, st).Add(-time.Second), nil)
 	requireObservationDenied(t, err)
 	wrongScope := scope
 	wrongScope.WorkflowID++
-	_, err = st.CreateOrdinaryGradeObservation(ctx, wrongScope, ordinaryBudgetNow(t, st).Add(time.Minute))
+	_, err = st.CreateScheduledOrdinaryGradeObservation(ctx, wrongScope, ordinaryBudgetNow(t, st).Add(time.Minute), nil)
 	requireObservationDenied(t, err)
 	crossedImage := scope
 	crossedImage.GradingImages = []string{"registry.example/other@sha256:" + strings.Repeat("1", 64)}
-	_, err = st.CreateOrdinaryGradeObservation(ctx, crossedImage, ordinaryBudgetNow(t, st).Add(time.Minute))
+	_, err = st.CreateScheduledOrdinaryGradeObservation(ctx, crossedImage, ordinaryBudgetNow(t, st).Add(time.Minute), nil)
 	requireObservationDenied(t, err)
 	oversized := scope
 	oversized.GradingImages = []string{"registry.example/" + strings.Repeat("x", 128<<10) + "@sha256:" + strings.Repeat("1", 64)}
-	_, err = st.CreateOrdinaryGradeObservation(ctx, oversized, ordinaryBudgetNow(t, st).Add(time.Minute))
+	_, err = st.CreateScheduledOrdinaryGradeObservation(ctx, oversized, ordinaryBudgetNow(t, st).Add(time.Minute), nil)
 	requireObservationDenied(t, err)
 	before := ordinaryBudgetNow(t, st)
-	capped, err := st.CreateOrdinaryGradeObservation(ctx, scope, before.Add(time.Hour))
+	capped, err := st.CreateScheduledOrdinaryGradeObservation(ctx, scope, before.Add(time.Hour), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +364,8 @@ func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
 		t.Fatalf("long ticket expires at %v, want 15 minutes after database creation", capped.ExpiresAt)
 	}
 	obs := makeObservation(t, st, admission)
-	_, err = st.ReadOrdinaryGradeObservation(ctx, scope.AdmissionID, obs.Scope.ObservationID)
+	resumed := makeObservation(t, st, admission)
+	_, err = st.ResumeOrdinaryGradeObservation(ctx, scope.AdmissionID, resumed.Scope.ObservationID, obs.Scope.ObservationID)
 	requireObservationDenied(t, err)
 	closed := closeObservationActivity(t, st, obs.Scope)
 	closureLease := reserveObservation(t, st, obs.Scope)
@@ -389,19 +394,16 @@ func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
 	requireObservationDenied(t, err)
 	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, next))
 	requireObservationDenied(t, st.AbortOrdinaryGradeObservation(ctx, held))
-	_, err = st.ReadOrdinaryGradeObservation(ctx, scope.AdmissionID, other.Scope.ObservationID)
+	_, err = st.ResumeOrdinaryGradeObservation(ctx, scope.AdmissionID, resumed.Scope.ObservationID, other.Scope.ObservationID)
 	requireObservationDenied(t, err)
-	frozen, err := st.ReadOrdinaryGradeObservation(ctx, scope.AdmissionID, obs.Scope.ObservationID)
-	if err != nil || !bytes.Equal(frozen.Envelope, closed) || !reflect.DeepEqual(frozen.Scope, obs.Scope) {
-		t.Fatalf("read closed evidence after forwarding expiry: scope ID %q, bytes %d, error %v", frozen.Scope.ObservationID, len(frozen.Envelope), err)
+	var frozen []byte
+	if err := st.Pool.QueryRow(ctx, `select continuation_envelope from ordinary_grade_observations where observation_id = $1`,
+		obs.Scope.ObservationID).Scan(&frozen); err != nil || !bytes.Equal(frozen, closed) {
+		t.Fatalf("closed evidence after forwarding expiry: bytes %d, error %v; want the first closing successor", len(frozen), err)
 	}
-	f, err = ordinarygrade.NewForward(frozen.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prior, err := f.Continuation(frozen.Envelope)
+	prior, err := st.ResumeOrdinaryGradeObservation(ctx, scope.AdmissionID, resumed.Scope.ObservationID, obs.Scope.ObservationID)
 	if err != nil || prior.Push != scope.Boundary || prior.Position != 1 || prior.Tip != scope.Boundary.After {
-		t.Fatalf("derive verified continuation: %+v, %v", prior, err)
+		t.Fatalf("resume from the closed evidence after forwarding expiry: %+v, %v", prior, err)
 	}
 }
 
@@ -409,6 +411,7 @@ func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
 // each listed admission's newest ticket, whatever order the tickets were made in; an admission
 // with no ticket and an ID with no admission have no entry.
 func TestOrdinaryGradeObservationNewestTicketPerAdmission(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admit := func(run, ref string, event int64) ordinarygrade.InstallAdmission {
@@ -423,7 +426,7 @@ func TestOrdinaryGradeObservationNewestTicketPerAdmission(t *testing.T) {
 	now := ordinaryBudgetNow(t, st)
 	ticket := func(admission ordinarygrade.InstallAdmission, expires time.Time) time.Time {
 		t.Helper()
-		obs, err := st.CreateOrdinaryGradeObservation(ctx, observationScope(admission), expires)
+		obs, err := st.CreateScheduledOrdinaryGradeObservation(ctx, observationScope(admission), expires, nil)
 		if err != nil || !obs.ExpiresAt.Equal(expires) {
 			t.Fatalf("ticket expiring at %v = %v, %v", expires, obs.ExpiresAt, err)
 		}
