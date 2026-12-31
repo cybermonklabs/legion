@@ -29,9 +29,12 @@ func NewSpecResultsRig(t *testing.T) *SpecResultsRig {
 	return NewSpecResultsRigOn(t, TestServerOptions{})
 }
 
-func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions) *SpecResultsRig {
+func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions, adjust ...func(*apitest.SpecGitHub)) *SpecResultsRig {
 	t.Helper()
 	github := apitest.NewSpecGitHub()
+	for _, change := range adjust {
+		change(github)
+	}
 	pemText := apitest.FixtureAppPEM(t)
 	serving.App = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	serving.GithubAPIBase = github.Serve(t)
