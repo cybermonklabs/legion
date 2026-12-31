@@ -136,14 +136,6 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	if err != nil || !found || launch.Session != taskWait.Session {
 		return err
 	}
-	ended, err := store.TaskWaitLaunchEnded(ctx, r.pool, launch)
-	if err != nil {
-		return err
-	}
-	if ended {
-		_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
-		return err
-	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
 		return fmt.Errorf("cannot read task authority for wait %s", taskWait.ID)
