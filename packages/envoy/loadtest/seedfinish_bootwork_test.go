@@ -188,6 +188,68 @@ func TestSeedFinishRefusesABootWorkStillOwedAfterTheBound(t *testing.T) {
 	}
 }
 
+// TestSeedFinishHurriesTheKeyFillAndPutsItsPaceBack: while seed-finish waits for a key fill that runs,
+// key_fill_control holds the highest duty and a high write-ahead log rate, and once that wait has
+// ended, well or not, the columns' defaults stand again, which a measured run needs. A paused fill
+// keeps the pace that its operator gave it, and the pace that a killed seed-finish left is taken back.
+func TestSeedFinishHurriesTheKeyFillAndPutsItsPaceBack(t *testing.T) {
+	t.Parallel()
+	const defaults, hurried, own = "0.25 2097152", "1 1073741824", "0.5 1000"
+	for _, c := range []struct {
+		name, control, during, after string
+		done, ends                   bool
+	}{
+		{name: "a fill that ends", control: `paused = false`, during: hurried, after: defaults, ends: true},
+		{name: "a fill that never ends", control: `paused = false`, during: hurried, after: defaults},
+		{name: "a fill paused at an operator's pace", control: `paused = true, duty = 0.5, wal_bytes_per_second = 1000`, after: own, ends: true},
+		{name: "an ended fill that a killed seed-finish hurried", control: `paused = false, duty = 1, wal_bytes_per_second = 1073741824`, after: defaults, done: true, ends: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := t.Context()
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatalf("%s: %v", sql, err)
+				}
+			}
+			pace := func() (held string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `select duty || ' ' || wal_bytes_per_second from key_fill_control`).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				return held
+			}
+			exec(`update key_fill_control set ` + c.control)
+			exec(`delete from key_fills`)
+			exec(`insert into key_fills (table_name, done_at) values ('issues', case when $1 then now() end)`, c.done)
+			f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
+			var during string
+			f.sleep = func(_ context.Context, d time.Duration) bool {
+				*clock, during = clock.Add(d), pace()
+				if c.ends {
+					exec(`update key_fills set done_at = now()`)
+				}
+				return true
+			}
+			work, ok := bootWorkNamed(seedFinishKeyFill)
+			if !ok {
+				t.Fatalf("no Work of the boot work has the name %s", seedFinishKeyFill)
+			}
+			if err := f.waitWork(ctx, database.Pool, work); (err == nil) != c.ends {
+				t.Errorf("the wait ended with %v, want an error: %t", err, !c.ends)
+			}
+			if during != c.during {
+				t.Errorf("the fill ran at the pace %q during the wait, want %q", during, c.during)
+			}
+			if after := pace(); after != c.after {
+				t.Errorf("the pace after the wait is %q, want %q", after, c.after)
+			}
+		})
+	}
+}
+
 // TestSeedFinishReadsItsBootWorkAtOnceAfterEachTurn: a Work that read settled in its turn and is
 // owed again by the time every Work has had its turn is waited for again, and refused at the bound
 // by name.
