@@ -92,8 +92,10 @@ func (l rolePassLifetime) current(client *bus.Client) bool {
 	return l.conn != nil && client.Connection() == l.conn && l.conn.Stats().Reconnects == l.reconnects
 }
 
+// receives asks for the link first: a connection that is up again has already counted its reconnect, so
+// current then answers for the link that was seen. The other way round, a break between the two reads passes.
 func (l rolePassLifetime) receives(client *bus.Client) bool {
-	return l.current(client) && l.conn.IsConnected()
+	return l.conn != nil && l.conn.IsConnected() && l.current(client)
 }
 
 type rolePassOutcome uint8
