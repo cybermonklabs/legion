@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A repeated refusal of a write that answers an issue gives its code and no reason where any part of it names an issue that its present caller may not see, or one below such an issue: the title of the session that holds a claimed issue counts too. `POSSIBLE_DUPLICATE`, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` keep a reason and list only what that caller may see, and a refusal that says only that a parent or a fold target was not found keeps its text. One that says that a blocker or a need was not found gives its reason only to a caller who may see every issue.
+  A refused step of an invocation names each earlier step that was answered with success, also one that wrote only outside Dispatch's own database: a decision or a revoke that the secrets broker took, and a turn that a session stopped. It also names a step that was itself refused after such a decision or stop.
+  A step of an invocation that may have changed something outside Dispatch's database, because its process died or the secrets broker did not answer, reads as `recovered` in `GET /api/v2/me/invocations/{id}` and in a later refusal, and asks again when it is repeated. Where that repeat is refused, a later refusal still names the step.
+  A refusal that the steps of its invocation take past 1 MiB is kept under its key without them, and a repeat reads them again, so it still names every step.
+  `PUT /api/v2/issues/{key}/state` answers `409 PARENT_CONTENDED` when the issues that a close would change keep moving, and `503 ISSUE_CHECKS_CHANGED` only when the inputs to a Verification check keep changing.
+  The `/api/v2` document lists `ACTOR_KIND` and `ACTOR_SESSION_MISMATCH` among the refusal codes of `PUT /api/v2/issues/{key}/state`.
+  A repeat of a status change with `include_children` leaves out of `changed` an issue that sits below one that its present caller may not see, as a first request by that caller does.
+  A repeated upload that is refused after its invocation expired names no step of a later invocation with the same id.
+  A repeated refusal that names earlier steps reaches its caller whole where it leaves out what that caller may no longer read: it carried the length of the first refusal, so the connection closed before the end.
+  An issue closes also where one of its documents stands at the limit of 1,048,576 items and holds an open question: the close withdraws the question and leaves the document as it is. It was refused with `413`. Where a check of such a Verification document got other words after its result, no close passes on that result: `PATCH` closed the issue.
+  A question typed while Dispatch cannot read the whole document, such as beside a new block that has no id yet, belongs to who typed it, and the next settlement opens it: it waited for the next edit, and then belonged to that editor.
+time: 2026-12-28T23:20:00Z
+custom:
+  Issue: INFRA-7352

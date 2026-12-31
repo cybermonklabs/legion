@@ -182,7 +182,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 60. A load repairs no table.
     `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` load their document through `./document-load` (90), which sets that module's `DOCUMENT_LOAD_META` on the transaction that loads it: prosemirror-tables' `fixTables` waits for a table's first edit.
 
-61. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
+61. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` and then `tabStaysPlugin` from `./tab-stays` after the reference picker.
 
 62. The collab-free display entry (`@legion/proof-editor/display`).
     `src/editor/schema/block-ids.ts` keeps the schema half and `withBlockIds`, and drops the ProseMirror plugin half and its `y-prosemirror` import, which move to `./block-ids-plugin.ts`; `src/tests/block-ids.test.ts` and `src/tests/typed-block-commands.test.ts` import `createBlockIdsPlugin` from `../editor/schema/block-ids-plugin.js`.
@@ -361,7 +361,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.css` omits the fork's hover action card styles.
 
 97. `src/dispatch-action-bar.ts` builds the selection bar's buttons with `createButton` from `@legion/design/dom` in the `selection-bar` look, and `src/lib.css` drops the rules that drew them (`.dispatch-action-bar button`, its `:hover` and its `[data-touch="true"]` form).
-    `src/lib.css` keeps the position and layer of the editor menu and its gutter buttons, takes the link address box's colours from the design roles `--color-surface`, `--color-text` and `--color-border`, and drops the rules that drew the menu, its items, the buttons, and the link address box's label, input and buttons.
+    `src/lib.css` keeps the position and layer of the editor menu and the position of its gutter buttons, takes the link address box's colours from the design roles `--color-surface`, `--color-text` and `--color-border`, and drops the rules that drew the menu, its items, the buttons, and the link address box's label, input and buttons.
     For a coarse pointer it keeps the menu rows at least 44 px tall at every width, and from 48rem it puts 16 px between the link address box's field and its buttons, so their touch areas stay apart.
 
 98. The editor without the fork's mark popover.
@@ -373,8 +373,29 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.ts` installs `linkedImageSchemas(opts.nativeLinkPath)` from `./milkdown-plugins` right after `commonmarkPreset`, and `linkedImagePastePlugin` from the same module right after `clipboard`; both wrap the plain specs and the paste transform of `./editor/schema/linked-image`, legion's own (`linkedImageNodeSpec`, `linkedImageLinkSpec`, `withoutImageLinkMarks`), and `src/lib-headless.ts` gets the same two specs in place of the image and link copies (95) through `createProofSchema` (`./proof-schema.ts`).
     That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
     So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
+    Where the page's manifest may not create the link yet (`createsImageLinks`), `installCreationGate` (27) makes a paste and a suggestion's accept read the picture without it (`withoutImageLinks`, `withoutImageLinkRules`); `setMarkdown`, the collab sync and the headless engine still read it, so a stored link stays.
     A copy out of Chromium holds the browser's own drawing of a picture that did not load right after that picture; the drawing does not count as content of the link, so the picture keeps the link, and a parse rule of the image leaves out the drawing's words.
     Table-cell HTML paste in `src/clipboard-paste.ts` also applies `withoutImageLinkMarks` after parsing each cell, since that path reparses HTML after the clipboard plugin's slice transform.
+
+100. The editor's styles on the scale and the roles of `@legion/design`.
+    `src/lib.css` and `src/outliner.css` take their text sizes, spaces, corners, colours and layers from that package's scale and roles, so a host of the editor loads its theme (`@legion/design/theme.css`).
+    The menus, the link address box, the selection bar, the outline handle and the line that shows where a dragged block goes stand on the layer of the package's popups (`--layer-popup`); the gutter buttons have no layer of their own.
+    `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*`, the variables of the provenance colours and gutter, and `--content-max-width`).
+    It omits what the host draws: the default colours and font (the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3`, the size of code in a line, the colour of links, and the looks of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
+    It holds the rules of `h1` to `h3`, equal without their sizes, as one, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and draws no line over that source.
+    It keeps the fork's text of 16 px on a line of 1.6 with bold headings: a document's text is content, and content keeps its sizes when the controls around it move to the scale.
+    It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text, and the full round of the selection bar, since the theme has no variable for it.
+    In a slot (`.not-prose`), where the host draws parts of its own in smaller text, it keeps the fork's space under paragraphs, lists, their items, headings and code blocks, its space around a rule and its size of code, all measured from that text; the head and the foot of a decision's card are slots too, but there Dispatch's `styles.css` takes the editor's rules back.
+
+101. A copy of a record's marked words, beside 9.
+     `src/lib.ts` installs `recordMarkCopiesPlugin` from `./record-mark-copies` and `compositionPastePlugin` from `./composition-paste` right after `recordMarkHistoryPlugin`, with a comment naming both modules.
+     It imports `editorViewOptionsCtx` from `@milkdown/core` and, in its last `config`, sets the view's own `clipboardTextSerializer` to that module's `copiedText`, over the schema, the editor's serializer and the names of `opts.blockSchema`'s typed blocks, with a comment saying why: the copy's plain text writes each typed block's id and no comment, suggestion or ask span.
+     A pasted cell keeps a record's mark where the record marked the same words in the cell that it replaces, or where the paste replaces every word of the record; one repetition of the pasted cells keeps it in the second case.
+
+102. `src/editor/schema/block-ids.ts`'s doc comment on `BLOCK_ID_ATTR` states the one rule for a duplicated id, a cut's move with it, which the block-id plugin and the document service's `EnsureBlockIDs` both follow.
+     The doc comment on `createBlockIdsPlugin` (`./block-ids-plugin.ts`) says how the editor reads an edit for that rule, and `src/block-id-transfers.ts`, legion's own, holds the rules of a paste, a drop and a cut.
+
+103. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
 
 ## The two micromark copies
 

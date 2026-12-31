@@ -25,6 +25,9 @@ Every pod of a machine id, active or standby:
   NATS hands each message of a queue group to one member, so two pods in one group never both forward a role message,
   and listeners left in different groups each forward it, of which the stream keeps one copy for the holder by the forward's `Nats-Msg-Id` (`roleForward.msgID`, `role_lane.go`);
 
+- takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
+  it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
+
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
 - reports the Legion wakes the routes it serves raise
@@ -212,6 +215,11 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s, except for an idle session after a node or network loss.
+  A server lost with the dead pod's node can leave a request of the take-over unanswered.
+  So each read of the durable through `readListenerDurable` (among them the take-over's preparation, the bind and the bind's claim, the reconnect check, the probe, the settle hold's reads, the hand-back read and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
+  The bound is the caller's deadline, or 10 s (`bus.RequestTimeout`) where the caller sets none, and a repeat due after it is not sent.
+  One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
+  An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.
   The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
   Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
   A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
@@ -448,7 +456,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"degraded","missing_buckets":[…]}`:
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
-  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing and no route answers `503` for it (`session.KnownSessions.RecordWithin`), but a registration is answered `200` with a warning that its principal is not recorded, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
@@ -723,7 +731,7 @@ To run the same suite locally with `go test`:
 
 ```bash
 cd packages/envoy
-go test -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
+go test $(scripts/nats-server-stamp.sh) -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
 ```
 
 `TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage` skips if `ENVOY_LISTENER_OLD_BINARY` is unset or empty.
@@ -738,7 +746,7 @@ To watch both processes until 60 seconds after their first refusal or unavailabl
 
 ```bash
 cd packages/envoy
-go test -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
+go test $(scripts/nats-server-stamp.sh) -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
 ```
 
 Both observations require the process to stay alive, `/healthz` to answer 503 and `/livez` to answer 204.
@@ -776,5 +784,6 @@ Each fact has its own proof and ownership.
 | CI repair folding, wake reports and presence observations remain process-owned | They run independently of receive terms. A wake liveness report proves no delivery ownership. | `TestARepairAnswerFoldsOnlyOntoHeldRecords`, `TestAWakeReportIsRetriedUntilTheBusTakesIt`, `TestPresenceReadsAreBoundedAndNoneIsDropped` |
 | Holder-produced gauges remain last-pass observations | Only holder passes write `envoy_ci_legacy_records_held` and `envoy_role_kept_sweep_hold_age_seconds`; each process retains its last value after handover. They are not live fleet totals. | `TestTheHeldBacklogIsCountedAndLoggedOnce`, `TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk` |
 | Shutdown ends term work before HTTP and connection drains | The graceful hand-back keeps its release before drain and uses a second fenced write afterward. | `TestTwoPodsGracefulStopDeliversWithin10s`, `TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener` |
+| A take-over that loses one answer of NATS delivers as one that loses none | Each receive-loop read of the durable sends its request again 1, 3 and 7 s after the first, keeps every request open, takes the first answer, and ends at an error answer. | `TestADurableReadWhoseFirstRequestIsLostIsAnsweredByItsRepeat`, `TestADurableReadTakesItsFirstRequestsAnswerThatComesAfterTheRepeat`, `TestADurableReadEndsAtItsFirstErrorAnswer`, `TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s` |
 
 `natsgrant.TestTheTestGrantFixturesAreTheRenderedGrants` compares both static test grants with their rendered grants at the machine placeholder, including every publish and subscribe allow and deny list.

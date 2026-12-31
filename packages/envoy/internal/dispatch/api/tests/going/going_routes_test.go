@@ -241,37 +241,6 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	}
 }
 
-type goingStreamSink struct {
-	header  http.Header
-	flushed chan struct{}
-
-	mu   sync.Mutex
-	body strings.Builder
-}
-
-func (s *goingStreamSink) Header() http.Header { return s.header }
-
-func (s *goingStreamSink) WriteHeader(int) {}
-
-func (s *goingStreamSink) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.body.Write(p)
-}
-
-func (s *goingStreamSink) Flush() {
-	select {
-	case s.flushed <- struct{}{}:
-	default:
-	}
-}
-
-func (s *goingStreamSink) text() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.body.String()
-}
-
 // If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
@@ -297,7 +266,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		}
 	}
 
-	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
+	sink := &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 4)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set("Last-Event-ID", "2")
@@ -373,7 +342,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		return armed, false
 	})
 	want := "id: 3\nevent: " + contracts.GoingEventEnd + "\ndata: {\"items\":0,\"words\":2}\n\n"
-	if got := sink.text(); got != want {
+	if got := sink.Text(); got != want {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)
 	}
 	if n := reads.n.Load(); n != 3 {

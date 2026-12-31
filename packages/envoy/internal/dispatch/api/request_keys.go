@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"hash"
@@ -90,6 +91,39 @@ func dropKeyedAnswer(ctx context.Context) {
 	if drop, ok := ctx.Value(dropKeyedAnswerKey{}).(*atomic.Bool); ok {
 		drop.Store(true)
 	}
+}
+
+type outsideWriteMayStandKey struct{}
+
+func outsideWriteMayStand(ctx context.Context) {
+	if stands, ok := ctx.Value(outsideWriteMayStandKey{}).(*atomic.Bool); ok {
+		stands.Store(true)
+	}
+}
+
+const pointOutside = "outside"
+
+func (s *server) beforeOutsideWrite(ctx context.Context) error {
+	claim, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
+	if !keyed || claim.Generation == "" {
+		return nil
+	}
+	tx, err := s.Begin(withKeyRecord(ctx))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+pointOutside+`', attempt))
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("store the recovery point of a write outside the database: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return core.ErrRequestKeyTakenOver
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -181,7 +215,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			s.RefuseKeyed(w, r, route, prepared.err, nil)
 			return
 		case prepared.err != nil:
-			s.RefuseKeyed(w, r, route, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", prepared.err), nil)
+			s.RefuseKeyed(w, r, route, core.UnreadableBody(r, prepared.err), nil)
 			return
 		case prepared.size > mounted.BodyLimit.Bytes:
 			s.RefuseKeyed(w, r, route, core.BodyLimitRefusal(mounted.BodyLimit), nil)
@@ -222,11 +256,11 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var dropsAnswer, readChecked atomic.Bool
-
+		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
+		runs = context.WithValue(runs, outsideWriteMayStandKey{}, &outsideMayStand)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
 		if prepared.inspectErr != nil {
 			s.WriteHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
@@ -235,8 +269,16 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
-		s.enrichInvocationRefusal(r, answer, claim.Generation)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), route.ReadsRow != nil && !readChecked.Load())
+		refusal, named := s.invocationRefusal(r, answer)
+		keepsSteps := len(refusal) <= core.KeyedAnswerKept
+		if named && keepsSteps {
+			answer.ReplaceBody(refusal)
+		}
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(),
+			route.ReadsRow != nil && !readChecked.Load(), outsideMayStand.Load())
+		if named && !keepsSteps {
+			answer.ReplaceBody(refusal)
+		}
 		if dropsAnswer.Load() {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			answer.Header().Del(contracts.IdempotencyKeyHeader)
@@ -507,7 +549,7 @@ func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
 	}
-	r.Body = io.NopCloser(body)
+	r.Body = fixedTextFor(core.RequestRefusalForm(r), io.NopCloser(body))
 	return nil
 }
 
@@ -643,6 +685,14 @@ func takeFilePickerUpload(headers http.Header) core.FilePickerUpload {
 		return core.FilePickerUpload{}
 	}
 	return core.FilePickerUpload{ArtifactID: values[0], Version: version}
+}
+
+const storedOwnRefusal = core.StoredSuccessorValue + "own refusal"
+
+func takeOwnRefusal(headers http.Header) bool {
+	_, marked := headers[storedOwnRefusal]
+	delete(headers, storedOwnRefusal)
+	return marked
 }
 
 const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
@@ -792,7 +842,7 @@ func (s *server) claimRequestKey(
 			tag, err = pool.Exec(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-				  and status is null and recovery is null and committed_at is null
+				  and status is null and (recovery is null or recovery ? '`+pointOutside+`') and committed_at is null
 			`, login, claim.Key, held.Attempt, held.CreatedAt)
 		}
 		if err != nil {
@@ -815,13 +865,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select request_digest, method, path, attempt, created_at, status, headers, response,
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
-		       committed_at is not null,
+		       coalesce(recovery ? '`+pointOutside+`', false), committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       `+requestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
-		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
+		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Outside, &held.Committed, &held.Lapsed, &held.Expired,
 		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -829,6 +879,9 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
+	}
+	if held.Outside {
+		held.Recovery = nil
 	}
 	held.Problem, err = takeProblemRepresentation(held.Headers)
 	if err != nil {
@@ -842,6 +895,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 			return held, false, fmt.Errorf("read a kept problem: %w", err)
 		}
 	}
+	held.OwnRefusal = takeOwnRefusal(held.Headers)
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
@@ -1046,6 +1100,11 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
+	held.NameSteps = s.withOtherInvocationSteps
+	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
+		route.Replay(w, r, held, nil)
+		return
+	}
 	s.ReplayStoredAnswer(w, r, route, held, ended)
 }
 
@@ -1081,59 +1140,139 @@ type answerHoldings struct {
 
 func answerHoldingsOf(stored []byte) answerHoldings {
 	var holdings answerHoldings
-	decoder := json.NewDecoder(bytes.NewReader(stored))
-	decoder.UseNumber()
-	var answer any
-	if decoder.Decode(&answer) == nil {
-		holdings.hold(answer)
+	reader := answerReader{decoder: jsontext.NewDecoder(bytes.NewBuffer(stored),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
+	if reader.value() != nil {
+		return holdings
+	}
+	for _, object := range reader.held {
+		if object.id == "" {
+			continue
+		}
+		holdings.ids = append(holdings.ids, object.id)
+		for _, number := range object.versions {
+			holdings.versionDocuments = append(holdings.versionDocuments, object.id)
+			holdings.versionNumbers = append(holdings.versionNumbers, number)
+		}
 	}
 	return holdings
 }
 
-func (h *answerHoldings) hold(value any) {
-	switch value := value.(type) {
-	case []any:
-		for _, item := range value {
-			h.hold(item)
-		}
-	case map[string]any:
-		id, named := answerID(value["id"])
-		if _, carriesBody := value["body"]; !named && carriesBody {
-			id, named = answerID(value["message_id"])
-		}
-		if named {
-			h.ids = append(h.ids, id)
-			versions, _ := value["versions"].([]any)
-			for _, version := range versions {
-				if number, numbered := versionNumber(version); numbered {
-					h.versionDocuments = append(h.versionDocuments, id)
-					h.versionNumbers = append(h.versionNumbers, number)
-				}
+type answerReader struct {
+	decoder *jsontext.Decoder
+	held    []heldObject
+}
+
+type heldObject struct {
+	id       string
+	versions []int64
+}
+
+type heldSpan struct{ from, to int }
+
+func (r *answerReader) value() error {
+	switch r.decoder.PeekKind() {
+	case '[':
+		_, err := r.list()
+		return err
+	case '{':
+		_, err := r.object()
+		return err
+	}
+	return r.decoder.SkipValue()
+}
+
+func (r *answerReader) scalar(kind jsontext.Kind) (string, error) {
+	if r.decoder.PeekKind() != kind {
+		return "", r.value()
+	}
+	token, err := r.decoder.ReadToken()
+	if err != nil {
+		return "", err
+	}
+	return token.String(), nil
+}
+
+func (r *answerReader) list() ([]int64, error) {
+	if r.decoder.PeekKind() != '[' {
+		return nil, r.value()
+	}
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return nil, err
+	}
+	var numbers []int64
+	for kind := r.decoder.PeekKind(); kind != ']'; kind = r.decoder.PeekKind() {
+		if kind != '{' {
+			if err := r.value(); err != nil {
+				return nil, err
 			}
+			continue
 		}
-		for _, member := range value {
-			h.hold(member)
+		text, err := r.object()
+		if err != nil {
+			return nil, err
+		}
+		if number, err := strconv.ParseInt(text, 10, 64); err == nil {
+			numbers = append(numbers, number)
 		}
 	}
+	_, err := r.decoder.ReadToken()
+	return numbers, err
 }
 
-func answerID(value any) (string, bool) {
-	text, ok := value.(string)
-	if !ok {
-		return "", false
+func (r *answerReader) object() (string, error) {
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return "", err
 	}
-	id, err := uuid.Parse(text)
-	return id.String(), err == nil
-}
-
-func versionNumber(version any) (int64, bool) {
-	fields, _ := version.(map[string]any)
-	number, ok := fields["number"].(json.Number)
-	if !ok {
-		return 0, false
+	var id, messageID, number string
+	var versions []int64
+	var nested map[string]heldSpan
+	carriesBody := false
+	for r.decoder.PeekKind() == '"' {
+		token, err := r.decoder.ReadToken()
+		if err != nil {
+			return "", err
+		}
+		name := token.String()
+		if replaced, repeated := nested[name]; repeated {
+			clear(r.held[replaced.from:replaced.to])
+			delete(nested, name)
+		}
+		from := len(r.held)
+		switch name {
+		case "id":
+			id, err = r.scalar('"')
+		case "message_id":
+			messageID, err = r.scalar('"')
+		case "number":
+			number, err = r.scalar('0')
+		case "versions":
+			versions, err = r.list()
+		default:
+			carriesBody = carriesBody || name == "body"
+			err = r.value()
+		}
+		if err != nil {
+			return "", err
+		}
+		if len(r.held) > from {
+			if nested == nil {
+				nested = map[string]heldSpan{}
+			}
+			nested[name] = heldSpan{from: from, to: len(r.held)}
+		}
 	}
-	value, err := number.Int64()
-	return value, err == nil
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return "", err
+	}
+	named, notNamed := uuid.Parse(id)
+	if notNamed != nil && carriesBody {
+		named, notNamed = uuid.Parse(messageID)
+	}
+	if notNamed == nil {
+		r.held = append(r.held, heldObject{id: named.String(), versions: versions})
+	}
+	return number, nil
 }
 
 func storedStatus(status int) bool {
@@ -1161,7 +1300,8 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 }
 
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, keepsAnswer, answeredBeforeReadCheck bool,
+	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
+	keepsAnswer, answeredBeforeReadCheck, outsideMayStand bool,
 ) {
 	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
@@ -1200,12 +1340,17 @@ func (s *server) settleRequestKey(
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
+		if route, mounted := core.MountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
+			headers[storedOwnRefusal] = []string{}
+		}
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
-		       charged_session = nullif($7, ''), answered_before_read_check = $8
+		       charged_session = nullif($7, ''), answered_before_read_check = $8,
+		       recovery = case when recovery ? '`+pointOutside+`' and ($4 between 200 and 299
+		           or not $10 and recovery->'`+pointOutside+`' = to_jsonb(attempt)) then null else recovery end
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt, outsideMayStand); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

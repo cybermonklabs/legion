@@ -1,4 +1,5 @@
 import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import { Icon } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -16,7 +17,15 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 
 const JOB_STATUS = {
   cancelled: { label: "Cancelled", tone: textSecondaryOnCanvas },
-  completed: { label: "Completed", mark: "✓", tone: successText },
+  completed: {
+    label: "Completed",
+    mark: (
+      <span className="inline-flex align-text-bottom">
+        <Icon name="check" />
+      </span>
+    ),
+    tone: successText,
+  },
   failed: { label: "Failed", mark: "×", tone: dangerText },
   result: { label: "Result", tone: textSecondaryOnCanvas },
 };

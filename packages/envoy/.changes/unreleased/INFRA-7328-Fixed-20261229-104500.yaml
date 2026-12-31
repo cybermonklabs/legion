@@ -21,9 +21,10 @@ body: |-
   and returns the read error for retry, even beside an acknowledged record-bound refusal.
   Pending-attempt read errors also take precedence over later record-bound refusals. The refusal
   has its own line in the log beside the read error.
-  Bare size refusals remain 422; storage-size refusals remain retryable 503.
+  Storage-size refusals remain retryable 503.
   A webhook that names no pull request does the same, also where the listener asks the stream's
   leader for the records of the commit because its own copy does not follow the store.
+  Explicit pull-request lists need neither that copy nor that request.
   Named records and pending job entries check a missing read against the leader's list before
   creating anything. A CI record is not created
   while its commit's pending job attempts are listed but unread, so a replay can still apply them;

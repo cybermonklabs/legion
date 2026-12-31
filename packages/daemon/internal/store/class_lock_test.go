@@ -57,21 +57,33 @@ func TestAControllerClaimWithoutTheFactLockKeepsTheCallersClass(t *testing.T) {
 
 func TestAClaimAdmissionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	t.Parallel()
-	store := migratedStore(t)
-	openLingeringTree(t, store)
-	before := store.PG().ClassCounts()
-	ctx := pg.Track(context.Background(), pg.ClassSupervise)
-	root := supervise.Claim{
-		Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
-		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued,
-	}
-	if _, err := store.AdmitClaim(ctx, root); err != nil {
-		t.Fatal(err)
-	}
-	after := store.PG().ClassCounts()
-	supervision := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
-	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
-	if supervision != 0 || facts != 1 {
-		t.Fatalf("tree claim admission acquisitions: supervise=%d facts=%d, want 0 and 1", supervision, facts)
+	for _, tc := range []struct {
+		name               string
+		role               claim.Role
+		supervision, facts uint64
+	}{
+		{"a worker of the tree takes the fact lock", claim.RoleImplementer, 0, 1},
+		{"control: the root's architect binds without it and keeps the caller's class", claim.RoleArchitect, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := migratedStore(t)
+			openLingeringTree(t, store)
+			before := store.PG().ClassCounts()
+			ctx := pg.Track(context.Background(), pg.ClassSupervise)
+			admitted := supervise.Claim{
+				Token: claim.Token("legion-legion-legion-208-" + string(tc.role)), Project: "legion",
+				Tree: rootIssue, Issue: rootIssue, Role: tc.role, State: supervise.StateQueued,
+			}
+			if _, err := store.AdmitClaim(ctx, admitted); err != nil {
+				t.Fatal(err)
+			}
+			after := store.PG().ClassCounts()
+			supervision := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+			facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+			if supervision != tc.supervision || facts != tc.facts {
+				t.Fatalf("%s claim admission acquisitions: supervise=%d facts=%d, want %d and %d", tc.role, supervision, facts, tc.supervision, tc.facts)
+			}
+		})
 	}
 }

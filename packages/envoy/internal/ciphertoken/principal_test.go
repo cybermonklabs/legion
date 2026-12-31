@@ -31,6 +31,9 @@ func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 		if got := row.caller.Principal(); got != row.want {
 			t.Errorf("%s: Principal() = %q; want %q", row.name, got, row.want)
 		}
+		if ciphertoken.TokenlessPrincipal(row.want) {
+			t.Errorf("%s: TokenlessPrincipal(%q) = true; want false for the principal of a broker token", row.name, row.want)
+		}
 	}
 	for subject, want := range map[string]string{
 		"system:serviceaccount:example-ns:example-worker":       "oidc:system:serviceaccount:example-ns:example-worker",
@@ -39,6 +42,9 @@ func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 	} {
 		if got := ciphertoken.IdentityPrincipal(subject); got != want {
 			t.Errorf("IdentityPrincipal(%q) = %q; want %q", subject, got, want)
+		}
+		if !ciphertoken.TokenlessPrincipal(want) {
+			t.Errorf("TokenlessPrincipal(%q) = false; want true for a request without a broker token", want)
 		}
 	}
 }

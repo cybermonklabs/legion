@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -138,7 +139,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	writer, question := "", ""
 	if len(held) > 0 && s.SideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.AskAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
-			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
+			slog.Warn("dispatch: write a definition's side question", append([]any{"ask", *where.askID}, apirefusal.LogFields(err)...)...)
 			question = ""
 		} else {
 			writer = where.subject.Writer
@@ -305,7 +306,7 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	}
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
-		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
 	}
 	if err := s.settleSideQuestion(claim, err == nil); err != nil {
 		return fmt.Errorf("settle definition %s's side question: %w", id, err)
@@ -331,10 +332,8 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: core.ReviewerActor,
-			Payload: core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{}),
-		},
+		Event: core.MessageEvent(message, model.MessageCreated, core.ReviewerActor,
+			core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
 		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
 	})
 	if err != nil {
