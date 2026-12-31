@@ -46,10 +46,6 @@ export async function recordCodexTake(stateDirectory: string, take: TakenMessage
   }
 }
 
-export function codexRemindersDirectory(codexHome: string, sessionId: string): string {
-  return join(codexHome, "legion-reminders", encodeURIComponent(sessionId))
-}
-
 let lastOrder = 0
 export function inboxItemName(): string {
   const order = Math.max(Date.now(), lastOrder + 1)
@@ -433,7 +429,6 @@ interface SentRecord extends CodexQueuedDelivery {
 export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
-  reminded(text: string, clientId: string | undefined): boolean
   followed(at: number): boolean
 }
 
@@ -441,7 +436,6 @@ export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
   followed: () => false,
   queued: () => undefined,
-  reminded: () => false,
 }
 
 function digestOf(text: string): string {
@@ -618,25 +612,7 @@ export function contextOfAnyThread(
     .find((items) => items !== undefined)
 }
 
-function sentRecord(
-  directory: string,
-  text: string,
-  clientId: string | undefined,
-): Record<string, unknown> | undefined {
-  const digest = digestOf(text)
-  const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
-  if (sent === undefined) return undefined
-  const runs = sent.map(record).flatMap((fields) => {
-    const at = fields?.["at"]
-    const known = fields?.["clientId"]
-    if (fields === undefined || typeof at !== "number") return []
-    return [{ at, digest, clientId: typeof known === "string" ? known : undefined, fields }]
-  })
-  const input = { digest, clientId }
-  return claimRuns(runs, [input], (each) => each).get(input)?.fields
-}
-
-export function inboxDeliveries(directory: string, remindersDirectory?: string): CodexDeliveries {
+export function inboxDeliveries(directory: string): CodexDeliveries {
   const followings = join(directory, "following")
   const ended = new Map<string, { readonly from: number; readonly until: number }>()
   const following = (name: string, at: number): boolean => {
@@ -657,7 +633,17 @@ export function inboxDeliveries(directory: string, remindersDirectory?: string):
         ? indexedContext(directory, digestOf(text), text)
         : undefined,
     queued(text, clientId) {
-      const fields = sentRecord(directory, text, clientId)
+      const digest = digestOf(text)
+      const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
+      if (sent === undefined) return undefined
+      const runs = sent.map(record).flatMap((fields) => {
+        const at = fields?.["at"]
+        const known = fields?.["clientId"]
+        if (fields === undefined || typeof at !== "number") return []
+        return [{ at, digest, clientId: typeof known === "string" ? known : undefined, fields }]
+      })
+      const input = { digest, clientId }
+      const fields = claimRuns(runs, [input], (each) => each).get(input)?.fields
       if (fields === undefined) return undefined
       const eventId = fields["eventId"]
       const dispatchMessageId = fields["dispatchMessageId"]
@@ -669,9 +655,6 @@ export function inboxDeliveries(directory: string, remindersDirectory?: string):
         ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
       }
     },
-    reminded: (text, clientId) =>
-      remindersDirectory !== undefined &&
-      sentRecord(remindersDirectory, text, clientId) !== undefined,
     followed(at) {
       let names: string[]
       try {
@@ -684,8 +667,8 @@ export function inboxDeliveries(directory: string, remindersDirectory?: string):
   }
 }
 
-export function viewDeliveries(directory: string, remindersDirectory?: string): CodexDeliveries {
-  const kept = inboxDeliveries(directory, remindersDirectory)
+export function viewDeliveries(directory: string): CodexDeliveries {
+  const kept = inboxDeliveries(directory)
   const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
     try {
       return read()
@@ -697,6 +680,5 @@ export function viewDeliveries(directory: string, remindersDirectory?: string): 
     context: (text) => orNone(() => kept.context(text)),
     followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
-    reminded: (text, clientId) => orNone(() => kept.reminded(text, clientId)) ?? false,
   }
 }

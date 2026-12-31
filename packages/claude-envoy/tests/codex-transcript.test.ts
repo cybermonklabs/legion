@@ -26,7 +26,6 @@ import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
-  codexRemindersDirectory,
   inboxContext,
   inboxDeliveries,
   putInbox,
@@ -979,32 +978,6 @@ describe("the sender of a row this plugin delivered", () => {
     expect(sendersOf(inboxDeliveries(inbox), queueClientId(QUEUED_AT + 40))).toEqual([
       QUEUED_WITH_NO_RECORD,
     ])
-  })
-
-  test("a reminder that Legion queued is Legion's, also while the plugin follows the session, and the same words typed by a person are the person's", () => {
-    const inbox = inboxes()
-    const home = inboxes()
-    const reminders = codexRemindersDirectory(home, "thread/1")
-    recordQueued(reminders, "Ship it.", { content: "Ship it." }, QUEUED_AT)
-    const ids = [
-      queueClientId(QUEUED_AT + 40),
-      queueClientId(QUEUED_AT + 60_000),
-      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
-    ]
-    expect(sendersOf(inboxDeliveries(inbox, reminders), ...ids)).toEqual([
-      "Legion",
-      QUEUED_WITH_NO_RECORD,
-      person,
-    ])
-    const now = spyOn(Date, "now")
-    try {
-      now.mockReturnValue(QUEUED_AT)
-      recordFollowing(inbox)
-    } finally {
-      now.mockRestore()
-    }
-    expect(sendersOf(inboxDeliveries(inbox, reminders), ...ids)).toEqual(["Legion", person, person])
-    expect(sendersOf(inboxDeliveries(inbox), ...ids)).toEqual([person, person, person])
   })
 
   const sendCard =
