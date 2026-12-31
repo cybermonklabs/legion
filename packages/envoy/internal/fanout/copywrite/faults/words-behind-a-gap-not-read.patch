@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -510,7 +510,7 @@
+@@ -519,7 +519,7 @@
+ 		return nil, fmt.Errorf("copywrite: known copy is unreadable; recovery is required: %w", err)
  	}
  	read, err := w.down(req.copy.Session, newest, func(e *Result) (bool, error) {
- 		word := e.isRemoval() && (e.Header.LogID != req.message.LogID || e.number() >= req.message.Seq)
--		return e.Before != 0 && !e.proves(req) && (toTheEnd || e.isGap() || word), nil
-+		return e.Before != 0 && !e.proves(req) && (toTheEnd || word), nil
+-		earlier := e.Header.Kind == native.SessionMailCopyKindMessage && (e.stay() != req.stay() || e.number() < req.message.Seq)
++		earlier := e.Header.Kind != native.SessionMailCopyKindProjectRemoved && (e.stay() != req.stay() || e.number() < req.message.Seq)
+ 		return e.Before != 0 && !e.proves(req) && (toTheEnd || !earlier), nil
  	})
  	if errors.Is(err, nats.ErrMsgNotFound) {
- 		err = nil

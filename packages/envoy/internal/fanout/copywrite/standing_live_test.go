@@ -103,7 +103,8 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 		{"both stand and are known", []owed{first, second}, 2, 2, 0},
 		{"a gap stands above both", []owed{first, second, gap(0)}, 3, 3, 0},
 		{"a gap with the entry's own number stands above the first", []owed{first, gap(10)}, 2, 3, 0},
-		{"a later message stands above both", []owed{first, second, message(11, 1)}, 3, 3, 1},
+		{"a later message stands above both", []owed{first, second, message(11, 1)}, 3, 3, 0},
+		{"two later messages stand above both", []owed{first, second, message(11, 1), message(12, 1)}, 4, 4, 1},
 		{"a later message and a later stay stand above both", []owed{first, second, message(11, 1), message(20, 4)}, 3, 4, 0},
 		{"a later stay stands above both", []owed{first, second, message(20, 2)}, 3, 3, 0},
 		{"an earlier message stands", []owed{message(9, 1)}, 1, 3, 0},
@@ -114,24 +115,26 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
 			w.Known(session, store(t, js, session, tc.former...)[tc.known], 0)
-			for i, word := range []owed{first, second, first, second} {
-				c, m := word()
-				c.Session, c.Change = session, uint64(1+i/2*2)
-				if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Err != nil {
-					t.Errorf("the word %s of stay %d: %+v", c.Body, c.Change, got)
+			for i, change := range []uint64{1, 3} {
+				for _, word := range []owed{first, second} {
+					c, m := word()
+					c.Session, c.Change = session, change
+					if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Err != nil {
+						t.Errorf("the word %s of stay %d: %+v", c.Body, c.Change, got)
+					}
 				}
-			}
-			standing := held(t, reads, session)
-			words := map[string]int{}
-			for _, h := range standing {
-				if h.Kind == native.SessionMailCopyKindProjectRemoved {
-					words[h.MessageID]++
+				standing, again := held(t, reads, session), i*tc.again
+				words := map[string]int{}
+				for _, h := range standing {
+					if h.Kind == native.SessionMailCopyKindProjectRemoved {
+						words[h.MessageID]++
+					}
 				}
-			}
-			a, _ := first()
-			b, _ := second()
-			if len(standing) != tc.want+2*tc.again || words[a.MessageID] != 1+tc.again || words[b.MessageID] != 1+tc.again {
-				t.Fatalf("the mailbox holds %q, want %d entries with each project's word once, and %d times more for the later stay", kinds(standing), tc.want+2*tc.again, tc.again)
+				a, _ := first()
+				b, _ := second()
+				if len(standing) != tc.want+2*again || words[a.MessageID] != 1+again || words[b.MessageID] != 1+again {
+					t.Errorf("after stay %d the mailbox holds %q, want %d entries with each project's word once, and %d times more for the later stay", change, kinds(standing), tc.want+2*again, again)
+				}
 			}
 		})
 	}
@@ -266,6 +269,161 @@ func TestACopyIsNotWrittenBehindALaterStay(t *testing.T) {
 				t.Fatalf("the mailbox holds %q, want nothing of the earlier stay behind the later one", kinds(standing))
 			}
 		})
+	}
+}
+
+func TestWhatEntriesOweStandsOnceForTheNextOwner(t *testing.T) {
+	at := func(seq uint64, next owed) owed {
+		return func() (route.Copy, route.Message) {
+			c, m := next()
+			m.Seq = seq
+			return c, m
+		}
+	}
+	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
+	first := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
+	second := func() (route.Copy, route.Message) { return removalWord(t, "BETA", 2) }
+	message := func(seq uint64) owed {
+		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
+	}
+	js, reads := clusterWriter(t)
+	for i, tc := range []struct {
+		name          string
+		former, again []owed
+		known         int
+	}{
+		{"a gap, known", []owed{gap}, []owed{gap}, 1},
+		{"a gap and one of two words, the word known", []owed{gap, first}, []owed{gap, first, second}, 2},
+		{"a gap and two words, all known", []owed{gap, first, second}, []owed{gap, first, second}, 3},
+		{"a gap and two words, the gap known", []owed{gap, first, second}, []owed{gap, first, second}, 1},
+		{"a gap in front of a message, the message known", []owed{gap, message(10)}, []owed{gap}, 2},
+		{"a word, then a gap and a word of the next entry, all known", []owed{first, at(11, gap), at(11, second)}, []owed{first, at(11, gap), at(11, second)}, 3},
+		{"a gap below an earlier entry's word that was written once more", []owed{at(12, gap), at(11, first), message(12)}, []owed{at(12, gap)}, 3},
+		{"a word below an earlier entry's word that was written once more", []owed{at(12, second), at(11, first)}, []owed{at(12, second)}, 2},
+		{"only an earlier message", []owed{message(9)}, []owed{gap, first, second}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := fmt.Sprintf("owes-%d", i)
+			stood := store(t, js, session, tc.former...)
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known(session, stood[tc.known], 0)
+			for _, next := range tc.again {
+				c, m := next()
+				c.Session = session
+				if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Err != nil {
+					t.Errorf("%s at %d: %+v", c.Kind, m.Seq, got)
+				}
+			}
+			standing := held(t, reads, session)
+			times := map[string]int{}
+			for _, h := range standing {
+				times[h.Kind+" "+h.MessageID]++
+			}
+			for _, next := range tc.again {
+				if c, _ := next(); times[c.Kind+" "+c.MessageID] != 1 {
+					t.Fatalf("the mailbox holds %q, want what each entry owes once for both owners", kinds(standing))
+				}
+			}
+		})
+	}
+}
+
+type countedReads struct {
+	nats.JetStreamContext
+	byNumber atomic.Int32
+}
+
+func (r *countedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	r.byNumber.Add(1)
+	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+}
+
+func TestAnOwnersOwnWordStartsNoReadToTheEnd(t *testing.T) {
+	js, _ := clusterWriter(t)
+	var mail []owed
+	for seq := uint64(1); seq <= 20; seq++ {
+		mail = append(mail, func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) })
+	}
+	for name, lost := range map[string]int32{"every answer comes": 0, "the second word's answer is lost": 2} {
+		t.Run(name, func(t *testing.T) {
+			session := fmt.Sprintf("alone-%d", lost)
+			stood := store(t, js, session, mail...)
+			var writes atomic.Int32
+			w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+				ack, err := js.PublishMsg(ctx, msg, opts...)
+				if writes.Add(1) == lost {
+					return nil, nats.ErrTimeout
+				}
+				return ack, err
+			}}, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			reads := &countedReads{JetStreamContext: w.reads}
+			w.reads = reads
+			w.Known(session, stood[len(mail)], 0)
+			for id, project := range []string{"ACME", "BETA", "CARGO"} {
+				c, m := removalWord(t, project, uint64(id+1))
+				c.Session, m.Seq = session, 100
+				if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != stood[len(mail)]+uint64(id)+1 {
+					t.Errorf("the word for %s: %+v", project, got)
+				}
+			}
+			if n := reads.byNumber.Load(); n != 1 {
+				t.Fatalf("%d entries read by their numbers for three words of one owner, want the newest alone", n)
+			}
+		})
+	}
+}
+
+func TestOnlyTheSessionsProcessWritesBehindAnotherLog(t *testing.T) {
+	lost := errors.New("another process has the session")
+	of := func(logID string, seq uint64) owed {
+		return func() (route.Copy, route.Message) {
+			c, m := copyFor("session", strings.Repeat("a", 64), seq)
+			m.LogID = logID
+			return c, m
+		}
+	}
+	for _, stands := range []struct {
+		name  string
+		other []owed
+	}{
+		{"the copy does not stand", []owed{of("new-log", 11), of("new-log", 12)}},
+		{"the copy stands below them", []owed{of("log", 11), of("new-log", 12)}},
+	} {
+		for name, owned := range map[string]error{"the session is still this process's": nil, "another process has the session": lost} {
+			t.Run(stands.name+", "+name, func(t *testing.T) {
+				js, reads := clusterWriter(t)
+				store(t, js, "session", of("log", 10))
+				var asked atomic.Int32
+				w := New(js, Config{MailboxID: "mailbox", Owned: func(string) error { asked.Add(1); return owned }})
+				defer closeWriter(t, w)
+				w.Known("session", 1, 1)
+				other := New(js, Config{MailboxID: "mailbox"})
+				defer closeWriter(t, other)
+				other.Known("session", 1, 1)
+				for _, next := range stands.other {
+					c, m := next()
+					send(t, other, c, m)
+				}
+				before := len(held(t, reads, "session"))
+				c, m := of("log", 11)()
+				got := send(t, w, c, m)
+				if asked.Load() != 1 {
+					t.Errorf("asked %d times whose the session is, want once", asked.Load())
+				}
+				if owned != nil {
+					if standing := held(t, reads, "session"); got.Answer.Outcome != Unknown || !errors.Is(got.Err, lost) || len(standing) != before {
+						t.Fatalf("a process that lost the session: %+v; the mailbox holds %q, want nothing of the older log behind the other one", got, kinds(standing))
+					}
+					return
+				}
+				c, m = of("log", 12)()
+				if next := send(t, w, c, m); got.Answer.Outcome != Stored || next.Answer.Outcome != Stored || next.Header.LogSeq != 12 || asked.Load() != 1 {
+					t.Fatalf("the session's own process: %+v, then %+v after %d questions, want both stored after one", got, next, asked.Load())
+				}
+			})
+		}
 	}
 }
 
