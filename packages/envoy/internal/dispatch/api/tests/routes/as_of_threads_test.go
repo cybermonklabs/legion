@@ -1217,7 +1217,7 @@ var unindexedWriteTriggers = map[string][]unindexedWriteTrigger{
 		{name: "meaning_vectors_comment_insert", writes: []string{"meaning_vectors_owner_repairs"}},
 		{name: "user_threads_comment", writes: []string{"user_threads"}},
 		{name: "comments_item_blocks_owed", writes: []string{"comment_block_state"}},
-		{name: "comments_refs_forms_owed_insert", writes: []string{"refs_forms_owed"}},
+		{name: "comments_refs_forms_owed_insert", writes: []string{"refs_forms_owed_cut_plant"}},
 		{name: "comments_refs_grammar_owed_insert", writes: []string{"refs_grammar_owed"}},
 		{name: "comments_scope_marks", writes: []string{"comment_list_marks", "comment_watermarks"}, always: true},
 		{name: "comments_watermark", writes: []string{"comment_list_marks", "comment_watermarks"}, always: true},
