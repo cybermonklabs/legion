@@ -102,7 +102,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
 		log: quietLogger(), requestClose: client.RequestClose}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, current, client, nil)
 	})
 	if err != nil {
@@ -307,7 +307,7 @@ func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
 	st := openOutboxStore(t, pool)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
 		log: quietLogger(), requestClose: client.RequestClose}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, current, client, nil)
 	})
 	if err != nil {
@@ -441,7 +441,7 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 			st := openOutboxStore(t, isolatedOutboxPool(t))
 			work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 				dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}
-			queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
 				return work.applyTaskSnapshot(ctx, current, client, nil)
 			})
 			if err != nil {
@@ -601,7 +601,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
-			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
