@@ -204,7 +204,6 @@ func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, give
 			logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
 			return g.closeAlone(ctx, replayed, record.IntakeAlreadyApplied, caller)
 		}
-		dropNotStored(log, decoded, "dispatch_answer", "[]")
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 
