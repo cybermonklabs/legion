@@ -76,6 +76,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
       issueKey: pile.key,
       prefix: "Mirror",
       reuseDeferredPlans: true,
+      verifyIndexSeed: true,
       observe: profiling
         ? async (phase) => {
             phases[phase] = await readDismissedFixtureStatements();

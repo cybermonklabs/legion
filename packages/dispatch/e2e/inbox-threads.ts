@@ -167,13 +167,12 @@ export function authorLiteral(author: Actor): string {
   return `jsonb_build_object('kind', ${sqlLiteral(author.kind)}, 'id', ${sqlLiteral(author.id)})`;
 }
 
-export async function seedBulkReplyThreads({
+export function bulkReplyThreadsInsert({
   count,
   issueKey,
   login = "alice",
   olderThan = 0,
   prefix,
-  reuseDeferredPlans = false,
   session = THREAD_SESSION,
 }: {
   count: number;
@@ -182,9 +181,10 @@ export async function seedBulkReplyThreads({
   olderThan?: number;
   prefix: string;
   reuseDeferredPlans?: boolean;
+  preferSeedIndexes?: boolean;
   session?: FakeSession;
-}): Promise<void> {
-  const insert = `
+}): string {
+  return `
     with roots as (
       insert into comments (issue_key, author, body, created_at)
       select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
@@ -199,8 +199,37 @@ export async function seedBulkReplyThreads({
            roots.created_at + interval '1 minute'
     from roots
   `;
+}
+
+export async function seedBulkReplyThreads({
+  count,
+  issueKey,
+  login = "alice",
+  olderThan = 0,
+  prefix,
+  reuseDeferredPlans = false,
+  preferSeedIndexes = false,
+  session = THREAD_SESSION,
+}: {
+  count: number;
+  issueKey: string;
+  login?: string;
+  olderThan?: number;
+  prefix: string;
+  reuseDeferredPlans?: boolean;
+  preferSeedIndexes?: boolean;
+  session?: FakeSession;
+}): Promise<void> {
+  const insert = bulkReplyThreadsInsert({ count, issueKey, login, olderThan, prefix, session });
   if (reuseDeferredPlans) {
-    await sql("begin", insert, "set local plan_cache_mode = force_generic_plan", "commit");
+    const indexSetting = preferSeedIndexes ? ["set local enable_seqscan = off"] : [];
+    await sql(
+      "begin",
+      ...indexSetting,
+      insert,
+      "set local plan_cache_mode = force_generic_plan",
+      "commit"
+    );
   } else {
     await sql(insert);
   }
