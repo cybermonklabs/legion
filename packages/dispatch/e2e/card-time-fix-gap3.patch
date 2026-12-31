@@ -1,0 +1,83 @@
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.tsx b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+index 2208255acc6..1424ec0ab78 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+@@ -60,6 +60,7 @@ import {
+   useConversationPage,
+   useThreadsRuledOut,
+ } from "./conversation-switch";
++import { ConversationTab } from "./conversation-tab-code";
+ import { DecisionsPanel } from "./DecisionsPanel";
+ import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+ import { IssueTabs } from "./IssueTabs";
+@@ -75,9 +76,6 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+ const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
+ const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
+ const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
+-const ConversationTab = React.lazy(() =>
+-  import("../conversation/ConversationTab").then((module) => ({ default: module.ConversationTab }))
+-);
+ const ActivityTab = React.lazy(() =>
+   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
+ );
+diff --git a/packages/dispatch/web/src/features/issue/conversation-tab-code.ts b/packages/dispatch/web/src/features/issue/conversation-tab-code.ts
+new file mode 100644
+index 00000000000..29bb4f460bf
+--- /dev/null
++++ b/packages/dispatch/web/src/features/issue/conversation-tab-code.ts
+@@ -0,0 +1,41 @@
++import { type LazyExoticComponent, lazy } from "react";
++
++type Tab = typeof import("../conversation/ConversationTab").ConversationTab;
++
++let loading: Promise<Tab> | undefined;
++let loaded: Tab | undefined;
++
++function loadConversationTab(): Promise<Tab> {
++  if (loading === undefined) {
++    loading = import("../conversation/ConversationTab").then((module) => module.ConversationTab);
++    loading.then(
++      (tab) => {
++        loaded = tab;
++      },
++      () => {
++        loading = undefined;
++      }
++    );
++  }
++  return loading;
++}
++
++export const ConversationTab: LazyExoticComponent<Tab> = lazy(() => {
++  const tab = loaded;
++  if (tab === undefined) return loadConversationTab().then((module) => ({ default: module }));
++  const answered = {
++    // biome-ignore lint/suspicious/noThenProperty: a thenable is what `lazy` reads, and one that answers inside `then` draws a tab the first script already loaded in the same render.
++    then: (onLoaded: (module: { default: Tab }) => void) => onLoaded({ default: tab }),
++  };
++  return answered as unknown as Promise<{ default: Tab }>;
++});
++
++const OPENS_CONVERSATION =
++  /^\/issues\/[^/]+\/(?:conversation|comments\/[^/]+|messages\/[^/]+)\/?$/u;
++
++export function startConversationTabAt(pathname: string, search: string): void {
++  if (!OPENS_CONVERSATION.test(pathname)) return;
++  const query = new URLSearchParams(search);
++  if (query.get("issue_page") === "new" || query.get("conversation") === "tree") return;
++  void loadConversationTab().catch(() => undefined);
++}
+diff --git a/packages/dispatch/web/src/first-route.ts b/packages/dispatch/web/src/first-route.ts
+index b494c8b3e73..913f8ab1275 100644
+--- a/packages/dispatch/web/src/first-route.ts
++++ b/packages/dispatch/web/src/first-route.ts
+@@ -1,6 +1,9 @@
++import { startConversationTabAt } from "./features/issue/conversation-tab-code";
+ import { loadMarkdownEngineCode } from "./features/refs/markdown-engine-code";
+ import { preloadRoute, routeAt } from "./route-loaders";
+ 
+ const firstRoute = routeAt(window.location.pathname);
+ void preloadRoute(firstRoute);
+ if (firstRoute?.markdown) void loadMarkdownEngineCode().catch(() => undefined);
++if (firstRoute?.id === "issue")
++  startConversationTabAt(window.location.pathname, window.location.search);
