@@ -597,6 +597,14 @@ type keptRun struct {
 	spentHold                        *keptTree
 	seekPlan                         keptSeekPlan
 	spentLines                       keptSpentLines
+
+	outboxTiming keptOutboxTiming
+}
+
+type keptOutboxTiming struct {
+	expedited, expediteNoop          atomic.Int64
+	expediteTime, expediteNoopTime   atomic.Int64
+	claimTime, executeTime, waitTime atomic.Int64
 }
 
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
@@ -822,6 +830,12 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		applied:    map[string]bool{},
 		resent:     map[string]int64{},
 	}
+	t.Cleanup(func() {
+		p := &run.outboxTiming
+		t.Logf("kept outbox timing: expedited=%d expedite-time=%s no-op-expedites=%d no-op-time=%s claim=%s execute=%s wait=%s",
+			p.expedited.Load(), time.Duration(p.expediteTime.Load()), p.expediteNoop.Load(), time.Duration(p.expediteNoopTime.Load()),
+			time.Duration(p.claimTime.Load()), time.Duration(p.executeTime.Load()), time.Duration(p.waitTime.Load()))
+	})
 	records.run = run
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
@@ -1974,11 +1988,18 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.OutboxPayload) (bool, error) {
 	tree := r.treeRow(row.Issue)
 	state, answered := r.claimState(tree), r.publisher.answers()
-	if !r.claimRow(site, row) {
+	start := time.Now()
+	claimed := r.claimRow(site, row)
+	r.outboxTiming.claimTime.Add(int64(time.Since(start)))
+	if !claimed {
 		return false, nil
 	}
+	start = time.Now()
 	runErr := r.runner.execute(r.ctx, *row)
+	r.outboxTiming.executeTime.Add(int64(time.Since(start)))
+	start = time.Now()
 	r.waitMachines()
+	r.outboxTiming.waitTime.Add(int64(time.Since(start)))
 	if runErr != nil {
 		if err := r.retryRow(*row, runErr); err != nil {
 			r.fatalf("retry outbox row %d: %v", row.ID, err)
@@ -2834,11 +2855,22 @@ func (r *keptRun) runLeftoverRow(left []record.OutboxRow) {
 }
 
 func (r *keptRun) expedite(id int64) {
+	start := time.Now()
+	var changed bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.ExpediteOutbox(r.ctx, tx, record.OutboxRow{ID: id}, time.Now().UTC())
+		var err error
+		changed, err = r.records.ExpediteOutbox(r.ctx, tx, record.OutboxRow{ID: id}, time.Now().UTC())
 		return err
 	}); err != nil {
 		r.fatalf("bring outbox row %d due: %v", id, err)
+	}
+	elapsed := int64(time.Since(start))
+	if changed {
+		r.outboxTiming.expedited.Add(1)
+		r.outboxTiming.expediteTime.Add(elapsed)
+	} else {
+		r.outboxTiming.expediteNoop.Add(1)
+		r.outboxTiming.expediteNoopTime.Add(elapsed)
 	}
 }
 
