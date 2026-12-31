@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -202,8 +203,67 @@ func (u *undecodable) Unwrap() error { return u.err }
 // Requests for one path share one read of GitHub, by a flight of its own and not by singleflight: an
 // answer that outdates other paths also marks the reads of them that still run as stale, and
 // singleflight shows neither the keys that run nor a call's state.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
+//
+// What reader hides answers as GitHub answers a path that names nothing, before GitHub or facts is
+// asked. A nil reader hides nothing.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader) {
+	if reader != nil && answeredHidden(w, r, reader) {
+		return
+	}
 	proxyREST(w, r, client, facts, proxyResponses)
+}
+
+// Reader is what the caller of a request may not read. Repository is owner/name in any letter case,
+// and commit an id or an abbreviation of one, in any letter case.
+type Reader interface {
+	HidesNumber(ctx context.Context, repository string, number int) (bool, error)
+	HidesCheckRuns(ctx context.Context, repository, commit string) (bool, error)
+	HidesWorkflowRuns(ctx context.Context, repository, commit string) (bool, error)
+}
+
+const gitHubNotFound = `{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}`
+
+func answeredHidden(w http.ResponseWriter, r *http.Request, reader Reader) bool {
+	path := strings.TrimPrefix(r.URL.Path, Prefix)
+	match := readable.FindStringSubmatch(path)
+	if match == nil || r.Method != http.MethodGet {
+		return false
+	}
+	if read, _ := kindOf(match); !read.query(r.URL.RawQuery) {
+		return false
+	}
+	hidden, err := hides(r, reader, match)
+	if err != nil {
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller sees what a path names",
+				append([]any{"path", "/" + path}, apirefusal.LogFields(err)...)...)
+		}
+		apirefusal.Write(w, r, apirefusal.V1, apicode.InternalError, "the GitHub proxy could not read whether its caller sees what the path names")
+		return true
+	}
+	if !hidden {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set(SourceHeader, SourceGitHub)
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(gitHubNotFound))
+	return true
+}
+
+func hides(r *http.Request, reader Reader, match []string) (bool, error) {
+	repository := match[1] + "/" + match[2]
+	switch {
+	case match[checksGroup] != "":
+		return reader.HidesCheckRuns(r.Context(), repository, match[checksGroup])
+	case match[runsGroup] != "":
+		return reader.HidesWorkflowRuns(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
+	}
+	number, err := strconv.Atoi(match[0][strings.LastIndexByte(match[0], '/')+1:])
+	if err != nil || number > math.MaxInt32 {
+		return false, nil
+	}
+	return reader.HidesNumber(r.Context(), repository, number)
 }
 
 func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {

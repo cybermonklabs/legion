@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, the dashboard's GitHub proxy answers as missing, to a person who does not see that project, a pull request or an issue of GitHub's that one of its issues holds or links, the check runs at such a pull request's head, and every read of a repository that only private projects name.
+  It answered the titles and the names of the checks to every full member.
+time: 2026-12-31T02:40:00Z
+custom:
+  Issue: INFRA-10020
