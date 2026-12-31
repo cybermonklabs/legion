@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A retro with a pull request can launch again after its daemon ended its launch at a handoff or
+  a restart, also when the pull request's head moved since that launch, as after its merger merged
+  main. Dispatch kept the ended launch's place at the old head and refused the next launch at the
+  present head with `409 RUN_REPORT_CONFLICT`, so the retro never ran again. As for a merger, the
+  launch right after the ended one now takes the pull request's present head.
+time: 2026-12-31T04:54:02Z
+custom:
+  Issue: INFRA-4843
