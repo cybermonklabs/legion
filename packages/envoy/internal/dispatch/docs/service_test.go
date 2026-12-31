@@ -82,6 +82,11 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger = logger
+	return newTestServiceWithDeps(t, deps)
+}
+
+func newTestServiceWithDeps(t *testing.T, deps Deps) *Service {
+	t.Helper()
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {

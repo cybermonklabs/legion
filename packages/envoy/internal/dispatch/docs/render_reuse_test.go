@@ -617,7 +617,9 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
-	service, artifactID := newTestServiceTo(t, logger)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newTestServiceWithDeps(t, renderReuseTestDeps(database, logger))
 	sh := prepareRenderReuseService(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())
 	return service, artifactID, sh

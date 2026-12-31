@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // renderReuseSeeded is the seeded document a render-reuse test's subtests start from. The first
@@ -77,6 +78,13 @@ func renderReuseSeedOf(t *testing.T) *renderReuseSeeded {
 	return seed
 }
 
+func renderReuseTestDeps(database *store.Store, logger *slog.Logger) Deps {
+	deps := testServiceDeps(database)
+	deps.Logger = logger
+	deps.Metrics = metrics.New()
+	return deps
+}
+
 // newSeededWarmRenderReuseRoomTo is newWarmRenderReuseRoomTo on a clone of the seeded template.
 func newSeededWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
@@ -91,7 +99,7 @@ func newSeededWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service
 func newSeededRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	database, seed := openRenderReuseSeed(t)
-	service := newTestServiceOnTo(t, database, logger)
+	service := newTestServiceWithDeps(t, renderReuseTestDeps(database, logger))
 	sh := prepareRenderReuseService(t, service, seed.artifactID)
 	unreplayed := dumpServiceState(service, seed.artifactID)
 	replaySeedCommit(service, seed)
@@ -114,15 +122,14 @@ func openRenderReuseSeed(t *testing.T) (*store.Store, *renderReuseSeeded) {
 }
 
 // fillRenderReuseSeed seeds the template as newRenderReuseServiceTo seeds a test's database: the
-// same document created the same way (newTestServiceTo), a service built as newTestServiceOnTo
-// builds one and prepared as prepareRenderReuseService prepares one, and the same seed
+// same initial document, service dependencies and room setup, and the same seed
 // (seedServiceText). Once the seed committed it records what checkSeededPreconditions compares
 // each clone with, then stops the service; a comparison of a clone's database fails where the stop
 // changed a relation it compares.
 func fillRenderReuseSeed(ctx context.Context, t *testing.T, key string, database *store.Store) error {
 	t.Helper()
 	artifactID := createDocument(t, database, "# First")
-	service := New(testServiceDeps(database))
+	service := New(renderReuseTestDeps(database, nil))
 	service.SetFormGate(formKept)
 	readyRenderReuseService(t, service)
 	sh := watchRendersOn(service, artifactID)
@@ -271,7 +278,7 @@ func TestRenderReuseASeededCloneStartsWhereItsOwnSeedWould(t *testing.T) {
 	})
 	t.Run("clone without the seed commit's replay", func(t *testing.T) {
 		database, seed := openRenderReuseSeed(t)
-		service := newTestServiceOnTo(t, database, nil)
+		service := newTestServiceWithDeps(t, renderReuseTestDeps(database, nil))
 		sh := prepareRenderReuseService(t, service, seed.artifactID)
 		unreplayed = dumped{memory: dumpServiceState(service, seed.artifactID), shadow: dumpShadow(sh)}
 	})
@@ -505,9 +512,17 @@ func (d *stateDumper) value(path string, v reflect.Value) {
 			return
 		}
 		d.seen[key] = path
-		if bus, ok := v.Interface().(*roombus.Bus); ok {
-			// The bus's own goroutine sends what it queues: read the bus through its lock.
-			d.value(path+".Snapshot()", reflect.ValueOf(bus.Snapshot()))
+		switch held := v.Interface().(type) {
+		case *roombus.Bus:
+			d.value(path+".Snapshot()", reflect.ValueOf(held.Snapshot()))
+			return
+		case *metrics.Counter:
+			samples := held.Samples()
+			counts := make(map[string]int64, len(samples))
+			for _, sample := range samples {
+				counts[fmt.Sprint(sample.Labels)] = sample.Value
+			}
+			d.value(path+".Samples()", reflect.ValueOf(counts))
 			return
 		}
 		d.value(path+".*", v.Elem())

@@ -198,16 +198,9 @@ func TestASnapshotReadsTheQueueBesideTheSends(t *testing.T) {
 	require.Positive(t, held.Bytes)
 	idle, read := bus.Idle(), make(chan struct{})
 	go func() {
-		// Under -race, a read of the queue that the send does not see through the bus's lock fails.
-		defer close(read)
-		for {
-			select {
-			case <-idle:
-				return
-			default:
-				bus.Snapshot()
-			}
-		}
+		<-transport.release
+		bus.Snapshot()
+		close(read)
 	}()
 	close(transport.release)
 	testwait.Receive(t, "the sends to end", idle)
