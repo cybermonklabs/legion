@@ -687,6 +687,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Runtime:     runtime.RuntimeTmux,
 		Claim:       spec.Claim,
 		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
+		OutsideTask: spec.TaskScope,
 		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
 	}
 	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
