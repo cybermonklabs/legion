@@ -27,7 +27,7 @@ import (
 func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
 	url := workflowNATS(t)
-	clock := newWaveClock()
+	clock := &waveClock{now: time.Now().UTC().Add(-3 * time.Minute)}
 	p := newFlowLive(t, url, "FP", "", clock)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
@@ -91,7 +91,8 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		}
 	}
 	p.board.place("FP-99", "in_progress", "", false)
-	p.move(11, "in_progress", "FP-99")
+	linked := p.move(11, "in_progress", "FP-99")
+	p.waitAcknowledged("the event that links FP-11 to FP-99", linked)
 	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
 		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
@@ -99,15 +100,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
 	unlinked := p.move(11, "in_progress")
-	p.waitState("the daemon to apply Dispatch's event that takes FP-11's link to FP-99 off", func(api.State) bool {
-		var applied int64
-		var blockers []string
-		if err := p.st.Pool().QueryRow(t.Context(), `select applied_seq, blockers from dispatch_issues where key = $1`, "FP-11").
-			Scan(&applied, &blockers); err != nil {
-			t.Fatalf("read the daemon's copy of FP-11: %v", err)
-		}
-		return applied >= unlinked && len(blockers) == 0
-	})
+	p.waitAcknowledged("the event that takes FP-11's link to FP-99 off", unlinked)
 	keepsSlot("once its link is gone")
 	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept after a wait", initial...)
@@ -259,7 +252,7 @@ func (r *flowLive) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
-func (r *flowLive) move(n int, status string, blockers ...string) int64 {
+func (r *flowLive) move(n int, status string, blockers ...string) uint64 {
 	r.t.Helper()
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	before, held := r.board.issueFacts(key)
@@ -291,7 +284,7 @@ func (r *flowLive) move(n int, status string, blockers ...string) int64 {
 		kind = "issue.closed"
 	}
 	actor := map[string]string{"kind": "user", "id": "human"}
-	seq, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
+	_, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
 		payload := map[string]any{
 			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
 			"status": status, "changed": changed, "rank": "U", "labels": liveDispatchLabels(true),
@@ -307,8 +300,30 @@ func (r *flowLive) move(n int, status string, blockers ...string) int64 {
 			"actor": actor, "notify": true, "created_at": at, "payload": payload,
 		}
 	})
-	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", eventID, string(stored))
-	return seq
+	subject := "notifications.dispatch.issue." + key + "." + kind
+	r.publishEnvelope(subject, "dispatch", eventID, string(stored))
+	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("read the notification stream: %v", err)
+	}
+	message, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
+	if err != nil {
+		r.t.Fatalf("read the envelope of %s on %s: %v", key, subject, err)
+	}
+	return message.Sequence
+}
+
+func (r *flowLive) waitAcknowledged(what string, seq uint64) {
+	r.t.Helper()
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	testwait.Eventually(r.t, "the daemon's Dispatch consumer "+name+" to acknowledge "+what, func() bool {
+		consumer, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			return false
+		}
+		info, err := consumer.Info(r.t.Context())
+		return err == nil && info.AckFloor.Stream >= seq
+	})
 }
 
 func (r *flowLive) seedPhase(key string, at phase.Phase) {
