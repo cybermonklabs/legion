@@ -32,6 +32,11 @@ RUNNERS = {
     "packages/daemon/internal/platform/pg/migrate.go": "package pg\n\nfunc (p *Pool) Migrate(ctx context.Context) error {}\n",
     "packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open(ctx context.Context, url string) (*Pool, error) {}\n",
 }
+# A definition of each name of TEMPLATE_API, at its file.
+TEMPLATE_DEFINITIONS = {
+    "packages/daemon/internal/testpg/template.go": "package testpg\n\nfunc Main(prefix string, run func() int) int { return run() }\n",
+    TEMPLATE: "package testdb\n\ntype Template struct{}\n",
+}
 ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "test",
        "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
 # A caller's repository-routing variables would point every git command here, the helper's included,
@@ -307,7 +312,7 @@ class PlanJobCase(InRepository):
 
     def setUp(self):
         super().setUp()
-        held = dict(RUNNERS)
+        held = dict(RUNNERS, **TEMPLATE_DEFINITIONS)
         for path in (rollback.MIGRATIONS, rollback.TESTPG, *rollback.CHECK):
             held[path + "BUILD.bazel" if path.endswith("/") else path] = "# held\n"
         held[COPY] = SCRIPT.read_text()
@@ -333,7 +338,7 @@ class PlanJobCase(InRepository):
             return output.read_text().split()
 
     def listing(self, old, new):
-        """The script, with the MIGRATION_RUNNER entry of old naming new."""
+        """The script, with the list entry of old naming new."""
         text = SCRIPT.read_text()
         edited = text.replace(f'    "{old}": ("', f'    "{new}": ("')
         self.assertNotEqual(text, edited, "the edit did not change the list")
@@ -345,6 +350,7 @@ class PlanJobListsTest(PlanJobCase):
     path moved to would need no check. It runs the merge's copy of the script."""
 
     def test_a_merge_that_holds_each_listed_path_passes(self):
+        # TEMPLATE_API's files are inside TESTPG: the merge's listing must still show TESTPG itself.
         self.assertCountEqual(RUNNERS, rollback.MIGRATION_RUNNER)
         merge = self.repo.commit({"README.md": "changed\n"})
         self.assertEqual(["migrations=false", "templates=false"], self.run_plan(merge))
@@ -353,6 +359,7 @@ class PlanJobListsTest(PlanJobCase):
         named = [("MIGRATIONS", rollback.MIGRATIONS), ("TESTPG", rollback.TESTPG)]
         named += [("CHECK", path) for path in rollback.CHECK]
         named += [("MIGRATION_RUNNER", path) for path in rollback.MIGRATION_RUNNER]
+        named += [("TEMPLATE_API", path) for path in rollback.TEMPLATE_API]
         for name, path in named:
             with self.subTest(path=path):
                 self.repo.git("reset", "-q", "--hard", self.base)
@@ -365,7 +372,7 @@ class PlanJobListsTest(PlanJobCase):
         self.repo.git("rm", "-r", "-q", rollback.TESTPG.rstrip("/"))
         merge = self.repo.commit({rollback.TESTPG.rstrip("/"): "not a directory\n"})
         with self.assertRaisesRegex(SystemExit, f"TESTPG in \\S+ names {re.escape(rollback.TESTPG)}, but the merge "
-                                    "has no directory there: name where it moved"):
+                                    "has no directory there \\(a file is there\\): name where it moved"):
             self.run_plan(merge, script=rollback)
 
     def test_a_list_entry_that_names_a_missing_file_fails_the_plan(self):
@@ -395,8 +402,86 @@ class PlanJobListsTest(PlanJobCase):
                                             "that does in MIGRATION_RUNNER"):
                     self.run_plan(self.repo.commit({path: source}))
 
-    def test_the_plan_job_reads_the_runner_files_a_blob_none_clone_lacks(self):
-        # The plan job reads a blob:none clone, which holds no file the merge does not change.
+    def test_a_listed_path_of_the_wrong_kind_fails_the_plan(self):
+        # A symbolic link or a submodule is not the file that a list names; nor is a directory, however spelled.
+        check_file = ".github/scripts/release-plan.sh"
+
+        def symlink():
+            self.repo.git("rm", "-q", check_file)
+            os.symlink("release-plan-moved.sh", Path(self.repo.root, check_file))
+            return self.repo.commit({".github/scripts/release-plan-moved.sh": "# moved\n"})
+
+        def directory():
+            self.repo.git("rm", "-q", check_file)
+            return self.repo.commit({check_file + "/README.md": "a directory\n"})
+
+        def submodule():
+            self.repo.git("rm", "-q", STORE_GO)
+            self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},{STORE_GO}")
+            self.repo.git("commit", "-q", "-m", "link")
+            return self.repo.git("rev-parse", "HEAD")
+
+        def runner_directory():
+            return self.repo.commit({COPY: self.listing(STORE_GO, rollback.TESTPG)})
+
+        for make, name, path, found in ((symlink, "CHECK", check_file, "a symbolic link"),
+                                        (directory, "CHECK", check_file, "a directory"),
+                                        (submodule, "MIGRATION_RUNNER", STORE_GO, "a submodule"),
+                                        (runner_directory, "MIGRATION_RUNNER", rollback.TESTPG, "a directory")):
+            with self.subTest(path=path, found=found):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                merge = make()
+                with self.assertRaisesRegex(SystemExit, f"{name} in \\S+ names {re.escape(path)}, but the merge has no "
+                                            f"file there \\({found} is there\\)"):
+                    self.run_plan(merge, script=None if make is runner_directory else rollback)
+
+    def test_a_definition_left_in_a_comment_does_not_count(self):
+        # The runner moved to migrate.go, store.go keeps its old signature in a comment, and the list is unchanged.
+        moved = "func (s *Store) Migrate(ctx context.Context) error {}"
+        for comment in (f"// Moved: {moved} is in migrate.go.", f"/*\n{moved}\n*/"):
+            with self.subTest(comment=comment):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                merge = self.repo.commit({STORE_GO: f"package store\n\n{comment}\n",
+                                          "packages/daemon/internal/store/migrate.go": f"package store\n\n{moved}\n"})
+                with self.assertRaisesRegex(SystemExit, f"{re.escape(STORE_GO)} no longer defines Store.Migrate"):
+                    self.run_plan(merge)
+
+    def test_a_definition_between_strings_that_hold_comment_marks_counts(self):
+        source = ('package store\n\nconst open = "/*"\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n\n'
+                  'const shut, mark = `*/`, \'/\'\n')
+        self.assertEqual(["migrations=false", "templates=true"], self.run_plan(self.repo.commit({STORE_GO: source})))
+
+    def test_a_runner_in_another_package_fails_the_plan(self):
+        open_go = "packages/daemon/internal/platform/pg/open.go"
+        merge = self.repo.commit({open_go: "package pgx\n\nfunc Open(ctx context.Context, url string) (*Pool, error) {}\n"})
+        with self.assertRaisesRegex(SystemExit, f"{re.escape(open_go)} no longer defines pg.Open: name the file that "
+                                    "does in MIGRATION_RUNNER"):
+            self.run_plan(merge)
+
+    def test_the_template_api_out_of_its_files_fails_the_plan(self):
+        # A later change to template code that left TESTPG, or a renamed testdb.Template or testpg.Main, selects nothing.
+        self.assertCountEqual(TEMPLATE_DEFINITIONS, rollback.TEMPLATE_API)
+        main_go = "packages/daemon/internal/testpg/template.go"
+
+        def moved_out():
+            self.repo.git("mv", str(Path(TEMPLATE).parent), "packages/daemon/internal/testdb")
+            return self.repo.commit({})
+
+        for make, refusal in (
+                (moved_out, f"TEMPLATE_API in \\S+ names {re.escape(TEMPLATE)}, but the merge has no file there: "
+                            "name the file that defines testdb.Template"),
+                (lambda: self.repo.commit({TEMPLATE: "package testdb\n\ntype Fixture struct{}\n"}),
+                 f"{re.escape(TEMPLATE)} no longer defines testdb.Template: name the file that does in TEMPLATE_API"),
+                (lambda: self.repo.commit({main_go: "package testpg\n\n// func Main(prefix string, run func() int) int\n"}),
+                 f"{re.escape(main_go)} no longer defines testpg.Main: name the file that does in TEMPLATE_API")):
+            with self.subTest(refusal=refusal):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                with self.assertRaisesRegex(SystemExit, refusal):
+                    self.run_plan(make(), script=rollback)
+
+    def test_the_plan_job_reads_the_listed_files_a_blob_none_clone_lacks_in_one_request(self):
+        # The plan job reads a blob:none clone, which holds no file the merge does not change; one fetch each
+        # would cost about a second per file from GitHub.
         merge = self.repo.commit({"README.md": "changed\n"})
         self.repo.git("config", "uploadpack.allowFilter", "true")
         self.repo.git("config", "uploadpack.allowAnySHA1InWant", "true")
@@ -413,7 +498,8 @@ class PlanJobListsTest(PlanJobCase):
             events = [json.loads(line) for line in trace.read_text().splitlines()]
         self.assertEqual(["migrations=false", "templates=false"], outputs)
         fetches = [event for event in events if event.get("event") == "cmd_name" and event.get("name") == "fetch"]
-        self.assertNotEqual(0, len(fetches), "fetched no file: the plan job did not read the runner files")
+        self.assertNotEqual(0, len(fetches), "fetched no file: the plan job did not read the listed files")
+        self.assertEqual(1, len(fetches), "fetched the listed files one by one")
 
 
 class MovedRunnerRemedyTest(PlanJobCase):

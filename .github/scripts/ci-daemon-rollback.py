@@ -45,14 +45,25 @@ ALIASED_TEMPLATE_IMPORT = re.compile(
 )
 # The code that applies migrations to a test template: the template's own migration
 # (Store.Migrate) and the replay's --apply-migrations (pg.Open, Pool.Migrate). The checker and
-# testpg are matched above. A helper reached from these files through another file is not. The plan
-# job refuses a merge in which a file here does not define its runner (list_faults), so a change that
-# moves a definition out of its file fails until this list follows it.
+# testpg are matched above. A helper reached from these files through another file is not. Each
+# entry is the name, the Go package of the file and the definition's pattern. The plan job refuses
+# a merge in which a file here does not define its runner outside a comment (list_faults), so a
+# change that moves a definition out of its file fails until this list follows it.
 MIGRATION_RUNNER = {
-    "packages/daemon/internal/store/store.go": ("Store.Migrate", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", rb"\bfunc\s+Open\s*\("),
+    "packages/daemon/internal/store/store.go": ("Store.Migrate", "store", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
+    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", "pg", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
+    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", "pg", rb"\bfunc\s+Open\s*\("),
 }
+# The names TEMPLATE_USE selects by, in the form of MIGRATION_RUNNER. The plan job refuses a merge in
+# which they are not here, inside TESTPG: a change to them elsewhere would select nothing.
+TEMPLATE_API = {
+    "packages/daemon/internal/testpg/template.go": ("testpg.Main", "testpg", rb"\bfunc\s+Main\s*\("),
+    "packages/daemon/internal/testpg/testdb/template.go": ("testdb.Template", "testdb", rb"\btype\s+Template\b"),
+}
+# A Go comment, or a string or rune literal, in which a comment mark is text.
+GO_COMMENT_OR_LITERAL = re.compile(
+    rb"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`[^`]*`", re.DOTALL)
+REGULAR_FILE = (b"100644", b"100755")
 DAEMON = "packages/daemon/"
 
 WORKFLOW = "daemon-rollback.yaml"
@@ -94,12 +105,11 @@ def changed_paths(base, merge):
     return [path for path in os.fsdecode(out).split("\0") if path]
 
 
-def blobs(commit, paths, fetch=False):
+def blobs(commit, paths):
     """Return {path: bytes} for each of paths that commit holds under DAEMON; a path it lacks is left out.
 
-    It reads only what the clone holds unless fetch is set; then a blob:none clone fetches each file it
-    lacks, one request each. A file that cannot be read raises: it must not read as a file that makes
-    no template."""
+    It reads only what the clone holds, so a file that cannot be read raises: it must not read as a
+    file that makes no template."""
     if not paths:
         return {}
     wanted, oids = set(paths), {}
@@ -115,8 +125,7 @@ def blobs(commit, paths, fetch=False):
     if not oids:
         return {}
     request = b"".join(oid + b"\n" for oid in oids.values())
-    lazy = None if fetch else {"GIT_NO_LAZY_FETCH": "1"}
-    out, read = git("cat-file", "--batch", env=lazy, data=request), {}
+    out, read = git("cat-file", "--batch", env={"GIT_NO_LAZY_FETCH": "1"}, data=request), {}
     position = 0
     for path in oids:
         end = out.index(b"\n", position)
@@ -140,6 +149,13 @@ def uses_template(source):
     return False
 
 
+def defines(entry, source):
+    """Whether Go source, outside its comments, is of entry's package and holds entry's definition."""
+    _, package, pattern = entry
+    code = GO_COMMENT_OR_LITERAL.sub(lambda token: b" " if token[0].startswith(b"/") else token[0], source)
+    return bool(re.search(rb"(?m)^\s*package\s+" + package.encode() + rb"\b", code) and re.search(pattern, code))
+
+
 def plan(base, merge):
     """Return (migrations, templates, reasons): which checks the merge needs, and why.
 
@@ -159,7 +175,7 @@ def plan(base, merge):
         git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", base, merge, "--", *sources)
     at_merge, at_base = blobs(merge, sources), blobs(base, sources)
     moved = [path for path in templates
-             if path in MIGRATION_RUNNER and not re.search(MIGRATION_RUNNER[path][1], at_merge.get(path, b""))]
+             if path in MIGRATION_RUNNER and not defines(MIGRATION_RUNNER[path], at_merge.get(path, b""))]
     for path in sources:
         if uses_template(at_merge.get(path, b"")) or uses_template(at_base.get(path, b"")):
             templates.append(path)
@@ -176,35 +192,56 @@ def plan(base, merge):
 
 
 def list_faults(merge):
-    """Return why the merge does not hold what MIGRATIONS, TESTPG, CHECK and MIGRATION_RUNNER name, or [].
+    """Return why the merge does not hold what MIGRATIONS, TESTPG, CHECK, MIGRATION_RUNNER and TEMPLATE_API
+    name, or [].
 
-    plan selects a check by these paths. A path that the merge lacks, or a runner file that does not
-    define its runner, selects nothing for a later change at the place the path or runner moved to.
-    The plan job, which runs the merge's copy of this script, refuses such a merge. ci's wait runs the
-    base's copy, and a merge that changes a path these lists name needs the plan job there."""
-    named = [("MIGRATIONS", MIGRATIONS), ("TESTPG", TESTPG), *(("CHECK", path) for path in CHECK),
-             *(("MIGRATION_RUNNER", path) for path in MIGRATION_RUNNER)]
-    kinds = {}
-    out = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", merge, "--",
-              *(path.rstrip("/") for _, path in named))
+    plan selects a check by these paths and names. A path that the merge lacks or holds as another
+    kind, or a file that does not define its name, selects nothing for a later change at the place the
+    path or name moved to. MIGRATIONS and TESTPG are directories; a CHECK entry is a directory when it
+    ends in a slash and a file otherwise; a MIGRATION_RUNNER or TEMPLATE_API entry is a file. A file is a
+    regular file, not a symbolic link or a submodule. The plan job, which runs the merge's copy of this
+    script, refuses such a merge. ci's wait runs the base's copy, and a merge that changes a path these
+    lists name needs the plan job there."""
+    definitions = {"MIGRATION_RUNNER": MIGRATION_RUNNER, "TEMPLATE_API": TEMPLATE_API}
+    named = [("MIGRATIONS", MIGRATIONS, "directory"), ("TESTPG", TESTPG, "directory")]
+    named += [("CHECK", path, "directory" if path.endswith("/") else "file") for path in CHECK]
+    named += [(name, path, "file") for name, listed in definitions.items() for path in listed]
+    found = {}
+    # -t: a listed directory that holds another listed path is shown, not only gone through.
+    out = git("--literal-pathspecs", "ls-tree", "-t", "-z", "--full-tree", merge, "--",
+              *(path.rstrip("/") for _, path, _ in named))
     for entry in out.split(b"\0"):
         if entry:
             meta, name = entry.split(b"\t", 1)
-            kinds[os.fsdecode(name)] = meta.split()[1]
-    faults = []
-    for name, path in named:
-        directory = path.endswith("/")
-        if kinds.get(path.rstrip("/")) != (b"tree" if directory else b"blob"):
-            remedy = (f"name the file that defines {MIGRATION_RUNNER[path][0]}" if name == "MIGRATION_RUNNER"
-                      else "name where it moved")
-            faults.append(f"{name} in .github/scripts/ci-daemon-rollback.py names {path}, but the merge has no "
-                          f"{'directory' if directory else 'file'} there: {remedy}.")
-    runners = [path for path in MIGRATION_RUNNER if kinds.get(path) == b"blob"]
-    held = blobs(merge, runners, fetch=True)
-    for path in runners:
-        if not re.search(MIGRATION_RUNNER[path][1], held.get(path, b"")):
-            faults.append(f"{path} no longer defines {MIGRATION_RUNNER[path][0]}: name the file that does in "
-                          "MIGRATION_RUNNER in .github/scripts/ci-daemon-rollback.py.")
+            mode, kind, _ = meta.split()
+            found[os.fsdecode(name)] = (
+                "directory" if kind == b"tree" else "file" if mode in REGULAR_FILE
+                else "symbolic link" if mode == b"120000" else "submodule" if mode == b"160000"
+                else f"{kind.decode()} {mode.decode()}")
+    faults, files = [], []
+    for name, path, want in named:
+        there = found.get(path.rstrip("/"))
+        if there == want:
+            if name in definitions:
+                files.append((name, path))
+            continue
+        remedy = (f"name the file that defines {definitions[name][path][0]}" if name in definitions
+                  else "name where it moved")
+        held = f" ({'an' if there[0] in 'aeiou' else 'a'} {there} is there)" if there else ""
+        faults.append(f"{name} in .github/scripts/ci-daemon-rollback.py names {path}, but the merge has no {want} "
+                      f"there{held}: {remedy}.")
+    if files:
+        # A blob:none clone, as the plan job's, holds none of these files, and fetches each file it reads by
+        # itself. A diff from the empty tree that counts lines fetches them all in one request first.
+        empty = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
+        git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", empty, merge, "--",
+            *(path for _, path in files))
+    contents = blobs(merge, [path for _, path in files])
+    for name, path in files:
+        entry = definitions[name][path]
+        if not defines(entry, contents.get(path, b"")):
+            faults.append(f"{path} no longer defines {entry[0]}: name the file that does in {name} in "
+                          ".github/scripts/ci-daemon-rollback.py.")
     return faults
 
 
@@ -218,10 +255,11 @@ def output(lines):
 
 
 def run_plan(base, merge):
-    migrations, templates, reasons = plan(base, merge)
+    # The lists first: plan reads the files they name, and a listed file of another kind cannot be read.
     faults = list_faults(merge)
     if faults:
         sys.exit("\n".join(faults))
+    migrations, templates, reasons = plan(base, merge)
     for reason in reasons or ["no daemon migration, test-database template setup or rollback check changes"]:
         print(f"{merge} against {base}: {reason}")
     output([f"migrations={str(migrations).lower()}", f"templates={str(templates).lower()}"])
