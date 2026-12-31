@@ -127,7 +127,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			return signedIn(http.MethodGet, apitest.WhoamiTarget, nil)
 		}}.requireTimedOnce(t, registry)
 
-		if created := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
+		if created := signedIn(http.MethodPost, "/api/v2/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
 			t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 		}
 		looked := logins.Looked.Load()

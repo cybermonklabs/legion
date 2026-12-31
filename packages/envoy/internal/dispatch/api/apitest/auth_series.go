@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const WhoamiTarget = "/api/v1/whoami"
+const WhoamiTarget = "/api/v2/me"
 
 const AccessHeld = 500 * time.Millisecond
 
