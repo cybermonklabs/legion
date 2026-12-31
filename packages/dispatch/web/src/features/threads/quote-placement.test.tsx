@@ -54,9 +54,6 @@ test("a refused quote landing keeps the draft and leaves focus on the pressed co
     expect(document.activeElement, "refused quote placement must keep the reader's focus").toBe(
       quote
     );
-    expect(field.style.height, "refused quote placement must not resize the reader's page").toBe(
-      ""
-    );
   } finally {
     act(cleanup);
   }

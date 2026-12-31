@@ -212,7 +212,7 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	event, err := s.AppendEvent(ctx, tx, kind.New(core.IssueOwner(key).Event("", actor, nil), actor, payload))
+	event, err := s.AppendEvent(ctx, tx, kind.New(core.IssueOwner(key).Event(actor), actor, payload))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

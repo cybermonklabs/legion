@@ -106,7 +106,7 @@ func TestAnApprovalTwoInstallsOvertakeStoresWhatAnApprovalWithNoneStores(t *test
 	requireSame := func(t *testing.T, approve func(t *testing.T, installs ...pmdoc.BlockSchema) (formState, int32)) {
 		t.Helper()
 		want, _ := approve(t)
-		got, checks := approve(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+		got, checks := approve(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1), pmdoctest.CalloutKindCreatableSince(t, 1))
 		if checks < 3 {
 			t.Fatalf("the write made %d schema checks, want one after its second install", checks)
 		}

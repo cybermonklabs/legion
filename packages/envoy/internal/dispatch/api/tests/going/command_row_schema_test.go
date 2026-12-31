@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
@@ -72,4 +73,48 @@ func TestAReversalWhoseWriteInstallsOvertakeReversesTheRowOnce(t *testing.T) {
 		t.Errorf("the reversal left %d events, want one", got)
 	}
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
+}
+
+// A plan's own issues are no copies of each other. An install between the duplicate check of a
+// row's create and its seed runs both again, and the second check knows the plan's issues too.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindDefault(t, pmdoc.BuiltSchemaVersion()+1, "note"))
+	w := testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	const title = "Test the emergency navigation beacon"
+	add := agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
+	})}
+	path, client := w.Propose(t, "Create a beacon test for each pier", add, add)
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve both creates",
+		w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	checks := 0
+	w.Server.NearCopyGateRun = func() {
+		if checks++; checks == 2 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "note")); err != nil {
+				t.Errorf("install a schema after the second create's duplicate check: %v", err)
+			}
+		}
+	}
+
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+
+	if checks != 3 {
+		t.Errorf("the two creates ran %d duplicate checks, want one for the first and two for the second", checks)
+	}
+	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
+	if err != nil || len(landings) != 2 || landings[0].Effect == nil || landings[1].Effect == nil {
+		t.Fatalf("the plan's landings are %+v (%v), want one for each create with its effect", landings, err)
+	}
+	for what, query := range map[string]string{
+		"issues":           `select count(*) from issues where project_key = $1 and title = $2`,
+		"duplicate checks": `select count(*) from near_copy_checks where project_key = $1 and title = $2 and issue_key is not null`,
+	} {
+		if got := apitest.CountRows(t, w.Db, query, apitest.CommandWitnessProject, title); got != 2 {
+			t.Errorf("the plan's two creates left %d %s, want 2", got, what)
+		}
+	}
 }
