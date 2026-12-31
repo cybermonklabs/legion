@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "envoyops",
-    srcs = ["envoyops.go"],
+    srcs = [
+        "config.go",
+        "envoyops.go",
+    ],
     importpath = "github.com/sjawhar/envoy/envoyops",
     visibility = ["//visibility:public"],
     deps = [
@@ -10,5 +13,14 @@ go_library(
         "//packages/envoy/agentsocket",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "envoyops_test",
+    srcs = ["config_test.go"],
+    deps = [
+        ":envoyops",
+        "//packages/envoy/agentsession",
     ],
 )

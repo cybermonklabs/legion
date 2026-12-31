@@ -61,19 +61,17 @@ type Posted struct {
 	Thread  string `json:"thread_ts,omitempty"`
 }
 
-// Environment is what Post reads and what it runs.
+// Environment is what Post reads and what it runs. Lookup reads the caller's environment:
+// SLACK_POST_SECRET_NAME, SLACK_POST_API_URL, PATH (to find agent-secrets), DISPATCH_URL and
+// DISPATCH_PUBLIC_URL (to recognise a link inside the cluster); a nil Lookup reads nothing. Environ
+// is the whole environment of agent-secrets and so of the poster child, in os.Environ's form; nil
+// gives them this process's environment. Poster is the poster child's command, an absolute program
+// path and its arguments, which agent-secrets runs after its "--"; it must not be empty. Timeout
+// bounds agent-secrets and the poster child together; zero is DefaultTimeout.
 type Environment struct {
-	// Lookup reads the caller's environment: SLACK_POST_SECRET_NAME, SLACK_POST_API_URL, PATH (to
-	// find agent-secrets), DISPATCH_URL and DISPATCH_PUBLIC_URL (to recognise a link inside the
-	// cluster). A nil Lookup reads nothing.
-	Lookup func(name string) (value string, ok bool)
-	// Environ is the whole environment of agent-secrets and so of the poster child, in
-	// os.Environ's form; nil gives them this process's environment.
+	Lookup  func(name string) (value string, ok bool)
 	Environ []string
-	// Poster is the poster child's command: an absolute program path and its arguments, run by
-	// agent-secrets after its "--". It must not be empty.
-	Poster []string
-	// Timeout bounds agent-secrets and the poster child together; zero is DefaultTimeout.
+	Poster  []string
 	Timeout time.Duration
 }
 

@@ -2,29 +2,24 @@ package envoyops
 
 import "context"
 
-// ConfigView is what envoy config view shows: the settings file and why it was chosen, whether
-// Envoy is on, the listener URL, where the bearer comes from and its kind, the NATS seed's kind,
-// and the session predicate's answer. It holds no secret.
+// ConfigView is what envoy config view shows: Path, the envoy.json read; Enabled, whether Envoy is
+// on; URL, the listener's URL, nil when Envoy is off; Bearer, where the listener bearer comes from
+// and its kind, never its value; Seed, envoy.natsSeed's kind (none, empty, literal or command);
+// Session, the session predicate's answer; and Reason, why each setting is what it is. It holds no
+// secret.
 type ConfigView struct {
-	// Path is the envoy.json read.
-	Path string `json:"path"`
-	// Enabled says whether Envoy is on.
-	Enabled bool `json:"enabled"`
-	// URL is the listener's URL, nil when Envoy is off.
-	URL *string `json:"url"`
-	// Bearer is where the listener bearer comes from, never its value.
-	Bearer BearerView `json:"bearer"`
-	// Seed is envoy.natsSeed's kind: none, empty, literal or command.
-	Seed string `json:"seed"`
-	// Session is the session predicate's answer.
-	Session SessionView `json:"session"`
-	// Reason says why each setting is what it is.
-	Reason ConfigReason `json:"reason"`
+	Path    string       `json:"path"`
+	Enabled bool         `json:"enabled"`
+	URL     *string      `json:"url"`
+	Bearer  BearerView   `json:"bearer"`
+	Seed    string       `json:"seed"`
+	Session SessionView  `json:"session"`
+	Reason  ConfigReason `json:"reason"`
 }
 
 // BearerView is the bearer's source (ENVOY_TOKEN_FILE, ENVOY_TOKEN or envoy.token; nil for none)
-// and kind: none, file (ENVOY_TOKEN_FILE), literal (ENVOY_TOKEN or a literal envoy.token) or
-// command (an envoy.token that starts with !).
+// and kind: none, file (ENVOY_TOKEN_FILE), literal (ENVOY_TOKEN or a literal envoy.token), command
+// (an envoy.token that starts with !) or empty (an empty envoy.token, which cannot be sent).
 type BearerView struct {
 	Source *string `json:"source"`
 	Kind   string  `json:"kind"`
