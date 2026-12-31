@@ -170,7 +170,8 @@ export function fixtureReader(config: FixtureConfig) {
 // `spawned`: the model lane's workers; `store`: the store lane's. `restartGate`: workers started
 // after the first ones of both lanes wait for this file before they load. `kills`: each signal
 // the pool sent a worker, with the time it sent it in epoch milliseconds, the clock of a
-// request's deadline.
+// request's deadline. `onKill`: listeners called with the worker's pid as the pool sends each
+// signal, before the pool goes on.
 export async function recordedPool(size: number, config: FixtureConfig, restartGate?: string) {
   const spawn = fixtureReader(config);
   const restart = fixtureReader({ ...config, gate: restartGate });
@@ -178,6 +179,7 @@ export async function recordedPool(size: number, config: FixtureConfig, restartG
   const spawned: Bun.Subprocess[] = [];
   const store: Bun.Subprocess[] = [];
   const kills: { pid: number; signal: NodeJS.Signals; at: number }[] = [];
+  const onKill: ((pid: number) => void)[] = [];
   let starts = 0;
   const startup = new AbortController();
   const starting = startReadPool({
@@ -192,6 +194,7 @@ export async function recordedPool(size: number, config: FixtureConfig, restartG
         send: (message) => reader.send(message),
         kill(signal) {
           kills.push({ pid: reader.pid, signal, at: performance.timeOrigin + performance.now() });
+          for (const listener of onKill) listener(reader.pid);
           reader.kill(signal);
         },
       };
@@ -200,7 +203,7 @@ export async function recordedPool(size: number, config: FixtureConfig, restartG
   try {
     const pool = await settled("the first model worker to load", starting);
     await until("every worker to load", () => pool.health().state === "ready");
-    return { pool, spawned, store, kills };
+    return { pool, spawned, store, kills, onKill };
   } catch (cause) {
     startup.abort();
     const pool = await starting.catch(() => undefined);

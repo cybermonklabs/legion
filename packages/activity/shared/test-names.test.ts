@@ -60,6 +60,17 @@ function statement(text: string, start: number): string {
   return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, " ").trim();
 }
 
+// The lines of a top-level statement from `start`, up to the next line that starts a statement, each
+// with its leading space (Starlark's blocks) and without its trailing space, and no blank line.
+function lines(text: string, start: number): string[] {
+  const rest = text.slice(start);
+  const end = rest.search(/\n(?=[^\s)\]}])/);
+  return (end < 0 ? rest : rest.slice(0, end))
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line !== "");
+}
+
 function definition(text: string, name: string): string {
   const start = text.search(new RegExp(`^${name} = `, "m"));
   if (start < 0) throw new Error(`no ${name} = `);
@@ -86,21 +97,26 @@ function split(text: string, separator: string): string[] {
   return parts.map((part) => part.trim()).filter((part) => part !== "");
 }
 
+// The place of the bracket that closes the one at `open`.
+function closing(text: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < text.length; index++) {
+    const char = text[index] ?? "";
+    if (char === '"') index = stringEnd(text, index);
+    else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char) && --depth === 0) return index;
+  }
+  throw new Error(`${text.slice(Math.max(0, open - 30), open + 1)} has no closing bracket`);
+}
+
 // The arguments of each call of `name` in `text`, with any space before the bracket.
 function calls(text: string, name: string): string[] {
   return Array.from(code(text).matchAll(new RegExp(`\\b${name}\\s*\\(`, "g")), (match) => {
-    let depth = 0;
-    for (let index = match.index + match[0].length - 1; index < text.length; index++) {
-      const char = text[index] ?? "";
-      if (char === '"') index = stringEnd(text, index);
-      else if ("([{".includes(char)) depth++;
-      else if (")]}".includes(char) && --depth === 0)
-        return text
-          .slice(match.index + match[0].length, index)
-          .replace(/\s+/g, " ")
-          .trim();
-    }
-    throw new Error(`${name}( has no closing bracket`);
+    const open = match.index + match[0].length - 1;
+    return text
+      .slice(open + 1, closing(text, open))
+      .replace(/\s+/g, " ")
+      .trim();
   });
 }
 
@@ -121,19 +137,42 @@ test("bun_tests.bzl's test name forms and extensions are the ones web/test/dom-l
   expect(build).not.toMatch(/"\*\*\/\*\.test\.tsx?"/);
 });
 
-// Bun's rule, word for word as bun_tests.bzl writes it: every form before a dot and every
+// Bun's rule, line for line as bun_tests.bzl writes it: every form before a dot and every
 // extension, in any letter case, outside hidden folders and the build outputs. A rule in other words,
 // or laid out on other lines, fails here until this text says it too.
 const bunRule = [
-  'return [ path for path in native.glob( ["**/*"], exclude = OUTPUTS, )',
-  'if path.lower().endswith(tuple([ form + "." + extension for form in BUN_TEST_FORMS for extension in BUN_TEST_EXTENSIONS ]))',
-  'and not any([folder.startswith(".") for folder in path.split("/")[:-1]]) ]',
-].join(" ");
+  "def bun_test_files():",
+  '    ""',
+  "    return [",
+  "        path",
+  "        for path in native.glob(",
+  '            ["**/*"],',
+  "            exclude = OUTPUTS,",
+  "        )",
+  "        if path.lower().endswith(tuple([",
+  '            form + "." + extension',
+  "            for form in BUN_TEST_FORMS",
+  "            for extension in BUN_TEST_EXTENSIONS",
+  '        ])) and not any([folder.startswith(".") for folder in path.split("/")[:-1]])',
+  "    ]",
+];
 
-test("bun_tests.bzl's rule for those names is Bun's, as written above, and leaves out only the build outputs, and its lists are lists of strings that nothing changes before Bazel freezes them", () => {
+// The lists of bun_tests.bzl that the checks read, by value, as a person read them. Each other list
+// is row 1's or OUTPUTS, and a new list fails here until this record takes it.
+const reviewedLists: Record<string, string[]> = {
+  REVIEWED_LABELS: [
+    "//packages/design:srcs",
+    "//packages/dispatch:web_look",
+    "//packages/test-fixtures:srcs",
+  ],
+  _RUN_KEYS: ["name", "srcs", "data", "bun_args", "script", "tools"],
+  _OPTIONS: ["--isolate"],
+};
+
+test("bun_tests.bzl's rule for those names is Bun's, line for line as written above, and leaves out only the build outputs, and its lists are the reviewed ones, which nothing changes before Bazel freezes them", () => {
   const start = bzl.search(/^def bun_test_files\(\):\n/m);
   expect(start).toBeGreaterThan(-1);
-  expect(statement(bzl, start)).toBe(`def bun_test_files(): "" ${bunRule}`);
+  expect(lines(bzl, start)).toEqual(bunRule);
   expect(strings(definition(bzl, "OUTPUTS")).sort()).toEqual(
     ["**/node_modules/**", ...Array.from(outputs, (folder) => `${folder}/**`)].sort()
   );
@@ -150,6 +189,11 @@ test("bun_tests.bzl's rule for those names is Bun's, as written above, and leave
   expect(
     names.filter((name) => !listOfStrings.test(definition(bzl, name).replace(/"[^"]*"/g, '""')))
   ).toEqual([]);
+  expect([...names].sort()).toEqual(
+    ["BUN_TEST_EXTENSIONS", "BUN_TEST_FORMS", "OUTPUTS", ...Object.keys(reviewedLists)].sort()
+  );
+  for (const [name, value] of Object.entries(reviewedLists))
+    expect({ [name]: strings(definition(bzl, name)) }).toEqual({ [name]: value });
 });
 
 // The files the build loads, and the names each may give, each under its own name. A macro of
@@ -166,70 +210,72 @@ const loads: Record<string, Record<string, string[]>> = {
   "preview.bzl": { "//bazel/bun:defs.bzl": ["bun_build", "bun_script_test"] },
 };
 
-// activity_bun_tests and its data check, word for word as bun_tests.bzl writes them: the checks
-// of the runs as Bazel gets them, then the targets. Checks in other words fail here until this text
-// says them too.
+// activity_bun_tests and its data check, line for line as bun_tests.bzl writes them, each line with
+// its indentation, which is Starlark's blocks: the checks of the runs as Bazel gets them, then the
+// targets. Checks in other words, or in other blocks, fail here until this text says them too.
 const checks = [
   "def _data_faults(name, data, files, tests, named):",
-  '""',
-  "reviewed = [str(Label(label)) for label in REVIEWED_LABELS]",
-  "faults = []",
-  "for item in data:",
-  'if type(item) == "string" and not item.startswith("@") and not item.startswith("//") and ":" not in item:',
-  "path = item",
-  "else:",
-  "label = native.package_relative_label(item)",
-  "if str(label) in reviewed:",
-  "continue",
-  'path = label.name if label.repo_name == "" and label.package == native.package_name() else None',
-  "if path != None and native.existing_rule(path) != None:",
-  'faults.append("%s has %s in its data, which names a rule of this package" % (name, item))',
-  "elif path not in files:",
-  'faults.append("%s has %s in its data, which is no file of this package and no reviewed label" % (name, item))',
-  "elif path in tests and not named:",
-  'faults.append("%s has %s in its data, which bun test runs there" % (name, path))',
-  "return faults",
+  '    ""',
+  "    reviewed = [str(Label(label)) for label in REVIEWED_LABELS]",
+  "    faults = []",
+  "    for item in data:",
+  '        if type(item) == "string" and not item.startswith("@") and not item.startswith("//") and ":" not in item:',
+  "            path = item",
+  "        else:",
+  "            label = native.package_relative_label(item)",
+  "            if str(label) in reviewed:",
+  "                continue",
+  '            path = label.name if label.repo_name == "" and label.package == native.package_name() else None',
+  "        if path != None and native.existing_rule(path) != None:",
+  '            faults.append("%s has %s in its data, which names a rule of this package" % (name, item))',
+  "        elif path not in files:",
+  '            faults.append("%s has %s in its data, which is no file of this package and no reviewed label" % (name, item))',
+  "        elif path in tests and not named:",
+  '            faults.append("%s has %s in its data, which bun test runs there" % (name, path))',
+  "    return faults",
   "def activity_bun_tests(runs):",
-  '""',
-  "tests = bun_test_files()",
-  'files = {path: True for path in native.glob(["**/*"], exclude = OUTPUTS)}',
-  "owners = {path: [] for path in tests}",
-  "faults = []",
-  "for run in runs:",
-  'name = run["name"]',
-  'bun_args = run.get("bun_args", [])',
-  'named = [arg for arg in bun_args if not arg.startswith("-")]',
-  'faults += ["%s gives %s, which can change the files Bun runs" % (name, key) for key in run if key not in _RUN_KEYS]',
-  'if run.get("script") != None:',
-  'faults.append("%s gives the script %s; a run takes the package\'s test script or None" % (name, run["script"]))',
-  'for path in run["srcs"]:',
-  "if native.existing_rule(path) != None:",
-  'faults.append("%s has %s in srcs, which names a rule of this package" % (name, path))',
-  "elif path in owners:",
-  "owners[path].append(name)",
-  "else:",
-  'faults.append("%s has %s in srcs, which bun test does not run" % (name, path))',
-  'if named and bun_args != ["./" + path for path in run["srcs"]]:',
-  'faults.append("%s gives bun_args %s, which are not its srcs, each from ./" % (name, bun_args))',
-  "if not named and [arg for arg in bun_args if arg not in _OPTIONS]:",
-  'faults.append("%s gives bun_args %s; a run that names no file takes only %s" % (name, bun_args, _OPTIONS))',
-  'faults += _data_faults(name, run.get("data", []), files, owners, named)',
-  "faults += [",
-  '"%s runs in %s" % (path, " and ".join(names) if names else "no target")',
-  "for path, names in owners.items()",
-  "if len(names) != 1",
-  "]",
-  "faults += [",
-  '"%s is a package of its own, so the files bun test runs there are in no run" % folder',
-  'for folder in native.subpackages(include = ["**"], exclude = OUTPUTS, allow_empty = True)',
-  "]",
-  "if faults:",
-  'fail("Each file that bun test runs needs exactly one bun_test target. The runs give:\\n" + "\\n".join(faults))',
-  "for run in runs:",
-  'bun_test(size = "small", **run)',
-].join(" ");
+  '    ""',
+  "    tests = bun_test_files()",
+  '    files = {path: True for path in native.glob(["**/*"], exclude = OUTPUTS)}',
+  "    owners = {path: [] for path in tests}",
+  "    faults = []",
+  "    for run in runs:",
+  '        name = run["name"]',
+  "        if name in files:",
+  '            faults.append("%s is the name of a file of this package, so that file\'s label would name the run" % name)',
+  '        bun_args = run.get("bun_args", [])',
+  '        named = [arg for arg in bun_args if not arg.startswith("-")]',
+  '        faults += ["%s gives %s, which can change the files Bun runs" % (name, key) for key in run if key not in _RUN_KEYS]',
+  '        if run.get("script") != None:',
+  '            faults.append("%s gives the script %s; a run takes the package\'s test script or None" % (name, run["script"]))',
+  '        for path in run["srcs"]:',
+  "            if native.existing_rule(path) != None:",
+  '                faults.append("%s has %s in srcs, which names a rule of this package" % (name, path))',
+  "            elif path in owners:",
+  "                owners[path].append(name)",
+  "            else:",
+  '                faults.append("%s has %s in srcs, which bun test does not run" % (name, path))',
+  '        if named and bun_args != ["./" + path for path in run["srcs"]]:',
+  '            faults.append("%s gives bun_args %s, which are not its srcs, each from ./" % (name, bun_args))',
+  "        if not named and [arg for arg in bun_args if arg not in _OPTIONS]:",
+  '            faults.append("%s gives bun_args %s; a run that names no file takes only %s" % (name, bun_args, _OPTIONS))',
+  '        faults += _data_faults(name, run.get("data", []), files, owners, named)',
+  "    faults += [",
+  '        "%s runs in %s" % (path, " and ".join(names) if names else "no target")',
+  "        for path, names in owners.items()",
+  "        if len(names) != 1",
+  "    ]",
+  "    faults += [",
+  '        "%s is a package of its own, so the files bun test runs there are in no run" % folder',
+  '        for folder in native.subpackages(include = ["**"], exclude = OUTPUTS, allow_empty = True)',
+  "    ]",
+  "    if faults:",
+  '        fail("Each file that bun test runs needs exactly one bun_test target. The runs give:\\n" + "\\n".join(faults))',
+  "    for run in runs:",
+  '        bun_test(size = "small", **run)',
+];
 
-test("the bun_test targets are made only by activity_bun_tests, last in BUILD.bazel, after its checks, as written above, of the runs as Bazel gets them", () => {
+test("the bun_test targets are made only by activity_bun_tests, called last in BUILD.bazel, whose checks of the runs as Bazel gets them come first and are line for line as written above", () => {
   const faults: string[] = [];
   for (const [file, allowed] of Object.entries(loads)) {
     const text = source(file);
@@ -250,25 +296,32 @@ test("the bun_test targets are made only by activity_bun_tests, last in BUILD.ba
   const defs = Array.from(bzl.matchAll(/^def (\w+)\(/gm), ([, name]) => name);
   if (defs.join() !== "bun_test_files,_data_faults,activity_bun_tests")
     faults.push(`bun_tests.bzl defines ${defs.join(", ")}`);
-  const body = ["_data_faults", "activity_bun_tests"]
-    .map((name) => statement(bzl, bzl.search(new RegExp(`^def ${name}\\(`, "m"))))
-    .join(" ");
-  if (body !== checks) faults.push("activity_bun_tests or _data_faults is not as written above");
+  const body = ["_data_faults", "activity_bun_tests"].flatMap((name) =>
+    lines(bzl, bzl.search(new RegExp(`^def ${name}\\(`, "m")))
+  );
+  const differs = body.findIndex((line, index) => line !== checks[index]);
+  const at = differs < 0 ? Math.min(body.length, checks.length) : differs;
+  if (differs >= 0 || body.length !== checks.length)
+    faults.push(
+      `activity_bun_tests or _data_faults is not as written above, from its line ${at + 1}: ${body[at] ?? "(the end)"}`
+    );
 
-  // Last, so every rule of the package is made before its checks, which refuse a srcs or data item
-  // that names one.
+  // Last, with nothing after its closing bracket, so each rule made outside it exists at its checks,
+  // which refuse a srcs or data item that names one.
   const made = code(build).match(/\bactivity_bun_tests\b/g)?.length ?? 0;
   const start = build.search(/^activity_bun_tests\(\n {4}runs = \[/m);
   if (made !== 1 || start < 0)
     faults.push(`BUILD.bazel calls activity_bun_tests ${made} times, not once with runs = [...]`);
-  else if (/\n[^\s)\]}]/.test(build.slice(start).trimEnd()))
+  else if (build.slice(closing(build, start + "activity_bun_tests".length) + 1).trim() !== "")
     faults.push("BUILD.bazel has a statement after activity_bun_tests");
   expect(faults).toEqual([]);
 });
 
 // The functions each build file may call: each makes targets that a person has read. A call of any
-// other (sh_test, filegroup, genrule, a native rule) fails here until this list takes it, and each of
-// these names, and `native`, is used only in such a call, so no other name stands for one of them.
+// other (sh_test, filegroup, genrule, a native rule) fails here until this list takes it; each of
+// these names, and `native`, is used only in such a call, so no other name stands for one of them;
+// and no call is of the value of an expression (`(f)(...)`, `[f][0](...)`, `d.get("f")(...)`), so
+// each call names its function.
 const callable: Record<string, string[]> = {
   "BUILD.bazel": [
     "load",
@@ -295,31 +348,37 @@ const callable: Record<string, string[]> = {
 };
 const starlarkWords = ["and", "else", "for", "if", "in", "not", "or", "return"];
 
-// The steps of the package that are no bun_test target, each by what it runs: its command, or with
-// none the package script `bun run <name>` runs, and the environment it gives. A person has read
-// each: none runs `bun test`, itself or through a script, a shell, `env` or Bun's own environment
-// (BUN_OPTIONS). Another command, script name or environment fails here until this list takes it
-// after such a read. What these programs do (the shell scripts, perf/preview.ts, Playwright) is
-// not read here.
-const reviewedSteps = [
-  "bun run typecheck",
-  "bun run build",
-  'command = ["bash","stage-preview.test.sh"]',
-  'command = ["bash","deploy/activity-preview.test.sh"]',
-  'command = ["bun","perf/preview.ts"]; env = _PREVIEW_RUNFILE; env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"]',
-  'command = ["node","node_modules/@playwright/test/cli.js","test","--config","playwright.config.ts","--shard=%d/%d"%(shard,browser_shard_count)]; env = _PREVIEW_RUNFILE',
-];
-const stepKeys = [
-  "name",
-  "size",
-  "data",
-  "tags",
-  "tools",
-  "install",
-  "command",
-  "env",
-  "env_inherit",
-];
+// The steps of the package that are no bun_test target, under the file that makes them, each by its
+// rule and what it runs: its command, or with none the package script `bun run <name>` runs, and the
+// environment it gives. A person has read each: none runs `bun test`, itself or through a script, a
+// shell, `env` or Bun's own environment (BUN_OPTIONS). Another step, or a step in another file,
+// fails here until this list takes it after such a read. What these programs do (the shell scripts,
+// build-preview.sh, perf/preview.ts, Playwright) is not read here.
+const reviewedSteps: Record<string, string[]> = {
+  "BUILD.bazel": ["bun_script_test: bun run typecheck", "bun_script_test: bun run build"],
+  "preview.bzl": [
+    'bun_build: command = ["bash","build-preview.sh"]',
+    'bun_script_test: command = ["bash","stage-preview.test.sh"]',
+    'bun_script_test: command = ["bash","deploy/activity-preview.test.sh"]',
+    'bun_script_test: command = ["bun","perf/preview.ts"]; env = _PREVIEW_RUNFILE; env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"]',
+    'bun_script_test: command = ["node","node_modules/@playwright/test/cli.js","test","--config","playwright.config.ts","--shard=%d/%d"%(shard,browser_shard_count)]; env = _PREVIEW_RUNFILE',
+  ],
+};
+// The keys each rule's step may give; another key can change where or how it runs.
+const stepKeys: Record<string, string[]> = {
+  bun_script_test: [
+    "name",
+    "size",
+    "data",
+    "tags",
+    "tools",
+    "install",
+    "command",
+    "env",
+    "env_inherit",
+  ],
+  bun_build: ["name", "srcs", "command", "memory", "out_dir"],
+};
 
 // The package's scripts as a person read them. `bun run <name>` runs pre<name>, the script and
 // post<name>, and a script can run another, so a script that is not here, or says other words, fails
@@ -347,7 +406,7 @@ function tight(text: string): string {
   return out;
 }
 
-test("no other step or setting of the package runs the files bun test runs: each build file calls only reviewed functions, each other step runs a reviewed command or script, and bunfig.toml gives only the preload", () => {
+test("no other step or setting of the package runs the files bun test runs: each build file calls only reviewed functions, each by its name, each other step runs a command or script reviewed for its file, and bunfig.toml gives only the preload", () => {
   const faults: string[] = [];
   for (const [file, names] of Object.entries(callable)) {
     const text = code(source(file));
@@ -356,6 +415,10 @@ test("no other step or setting of the package runs the files bun test runs: each
       if (!starlarkWords.includes(name) && !names.includes(name) && (native || !name.includes(".")))
         faults.push(`${file} calls ${name}`);
     }
+    for (const match of text.matchAll(/[)\]}]\s*\(/g))
+      faults.push(
+        `${file} calls the value of an expression: ${text.slice(Math.max(0, match.index - 30), match.index + match[0].length).trim()}`
+      );
     for (const name of [...names, "native"]) {
       const word = name.replace(".", "\\.");
       const mentions = text.match(new RegExp(`(?<![\\w.])${word}\\b`, "g"))?.length ?? 0;
@@ -372,24 +435,30 @@ test("no other step or setting of the package runs the files bun test runs: each
     }
   }
 
-  // Each bun_script_test: a reviewed step, with no key that changes where or how it runs. The
+  // Each step: one reviewed for its file, with no key that changes where or how it runs. The
   // runner runs the command from this package with the pinned Bun first on PATH.
   const preview = source("preview.bzl");
   let previewRunfile = 0;
-  for (const file of ["BUILD.bazel", "preview.bzl"]) {
-    for (const args of calls(source(file), "bun_script_test")) {
-      const given = keywords(args);
-      const name = /^"([^"]*)"$/.exec(given.get("name") ?? "")?.[1] ?? "?";
-      const runs = [
-        given.has("command") ? `command = ${tight(given.get("command") ?? "")}` : `bun run ${name}`,
-        ...["env", "env_inherit"].flatMap((key) =>
-          given.has(key) ? [`${key} = ${tight(given.get(key) ?? "")}`] : []
-        ),
-      ].join("; ");
-      const other = [...given.keys()].filter((key) => !stepKeys.includes(key));
-      if (other.length || !reviewedSteps.includes(runs))
-        faults.push(`${file}: bun_script_test(${args.slice(0, 60)}) runs ${runs}, gives ${other}`);
-      if (file === "preview.bzl" && given.get("env") === "_PREVIEW_RUNFILE") previewRunfile++;
+  for (const [file, steps] of Object.entries(reviewedSteps)) {
+    for (const [rule, keys] of Object.entries(stepKeys)) {
+      for (const args of calls(source(file), rule)) {
+        const given = keywords(args);
+        const name = /^"([^"]*)"$/.exec(given.get("name") ?? "")?.[1] ?? "?";
+        const runs = `${rule}: ${[
+          given.has("command")
+            ? `command = ${tight(given.get("command") ?? "")}`
+            : `bun run ${name}`,
+          ...["env", "env_inherit"].flatMap((key) =>
+            given.has(key) ? [`${key} = ${tight(given.get(key) ?? "")}`] : []
+          ),
+        ].join("; ")}`;
+        const other = [...given.keys()].filter((key) => !keys.includes(key));
+        if (other.length || !steps.includes(runs))
+          faults.push(
+            `${file}: ${rule}(${args.slice(0, 60)}) runs ${runs}${other.length ? `, gives ${other}` : ""}`
+          );
+        if (file === "preview.bzl" && given.get("env") === "_PREVIEW_RUNFILE") previewRunfile++;
+      }
     }
   }
   // The environment those steps give, and nothing else binds that name.

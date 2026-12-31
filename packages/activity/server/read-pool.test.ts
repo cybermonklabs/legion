@@ -687,9 +687,10 @@ processRowWithSetup(
   { hookMs: workerSetupMs }
 );
 
-// The pool kills a worker 100 ms after its read's deadline. In 63 runs of the queue row, alone
-// and beside copies of this file on two shared CPUs, the kill came 99-138 ms after the deadline
-// and the queued read waited at least 988 ms. The margin sits between the two.
+// The pool kills a worker 100 ms after its read's deadline. The queue row tells a kill timer that
+// counts from the read's arrival from one that counts from leaving the queue only when the read
+// waited longer than that; it checks that the wait was longer than this margin. In 63 runs of the
+// queue row, alone and beside copies of this file on two shared CPUs, the wait was at least 988 ms.
 const killMarginMs = 400;
 
 // The queued read leaves the queue when the first read's worker is killed, and must start on the
@@ -702,7 +703,7 @@ processRow(
   "a read waits in the queue while every worker is busy, and its deadline and its worker's kill count from its arrival",
   async () => {
     const directory = temp();
-    const { pool, spawned, kills } = await recordedPool(1, { directory });
+    const { pool, spawned, kills, onKill } = await recordedPool(1, { directory });
     const started = (route: string) =>
       readdirSync(directory).filter((name) => name.startsWith(`${route}-`));
     const epoch = () => performance.timeOrigin + performance.now();
@@ -730,6 +731,17 @@ processRow(
       const first = stuck(1_000);
       await until("the first stuck read to start", () => started("stuck").length === 1);
       const [firstMarker] = started("stuck");
+      // A sentinel timer, armed as the pool kills the first stuck read's worker (the moment the
+      // queued read leaves the queue), due after the queued read's whole deadline. It is a real
+      // timer on purpose: it races the pool's own real kill timer in this event loop.
+      const order: string[] = [];
+      let armed = false;
+      onKill.push((pid) => {
+        order.push(`kill-${pid}`);
+        if (armed || `stuck-${pid}` !== firstMarker) return;
+        armed = true;
+        setTimeout(() => order.push("sentinel"), queuedDeadlineMs);
+      });
       const arrivedFrom = epoch();
       const second = stuck(queuedDeadlineMs);
       const arrivedBy = epoch();
@@ -749,16 +761,20 @@ processRow(
       await settled("the queued read's worker to exit", queuedReader.exited);
       expect(queuedReader.signalCode).toBe("SIGKILL");
 
-      // The kill timer is not the deadline: the pool arms it when the read leaves the queue. The
-      // queued read left it when the first read's worker was killed, so a timer that counted
-      // from then would come more than the queue wait, and so more than the margin, after the
-      // deadline.
+      // The kill timer is not the deadline: the pool arms it when the read leaves the queue, due
+      // 100 ms after the read's deadline, which counts from the read's arrival. The read waited in
+      // the queue for more than that, so the kill is due before the sentinel. A timer that
+      // counted from leaving the queue would be due after it. Timers of one event loop fire in
+      // the order they are due however late they all run, so this order holds under any load;
+      // no elapsed time is compared.
       const queuedMs = killOf(firstReader.pid).at - arrivedBy;
       const queuedKill = killOf(queuedReader.pid);
       expect(queuedMs).toBeGreaterThan(killMarginMs);
       expect(queuedKill.signal).toBe("SIGKILL");
       expect(queuedKill.at).toBeGreaterThanOrEqual(deadline);
-      expect(queuedKill.at - deadline).toBeLessThanOrEqual(killMarginMs);
+      await until("the sentinel to fire", () => order.includes("sentinel"));
+      expect(order.indexOf(`kill-${queuedReader.pid}`)).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf(`kill-${queuedReader.pid}`)).toBeLessThan(order.indexOf("sentinel"));
     } finally {
       await pool.close();
     }
