@@ -2177,75 +2177,81 @@ test.each([
   }
 );
 
-test("a kept write's Retry that Dispatch refuses stays in the store refused, and is told once to the surface that names `onKeptRefusal`", async () => {
-  jest.useFakeTimers();
-  const answerAsk = answerAskAnswers().mockImplementation(
-    () => Promise.withResolvers<never>().promise
-  );
-  try {
-    const { client, writes } = await reloadedAnswers(["ask-1", "ask-3"]);
-    const decided = new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" });
-    const told: Error[] = [];
-    const saying = renderHook(
-      () =>
-        useKeyedWrite({
-          ...ANSWER_OF_ASK_1,
-          onKeptRefusal: (error) => {
-            told.push(error);
-          },
-        }),
-      { wrapper: providerOf(client) }
-    );
-    const leaving = renderHook(
-      () =>
-        useKeyedWrite({
-          ...ANSWER_OF_ASK_1,
-          drawnFor: "answer:ask-3",
-          subject: () => "answer:ask-3",
-        }),
-      { wrapper: providerOf(client) }
+test.each([
+  { code: "ASK_CLOSED", error: "ask is already answered", refused: "an answered question" },
+  { code: "REVIEW_VERSION_MOVED", error: "read version 4", refused: "a conflict" },
+])(
+  "a kept write's Retry that Dispatch refuses for $refused stays in the store refused, and is told once to the surface that names `onKeptRefusal`",
+  async ({ code, error }) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockImplementation(
+      () => Promise.withResolvers<never>().promise
     );
     try {
-      await waitFor(() => expect(saying.result.current.kept).toBeDefined());
-      await waitFor(() => expect(leaving.result.current.kept).toBeDefined());
-      expect(writes.rows()).toHaveLength(2);
-
-      const sayingRefused = Promise.withResolvers<never>();
-      answerAsk.mockImplementationOnce(() => sayingRefused.promise);
-      act(() => saying.result.current.kept?.retry?.());
-      await tick(0);
-      await act(async () => {
-        sayingRefused.reject(decided);
-      });
-      await tick(0);
-      expect(told).toEqual([decided]);
-      saying.rerender();
-      await tick(0);
-      expect(told).toEqual([decided]);
-
-      const leavingRefused = Promise.withResolvers<never>();
-      answerAsk.mockImplementationOnce(() => leavingRefused.promise);
-      act(() => leaving.result.current.kept?.retry?.());
-      await tick(0);
-      await act(async () => {
-        leavingRefused.reject(decided);
-      });
-      await tick(0);
-      expect(writes.rows()).toMatchObject(
-        ["answer:ask-1", "answer:ask-3"].map((subject) => ({
-          claimed: false,
-          refusal: decided,
-          status: "refused",
-          subject,
-        }))
+      const { client, writes } = await reloadedAnswers(["ask-1", "ask-3"]);
+      const decided = new ApiError(409, { code, error });
+      const told: Error[] = [];
+      const saying = renderHook(
+        () =>
+          useKeyedWrite({
+            ...ANSWER_OF_ASK_1,
+            onKeptRefusal: (error) => {
+              told.push(error);
+            },
+          }),
+        { wrapper: providerOf(client) }
       );
+      const leaving = renderHook(
+        () =>
+          useKeyedWrite({
+            ...ANSWER_OF_ASK_1,
+            drawnFor: "answer:ask-3",
+            subject: () => "answer:ask-3",
+          }),
+        { wrapper: providerOf(client) }
+      );
+      try {
+        await waitFor(() => expect(saying.result.current.kept).toBeDefined());
+        await waitFor(() => expect(leaving.result.current.kept).toBeDefined());
+        expect(writes.rows()).toHaveLength(2);
+
+        const sayingRefused = Promise.withResolvers<never>();
+        answerAsk.mockImplementationOnce(() => sayingRefused.promise);
+        act(() => saying.result.current.kept?.retry?.());
+        await tick(0);
+        await act(async () => {
+          sayingRefused.reject(decided);
+        });
+        await tick(0);
+        expect(told).toEqual([decided]);
+        saying.rerender();
+        await tick(0);
+        expect(told).toEqual([decided]);
+
+        const leavingRefused = Promise.withResolvers<never>();
+        answerAsk.mockImplementationOnce(() => leavingRefused.promise);
+        act(() => leaving.result.current.kept?.retry?.());
+        await tick(0);
+        await act(async () => {
+          leavingRefused.reject(decided);
+        });
+        await tick(0);
+        expect(writes.rows()).toMatchObject(
+          ["answer:ask-1", "answer:ask-3"].map((subject) => ({
+            claimed: false,
+            refusal: decided,
+            status: "refused",
+            subject,
+          }))
+        );
+      } finally {
+        saying.unmount();
+        leaving.unmount();
+        writes.clear();
+      }
     } finally {
-      saying.unmount();
-      leaving.unmount();
-      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
     }
-  } finally {
-    answerAsk.mockRestore();
-    realClock();
   }
-});
+);

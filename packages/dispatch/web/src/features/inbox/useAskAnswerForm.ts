@@ -15,7 +15,7 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
@@ -115,6 +115,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  drawsRequest?: boolean;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -261,6 +262,7 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  drawsRequest = false,
   findingsSend,
   getAskThread,
   initialThread,
@@ -348,8 +350,9 @@ export function useAskAnswerForm({
     initialThreadUpdatedAt,
   });
   const threadAsk = threadQuery.data?.ask;
+  const readsThread = askChanged && !drawsRequest;
   const displayedAsk =
-    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
+    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
   const versions = formRefusalVersionsOf(displayedAsk);
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
@@ -374,13 +377,14 @@ export function useAskAnswerForm({
     recordChangeEnd(ask.id, press);
     markAnswerChange(ask.id, mark, false);
   };
-  const readAgain = (askId: string) => {
+  const readAgain = (askId: string, { code }: ApiError) => {
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", askId] });
+    if (code === "ASK_EDITED") void queryClient.invalidateQueries({ queryKey: inboxKey });
   };
   const readAgainAfter = (error: Error, press: AnswerPress, focus: WritePress): void => {
     if (!asksToReadAgain(error)) return;
     settlePress(press.at);
-    readAgain(press.ask.id);
+    readAgain(press.ask.id, error);
     if (press.ask.id !== ask.id) return;
     if (error.code === "ASK_EDITED") {
       setAskChanged(true);
@@ -415,7 +419,7 @@ export function useAskAnswerForm({
       if (error.code === "ASK_EDITED" && answersThisQuestion(sent, displayedAsk)) {
         setAskChanged(true);
       }
-      if (writes.once(row, "for its refusal")) readAgain(ask.id);
+      if (writes.once(row, "for its refusal")) readAgain(ask.id, error);
     },
     onKeptSuccess: (updatedAsk, write, body) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about);
