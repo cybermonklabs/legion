@@ -1216,10 +1216,10 @@ it names, such as the caller's own; `subagents` and `untitled` take only `true` 
 `exclude_ids` takes the bounds of `ids`. A request that sends `machine`, `subagents`, `untitled`,
 `exclude_ids` or `limit` more than once, or one of them with an escape that does not decode or that
 a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400` naming `limit`),
-is `400` naming the key, and a query of more than 10,000 parameters is `400`. `machine`, `subagents`,
-`untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
-what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
-`title` apply before that hold.
+is `400` naming the key, and so is an empty `machine` (`machine=`). A query of more than 10,000
+parameters is `400`. `machine`, `subagents`, `untitled` and `exclude_ids` apply after the caller's
+own view and the hold on private projects, so what they keep or leave out tells nothing of a
+session the caller may not see; `ids`, `dir` and `title` apply before that hold.
 `listenerwire.SessionsQuery` holds these keys for a Go client.
 
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
