@@ -27,6 +27,7 @@ go_library(
         "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
+        "meaning_vectors.go",
         "migration_deadline.go",
         "migration_deadline_nohooks.go",
         "migration_deadline_testhooks.go",
@@ -55,8 +56,11 @@ go_library(
         "turns.go",
         "turns_nohooks.go",
         "turns_testhooks.go",
+        "twin.go",
         "upkeep_clock.go",
+        "vector_writes.go",
         "version_form.go",
+        "window_membership.go",
     ],
     embedsrcs = [
         "outside_turn.txt",
@@ -135,4 +139,10 @@ go_test(
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["outside_turn.txt"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )

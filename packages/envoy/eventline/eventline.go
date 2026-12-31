@@ -175,7 +175,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		queue:          make(chan queued, o.queueLength),
 		quit:           make(chan struct{}),
 	}
-	l.handler = NewHandler(w).WithAttrs([]slog.Attr{
+	l.handler = logging.NewCloudHandler(w).WithAttrs([]slog.Attr{
 		slog.String("program", string(program)),
 		slog.String("replica", replica),
 		slog.String("lifetime_id", l.lifetimeID),
@@ -419,10 +419,4 @@ func attrBytes(a slog.Attr) int64 {
 		}
 	}
 	return n
-}
-
-// NewHandler is the handler every line is written through, whatever handler the program writes its
-// other logs with: one JSON object a line, at INFO, in the form Cloud Logging reads.
-func NewHandler(w io.Writer) slog.Handler {
-	return logging.NewCloudHandler(w)
 }
