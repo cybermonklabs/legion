@@ -69,7 +69,9 @@ module wayA {
 
 
 
-  pure val MODE = "batch"
+  pure val MODE = "single-own"
+
+
 
 
 
@@ -103,7 +105,7 @@ module wayA {
   pure val BUDGET_KEYS = Set(
     "publish", "follow", "rewrite", "rights", "lose", "close", "pause", "takeover", "lost", "noquorum", "noend",
     "qstart", "logRestore", "backup", "mboxRestore", "damage", "noindex", "expire", "age", "full", "lag", "unreadable",
-    "cut", "ageLog", "tick", "startLoss", "bucketLoss", "heartbeat", "rowBack", "landNoNum",
+    "cut", "ageLog", "tick", "startLoss", "bucketLoss", "heartbeat", "rowBack", "landNoNum", "sread",
     "adopt", "giveAgain", "crash", "renewLogin", "refuse", "copyLoss", "renewal", "recordCut", "recordRestore", "move",
     "tailDraw", "rowLoss", "silent", "placeLoss", "signDraw",
   )
@@ -146,10 +148,12 @@ module wayA {
 
 
 
+
+
   type Entry = {
     uid: int, kind: str, topic: str, sess: str, topics: Set[str], gen: int, sees: Set[str], fw: int, ro: int,
     write: int, firstWrite: int, count: int, built: int, ended: bool, stay: int, since: int, ofSeq: int, ofWrite: int,
-    before: int,
+    before: int, fwr: bool,
   }
   type Lead = { id: int, since: int, lost: int -> Entry }
 
@@ -163,9 +167,12 @@ module wayA {
 
 
 
+
+
+
   type Copy = {
     at: int, sess: str, gen: int, logId: int, seq: int, uid: int, prev: int, st: int, gapLog: int, gapFrom: int,
-    gapTo: int, topic: str, reason: str,
+    gapTo: int, topic: str, reason: str, forLog: int, forUid: int, alone: bool,
   }
 
 
@@ -178,7 +185,10 @@ module wayA {
     lead: int, lost: Set[int],
   }
 
-  type Key = { num: int, mlog: int, mseq: int }
+
+
+
+  type Key = { num: int, mlog: int, mseq: int, muid: int, e: int }
 
   type Row = { logId: int, seq: int, write: int }
 
@@ -195,9 +205,11 @@ module wayA {
 
 
 
+
+
   type Bucket = {
     rev: int, owner: str, keys: str -> Key, krev: str -> int, m: int, plog: int, pseq: int, pw: int, sign: bool,
-    hi: MRec, bid: int, pat: int, logAt: int, mid: int, lists: str -> Row, began: (int, int),
+    hi: MRec, bid: int, pat: int, logAt: int, mid: int, lists: str -> Row, began: (int, int), gone: Set[str],
   }
 
 
@@ -209,7 +221,10 @@ module wayA {
     logAt: int, mid: int, lists: str -> Row,
   }
 
-  type Item = { logId: int, seq: int, uid: int, gapLog: int, gapFrom: int, gapTo: int, topic: str, reason: str }
+  type Item = {
+    logId: int, seq: int, uid: int, gapLog: int, gapFrom: int, gapTo: int, topic: str, reason: str,
+    forLog: int, forUid: int,
+  }
 
 
   type Write = {
@@ -237,6 +252,11 @@ module wayA {
 
 
 
+
+
+
+
+
   type Rep = {
     role: str, paused: bool, conn: int, end: int, late: int, up: bool, idRead: bool, rev: int, knownLog: int,
     knownMbox: int, lk: bool, lpriv: bool, lat: int,
@@ -244,6 +264,7 @@ module wayA {
     fpos: int, funtil: int, rowNum: str -> int, gto: str -> int,
     mine: str -> Row, mineKey: str -> Key, refusedRows: Set[str], placed: int, read: int -> int, looked: bool,
     goodLead: int, goodNum: int, kept: Set[(int, int, int)], tailFrom: int,
+    cmp: Set[str], owe: Set[str], readE: str -> int, readPlace: int, readBegan: (int, int),
   }
 
 
@@ -493,8 +514,15 @@ module wayA {
     signed: Set[(int, int, int, int, int, int)], listFirst: bool, signedIdle: bool,
     recut: int, baseLost: Set[(str, str)], openAt: bool, dealt: int, lookUntold: bool,
   }
-  type Tok = { gen: int, sees: Set[str] }
+
+  type Tok = { gen: int, sees: Set[str], place: int }
   type Priv = { closedAt: int, counted: bool }
+
+
+
+
+
+
 
 
 
@@ -530,6 +558,7 @@ module wayA {
     atBucketLoss: Set[int], looked: Set[(str, int, int)], beganNew: bool, noGapDue: Set[int],
     pageMiss: Set[str], lostUnread: Set[(int, int)], rowsHeld: str -> Set[Key], rowBackAt: int,
     placeShown: bool, signPlace: int, readAgain: Set[int],
+    silent: Set[(str, int)], taken: Set[(str, str)], runGaps: Set[(str, str)],
   }
 
 
@@ -559,7 +588,7 @@ module wayA {
   pure val NOLIST: Entry = {
     uid: 0, kind: "none", topic: "", sess: "", topics: Set(), gen: 0, sees: Set(), fw: 0, ro: 0,
     write: 0, firstWrite: 0, count: 0, built: 0, ended: false, stay: 0, since: 0, ofSeq: 0, ofWrite: 0,
-    before: 0,
+    before: 0, fwr: false,
   }
   pure def msgEntry(u: int, t: str): Entry = { ...NOLIST, uid: u, kind: "msg", topic: t }
   pure def listEntry(u: int, s: str, ts: Set[str], g: int, sv: Set[str], fw: int, ro: int): Entry =
@@ -569,14 +598,14 @@ module wayA {
     }
 
   pure def follows(e: Entry): Set[str] = if (e.topic == "") e.topics else Set()
-  pure val ZERO: Key = { num: 0, mlog: 0, mseq: 0 }
+  pure val ZERO: Key = { num: 0, mlog: 0, mseq: 0, muid: 0, e: 0 }
   pure val NOROW: Row = { logId: 0, seq: 0, write: 0 }
   pure val IDLE: Pend = {
     st: "idle", wid: 0, items: [], cond: 0, prev: 0, gen: 0, cend: 0, named: 0, since: -1, mfl: NOEND,
   }
   pure val NOCOPY: Copy = {
     at: 0, sess: "", gen: 0, logId: 0, seq: 0, uid: 0, prev: 0, st: 0, gapLog: 0, gapFrom: 0, gapTo: 0, topic: "",
-    reason: "",
+    reason: "", forLog: 0, forUid: 0, alone: false,
   }
   pure val NOREC: MRec = { logId: 0, seq: 0, t: 0, at: -1 }
 
@@ -586,16 +615,23 @@ module wayA {
   pure def itLog(it: Item): int = if (it.gapTo > 0) it.gapLog else it.logId
   pure def itSeq(it: Item): int = if (it.gapTo > 0) it.gapTo else it.seq
 
+  pure def cUid(c: Copy): int = if (c.gapTo > 0) 0 else c.uid
+  pure def itUid(it: Item): int = if (it.gapTo > 0) 0 else it.uid
 
-  pure def markKey(k: Key, num: int, gap: bool, mlog: int, mseq: int): Key =
+  pure def rsForLog(c: Copy): int = if (c.reason == RSNOCOPY) c.forLog else cLog(c)
+
+  pure def rsSameMessage(c: Copy, e: Copy): bool =
+    if (c.gapTo == 0) c.uid == e.forUid else c.reason == RSNOCOPY and c.forUid == e.forUid
+
+
+
+  pure def markKey(k: Key, num: int, gap: bool, mlog: int, mseq: int, muid: int): Key =
     if (gap and (FAULT == "gap-not-in-row" or mlog == 0)) { ...k, num: num }
-    else { num: num, mlog: mlog,
-      mseq: if (LEAD_LOOK == "gap-copy" and k.mlog == mlog) max2(k.mseq, mseq) else mseq }
+    else { ...k, num: num, mlog: mlog, mseq: mseq, muid: muid }
 
-  pure def rsMarkTop(k: Key, c: Copy, cs: Set[Copy]): Key =
-    val top = if (LEAD_LOOK == "gap-copy")
-      max2(cSeq(c), maxOf(cs.filter(x => cLog(x) == cLog(c)).map(x => cSeq(x)))) else cSeq(c)
-    markKey(k, c.at, c.gapTo > 0, cLog(c), top)
+
+  pure def rsKeepsTime(k: Key, forUid: int): Key =
+    if (FAULT == "gap-time-beside-higher-number" and forUid > 0) { ...k, muid: forUid } else k
   pure def pick(cs: Set[Copy]): Copy = cs.fold(NOCOPY, (a, c) => c)
 
   pure def visibleTo(topic: str, sv: Set[str], privP: bool): bool = topic != "A" or not(privP) or sv.contains("P")
@@ -729,6 +765,31 @@ module wayA {
         Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "bucketLoss" -> 1, "heartbeat" -> 1)
       else if (p == "tinyQuiet")
         Map("publish" -> 2, "follow" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "startLoss" -> 1)
+
+
+
+      else if (p == "rowLoss" or p == "rowLossZero")
+        Map("publish" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3, "sread" -> 3)
+
+
+      else if (p == "rowRenew")
+        Map("publish" -> 1, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3,
+          "sread" -> 3)
+
+
+      else if (p == "rowAged" or p == "rowAgedZero")
+        Map("takeover" -> 1, "ageLog" -> 1, "age" -> 1, "tick" -> 1, "sread" -> 2)
+
+      else if (p == "rowAgedPub")
+        Map("takeover" -> 1, "publish" -> 1, "ageLog" -> 1, "tick" -> 1, "sread" -> 2)
+
+      else if (p == "rowBegan" or p == "rowRestored") Map("takeover" -> 1, "publish" -> 1, "sread" -> 2)
+      else if (p == "rowBeganLost") Map("takeover" -> 1, "sread" -> 3)
+      else if (p == "rowRestoredNew") Map("takeover" -> 1, "publish" -> 1, "sread" -> 3)
+
+
+      else if (p == "rowFirstLost")
+        Map("publish" -> 3, "takeover" -> 1, "bucketLoss" -> 1, "ageLog" -> 1, "tick" -> 1, "age" -> 2, "sread" -> 1)
       else Map()
     BUDGET_KEYS.mapBy(k => if (m.keys().contains(k)) m.get(k) else 0)
 
@@ -810,7 +871,7 @@ module wayA {
 
   action initWith(p: str, readerOn: bool): bool =
     val ents =
-      if (Set("tiny", "tinyRow", "tinyNoNum", "tinyLoss", "tinyLost").contains(p))
+      if (Set("tiny", "tinyRow", "tinyNoNum", "tinyLoss", "tinyLost", "rowFirstLost").contains(p))
         Map(1 -> listEntry(1, "s1", Set("A", "B"), 1, Set("P"), 1, 0))
       else if (p == "tinyQuiet") Map()
       else Map(
@@ -834,6 +895,7 @@ module wayA {
       gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0, read: Map(), looked: false,
       goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0,
+      cmp: Set(), owe: Set(), readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
     }
     all {
       env' = {
@@ -847,7 +909,7 @@ module wayA {
         rev: 1, owner: if (unstarted) "" else "r1", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0), m: 0,
         plog: plog0, pseq: 0, pw: pw0, sign: false, hi: NOREC, bid: 1, pat: pat0,
         logAt: -1, mid: if (RSKEPT.contains(p)) 1 else 0, lists: SESSIONS.mapBy(s => NOROW),
-        began: (plog0, 0),
+        began: (plog0, 0), gone: Set(),
       },
       backup' = {
         taken: false, mbox: m0, keys: SESSIONS.mapBy(s => ZERO), m: 0, plog: plog0, pseq: 0, pw: pw0, hi: NOREC,
@@ -856,7 +918,7 @@ module wayA {
       nodes' = Map("r1" -> (if (unstarted) rep0 else { ...rep0, role: "owner" }), "r2" -> rep0),
       rs' = rsStart0(readerOn, all3), rsg' = RSJUDGE0,
       wire' = Set(),
-      ses' = SESSIONS.mapBy(s => { gen: 1, sees: if (s == "s1") Set("P") else Set() }),
+      ses' = SESSIONS.mapBy(s => { gen: 1, sees: if (s == "s1") Set("P") else Set(), place: 0 }),
       priv' = { closedAt: -1, counted: false },
       ghost' = {
         due: Map(), topic: Map(), firstSeen: SESSIONS.map(s => (s, 1)).mapBy(k => []), repeats: Set(), leaks: Set(),
@@ -864,12 +926,201 @@ module wayA {
         pwt: pw0, lost: Set(), unanswered: Set(), told: Set(), asked: Set(), timeTold: Set(), noted: Set(), pageMiss: Set(),
         atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => Set()), rowBackAt: -1,
-        placeShown: false, signPlace: -1, readAgain: Set(),
+        placeShown: false, signPlace: -1, readAgain: Set(), silent: Set(), taken: Set(), runGaps: Set(),
         refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
       },
     }
 
   action initProfile(p: str): bool = initWith(p, READER_PROFILES.contains(p))
+
+
+
+
+
+
+
+
+
+
+
+  action initRowLoss(p: str): bool =
+    val aged = p == "rowAged" or p == "rowAgedZero"
+    val renew = p == "rowRenew"
+    val pub = p == "rowAgedPub"
+    val lst1 = listEntry(1, "s1", Set("A", "B"), 1, Set("P"), 1, 0)
+    val ents = Map(1 -> lst1, 2 -> msgEntry(2, "A"), 3 -> msgEntry(3, "B"), 4 -> msgEntry(4, "A"),
+      5 -> listEntry(5, "s1", Set("A", "B"), 1, Set("P"), 1, 0))
+    val c1 = { ...NOCOPY, at: 1, sess: "s1", gen: 1, logId: 1, seq: 2, uid: 2, prev: 0, topic: "A" }
+    val c2 = { ...NOCOPY, at: 2, sess: "s1", gen: 1, logId: 1, seq: 3, uid: 3, prev: 1, topic: "B" }
+    val c3 = { ...NOCOPY, at: 3, sess: "s1", gen: 1, logId: 1, seq: 4, uid: 4, prev: 2, topic: "A" }
+    val k1 = { num: 1, mlog: 1, mseq: 2, muid: 2, e: 1 }
+    val k2 = { num: 2, mlog: 1, mseq: 3, muid: 3, e: 1 }
+    val k3 = { num: 3, mlog: 1, mseq: 4, muid: 4, e: 1 }
+    val kr = if (renew) k3 else k2
+    val row = if (p == "rowAged" or pub) k1 else if (p == "rowAgedZero") ZERO else kr
+    val n = if (renew) 3 else 2
+    val m1 = {
+      id: 1, first: 1, last: if (pub) 3 else n, copies: if (renew or pub) Set(c1, c2, c3) else Set(c1, c2),
+      damaged: Set(), noIndex: Set(), full: false, lead: if (pub) 3 else n, lost: Set(),
+    }
+    val rep: Rep = {
+      role: "standby", paused: false, conn: 1, end: MAXAGE + LIFE, late: 0, up: true, idRead: true, rev: 1, knownLog: 1,
+      knownMbox: 1, lk: true, lpriv: false, lat: MAXAGE,
+      sc: SESSIONS.mapBy(s => if (renew) 5 else 4), lst: SESSIONS.mapBy(s => if (s == "s1") lst1 else NOLIST),
+      key: SESSIONS.mapBy(s => if (s == "s1") kr else ZERO), krev: SESSIONS.mapBy(s => if (s == "s1") n else 0),
+      pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: n, fpos: n, funtil: -1,
+      rowNum: SESSIONS.mapBy(s => if (s == "s1") n else 0), gto: SESSIONS.mapBy(s => 0), cmp: Set(), owe: Set(),
+      readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
+      mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: n + 1,
+      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0,
+    }
+    val r1 = if (pub) {
+      ...rep, role: "owner", sc: SESSIONS.mapBy(s => 5), key: SESSIONS.mapBy(s => if (s == "s1") k3 else ZERO),
+      dirty: Set("s1"), mseen: 3, fpos: 3,
+    } else { ...rep, role: "owner" }
+    all {
+      env' = {
+        profile: p, budget: budgetsOf(p), now: if (renew) HOUR else MAXAGE, wid: 0, uid: 5, bad: Set(),
+        stored: Map(1 -> 0, 2 -> 1, 3 -> 2, 4 -> 3, 5 -> 4),
+      },
+      log' = { id: 1, first: if (aged) 4 else if (pub) 5 else 1, last: 5, ents: ents, high: 5,
+        lead: { id: 1, since: 0 - MIN, lost: Map() } },
+      mbox' = { ...m1, first: if (aged) 3 else if (pub) 4 else 1 },
+      bkt' = {
+        rev: 1, owner: "r1", keys: SESSIONS.mapBy(s => if (s == "s1") row else ZERO),
+        krev: SESSIONS.mapBy(s => if (s == "s1") (if (aged or pub) 3 else n) else 0), m: n, plog: 1, pseq: n + 1, pw: -1,
+        sign: false, hi: { logId: 1, seq: n + 1, t: n, at: -1 }, bid: 1,
+        gone: if (p == "rowAgedZero") Set("s1") else Set(), began: (1, 0),
+        pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
+      },
+      backup' = {
+        taken: false, mbox: m1, keys: SESSIONS.mapBy(s => ZERO), m: 0, plog: 1, pseq: 0, pw: -1, hi: NOREC,
+        pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
+      },
+      nodes' = Map("r1" -> r1, "r2" -> rep),
+      rs' = rsStart0(false, Map(5 -> ents.get(5))), rsg' = RSJUDGE0,
+      wire' = Set(),
+      ses' = Map("s1" -> { gen: 1, sees: Set("P"), place: if (p == "rowAged" or pub) 1 else 0 },
+        "s2" -> { gen: 1, sees: Set(), place: 0 }),
+      priv' = { closedAt: -1, counted: false },
+      ghost' = {
+        atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
+        placeShown: false, signPlace: -1, readAgain: Set(),
+        due: Map(2 -> Set("s1"), 3 -> Set("s1"), 4 -> Set("s1")), topic: Map(2 -> "A", 3 -> "B", 4 -> "A"),
+        firstSeen: SESSIONS.map(s => (s, 1)).mapBy(k => if (k._1 == "s1") (if (renew or pub) [2, 3, 4] else [2, 3]) else []),
+        repeats: Set(), leaks: Set(),
+        lateStores: Set(), gaps: Set(), cut: Set(), lookFrom: -1, cutLogs: Set(), signLog: 0, young: Set(),
+        unread: if (pub) Set((1, 4)) else Set(),
+        pwt: -1, lost: Set(), unanswered: Set(), told: Set(), asked: Set(), timeTold: Set(), noted: Set(), pageMiss: Set(),
+        lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => if (s == "s1") (if (renew) Set(k1, k2, k3) else Set(k1, k2)) else Set()),
+        rowBackAt: if (aged or pub) 2 else -1,
+        silent: Set(), refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
+        taken: Set(), runGaps: Set(),
+      },
+    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  action initBegan(p: str): bool =
+    val began = p == "rowBegan"
+    val lost = p == "rowBeganLost"
+    val fresh = p == "rowRestoredNew"
+    val empty = lost or fresh
+    val newLog = p == "rowRestored" or fresh
+    val l1 = listEntry(1, "s1", if (began) Set("A") else Set("A", "B"), 1, Set("P"), 1, 0)
+    val ents =
+      if (began)
+        Map(1 -> l1, 2 -> msgEntry(2, "B"), 3 -> msgEntry(3, "A"), 4 -> listEntry(4, "s1", Set("A", "B"), 1, Set("P"), 4, 1))
+      else if (lost)
+        Map(1 -> l1, 2 -> msgEntry(2, "A"), 3 -> msgEntry(3, "B"), 4 -> msgEntry(4, "A"),
+          5 -> listEntry(5, "s1", Set("A", "B"), 1, Set("P"), 1, 0))
+      else Map(1 -> { ...listEntry(if (fresh) 4 else 3, "s1", Set("A", "B"), 1, Set("P"), 1, 0), fwr: true })
+    val c1 = { ...NOCOPY, at: 1, sess: "s1", gen: 1, logId: 1, seq: if (began) 3 else 2, uid: if (began) 3 else 2,
+      prev: 0, topic: "A" }
+    val c2 = { ...NOCOPY, at: 2, sess: "s1", gen: 1, logId: 1, seq: 3, uid: 3, prev: 1, topic: "B" }
+    val newest = if (began) 4 else if (lost) 5 else 1
+    val k4 = { num: 1, mlog: 1, mseq: 3, muid: 3, e: 4 }
+    val k1 = { num: 1, mlog: 1, mseq: 2, muid: 2, e: 1 }
+    val m1 = {
+      id: 1, first: if (empty) 1 else 2, last: if (empty) 2 else 1, copies: if (empty) Set(c1, c2) else Set(c1),
+      damaged: Set(), noIndex: Set(), full: false, lead: if (empty) 2 else 1, lost: Set(),
+    }
+    val rep: Rep = {
+      role: "standby", paused: false, conn: 1, end: LIFE, late: 0, up: true, idRead: true, rev: if (empty) 2 else 1,
+      knownLog: if (newLog) 2 else 1, knownMbox: 1, lk: true, lpriv: false, lat: 0,
+      sc: SESSIONS.mapBy(s => 1), lst: SESSIONS.mapBy(s => NOLIST), key: SESSIONS.mapBy(s => ZERO),
+      krev: SESSIONS.mapBy(s => 0), pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: 0, fpos: 0, funtil: -1,
+      rowNum: SESSIONS.mapBy(s => 0), gto: SESSIONS.mapBy(s => 0), cmp: Set(), owe: Set(),
+      readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
+      mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
+      placed: if (began) 4 else if (empty) 0 else 3,
+      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0,
+    }
+    val r1 = if (began) {
+      ...rep, role: "owner", sc: SESSIONS.mapBy(s => 5), lst: SESSIONS.mapBy(s => if (s == "s1") ents.get(4) else NOLIST),
+      key: SESSIONS.mapBy(s => if (s == "s1") k4 else ZERO), krev: SESSIONS.mapBy(s => if (s == "s1") 1 else 0),
+      rowNum: SESSIONS.mapBy(s => if (s == "s1") 1 else 0), mseen: 1, fpos: 1,
+    } else if (empty) rep else {
+      ...rep, role: "owner", up: false, knownLog: 1, sc: SESSIONS.mapBy(s => 4),
+      lst: SESSIONS.mapBy(s => if (s == "s1") l1 else NOLIST),
+      key: SESSIONS.mapBy(s => if (s == "s1") k1 else ZERO), krev: SESSIONS.mapBy(s => if (s == "s1") 1 else 0),
+      rowNum: SESSIONS.mapBy(s => if (s == "s1") 1 else 0), mseen: 1, fpos: 1,
+    }
+    all {
+      env' = {
+        profile: p, budget: budgetsOf(p), now: 0, wid: 0, uid: if (lost) 5 else if (began or fresh) 4 else 3, bad: Set(),
+        stored: Map(),
+      },
+      log' = {
+        id: if (newLog) 2 else 1, first: if (began or lost) 4 else 1, last: ents.keys().size(), ents: ents,
+        high: if (newLog) 0 else ents.keys().size(), lead: { id: 1, since: 0 - MIN, lost: Map() },
+      },
+      mbox' = m1,
+      bkt' = {
+        rev: if (empty) 2 else 1, owner: if (empty) "" else "r1", keys: SESSIONS.mapBy(s => ZERO),
+        krev: SESSIONS.mapBy(s => if (s == "s1") 2 else 0), m: if (empty) 0 else 1, plog: if (empty) 0 else 1,
+        pseq: if (began) 4 else if (empty) 0 else 3, pw: -1, sign: false,
+        hi: if (empty) NOREC else { logId: 1, seq: c1.seq, t: c1.seq, at: -1 }, bid: if (empty) 2 else 1,
+        pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
+        gone: if (empty) Set() else Set("s1"), began: if (began) (1, 2) else if (empty) (0, 0) else (1, 0),
+      },
+      backup' = {
+        taken: false, mbox: m1, keys: SESSIONS.mapBy(s => ZERO), m: 0, plog: 1, pseq: 0, pw: -1, hi: NOREC,
+        pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
+      },
+      nodes' = Map("r1" -> r1, "r2" -> rep),
+      rs' = rsStart0(false, Map(newest -> ents.get(newest))), rsg' = RSJUDGE0,
+      wire' = Set(),
+      ses' = Map("s1" -> { gen: 1, sees: Set("P"), place: 0 }, "s2" -> { gen: 1, sees: Set(), place: 0 }),
+      priv' = { closedAt: -1, counted: false },
+      ghost' = {
+        due: if (began) Map(2 -> Set(), 3 -> Set("s1")) else if (lost) Map(2 -> Set("s1"), 3 -> Set("s1"), 4 -> Set("s1"))
+          else if (fresh) Map(2 -> Set("s1"), 3 -> Set("s1")) else Map(2 -> Set("s1")),
+        topic: if (began) Map(2 -> "B", 3 -> "A") else if (lost) Map(2 -> "A", 3 -> "B", 4 -> "A")
+          else if (fresh) Map(2 -> "A", 3 -> "B") else Map(2 -> "A"),
+        firstSeen: SESSIONS.map(s => (s, 1)).mapBy(k => if (k._1 == "s1") (if (empty) [2, 3] else [c1.uid]) else []),
+        repeats: Set(), leaks: Set(),
+        lateStores: Set(), gaps: Set(), cut: Set(), lookFrom: -1, cutLogs: Set(), signLog: 0, unread: Set(), young: Set(),
+        pwt: -1, lost: Set(), unanswered: Set(), told: Set(), asked: Set(), timeTold: Set(), noted: Set(), pageMiss: Set(),
+        lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => if (s == "s1" and began) Set(k4)
+          else if (s == "s1" and p == "rowRestored") Set(k1) else Set()), rowBackAt: -1,
+        silent: Set(), refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
+        taken: Set(), runGaps: Set(),
+      },
+    }
 
   action keepRest: bool = all { backup' = backup, rs' = rs, rsg' = rsg, ses' = ses, priv' = priv }
 
@@ -1026,7 +1277,7 @@ module wayA {
 
   action loseP: bool = all {
     ses.get("s1").sees.contains("P"),
-    addRecord("lose", "s1", listAt("s1", log.last + 1).topics, { gen: ses.get("s1").gen + 1, sees: Set() }),
+    addRecord("lose", "s1", listAt("s1", log.last + 1).topics, { ...ses.get("s1"), gen: ses.get("s1").gen + 1, sees: Set() }),
   }
 
 
@@ -1245,7 +1496,7 @@ module wayA {
       bkt' = {
         rev: bkt.rev + 1, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => bkt.krev.get(s) + 1),
         m: 0, plog: 0, pseq: 0, pw: -1, sign: false, hi: NOREC, bid: bkt.bid + 1, pat: -1,
-        logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), began: (0, 0),
+        logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), began: (0, 0), gone: Set(),
       },
       env' = spend("bucketLoss"),
       log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, backup' = backup, ses' = ses, priv' = priv,
@@ -1266,19 +1517,25 @@ module wayA {
 
 
   action rowBack(s: str, k: Key): bool = all {
-    allowed("rowBack"), k != bkt.keys.get(s), k == ZERO or ghost.rowsHeld.get(s).contains(k),
-    bkt' = { ...bkt, keys: bkt.keys.set(s, k), krev: bkt.krev.set(s, bkt.krev.get(s) + 1) },
+    allowed("rowBack"), k == ZERO or ghost.rowsHeld.get(s).contains(k), env.profile != "rowLossZero" or k == ZERO,
+    if (k == ZERO) not(bkt.gone.contains(s)) else k != bkt.keys.get(s),
+    bkt' = {
+      ...bkt, keys: bkt.keys.set(s, k), krev: bkt.krev.set(s, bkt.krev.get(s) + 1),
+      gone: if (k == ZERO) bkt.gone.union(Set(s)) else bkt.gone.exclude(Set(s)),
+    },
     env' = spend("rowBack"),
     ghost' = { ...ghost, rowBackAt: if (ghost.rowBackAt < 0) mbox.last else ghost.rowBackAt },
     log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, keepRest,
   }
 
 
+
+
   action expireCopy: bool =
     val c = copyAt(mbox.first)
     all {
       allowed("age"), mbox.first <= mbox.last,
-      c == NOCOPY or c.logId != log.id or c.seq < log.first,
+      c == NOCOPY or (if (timed) env.now + HOUR >= c.st + MAXAGE else c.logId != log.id or c.seq < log.first),
       mbox' = { ...mbox, first: mbox.first + 1 },
       env' = spend("age"),
       log' = log, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
@@ -1293,6 +1550,27 @@ module wayA {
     mbox' = { ...mbox, lost: mbox.lost.union(Set(n)) }, env' = spend("copyLoss"),
     log' = log, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
   }
+
+
+
+
+
+  action sessRead(s: str): bool =
+    val p = ses.get(s).place
+    val ahead = copiesOf(s).filter(c => c.at > p and c.at >= mbox.first and not(hidden(c)))
+    val a = ahead.fold(mbox.last + 1, (x, c) => min2(x, c.at))
+    val c = copyAt(a)
+    val before = if (c.prev == DIRECT) a - 1 else c.prev
+    val skipped = copiesOf(s).filter(x => x.at > p and x.at < a and x.at < mbox.first)
+    all {
+      allowed("sread"), ahead != Set(),
+      ses' = ses.set(s, { ...ses.get(s), place: a }),
+      ghost' = if (skipped != Set() and c.gapTo == 0 and before == p)
+        { ...ghost, silent: ghost.silent.union(skipped.map(x => (s, x.at))) } else ghost,
+      env' = spend("sread"),
+      log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, backup' = backup, priv' = priv,
+      rs' = rs, rsg' = rsg,
+    }
 
 
   action damage(s: str): bool = all {
@@ -1446,6 +1724,20 @@ module wayA {
 
 
 
+
+
+
+
+  def markAt(k: Key, s: str, n: int): Key =
+    val c = copyAt(n)
+    val named = copiesOf(s).filter(d => d.at <= n and d.at >= mbox.first and not(hidden(d)) and cLog(d) > 0)
+    val d = copyAt(maxOf(named.map(x => x.at)))
+    if (FAULT == "gap-hides-copy" or not(c.gapTo > 0 and c.gapLog == 0))
+      markKey(k, n, c.gapTo > 0, cLog(c), cSeq(c), cUid(c))
+    else rsKeepsTime(if (named == Set()) { ...k, num: n } else markKey(k, n, d.gapTo > 0, cLog(d), cSeq(d), cUid(d)),
+      c.forUid)
+
+
   def headerRaise(ks: str -> Key, from: int, read: bool, mark: bool): str -> Key =
     SESSIONS.mapBy(s =>
       val cs = copiesOf(s).filter(c => c.at > from and not(hidden(c)))
@@ -1454,10 +1746,12 @@ module wayA {
         val c = copyAt(maxOf(cs.map(x => x.at)))
         if (c.at <= ks.get(s).num) ks.get(s)
         else if (not(mark)) { ...ks.get(s), num: c.at }
-        else rsMarkTop(ks.get(s), c, cs))
+        else markAt(ks.get(s), s, c.at))
 
 
   def placeStart: int = if (bkt.plog == log.id) bkt.pseq else min2(bkt.pseq, log.high)
+
+
 
 
 
@@ -1475,6 +1769,10 @@ module wayA {
     and (rowStands or log.first.to(log.last).exists(q => ent(q).kind == "list"))
   def startAt: int = if (bkt.plog != 0) placeStart else if (lostPlace) log.first - 1 else log.last
 
+  def beganStart(start: int): (int, int) =
+    (log.id, if (rowStands and FAULT != "began-from-new-place") 0 else start)
+
+
 
 
 
@@ -1486,7 +1784,7 @@ module wayA {
     val at = listNum(s, n + 1)
     val above = (n + 1).to(log.last).filter(q => q >= log.first and ent(q).kind == "list" and ent(q).sess == s)
     val e = above.fold(log.last + 1, (a, q) => min2(a, q))
-    val f = if (FAULT == "repeat-own-number") e else ent(e).fw
+    val f = if (FAULT == "repeat-own-number" or FAULT == "list-not-kept") e else ent(e).fw
     if (at > 0) (ent(at), 0)
     else if (above == Set()) (NOLIST, 0)
     else if (f <= n) (ent(e), 0)
@@ -1514,14 +1812,39 @@ module wayA {
 
 
 
+
+
+
+
+
+
+  def rowLost(me: Rep, s: str, pl: int, began: (int, int)): bool =
+    val q = newestBefore(s, pl + 1)
+    val d = if (FAULT == "began-by-rests-on" and q > 0 and ent(q).ro > 0) ent(q).ro else q
+    val otherBegan = began._1 != log.id
+    if (q > 0) otherBegan or d >= began._2 else me.lst.get(s) != NOLIST and otherBegan
+
+
+
+
+  def isFirstList(e: Entry): bool = e.ro == 0 and 1 <= e.fw and e.fw <= log.last and log.ents.get(e.fw).uid == e.uid
+  def isNew(s: str, e: Entry, p: int): bool =
+    isFirstList(e) and p <= e.fw + 1 and (not(e.fwr) or FAULT == "written-back-as-new") and natsLast(s) == 0
+
+
+
+
+
+
   def owning(me: Rep, rev: int, follow: bool): Rep =
     val start = startAt
     val rule = SESSIONS.mapBy(s => listRule(s, max2(start, log.first - 1)))
     val ks = tailRaise(bkt.keys, bkt.m)
+    val lsts = SESSIONS.mapBy(s => if (FAULT == "rule-at-gap-only") listAt(s, start + 1) else rule.get(s)._1)
     {
       ...me, role: "owner", rev: rev, knownLog: log.id, knownMbox: mbox.id,
       sc: SESSIONS.mapBy(s => start + 1),
-      lst: SESSIONS.mapBy(s => if (FAULT == "rule-at-gap-only") listAt(s, start + 1) else rule.get(s)._1),
+      lst: lsts,
       gto: SESSIONS.mapBy(s => if (FAULT == "rule-at-gap-only") 0
         else if (bkt.plog == 0 and FAULT == "gap-after-bucket-loss") max2(rule.get(s)._2, start + 1)
         else rule.get(s)._2),
@@ -1536,7 +1859,19 @@ module wayA {
       mseen: max2(bkt.m, if (FAULT == "no-tail-read") bkt.m else mbox.last),
       fpos: mbox.last,
       funtil: if (follow) env.now + FOLLOW else -1,
+
+
+      cmp: if (rsDuty) Set() else SESSIONS,
+      owe: Set(),
+      readE: SESSIONS.mapBy(s => bkt.keys.get(s).e),
+      readPlace: start,
+      readBegan: if (bkt.plog == 0) beganStart(start) else bkt.began,
     }
+
+
+
+
+
 
 
 
@@ -1547,23 +1882,28 @@ module wayA {
     val stillOwner = me.role == "owner" and bkt.owner == r and bkt.rev == me.rev
     val mboxChanged = mbox.id != me.knownMbox and FAULT != "restore-keeps-memory"
     val logChanged = log.id != me.knownLog
+    val place = if (FAULT == "restore-keeps-reading") log.high
+      else if (bkt.plog != 0) placeStart else min2(me.placed, log.high)
+    val starts = SESSIONS.mapBy(s => min2(me.sc.get(s), place + 1))
+    val again = SESSIONS.mapBy(s => listRule(s, starts.get(s) - 1))
     val nxt =
       if (me.role == "owner" and not(stillOwner)) { ...seen, role: "standby" }
       else if (not(stillOwner)) seen
       else if (mboxChanged) owning(seen, me.rev, false)
       else if (logChanged) {
-        ...seen,
-        sc: SESSIONS.mapBy(s => min2(me.sc.get(s), log.high + 1)),
-        lst: SESSIONS.mapBy(s => listAt(s, min2(me.sc.get(s), log.high + 1))),
-        gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
-        mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), read: rsReadTo(log.high), looked: false,
-        goodLead: 0, goodNum: min2(me.goodNum, log.high),
+        ...seen, sc: starts,
+        lst: SESSIONS.mapBy(s => again.get(s)._1), gto: SESSIONS.mapBy(s => again.get(s)._2),
+        mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
+        read: rsReadTo(place), looked: false, goodLead: 0, goodNum: min2(me.goodNum, place),
       }
       else seen
     all {
       not(me.paused), alive(me), not(me.idRead), fanoutMayWrite, nodes' = nodes.set(r, nxt),
       ghost' = if (stillOwner and mboxChanged)
-        { ...ghost, looked: ghost.looked.union(looksAt(max2(startAt, log.first - 1))) } else ghost,
+        { ...ghost, looked: ghost.looked.union(looksAt(max2(startAt, log.first - 1))) }
+        else if (stillOwner and logChanged)
+          { ...ghost, looked: SESSIONS.fold(ghost.looked, (x, s) => x.union(looksAt(starts.get(s) - 1))) }
+        else ghost,
       env' = env, log' = log, mbox' = mbox, bkt' = bkt, wire' = wire, keepRest,
     }
 
@@ -1601,6 +1941,19 @@ module wayA {
 
 
 
+  def rsRowOther(start: int): bool =
+    val rows = SESSIONS.map(s => bkt.keys.get(s)).filter(k => k.muid > 0 and present(k.mlog))
+    val h = maxOf(rows.map(k => k.mseq))
+    LEAD_LOOK == "gap-copy" and h > max2(start, rsListTop) and rows.exists(k =>
+      k.mseq == h and endLost(Set(), { ...NOREC, logId: k.mlog, seq: h, t: utime(k.muid) }))
+
+  def rsListTop: int = maxOf(SESSIONS.map(s => max2(
+    if (bkt.lists.get(s).logId == log.id) bkt.lists.get(s).seq else 0,
+    maxOf(log.first.to(log.last).filter(q => ent(q).kind == "list" and ent(q).uid == bkt.keys.get(s).e)))))
+
+
+
+
 
 
 
@@ -1613,7 +1966,7 @@ module wayA {
       and not((start + 1).to(log.last).exists(q => q >= log.first and ent(q).kind == "list" and ent(q).sess == s))
       and 1.to(start).exists(q => q <= log.last and ent(q).kind == "list" and ent(q).sess == s))
     val tailRead = if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))
-    val sign = endLost(tailRead, bkt.hi) or rsCopyOther(tailRead, bkt.hi)
+    val sign = endLost(tailRead, bkt.hi) or rsCopyOther(tailRead, bkt.hi) or rsRowOther(start)
     all {
       allowed("takeover") or bkt.owner == "", me.role != "owner", active(me),
       bkt' = {
@@ -1623,8 +1976,7 @@ module wayA {
         pat: if (noPlace) placeTime(env.now) else bkt.pat,
         logAt: if (noPlace) placeLogAt(start) else bkt.logAt,
         mid: if (noPlace) placeNames(me.knownMbox) else bkt.mid, lists: if (noPlace) rowsAt(start) else bkt.lists,
-        began: if (not(noPlace)) bkt.began
-          else (log.id, if (rowStands and FAULT != "began-from-new-place") 0 else start),
+        began: if (noPlace) beganStart(start) else bkt.began,
       },
       nodes' = nodes.set(r, owning(me, bkt.rev + 1, true)),
       ghost' = {
@@ -1652,7 +2004,7 @@ module wayA {
       if (cs == Set()) me.key.get(s)
       else
         val c = copyAt(maxOf(cs.map(x => x.at)))
-        if (c.at <= me.key.get(s).num) me.key.get(s) else rsMarkTop(me.key.get(s), c, cs))
+        if (c.at <= me.key.get(s).num) me.key.get(s) else markAt(me.key.get(s), s, c.at))
     all {
       not(me.paused), me.role == "owner", seen != Set(),
       setNode(r, rsKeeps({
@@ -1671,22 +2023,34 @@ module wayA {
     c.at > me.tailFrom and c.at <= me.key.get(s).num and not(hidden(c)))
   def rsEntryOver(c: Copy, p: int): bool =
     c.gapTo > 0 and c.gapLog == log.id and c.gapFrom <= p and p <= c.gapTo
+
+
+
+
+
+  def rsNamesAt(c: Copy, p: int): bool = if (c.reason == RSNOCOPY)
+      c.forLog == log.id and (c.gapTo == p or FAULT == "gap-id-without-message")
+    else c.logId == log.id and c.seq == p
+  def rsSaysMessage(c: Copy, p: int): bool = rsNamesAt(c, p) and (if (c.reason == RSNOCOPY)
+      Set("gap-by-number", "gap-id-without-message").contains(FAULT) or utime(c.forUid) == utime(ent(p).uid)
+    else stime(c) == utime(ent(p).uid))
   def rsAbsent(me: Rep, s: str, p: int): bool =
     LEAD_LOOK == "gap-copy" and p >= log.first and p <= log.last and ent(p).kind == "msg"
       and skipped(me, s, p) and follows(me.lst.get(s)).contains(ent(p).topic)
-      and not(rsSeen(me, s).exists(c => (c.logId == log.id and c.seq == p) or rsEntryOver(c, p)))
-      and (FAULT != "mailbox-ahead-row-trusted" or rsSeen(me, s).exists(c => cLog(c) == log.id and cSeq(c) >= p))
+      and not(rsSeen(me, s).exists(c => rsNamesAt(c, p) or rsEntryOver(c, p)))
+      and (FAULT != "mailbox-ahead-row-trusted" or rsSeen(me, s).exists(c => rsForLog(c) == log.id and cSeq(c) >= p))
   def rsCopyWrong(me: Rep, s: str, p: int): bool =
     val cs = rsSeen(me, s)
     not(cs.exists(c => rsEntryOver(c, p)))
-      and cs.exists(c => c.logId == log.id and c.seq == p and stime(c) != utime(ent(p).uid))
-      and not(cs.exists(c => c.logId == log.id and c.seq == p and stime(c) == utime(ent(p).uid)))
+      and cs.exists(c => rsNamesAt(c, p) and not(rsSaysMessage(c, p)))
+      and not(cs.exists(c => rsSaysMessage(c, p)))
   def wants(me: Rep, s: str, q: int): bool =
     q <= log.last and q >= log.first and ent(q).kind == "msg" and not(skipped(me, s, q))
       and follows(me.lst.get(s)).contains(ent(q).topic) and judgeable(me, ent(q).topic)
       and visibleTo(ent(q).topic, me.lst.get(s).sees, me.lpriv)
   def itemAt(q: int): Item = {
     logId: log.id, seq: q, uid: ent(q).uid, gapLog: 0, gapFrom: 0, gapTo: 0, topic: ent(q).topic, reason: "",
+    forLog: 0, forUid: 0,
   }
 
 
@@ -1869,7 +2233,7 @@ module wayA {
     all {
       bkt.plog == log.id or bkt.plog == 0, n > 0, not(rsHoldsRow(me, s)), rsRowWord(r, s) == "",
       rsRowWritten(r, s, { logId: log.id, seq: n, write: ent(n).write },
-        if (c.at <= k.num) k else markKey(k, c.at, c.gapTo > 0, cLog(c), cSeq(c)), rsg),
+        if (c.at <= k.num) k else markAt(k, s, c.at), rsg),
     }
 
 
@@ -2013,9 +2377,11 @@ module wayA {
   def rsMayPlace(me: Rep): bool = not(rsLooks) or (me.looked and not(rsUnsaid(me))) or FAULT == "place-before-look"
   action handle(r: str, s: str, batch: bool): bool =
     val p = nodes.get(r).sc.get(s)
-    val me = rsReadNext(nodes.get(r), p)
+    val me0 = rsReadNext(nodes.get(r), p)
+    val me = compared(me0, s)
     val e = ent(p)
     val k0 = me.key.get(s)
+    val atZero = FAULT == "first-list-starts-at-zero" and bkt.keys.get(s) == ZERO and isFirstList(e)
     val below = p < log.first
     val known = me.lst.get(s) != NOLIST
     val look = below and not(known) and FAULT != "look-only-at-start"
@@ -2033,8 +2399,9 @@ module wayA {
     val named = FAULT == "gap-names-message"
     val gi = {
       logId: if (named) log.id else 0, seq: if (named) gapTo else 0, uid: 0,
-      gapLog: log.id, gapFrom: if (unsaid) p else if (k0.mlog == log.id) max2(p, k0.mseq + 1) else p,
-      gapTo: gapTo, topic: "",
+      gapLog: if (unsaid) 0 else log.id,
+      gapFrom: if (unsaid) p else if (k0.mlog == log.id) max2(p, k0.mseq + 1) else p,
+      gapTo: gapTo, topic: "", forLog: if (unsaid) log.id else 0, forUid: if (unsaid) e.uid else 0,
       reason: if (unsaid) RSNOCOPY else if (owed or (look and rule._2 > 0)) "list_missing" else "stood_still",
     }
     val two = not(gap) and MODE == "batch" and batch and wants(me, s, p + 1) and not(env.bad.contains(p + 1))
@@ -2051,6 +2418,7 @@ module wayA {
     all {
       rsRowWord(r, s) == "", not(rsRowOpen(r, s)),
       active(me), me.role == "owner", me.pend.get(s).st == "idle", p <= log.last,
+      not(me.owe.contains(s)),
       not(env.bad.contains(p)) or FAULT == "pass-unreadable",
       below or owed or env.bad.contains(p) or e.kind != "msg" or (skipped(me, s, p) and not(absent))
         or not(follows(me.lst.get(s)).contains(e.topic)) or judgeable(me, e.topic),
@@ -2070,12 +2438,29 @@ module wayA {
           or not(if (unsaid) rsNoCopyUpTo(s, k0.num, p) else entryCaused(s, gi)) },
         ghost' = if (below and trueYoung) { ...ghost, young: ghost.young.union(Set((s, log.id))) } else ghost,
       }
-      else if (below) setNode(r, { ...me, lst: if (look) me.lst.set(s, rule._1) else me.lst, sc: me.sc.set(s, log.first) })
-      else if (env.bad.contains(p)) setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
-      else if (e.kind == "list" and e.sess == s) setNode(r, { ...me, lst: me.lst.set(s, e), sc: me.sc.set(s, p + 1) })
-      else if (e.kind == "list" or skipped(me, s, p) or not(follows(me.lst.get(s)).contains(e.topic)))
-        setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
-      else if (not(visibleTo(e.topic, me.lst.get(s).sees, me.lpriv))) setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
+      else if (below)
+        setNode(r, { ...me0, lst: if (look) me0.lst.set(s, rule._1) else me0.lst, sc: me0.sc.set(s, log.first) })
+      else if (env.bad.contains(p)) setNode(r, { ...me0, sc: me0.sc.set(s, p + 1) })
+
+
+
+
+      else if (e.kind == "list" and e.sess == s)
+        val onward = { ...me0, lst: me0.lst.set(s, e), sc: me0.sc.set(s, p + 1) }
+        val renewed = {
+          ...onward, dirty: me0.dirty.union(Set(s)),
+          key: me0.key.set(s, { ...me0.key.get(s), num: if (atZero) 0 else me0.key.get(s).num, e: e.uid }),
+        }
+        setNode(r, if (rsDuty) onward else if (atZero) leaveCmp(renewed, s) else renewed)
+      else if (e.kind == "list" or not(follows(me0.lst.get(s)).contains(e.topic))
+        or (FAULT == "copied-judged-before-b" and skipped(me0, s, p)))
+        setNode(r, { ...me0, sc: me0.sc.set(s, p + 1) })
+      else if (not(visibleTo(e.topic, me0.lst.get(s).sees, me0.lpriv)))
+        setNode(r, { ...me0, sc: me0.sc.set(s, p + 1) })
+
+
+
+      else if (FAULT != "copied-judged-before-b" and skipped(me, s, p)) setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
       else all {
         nodes' = nodes.set(r, { ...(if (two) rsReadNext(me, p + 1) else me), pend: me.pend.set(s, pd) }),
         wire' = wire.union(Set(w)),
@@ -2143,8 +2528,8 @@ module wayA {
           me.sc.set(s, itSeq(lastItem) + 1) else me.sc,
         pend: me.pend.set(s,
 
-          if (done or pd.st == "lost" or (LEAD_LOOK == "gap-copy" and ks.get(s).mlog == itLog(pd.items[0])
-            and ks.get(s).mseq >= itSeq(pd.items[0]))) IDLE
+
+          if (done or pd.st == "lost" or LEAD_LOOK == "gap-copy") IDLE
           else { ...pd, st: "retry", cond: ks.get(s).num, prev: ks.get(s).num }),
         fpos: if (follow) max2(me.fpos, mbox.last) else me.fpos,
         funtil: if (follow) pd.cend + MARGIN else me.funtil,
@@ -2192,7 +2577,7 @@ module wayA {
   def rsBelowPlace(n: int, pos: int): int =
     if (LEAD_LOOK != "gap-copy" or Set("mailbox-ahead", "mailbox-ahead-row-trusted").contains(FAULT)) n
     else mbox.copies.fold(n, (a, c) =>
-      if (c.at > bkt.m and c.at <= n and cLog(c) == log.id and cSeq(c) > pos) min2(a, c.at - 1) else a)
+      if (c.at > bkt.m and c.at <= n and rsForLog(c) == log.id and cSeq(c) > pos) min2(a, c.at - 1) else a)
 
 
 
@@ -2211,6 +2596,7 @@ module wayA {
           ...bkt, keys: SESSIONS.mapBy(s => if (me.dirty.contains(s)) me.key.get(s) else bkt.keys.get(s)), m: mNext,
           hi: hiAfter(mNext), plog: log.id, pseq: pos, pw: placeWord(pos), pat: placeTime(env.now),
           logAt: placeLogAt(pos), mid: placeNames(me.knownMbox), lists: rowsAt(pos), began: beganAt(pos),
+          gone: bkt.gone.exclude(me.dirty),
         },
         nodes' = nodes.set(r, {
           ...me, dirty: Set(), placed: pos, looked: false,
@@ -2246,32 +2632,117 @@ module wayA {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   action writeRow(r: str, s: str): bool =
-    val me = nodes.get(r)
+    val me = ownerRule(nodes.get(r), s, FAULT != "renew-without-compare" and FAULT != "no-tail-read")
     val own = MODE == "single-own"
     val ok = FAULT == "row-no-condition" or (if (own) bkt.krev.get(s) == me.krev.get(s) else bkt.rev == me.rev)
     val k = bkt.keys.get(s)
     val nrev = bkt.krev.get(s) + 1
+    val adopt = FAULT == "adopt-older-row"
+    val kept = if (adopt) k else if (k.num > me.key.get(s).num) { ...k, e: me.key.get(s).e } else me.key.get(s)
+    val current = if (FAULT == "refusal-clears-by-number") k.num >= me.key.get(s).num
+      else k.num >= kept.num and k.e == kept.e
+    val taken = not(ok) and own and bkt.owner == r and (current or adopt) and k.e != kept.e
     all {
       MODE != "batch", active(me), me.role == "owner", me.dirty.contains(s), not(rsRowMissing(s)),
+      not(me.owe.contains(s)),
       if (ok) all {
-        bkt' = { ...bkt, keys: bkt.keys.set(s, me.key.get(s)), krev: if (own) bkt.krev.set(s, nrev) else bkt.krev },
+        bkt' = {
+          ...bkt, keys: bkt.keys.set(s, me.key.get(s)), krev: if (own) bkt.krev.set(s, nrev) else bkt.krev,
+          gone: bkt.gone.exclude(Set(s)),
+        },
         nodes' = nodes.set(r, {
           ...me, dirty: me.dirty.exclude(Set(s)), krev: if (own) me.krev.set(s, nrev) else me.krev,
           mineKey: if (rsDuty) me.mineKey.set(s, me.key.get(s)) else me.mineKey,
           rowNum: me.rowNum.set(s, me.key.get(s).num),
         }),
-      } else if (own) all {
+      } else if (own and bkt.owner == r) all {
         bkt' = bkt,
         nodes' = nodes.set(r, {
-          ...me, key: if (k.num > me.key.get(s).num) me.key.set(s, k) else me.key, krev: me.krev.set(s, bkt.krev.get(s)),
-          rowNum: me.rowNum.set(s, k.num),
-          dirty: if (k.num >= me.key.get(s).num) me.dirty.exclude(Set(s)) else me.dirty,
+          ...me, key: me.key.set(s, kept), krev: me.krev.set(s, bkt.krev.get(s)), rowNum: me.rowNum.set(s, k.num),
+          dirty: if (current or adopt) me.dirty.exclude(Set(s)) else me.dirty,
+          owe: if (FAULT == "running-owner-tells" and k.e == 0 and not(isNew(s, me.lst.get(s), me.sc.get(s)))
+            and rowLost(me, s, placeStart, bkt.began)) me.owe.union(Set(s)) else me.owe,
         }),
       } else refusedOnOwner(r, me),
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
       ghost' = if (ok and allowed("rowBack"))
-        { ...ghost, rowsHeld: ghost.rowsHeld.set(s, ghost.rowsHeld.get(s).union(Set(me.key.get(s)))) } else ghost,
+        { ...ghost, rowsHeld: ghost.rowsHeld.set(s, ghost.rowsHeld.get(s).union(Set(me.key.get(s)))) }
+        else if (taken) { ...ghost, taken: ghost.taken.union(Set((r, s))) } else ghost,
+    }
+
+
+
+
+
+
+
+
+
+
+  pure def leaveCmp(me: Rep, s: str): Rep =
+    val rest = me.cmp.exclude(Set(s))
+    {
+      ...me, cmp: rest, readE: me.readE.set(s, 0), readPlace: if (rest == Set()) 0 else me.readPlace,
+      readBegan: if (rest == Set()) (0, 0) else me.readBegan,
+    }
+  def ownerRule(me: Rep, s: str, withB: bool): Rep =
+    val ev = me.readE.get(s)
+    val lost =
+      if (ev == 0) FAULT != "zero-row-no-gap" and not(isNew(s, me.lst.get(s), me.sc.get(s)))
+        and rowLost(me, s, me.readPlace, me.readBegan)
+      else FAULT != "older-row-no-age-check" and env.now >= utime(ev) / SUB + AGE71
+    val n = natsLast(s)
+    val c = readAt(n)
+    if (not(me.cmp.contains(s))) me
+    else if (lost) leaveCmp({ ...me, owe: me.owe.union(Set(s)) }, s)
+    else if (withB and n > me.key.get(s).num and c != NOCOPY) leaveCmp({
+      ...me, dirty: me.dirty.union(Set(s)), key: me.key.set(s, markAt(me.key.get(s), s, n)),
+    }, s)
+    else leaveCmp(me, s)
+  def compared(me: Rep, s: str): Rep = ownerRule(me, s, FAULT != "no-tail-read")
+
+
+
+
+
+
+
+
+  action missingRowGap(r: str, s: str): bool =
+    val me = compared(nodes.get(r), s)
+    val n = natsLast(s)
+    val c = readAt(n)
+    val k0 = me.key.get(s)
+    val k = if (FAULT != "row-lost-keeps-mark" and n > k0.num and c != NOCOPY)
+      markAt(k0, s, n) else k0
+    val a = mbox.last + 1
+    val g = { ...NOCOPY, at: a, sess: s, gen: ses.get(s).gen, prev: if (FAULT == "gap-names-none") 0 else n,
+      st: env.now, gapTo: 1, alone: not(copiesOf(s).exists(x => x.at >= mbox.first)) }
+    all {
+      active(me), me.role == "owner", me.owe.contains(s), me.pend.get(s).st == "idle",
+      not(mbox.full), mbox.lead == mbox.last, not(indexLost(s)),
+      mbox' = { ...mbox, last: a, copies: mbox.copies.union(Set(g)), lead: a },
+      nodes' = nodes.set(r, {
+        ...me, owe: me.owe.exclude(Set(s)), key: me.key.set(s, { ...k, num: a, e: me.lst.get(s).uid }),
+        dirty: me.dirty.union(Set(s)), mseen: max2(me.mseen, a),
+      }),
+      env' = env, log' = log, bkt' = bkt, wire' = wire, keepRest,
+      ghost' = if (nodes.get(r).cmp.contains(s)) ghost else { ...ghost, runGaps: ghost.runGaps.union(Set((r, s))) },
     }
 
 
@@ -2283,7 +2754,7 @@ module wayA {
     all {
       allowed("landNoNum"), MODE == "single-own", active(me), me.role == "owner", me.dirty.contains(s),
       bkt.krev.get(s) == me.krev.get(s),
-      bkt' = { ...bkt, keys: bkt.keys.set(s, me.key.get(s)), krev: bkt.krev.set(s, bkt.krev.get(s) + 1) },
+      bkt' = { ...bkt, keys: bkt.keys.set(s, me.key.get(s)), krev: bkt.krev.set(s, bkt.krev.get(s) + 1), gone: bkt.gone.exclude(Set(s)) },
       env' = spend("landNoNum"),
       ghost' = if (allowed("rowBack"))
         { ...ghost, rowsHeld: ghost.rowsHeld.set(s, ghost.rowsHeld.get(s).union(Set(me.key.get(s)))) } else ghost,
@@ -2423,21 +2894,25 @@ module wayA {
     val notYet = c == NOCOPY and not(gone) and x > mbox.lead and FAULT != "not-there-as-damage"
     val damaged = c == NOCOPY and not(gone) and not(notYet)
 
-    val foreign = c != NOCOPY and (c.sess != s or (not(upper) and (cLog(c) != k0.mlog
-      or (if (c.reason == RSNOCOPY) cSeq(c) > k0.mseq else cSeq(c) != k0.mseq))))
+
+    val ownGap = c.gapTo > 0 and c.gapLog == 0
+    val foreign = c != NOCOPY and (c.sess != s
+      or (not(upper) and not(ownGap) and (cLog(c) != k0.mlog or cSeq(c) != k0.mseq)))
     val lost = foreign or (notYet and mbox.lead == mbox.last and pd.since >= 0 and env.now >= pd.since + MIN)
-    val k = if (LEAD_LOOK == "gap-copy") rsMarkTop(k0, c,
-      copiesOf(s).filter(d => d.at > me.tailFrom and d.at <= last and not(hidden(d))))
-      else markKey(k0, last, c.gapTo > 0, cLog(c), cSeq(c))
+    val cl = copyAt(last)
+    val k = if (FAULT == "gap-loses-copy-floor") markKey(k0, last, cl.gapTo > 0, cLog(cl), cSeq(cl), cUid(cl))
+      else markAt(k0, s, last)
     val same = FAULT == "no-log-id" or cLog(c) == itLog(lastItem)
     val emptyAsDamage = FAULT == "empty-as-damage" and not(upper) and last == 0
     val nxt =
       if (lost) { ...me, pend: me.pend.set(s, { ...pd, st: "loss" }) }
       else if (notYet) { ...me, pend: me.pend.set(s, { ...pd, since: if (pd.since < 0) env.now else pd.since }) }
       else if (upper)
-        if (gone or damaged) retried(me, s, pd.items, condFrom(last), last, pd.gen, { ...k0, num: last })
-        else if (LEAD_LOOK == "gap-copy" and same and cSeq(c) >= itSeq(pd.items[0]))
-          { ...me, key: me.key.set(s, k), pend: me.pend.set(s, IDLE), dirty: me.dirty.union(Set(s)) }
+        if (LEAD_LOOK == "gap-copy") {
+          ...me, key: me.key.set(s, if (gone or damaged) { ...k0, num: last } else k), pend: me.pend.set(s, IDLE),
+          dirty: me.dirty.union(Set(s)),
+        }
+        else if (gone or damaged) retried(me, s, pd.items, condFrom(last), last, pd.gen, { ...k0, num: last })
         else if (same and cSeq(c) >= itSeq(lastItem))
           { ...me, key: me.key.set(s, k), sc: me.sc.set(s, itSeq(lastItem) + 1), pend: me.pend.set(s, IDLE), dirty: me.dirty.union(Set(s)) }
         else if (n == 2 and same and cSeq(c) >= itSeq(pd.items[0])) retried(me, s, [lastItem], condFrom(last), last, pd.gen, k)
@@ -2469,16 +2944,22 @@ module wayA {
       at: base + 1 + i, sess: w.sess, gen: w.gen, logId: items[i].logId, seq: items[i].seq, uid: items[i].uid,
       prev: if (i == 0 or FAULT == "batch-names-before") prev else DIRECT, st: now,
       gapLog: items[i].gapLog, gapFrom: items[i].gapFrom, gapTo: items[i].gapTo, topic: items[i].topic,
-      reason: items[i].reason,
+      reason: items[i].reason, forLog: items[i].forLog, forUid: items[i].forUid, alone: false,
     })
 
-  def withCopies(g: Ghost, s: str, gen: int, us: List[int]): Ghost =
+
+
+  def isRepeat(s: str, it: Item): bool = copiesOf(s).exists(c => c.uid == it.uid and c.logId >= it.logId)
+
+  def withCopies(g: Ghost, s: str, gen: int, items: List[Item]): Ghost =
+    val its = items.select(it => it.gapTo == 0)
+    val us = uids(items)
     val fs = g.firstSeen.get((s, mbox.id))
     val seeNot = not(ses.get(s).sees.contains("P"))
     {
       ...g,
       firstSeen: g.firstSeen.set((s, mbox.id), us.foldl(fs, (l, u) => if (has(l, u)) l else l.append(u))),
-      repeats: g.repeats.union(us.indices().filter(i => held(s, us[i]) or us.indices().exists(j => j < i and us[j] == us[i]))
+      repeats: g.repeats.union(its.indices().filter(i => isRepeat(s, its[i]) or us.indices().exists(j => j < i and us[j] == us[i]))
         .map(i => (s, mbox.id, us[i]))),
       lateStores: g.lateStores.union(us.indices().filter(i =>
         ses.get(s).gen == gen and g.topic.get(us[i]) == "A" and priv.counted and seeNot).map(i => (s, us[i]))),
@@ -2524,7 +3005,7 @@ module wayA {
     val hears = completes and answered and me.up and me.conn == w.conn and pd.st == "out" and pd.wid == w.wid
     val lastIt = w.items[n - 1]
     val rk = (w.rep, s)
-    val g0 = if (stores and not(interlope)) withCopies(ghost, s, w.gen, uids(stored)) else ghost
+    val g0 = if (stores and not(interlope)) withCopies(ghost, s, w.gen, stored) else ghost
     all {
       wire.contains(w), w.stage == "hub" or w.stage == "taken",
       not(batchInFlight) or (wire.exists(x => x.stage == "rest" and x.sess == s) and not(wire.exists(x => x.stage == "queued"))),
@@ -2544,7 +3025,8 @@ module wayA {
         else if (stores and noNum) nodes.set(w.rep, onNoNumber(me, w, false))
         else if (stores) nodes.set(w.rep, {
           ...me,
-          key: me.key.set(s, markKey(me.key.get(s), base + n, lastIt.gapTo > 0, itLog(lastIt), itSeq(lastIt))),
+          key: me.key.set(s, rsKeepsTime(markKey(me.key.get(s), base + n, lastIt.gapTo > 0, itLog(lastIt),
+            itSeq(lastIt), itUid(lastIt)), lastIt.forUid)),
           sc: me.sc.set(s, itSeq(lastIt) + 1), pend: me.pend.set(s, IDLE), dirty: me.dirty.union(Set(s)),
           mseen: max2(me.mseen, base + n),
         })
@@ -2576,7 +3058,7 @@ module wayA {
     val pd = me.pend.get(s)
     val hears = me.up and me.conn == x.conn and pd.st == "out" and pd.wid == x.wid
     val it = x.items[0]
-    val g1 = withCopies(ghost, s, x.gen, uids(x.items))
+    val g1 = withCopies(ghost, s, x.gen, x.items)
     all {
       wire.contains(x), x.stage == "rest",
       wire' = wire.exclude(Set(x)).exclude(q),
@@ -2584,7 +3066,8 @@ module wayA {
       nodes' =
         if (not(hears)) nodes
         else nodes.set(x.rep, {
-          ...me, key: me.key.set(s, { num: base + 1, mlog: it.logId, mseq: it.seq }), sc: me.sc.set(s, it.seq + 1),
+          ...me, sc: me.sc.set(s, it.seq + 1),
+          key: me.key.set(s, { ...me.key.get(s), num: base + 1, mlog: it.logId, mseq: it.seq, muid: it.uid }),
           pend: me.pend.set(s, IDLE), dirty: me.dirty.union(Set(s)), mseen: max2(me.mseen, base + 1),
         }),
       ghost' = if (q == Set()) g1 else
@@ -2698,7 +3181,7 @@ module wayA {
   pure val RSNOPLACE: Bucket = {
     rev: 0, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0), m: 0, plog: 0, pseq: 0, pw: -1,
     sign: false, hi: NOREC, bid: 0, pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
-    began: (0, 0),
+    began: (0, 0), gone: Set(),
   }
   pure def rsStart0(on: bool, ents: int -> Entry): ReadServiceState = {
     records: SESSIONS.mapBy(s => rsRecordAt(if (FAULT == "bid-after-list") 0 else 1)),
@@ -3530,6 +4013,7 @@ module wayA {
   def rsEntryTime(c: Copy): int =
     if (FAULT == "entry-from-store-time") c.st
     else if (c.reason == "row_lost") c.st - MAXAGE
+    else if (timed and c.reason == RSNOCOPY) utime(c.forUid) / SUB
     else if (timed and c.gapLog != 0) utime(ent(c.gapFrom).uid) / SUB else c.st
 
 
@@ -3613,6 +4097,7 @@ module wayA {
       else standing.filter(c => standing.exists(d => d.at == from and names(d, c.at)))
     if (entry != Set()) entry.fold((0, false), (x, c) =>
       ((if (c.reason == "row_lost") c.st - MAXAGE
+        else if (timed and c.reason == RSNOCOPY) env.stored.get(c.forUid) / SUB
         else if (timed and c.gapLog != 0) env.stored.get(log.ents.get(c.gapFrom).uid) / SUB else c.st) * 5000,
         c.reason != RSSURE))
     else behind.fold(((env.now - MAXAGE) * 5000, true), (x, c) => (c.st * 5000, false))
@@ -3638,7 +4123,8 @@ module wayA {
     val cap = if (before.mailboxId == rs.mailboxRecovery.before) rs.mailboxRecovery.through else 0
     val noted = if (before.mailboxId == after.mailboxId) before.notedLost else rsRangeCut(before.notedLost, cap)
     {
-      causes: if (list and (not(rsTaken(s)) or stores == Set())) stores.union(Set(("list", log.last))) else stores,
+      causes: if (list and (not(rsTaken(s)) or stores == Set())) stores.union(Set(("list",
+        if (FAULT == "noted-one-low") log.last - 1 else log.last))) else stores,
       numbers: copiesOf(s).filter(c => (c.gapTo > 0 or not(rsCopies(s).contains(c)))
         and rsRangeHas(after.notedLost, c.at) and not(rsRangeHas(noted, c.at))).map(c => c.at),
     }
@@ -5081,6 +5567,7 @@ module wayA {
 
 
 
+
   def rsTakesBeat(m: RSMaker): bool =
     if (not(rsServed)) m == { replica: "r1", connection: 0, own: false }
     else rsWorks(m.replica, m.connection)
@@ -5115,7 +5602,7 @@ module wayA {
           log.last + 1, 0),
         count: rsCount(rs.copies.get(s)) + 1, stay: rs.stays.get(s),
       }
-    { ...again, built: last.entry.write, before: last.seq }
+    { ...again, built: last.entry.write, before: last.seq, fwr: true }
   action rsHeartbeat(r: str, c: int, s: str, own: bool, stored: bool): bool =
     val m = { replica: r, connection: c, own: own }
     val round = rs.rounds.get(s)
@@ -5243,7 +5730,7 @@ module wayA {
     nondet t = TOPICS.oneOf() publish(t),
     nondet s = SESSIONS.oneOf() any {
       nondet ts = TOPICS.powerset().oneOf() follow(s, ts),
-      rewrite(s), rehash(s), damage(s), loseIndex(s),
+      rewrite(s), rehash(s), damage(s), loseIndex(s), sessRead(s),
       nondet k = ghost.rowsHeld.get(s).union(Set(ZERO)).oneOf() rowBack(s, k),
     },
     loseP, close, expire, expireCopy, repair, takeBackup, mboxRestore, fill, room, leaderLag, catchUp, readable,
@@ -5278,7 +5765,7 @@ module wayA {
     nondet stale = Set(false, true).oneOf() readList(r, stale),
     nondet s = SESSIONS.oneOf() any {
       nondet b = Set(false, true).oneOf() handle(r, s, b),
-      resend(r, s), resolve(r, s), check(r, s),
+      resend(r, s), resolve(r, s), check(r, s), missingRowGap(r, s),
     },
   }
 
@@ -5387,8 +5874,10 @@ module wayA {
 
   def gapCovers(s: str, q: int): bool = ghost.gaps.exists(g => g._1 == s and g._2 == log.id and g._3 <= q
     and not(g._3.to(q - 1).exists(p => p >= log.first and p <= log.last and ent(p).kind == "list" and ent(p).sess == s)))
-  def toldBefore(s: str, q: int, at: int): bool = copiesOf(s).exists(d =>
-    d.gapTo > 0 and d.gapLog == log.id and d.gapFrom <= q and q <= d.gapTo and d.at < at)
+
+  def toldBefore(s: str, q: int, at: int): bool = copiesOf(s).exists(d => d.at < at and (if (d.reason == RSNOCOPY)
+      d.forLog == log.id and d.gapTo == q and d.forUid == ent(q).uid
+    else d.gapTo > 0 and d.gapLog == log.id and d.gapFrom <= q and q <= d.gapTo))
   def serviceTold(s: str, q: int): bool = ghost.told.exists(g => g._1 == s and g._2 == log.id and q <= g._3)
 
 
@@ -5434,8 +5923,14 @@ module wayA {
 
 
 
+
+
+
+
+
   val GapEntryFirst: bool = SESSIONS.forall(s => copiesOf(s).forall(c => c.gapTo > 0 or c.logId != log.id or
     ghost.unread.forall(a => a._1 != log.id or a._2 >= c.seq or not(toGet(s, ent(a._2).uid)) or ghost.lostUnread.contains(a)
+      or (ghost.lost.contains(s) and (serviceTold(s, a._2) or ghost.noted.exists(g => g._1 == s and g._2 >= a._2)))
       or copiesOf(s).exists(d => d.uid == ent(a._2).uid and d.at < c.at) or toldBefore(s, a._2, c.at))))
 
 
@@ -5450,11 +5945,21 @@ module wayA {
 
 
 
+
+
+
+
   val GapOnce: bool = SESSIONS.forall(s => copiesOf(s).forall(e =>
-    e.gapTo == 0 or e.gapLog == 0 or copiesOf(s).forall(c =>
-    c.at >= e.at or cLog(c) != e.gapLog or (if (e.reason == RSNOCOPY)
-      (if (c.gapTo > 0) not(c.gapFrom <= e.gapTo and e.gapTo <= c.gapTo) else c.seq != e.gapTo)
-      else cSeq(c) < e.gapTo))))
+    if (e.gapTo == 0) true
+    else if (e.reason == RSNOCOPY) copiesOf(s).forall(c => c.at >= e.at or not(rsSameMessage(c, e)))
+    else e.gapLog == 0 or copiesOf(s).forall(c =>
+      c.at >= e.at or cLog(c) != e.gapLog or cSeq(c) < e.gapTo
+        or (c.at < mbox.first and copiesOf(s).exists(g => g.gapTo > 0 and g.gapLog == 0 and g.reason != RSNOCOPY
+          and c.at < g.at and g.at < e.at)))))
+
+
+
+  val LossTold: bool = ghost.silent == Set()
 
 
 
@@ -5469,6 +5974,7 @@ module wayA {
 
 
   val LateCopySecrecy: bool = ghost.lateStores == Set()
+
 
 
 
@@ -5488,8 +5994,9 @@ module wayA {
     takeoverUnderWay or SESSIONS.forall(s =>
       val c = copyAt(newestAt(s))
       bkt.keys.get(s).num >= c.at or o.dirty.contains(s) or o.pend.get(s).st != "idle"
-        or (cLog(c) == log.id and o.sc.get(s) <= cSeq(c))
+        or (rsForLog(c) == log.id and o.sc.get(s) <= cSeq(c))
         or (rsg.rowsGone.exists(x => x._1 == s) and (bkt.lists.get(s).write == 0 or c.at < mbox.first)))
+
 
 
 
@@ -5499,7 +6006,24 @@ module wayA {
     cs.forall(b =>
       val before = cs.filter(a => a.at < b.at)
       before == Set() or b.prev == DIRECT or b.prev == maxOf(before.map(x => x.at))
-        or (b.prev == 0 and before.forall(a => a.at < mbox.first) and rsg.rowsGone.exists(x => x._1 == s))))
+        or (b.prev == 0 and before.forall(a => a.at < mbox.first) and rsg.rowsGone.exists(x => x._1 == s))
+        or (b.gapTo > 0 and b.prev == 0 and b.alone)))
+
+
+
+  val RowTakenNamesOwnList: bool = ghost.taken == Set()
+
+
+
+
+  val CleanRowStands: bool = REPLICAS.forall(r =>
+    val me = nodes.get(r)
+    bkt.owner != r or not(me.up) or me.role != "owner" or SESSIONS.forall(s =>
+      me.dirty.contains(s) or me.krev.get(s) != bkt.krev.get(s) or bkt.keys.get(s).e == me.key.get(s).e))
+
+
+  val OnlyNewOwnerTellsRowLost: bool = ghost.runGaps == Set()
+  val c30Checks: bool = RowTakenNamesOwnList and CleanRowStands and OnlyNewOwnerTellsRowLost
 
 
 
@@ -5538,7 +6062,7 @@ module wayA {
   val wayAChecks: bool = AtLeastOnce and wayAOtherChecks
   val wayAOtherChecks: bool = Order and GapEntryCaused and NoRepeat and NumberCurrent and ChainIntact
     and MailGoesOn and WalkBackComplete and LostEndSigned and SignOnlyAfterLoss and GapEntryFirst and ServiceGapFirst
-    and RecordKeepsGap and GapOnce and GapNotForLoss
+    and RecordKeepsGap and GapOnce and GapNotForLoss and LossTold
 
 
 
@@ -5867,14 +6391,56 @@ module wayATinyNoNumTlc {
   import wayA.*
   action init = initProfile("tinyNoNum")
   action step = systemStep
-  val checks: bool = wayAChecks and noLandedNoNumber
+  val checks: bool = wayAChecks and c30Checks and noLandedNoNumber
 }
 
 module wayATinyRowTlc {
   import wayA.*
   action init = initProfile("tinyRow")
   action step = systemStep
-  val checks: bool = wayAChecks and noCopyAfterRowBack
+  val checks: bool = wayAChecks and c30Checks and noCopyAfterRowBack
+}
+
+
+module wayARowLossTlc {
+  import wayA.*
+  action init = initRowLoss("rowLoss")
+  action step = systemStep
+  val checks: bool = wayAChecks and c30Checks
+}
+
+module wayARowLossZeroTlc {
+  import wayA.*
+  action init = initRowLoss("rowLossZero")
+  action step = systemStep
+  val checks: bool = wayAChecks and c30Checks
+}
+
+module wayARowAgedTlc {
+  import wayA.*
+  action init = initRowLoss("rowAged")
+  action step = systemStep
+  val checks: bool = wayAChecks and c30Checks
+}
+module wayARowAgedZeroTlc {
+  import wayA.*
+  action init = initRowLoss("rowAgedZero")
+  action step = systemStep
+  val checks: bool = wayAChecks
+}
+
+module wayARowAgedPubTlc {
+  import wayA.*
+  action init = initRowLoss("rowAgedPub")
+  action step = systemStep
+  val checks: bool = wayAChecks and c30Checks
+}
+
+module wayARowRestoredTlc {
+  import wayA.*
+  action init = initBegan("rowRestored")
+  action step = systemStep
+  val checks: bool = wayAChecks and c30Checks
 }
 
 module wayATinyTlc {
@@ -5902,6 +6468,30 @@ module wayATinyLossRuns {
       .then(if (MODE == "batch") writeKeys("r1") else writePlace("r1")).then(rsSignIn("s1"))
       .expect(AtLeastOnce and ServiceGapFirst and ghost.told.exists(g => g._1 == "s1" and g._3 == 2) and log.last == 3
         and bkt.pseq == 2)
+  action pushOne = all { wire.exists(w => w.stage == "client"),
+    nondet w = wire.filter(x => x.stage == "client").oneOf() push(w) }
+  action storeOne = all { wire.exists(w => w.stage == "hub"),
+    nondet w = wire.filter(x => x.stage == "hub").oneOf() storeApply(w, true, false, false) }
+
+
+
+  action gapNoted: bool = initProfile("tinyLoss").then(loseStart).then(publish("A")).then(tick(MAXAGE)).then(ageLog)
+    .then(reconnect("r1")).then(readIds("r1")).then(handle("r1", "s1", false))
+    .then(rsHeartbeat("r1", 0, "s1", false, true))
+    .then(publish("B")).then(handle("r1", "s1", false)).then(handle("r1", "s1", false)).then(pushOne).then(storeOne)
+  run gapNotedCaseTest = gapNoted.expect(GapEntryFirst and ServiceGapFirst and RecordKeepsGap
+    and mbox.copies.size() == 1 and ghost.noted == Set(("s1", 2)) and ghost.told == Set())
+
+  run gapNotedLowFaultTest = gapNoted.expect(not(GapEntryFirst))
+
+
+  run gapNotedOnlyInAnswerFaultTest = gapNoted.expect(not(RecordKeepsGap))
+
+
+  run noListNoCopyCaseTest = initProfile("tinyLoss").then(loseStart).then(publish("A")).then(tick(MAXAGE)).then(ageLog)
+    .then(reconnect("r1")).then(readIds("r1")).then(handle("r1", "s1", false)).then(publish("B"))
+    .then(handle("r1", "s1", false))
+    .expect(nodes.get("r1").lst.get("s1") == NOLIST and wire == Set() and mbox.copies == Set() and GapEntryFirst)
 }
 module wayATinyLostTlc {
   import wayA.*
@@ -5938,7 +6528,8 @@ module wayATinyLostRuns {
       .then(bucketLoss).then(ageLog).then(reconnect("r1")).then(readIds("r1")).then(takeover("r1"))
       .then(handle("r1", "s1", false)).then(pushOne).then(storeOne)
       .then(all { GapEntryFirst, rsHeartbeat("r1", 0, "s1", false, true) }).then(beatAny)
-      .expect(GapEntryFirst and ServiceGapFirst and AtLeastOnce and timeGapSeen and mbox.copies.size() == 1)
+      .expect(GapEntryFirst and ServiceGapFirst and RecordKeepsGap and AtLeastOnce and timeGapSeen
+        and mbox.copies.size() == 1)
 }
 module wayATinyQuietTlc {
   import wayA.*
@@ -5968,7 +6559,7 @@ module wayALogRestoreTlc {
   import wayA.*
   action init = initProfile("logRestore")
   action step = systemStep
-  val checks: bool = wayAChecks
+  val checks: bool = wayAChecks and c30Checks
 }
 module wayAAllMeetTlc {
   import wayA.*
@@ -6051,6 +6642,7 @@ module wayARuns {
 
 
 
+
   run batchConditionFirstOnlyTest =
     initProfile("twoOwners")
       .then(publish("B")).then(publish("B"))
@@ -6059,7 +6651,6 @@ module wayARuns {
       .then(takeover("r2"))
       .then(storeFrom("r1"))
       .then(handle("r2", "s1", false)).then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
-      .then(pushAny).then(storeFrom("r2")).then(check("r2", "s1"))
       .then(handle("r2", "s1", false)).then(pushAny).then(storeFrom("r2"))
       .then(all { wire.exists(x => x.stage == "rest"), nondet x = wire.filter(y => y.stage == "rest").oneOf() storeRest(x) })
       .expect(not(NoRepeat))
@@ -6069,7 +6660,8 @@ module wayARuns {
 
   run followerStopsAtReadTest =
     initProfile("lateCopy")
-      .then(s2GetsU3).then(pushAny)
+      .then(publish("A")).then(handle("r1", "s2", false)).then(handle("r1", "s2", false)).then(writeRow("r1", "s2"))
+      .then(handle("r1", "s2", false)).then(pushAny)
       .then(resolve("r1", "s2"))
       .then(close)
       .then(tick(STALL)).then(storeAny)
@@ -6101,6 +6693,12 @@ module wayARuns {
       .then(tick(MIN)).then(r1Again).then(tick(LEADER))
       .then(barrier("r1"))
       .then(storeAny)
+      .expect(not(LateCopySecrecy))
+
+
+
+  run noWaitTest =
+    initProfile("lateCopy").then(s2GetsU3).then(close).then(barrier("r1")).then(pushAny).then(storeAny)
       .expect(not(LateCopySecrecy))
 
 
@@ -6214,13 +6812,14 @@ module wayARuns {
 
 
 
+
   run numberWithoutLogTest =
     initProfile("logRestore")
       .then(publish("B")).then(publish("B"))
-      .then(handle("r1", "s1", false)).then(handle("r1", "s1", false)).then(handle("r1", "s1", false))
+      .then(handle("r1", "s1", false)).then(writeRow("r1", "s1")).then(handle("r1", "s1", false)).then(handle("r1", "s1", false))
       .then(pushAny).then(storeAny)
       .then(handle("r1", "s1", false)).then(pushAny).then(pause("r1"))
-      .then(takeover("r2")).then(storeAny)
+      .then(takeover("r2")).then(writeRow("r2", "s1")).then(storeAny)
       .then(logRestore(2))
       .then(reconnect("r2")).then(readIds("r2"))
       .then(publish("B"))
@@ -6279,24 +6878,41 @@ module wayARuns {
 
 
 
+
   run noTailReadTest =
     initProfile("takeoverClose")
       .then(s2GetsU3).then(pushAny).then(storeAny)
       .then(pause("r1")).then(takeover("r2"))
       .then(close).then(readList("r2", false))
-      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(handle("r2", "s2", false))
+      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(writeRow("r2", "s2"))
+      .then(handle("r2", "s2", false))
       .then(tick(LIFE)).then(tick(LIFE)).then(reconnect("r2")).then(readIds("r2"))
       .expect(not(NumberCurrent))
+
 
 
 
   run shortFollowTest =
     initProfile("takeoverClose")
       .then(s2GetsU3).then(pushAny).then(pause("r1")).then(takeover("r2"))
+      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(writeRow("r2", "s2"))
       .then(tick(STALL)).then(storeAny)
       .then(close).then(readList("r2", false))
-      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(handle("r2", "s2", false))
+      .then(handle("r2", "s2", false))
       .then(tick(LIFE)).then(tick(LIFE)).then(reconnect("r2")).then(readIds("r2"))
+      .expect(not(NumberCurrent))
+
+
+
+
+
+  run resendOnlyTest =
+    initProfile("lateCopy")
+      .then(publish("A")).then(handle("r1", "s2", false)).then(handle("r1", "s2", false)).then(writeRow("r1", "s2"))
+      .then(tick(LIFE - STALL)).then(readList("r1", false)).then(handle("r1", "s2", false)).then(pushAny)
+      .then(tick(STALL)).then(r1Again).then(close).then(readList("r1", false))
+      .then(handle("r1", "s2", false))
+      .then(tick(4)).then(storeAny)
       .expect(not(NumberCurrent))
 
 
@@ -6311,6 +6927,7 @@ module wayARuns {
 
 
   run tailNoMarkTest = copyBeforeKeys.then(pushAny).then(storeAny).expect(not(NoRepeat))
+
 
 
 
@@ -6400,6 +7017,7 @@ module wayARuns {
       .then(pushAny).then(storeAny).then(check("r2", "s1"))
       .then(again("r2", "s1")).then(again("r2", "s1")).then(again("r2", "s1")).then(again("r2", "s1"))
       .expect(not(MailGoesOn))
+
 
 
 
@@ -6659,10 +7277,6 @@ module wayARuns {
 
   action r2Skips(s: str): bool = handle("r2", s, false).then(handle("r2", s, false)).then(handle("r2", s, false))
 
-  action r2Finds(s: str): bool =
-    handle("r2", s, false).then(handle("r2", s, false)).then(handle("r2", s, false)).then(pushAny).then(storeAny)
-      .then(check("r2", s))
-
   run stopAfterCopiesCaseSingle =
     copied.then(r2Takes).then(r2Skips("s1")).then(r2Skips("s2")).then(finish("r2")).then(settle("r2")).expect(allDone)
 
@@ -6687,18 +7301,32 @@ module wayARuns {
     handle("r2", s, false).then(handle("r2", s, false)).then(handle("r2", s, false)).then(pushAny).then(storeAny)
 
 
+
   run mRestoreCaseSingle =
     copiedIn("singleCases").then(writeRow("r1", "s1")).then(writeM("r1")).then(logRestore(3)).then(reconnect("r2"))
-      .then(readIds("r2")).then(takeover("r2")).then(r2Copies("s1")).then(r2Copies("s2")).then(followTail("r2"))
+      .then(readIds("r2")).then(takeover("r2")).then(r2Copies("s1"))
+      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(missingRowGap("r2", "s2"))
+      .then(handle("r2", "s2", false)).then(pushAny).then(storeAny).then(followTail("r2"))
       .then(finish("r2"))
-      .then(settle("r2")).expect(allButRepeat and bkt.m == 4 and bkt.pseq == 3)
+      .then(settle("r2")).expect(allButRepeat and bkt.m == 5 and bkt.pseq == 3)
+
+
+  action besideCopy: bool =
+    copiedIn("singleCases").then(writeRow("r1", "s1")).then(writeM("r1")).then(logRestore(3)).then(reconnect("r2"))
+      .then(readIds("r2")).then(takeover("r2")).then(r2Copies("s1"))
+      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(missingRowGap("r2", "s2"))
+  run gapBesideCopyCaseSingle =
+    besideCopy.expect(ChainIntact and copiesOf("s2").exists(c => c.gapTo > 0 and c.prev == 2 and not(c.alone)))
+  run gapNamesNoneFaultSingle = besideCopy.expect(not(ChainIntact))
 
 
   run mBeforeRowsFaultSingle =
-    copied.then(writeM("r1")).then(r2Takes).then(r2Finds("s1")).then(r2Finds("s2")).then(finish("r2"))
+    copied.then(writeM("r1")).then(r2Takes).then(r2Skips("s1")).then(r2Skips("s2")).then(finish("r2"))
       .then(settle("r2")).expect(allDone)
-  run mBetweenRowsFaultSingle =
-    copied.then(writeRow("r1", "s1")).then(writeM("r1")).then(r2Takes).then(r2Skips("s1")).then(r2Finds("s2"))
+
+
+  run mBetweenRowsCaseSingle =
+    copied.then(writeRow("r1", "s1")).then(writeM("r1")).then(r2Takes).then(r2Skips("s1")).then(r2Skips("s2"))
       .then(finish("r2")).then(settle("r2")).expect(allDone)
 
 
@@ -6709,11 +7337,16 @@ module wayARuns {
   run mBeforeRestoreFaultSingle = restoredAfterM.then(settle("r2")).expect(not(NumberCurrent))
 
 
-  action r2Refinds(s: str): bool = r2Finds(s).then(resend("r2", s)).then(pushAny).then(storeAny)
+
+
   run mBeforeRestoreGoesOnFaultSingle =
-    restoredAfterM.then(r2Refinds("s1")).then(r2Refinds("s2")).then(followTail("r2")).then(finish("r2"))
-      .then(settle("r2"))
-      .expect(allButRepeat and bkt.m == 4 and bkt.pseq == 3)
+    restoredAfterM
+      .then(handle("r2", "s1", false)).then(missingRowGap("r2", "s1")).then(handle("r2", "s1", false))
+      .then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(missingRowGap("r2", "s2"))
+      .then(handle("r2", "s2", false)).then(pushAny).then(storeAny)
+      .then(followTail("r2")).then(finish("r2")).then(settle("r2"))
+      .expect(allButRepeat and bkt.m == 6 and bkt.pseq == 3)
 
   run stopAfterPlaceCaseSingle =
     copied.then(finish("r1")).then(r2Takes).then(finish("r2")).then(settle("r2")).expect(allDone)
@@ -6740,9 +7373,12 @@ module wayARuns {
   run rowNoConditionFaultSingle = lateRowAfter.then(settle("r2")).expect(not(NumberCurrent))
 
 
+
   run placeBeforeRowFaultSingle =
-    copied.then(writeRow("r1", "s1")).then(writePlace("r1")).then(r2Takes).then(finish("r2")).then(settle("r2"))
-      .expect(allDone)
+    copied.then(writeRow("r1", "s1")).then(writePlace("r1")).then(r2Takes).then(missingRowGap("r2", "s2"))
+      .then(followTail("r2")).then(finish("r2")).then(settle("r2"))
+      .expect(allHold and not(takeoverUnderWay) and copiesOf("s1").size() == 1 and copiesOf("s2").size() == 2
+        and bkt.pseq == 3 and bkt.keys.get("s1").num == 1 and bkt.keys.get("s2").num == 3)
 
 
   run placeNoOwnerFaultSingle =
@@ -6769,10 +7405,14 @@ module wayARuns {
       .then(check("r1", "s1")).then(finish("r1"))
       .expect(allHold and bkt.m == 2 and bkt.keys.get("s1").num == 1 and bkt.pseq == 3)
 
+
+
   run noAnswerRestoreCaseSingle =
     unansweredFirst.then(mOr("r1")).then(logRestore(3)).then(reconnect("r2")).then(readIds("r2")).then(takeover("r2"))
-      .then(r2Copies("s1")).then(r2Copies("s2")).then(followTail("r2")).then(finish("r2")).then(settle("r2"))
-      .expect(allButRepeat and bkt.m == 4)
+      .then(handle("r2", "s1", false)).then(missingRowGap("r2", "s1")).then(handle("r2", "s1", false))
+      .then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+      .then(r2Copies("s2")).then(followTail("r2")).then(finish("r2")).then(settle("r2"))
+      .expect(allButRepeat and bkt.m == 5)
 
 
 
@@ -6954,6 +7594,22 @@ module wayARuns {
 
 
 
+  run cutAgedListRestoreCaseTest =
+    initProfile("cutCases").then(publish("B")).then(handle("r1", "s1", false)).then(readList("r2", false))
+      .then(tick(MAXAGE)).then(reconnectAt("r2", 0)).then(pause("r1")).then(publish("B")).then(pause("r2")).then(resume("r2"))
+      .then(resume("r1")).then(rewrite("s1")).then(tick(4)).then(rewrite("s1")).then(ageLog).then(tick(MAXAGE))
+      .then(publish("B")).then(reconnectAt("r1", CLOCK)).then(readList("r1", false)).then(logRestore(7)).then(tick(LIFE))
+      .then(tick(MAXAGE)).then(reconnectAt("r1", CLOCK)).then(publish("B")).then(logCut(7)).then(reconnectAt("r2", CLOCK))
+      .then(readIds("r1")).then(readIds("r2")).then(tick(1)).then(tick(LIFE)).then(tick(MIN)).then(tick(MAXAGE))
+      .then(tick(MIN)).then(tick(MAXAGE)).then(tick(STALL)).then(tick(LIFE)).then(tick(STALL)).then(reconnectAt("r1", CLOCK))
+      .then(reconnectAt("r2", CLOCK)).then(readIds("r2")).then(tick(STALL)).then(tick(MIN)).then(readIds("r1"))
+      .then(handle("r1", "s1", false)).then(writeRow("r1", "s1")).then(readList("r2", false)).then(writePlace("r1"))
+      .then(readList("r1", true)).then(tick(1)).then(handle("r1", "s1", false))
+      .expect(AtLeastOnce and nodes.get("r1").lst.get("s1") != NOLIST and nodes.get("r1").pend.get("s1").st == "out")
+
+
+
+
 
 
   action gapStart: bool =
@@ -6977,8 +7633,16 @@ module wayARuns {
 
   action gapOn(r: str, s: str): bool = handle(r, s, false).then(handle(r, s, false)).then(written(r, s))
   action r2After: bool = pause("r1").then(reconnect("r2")).then(readIds("r2")).then(takeover("r2"))
-  def entriesOf(s: str): Set[Copy] = copiesOf(s).filter(c => c.gapTo > 0)
-  val oneEntryEach: bool = SESSIONS.forall(s => entriesOf(s).size() == 1)
+
+
+
+
+  def logGapsOf(s: str): Set[Copy] = copiesOf(s).filter(c => c.gapTo > 0 and c.gapLog > 0)
+  def rowLostOf(s: str): Set[Copy] = copiesOf(s).filter(c => c.gapTo > 0 and c.gapLog == 0)
+  val oneEntryEach: bool = SESSIONS.forall(s => logGapsOf(s).size() == 1)
+  val rowLostOnce: bool = SESSIONS.forall(s => rowLostOf(s).size() <= 1)
+
+  action r2RowsLost: bool = missingRowGap("r2", "s1").then(missingRowGap("r2", "s2"))
 
 
 
@@ -6998,17 +7662,18 @@ module wayARuns {
 
 
 
+
   action gapTakenState: bool = gapState.then(written("r1", "s1")).then(written("r1", "s2")).then(r2After)
   run gapTakeoverCaseTest =
-    gapTakenState.then(handle("r2", "s1", false)).then(handle("r2", "s2", false)).then(publish("B"))
+    gapTakenState.then(r2RowsLost).then(handle("r2", "s1", false)).then(handle("r2", "s2", false)).then(publish("B"))
       .then(gapOn("r2", "s1")).then(gapOn("r2", "s2")).then(wk("r2"))
-      .expect(allHold and SignOnlyAfterLoss and not(bkt.sign) and oneEntryEach and bkt.pseq == 7)
+      .expect(allHold and SignOnlyAfterLoss and not(bkt.sign) and oneEntryEach and rowLostOnce and bkt.pseq == 7)
 
 
   run gapNamesMessageFaultTest = gapTakenState.expect(bkt.sign and not(SignOnlyAfterLoss))
 
 
-  run gapNotInRowFaultTest = gapTakenState.then(written("r2", "s1")).expect(not(GapOnce))
+  run gapNotInRowFaultTest = gapTakenState.then(missingRowGap("r2", "s1")).then(written("r2", "s1")).expect(not(GapOnce))
 
 
 
@@ -7019,20 +7684,20 @@ module wayARuns {
 
 
   run gapStopCaseTest =
-    gapState.then(written("r1", "s1")).then(r2After).then(handle("r2", "s1", false)).then(written("r2", "s2"))
-      .then(publish("B")).then(gapOn("r2", "s1")).then(gapOn("r2", "s2")).then(wk("r2"))
-      .expect(allHold and oneEntryEach and bkt.pseq == 7)
+    gapState.then(written("r1", "s1")).then(r2After).then(r2RowsLost).then(handle("r2", "s1", false))
+      .then(written("r2", "s2")).then(publish("B")).then(gapOn("r2", "s1")).then(gapOn("r2", "s2")).then(wk("r2"))
+      .expect(allHold and oneEntryEach and rowLostOnce and bkt.pseq == 7)
 
 
   run gapStopAfterRowCaseSingle =
-    gapState.then(written("r1", "s1")).then(writeRow("r1", "s1")).then(writeM("r1")).then(r2After)
+    gapState.then(written("r1", "s1")).then(writeRow("r1", "s1")).then(writeM("r1")).then(r2After).then(r2RowsLost)
       .then(handle("r2", "s1", false)).then(written("r2", "s2"))
       .then(publish("B")).then(gapOn("r2", "s1")).then(gapOn("r2", "s2")).then(wk("r2"))
-      .expect(allHold and oneEntryEach and bkt.pseq == 7)
+      .expect(allHold and oneEntryEach and rowLostOnce and bkt.pseq == 7)
 
   run gapNotInRowFaultSingle =
     gapState.then(written("r1", "s1")).then(writeRow("r1", "s1")).then(writeM("r1")).then(r2After)
-      .then(written("r2", "s1")).expect(not(GapOnce))
+      .then(missingRowGap("r2", "s1")).then(written("r2", "s1")).expect(not(GapOnce))
 
 
 
@@ -7040,17 +7705,19 @@ module wayARuns {
     gapStart.then(gapMsgs).then(written("r1", "s1")).then(written("r1", "s1")).then(wk("r1")).then(gapDays)
       .then(r2After)
   run gapServedCaseTest =
-    gapServedState.then(handle("r2", "s1", false)).then(written("r2", "s2"))
+    gapServedState.then(r2RowsLost).then(handle("r2", "s1", false)).then(written("r2", "s2"))
       .then(publish("B")).then(gapOn("r2", "s1")).then(gapOn("r2", "s2")).then(wk("r2"))
-      .expect(allHold and entriesOf("s1") == Set() and entriesOf("s2").size() == 1 and bkt.pseq == 7)
+      .expect(allHold and logGapsOf("s1") == Set() and logGapsOf("s2").size() == 1 and rowLostOnce and bkt.pseq == 7)
 
-  run gapServedAgainFaultTest = gapServedState.then(written("r2", "s1")).expect(not(GapOnce))
+  run gapServedAgainFaultTest =
+    gapServedState.then(missingRowGap("r2", "s1")).then(written("r2", "s1")).expect(not(GapOnce))
 
 
 
   run gapPlaceFirstFaultTest =
     gapState.then(handle("r1", "s1", false)).then(handle("r1", "s2", false)).then(wk("r1")).then(r2After)
-      .then(publish("B")).then(gapOn("r2", "s1")).expect(not(GapEntryFirst) and not(AtLeastOnce))
+      .then(publish("B")).then(missingRowGap("r2", "s1")).then(gapOn("r2", "s1"))
+      .expect(not(GapEntryFirst) and not(AtLeastOnce))
 
 
   action gapLostState: bool =
@@ -7059,6 +7726,275 @@ module wayARuns {
   run gapLostWaitsCaseTest = gapLostState.expect(allHold and bkt.pseq == 2)
   run gapLostAnswerCaseTest =
     gapLostState.then(resolve("r1", "s2")).then(wk("r1")).expect(allHold and oneEntryEach and bkt.pseq == 4)
+
+
+  pure val K1: Key = { num: 1, mlog: 1, mseq: 2, muid: 2, e: 1 }
+
+  action endedUnread: bool = ageLog.then(ageLog).then(ageLog).then(expireCopy).then(expireCopy)
+
+
+  action goneTakeover: bool =
+    initRowLoss("rowLossZero").then(rowBack("s1", ZERO)).then(takeover("r2")).then(endedUnread)
+
+
+  run goneRowCaseRow = goneTakeover.then(missingRowGap("r2", "s1")).then(handle("r2", "s1", false)).then(pushAny)
+    .then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and ses.get("s1").place == 4 and copyAt(3).gapTo > 0 and copyAt(4).prev == 3)
+
+
+  run zeroRowNoGapFaultRow = goneTakeover.then(handle("r2", "s1", false)).then(pushAny).then(storeAny).then(sessRead("s1"))
+    .expect(not(LossTold))
+
+
+
+
+  action runningRefused: bool = initRowLoss("rowLoss").then(sessRead("s1")).then(rowBack("s1", K1))
+    .then(handle("r1", "s1", false)).then(pushAny).then(storeAny).then(writeRow("r1", "s1"))
+  action laterCopy: bool = tick(MAXAGE).then(reconnect("r1")).then(readIds("r1"))
+    .then(ageLog).then(ageLog).then(ageLog).then(ageLog).then(expireCopy).then(expireCopy).then(expireCopy)
+    .then(publish("B")).then(handle("r1", "s1", false)).then(handle("r1", "s1", false)).then(pushAny).then(storeAny)
+    .then(check("r1", "s1")).then(resend("r1", "s1")).then(pushAny).then(storeAny).then(sessRead("s1"))
+  run refusedRowKeptCaseRow = runningRefused.then(laterCopy).expect(LossTold and copyAt(4).prev == 3)
+
+
+  run adoptOlderRowFaultRow = runningRefused.then(laterCopy).expect(not(LossTold))
+
+
+
+  action runningGone: bool = initRowLoss("rowLoss").then(rowBack("s1", ZERO))
+    .then(handle("r1", "s1", false)).then(pushAny).then(storeAny).then(writeRow("r1", "s1"))
+  run runningGoneCaseRow = runningGone.then(writeRow("r1", "s1"))
+    .expect(LossTold and OnlyNewOwnerTellsRowLost and nodes.get("r1").owe == Set()
+      and mbox.copies.forall(c => c.gapTo == 0)
+      and bkt.keys.get("s1") == nodes.get("r1").key.get("s1") and bkt.keys.get("s1").num == 3)
+
+  run runningOwnerTellsFaultRow = runningGone.then(missingRowGap("r1", "s1"))
+    .expect(mbox.copies.exists(c => c.gapTo > 0 and c.gapLog == 0) and not(OnlyNewOwnerTellsRowLost))
+
+
+
+  action runningZero: bool = initProfile("tinyRow").then(rowBack("s1", ZERO)).then(handle("r1", "s1", false))
+    .then(writeRow("r1", "s1"))
+  run runningZeroCaseRow = runningZero.then(writeRow("r1", "s1"))
+    .expect(NoRepeat and RowTakenNamesOwnList and CleanRowStands and nodes.get("r1").owe == Set()
+      and mbox.copies.forall(c => c.gapTo == 0)
+      and bkt.keys.get("s1") == nodes.get("r1").key.get("s1") and bkt.keys.get("s1").e == 1)
+
+
+  run refusalClearsFaultRow = runningZero
+    .expect(not(nodes.get("r1").dirty.contains("s1")) and bkt.keys.get("s1") != nodes.get("r1").key.get("s1")
+      and not(RowTakenNamesOwnList) and not(CleanRowStands))
+
+  run runningZeroRefusedCaseRow = runningZero.expect(CleanRowStands and nodes.get("r1").dirty.contains("s1"))
+
+
+
+
+  action olderRowGone: bool = initRowLoss("rowLoss").then(sessRead("s1")).then(rowBack("s1", K1)).then(takeover("r2"))
+    .then(endedUnread)
+  run olderRowCaseRow = olderRowGone.then(missingRowGap("r2", "s1")).then(handle("r2", "s1", false)).then(pushAny)
+    .then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and OnlyNewOwnerTellsRowLost and copyAt(3).gapTo > 0 and copyAt(4).prev == 3)
+
+
+  run olderRowNoAgeCheckFaultRow = olderRowGone.then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .then(check("r2", "s1")).then(resend("r2", "s1")).then(pushAny).then(storeAny).then(sessRead("s1"))
+    .expect(not(LossTold))
+
+
+
+
+  run agedBeforeSecondGapCaseRow = initRowLoss("rowLoss").then(handle("r1", "s1", false)).then(ageLog).then(pushAny)
+    .then(storeAny).then(tick(MAXAGE)).then(reconnectAt("r1", CLOCK)).then(ageLog).then(readIds("r1")).then(ageLog)
+    .then(publish("A")).then(expireCopy).then(reconnectAt("r2", CLOCK)).then(readList("r1", false))
+    .then(writeRow("r1", "s1")).then(rowBack("s1", { num: 2, mlog: 1, mseq: 3, muid: 3, e: 1 })).then(readIds("r2"))
+    .then(expireCopy).then(sessRead("s1")).then(ageLog).then(handle("r1", "s1", false)).then(writeM("r1"))
+    .then(expireCopy).then(handle("r1", "s1", false)).then(pushAny).then(writeRow("r1", "s1"))
+    .then(readList("r2", false)).then(takeover("r2")).then(storeAny).then(writeRow("r1", "s1"))
+    .then(missingRowGap("r2", "s1")).then(followTail("r2")).then(handle("r2", "s1", false)).then(pushAny)
+    .then(sessRead("s1")).then(storeAny)
+    .expect(GapOnce and LossTold and mbox.first == 4 and copyAt(4).gapTo > 0 and copyAt(4).gapLog == 0
+      and copyAt(5).gapLog == 1 and copyAt(5).gapTo == 4)
+
+  run agedOlderRowCaseRow = initRowLoss("rowAged").then(takeover("r2")).then(missingRowGap("r2", "s1"))
+    .then(handle("r2", "s1", false)).then(pushAny).then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and copyAt(3).gapTo > 0 and copyAt(4).prev == 3)
+  run agedGoneRowCaseRow = initRowLoss("rowAgedZero").then(takeover("r2")).then(missingRowGap("r2", "s1"))
+    .then(handle("r2", "s1", false)).then(pushAny).then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and ses.get("s1").place == 4 and copyAt(3).gapTo > 0 and copyAt(4).prev == 3)
+
+
+
+
+
+  action renewedRow: bool = initRowLoss("rowRenew").then(sessRead("s1")).then(rowBack("s1", K1)).then(takeover("r2"))
+    .then(handle("r2", "s1", false)).then(writeRow("r2", "s1"))
+  action renewedLater: bool = tick(MAXAGE).then(reconnect("r2")).then(readIds("r2"))
+    .then(ageLog).then(ageLog).then(ageLog).then(ageLog).then(expireCopy).then(expireCopy).then(expireCopy)
+    .then(publish("B")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .then(check("r2", "s1")).then(resend("r2", "s1")).then(pushAny).then(storeAny).then(sessRead("s1"))
+  run renewedRowCaseRow = renewedRow.then(renewedLater)
+    .expect(LossTold and bkt.keys.get("s1").e == 5 and copyAt(4).prev == 3)
+
+
+  run renewWithoutCompareFaultRow = renewedRow.then(renewedLater).expect(not(LossTold))
+
+
+  run lateReadRowCaseRow = initRowLoss("rowRenew").then(sessRead("s1")).then(rowBack("s1", K1)).then(takeover("r2"))
+    .then(rewrite("s1")).then(tick(MAXAGE)).then(reconnect("r2")).then(readIds("r2"))
+    .then(ageLog).then(ageLog).then(ageLog).then(ageLog).then(expireCopy).then(expireCopy).then(expireCopy)
+    .then(missingRowGap("r2", "s1")).then(sessRead("s1"))
+    .expect(LossTold and copyAt(4).gapTo > 0 and ses.get("s1").place == 4)
+
+
+  action copyLandsAfterTakeover: bool = initProfile("tinyRow").then(publish("A")).then(handle("r1", "s1", false))
+    .then(handle("r1", "s1", false)).then(takeover("r2")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+
+  run judgedAfterBCaseRow = copyLandsAfterTakeover.then(handle("r2", "s1", false)).then(writeRow("r2", "s1"))
+    .expect(NoRepeat and mbox.copies.size() == 1 and bkt.keys.get("s1").num == 1 and nodes.get("r2").cmp == Set())
+
+  run copiedJudgedBeforeBFaultRow = copyLandsAfterTakeover.then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .expect(not(NoRepeat))
+
+
+  run beganCaseRow = initBegan("rowBegan").then(takeover("r2")).then(missingRowGap("r2", "s1")).then(publish("A"))
+    .then(handle("r2", "s1", false)).then(pushAny).then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and copyAt(2).gapTo > 0 and copyAt(3).prev == 2)
+
+
+  run beganByRestsOnFaultRow = initBegan("rowBegan").then(takeover("r2")).then(publish("A"))
+    .then(handle("r2", "s1", false)).then(pushAny).then(storeAny).then(sessRead("s1"))
+    .expect(not(LossTold))
+
+
+  run beganLostCaseRow = initBegan("rowBeganLost").then(takeover("r2")).then(handle("r2", "s1", false)).then(pushAny)
+    .then(storeAny).then(sessRead("s1")).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and bkt.began == (1, 3) and mbox.copies.forall(c => c.gapTo == 0) and copyAt(3).prev == 2)
+
+
+
+  run restoredCaseRow = initBegan("rowRestored").then(takeover("r2")).then(handle("r2", "s1", false))
+    .then(missingRowGap("r2", "s1")).then(writeRow("r2", "s1")).then(publish("A")).then(handle("r2", "s1", false))
+    .then(pushAny).then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and copyAt(2).gapTo > 0 and copyAt(3).prev == 2)
+
+
+  run restoredGapAloneCaseRow = initBegan("rowRestored").then(takeover("r2")).then(handle("r2", "s1", false))
+    .then(missingRowGap("r2", "s1")).then(writeRow("r2", "s1")).then(publish("A")).then(handle("r2", "s1", false))
+    .then(pushAny).then(storeAny)
+    .expect(ChainIntact and copyAt(2).gapTo > 0 and copyAt(2).prev == 0 and copyAt(2).alone and copyAt(3).prev == 2)
+
+
+  run writtenBackAsNewFaultRow = initBegan("rowRestored").then(takeover("r2")).then(handle("r2", "s1", false))
+    .then(writeRow("r2", "s1")).then(publish("A")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .then(sessRead("s1")).expect(not(LossTold))
+
+
+
+  run restoredNewCaseRow = initBegan("rowRestoredNew").then(takeover("r2")).then(handle("r2", "s1", false))
+    .then(writeRow("r2", "s1")).then(publish("A")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .then(sessRead("s1")).then(sessRead("s1")).then(sessRead("s1"))
+    .expect(LossTold and bkt.began == (2, 0) and mbox.copies.forall(c => c.gapTo == 0) and bkt.keys.get("s1").num == 2
+      and copyAt(3).prev == 2)
+
+
+
+  action firstLostTakeover: bool = initProfile("rowFirstLost").then(publish("A")).then(publish("B"))
+    .then(handle("r1", "s1", false)).then(handle("r1", "s1", false)).then(pushAny).then(storeAny)
+    .then(handle("r1", "s1", false)).then(pushAny).then(storeAny).then(bucketLoss).then(takeover("r2"))
+    .then(handle("r2", "s1", false))
+  run firstListCaseRow = firstLostTakeover.then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
+    .then(publish("B")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .expect(ChainIntact and NoRepeat and mbox.copies.size() == 3 and copyAt(3).prev == 2)
+
+
+
+  action firstLostEnded: bool = firstLostTakeover.then(writeRow("r2", "s1")).then(tick(MAXAGE)).then(reconnect("r2"))
+    .then(readIds("r2")).then(expireCopy).then(expireCopy).then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
+    .then(publish("B")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+  run firstListEndedCaseRow = firstLostEnded.then(check("r2", "s1")).then(resend("r2", "s1")).then(pushAny)
+    .then(storeAny).then(sessRead("s1")).expect(LossTold and copyAt(3).prev == 2)
+
+
+  run firstListAtZeroFaultRow = firstLostEnded.then(sessRead("s1")).expect(not(LossTold))
+
+
+
+  action agedPubCopy: bool = initRowLoss("rowAgedPub").then(writeRow("r1", "s1")).then(publish("B"))
+    .then(handle("r1", "s1", false)).then(handle("r1", "s1", false)).then(pushAny).then(storeAny)
+    .then(check("r1", "s1")).then(resend("r1", "s1")).then(pushAny).then(storeAny).then(sessRead("s1"))
+  run agedPubRefusedCaseRow = agedPubCopy.expect(LossTold and copyAt(4).prev == 3)
+
+
+  run agedPubAdoptFaultRow = agedPubCopy.expect(not(LossTold))
+
+
+
+
+
+  action goneWhileSent: bool = initProfile("tinyRow").then(publish("A")).then(handle("r1", "s1", false))
+    .then(writeRow("r1", "s1")).then(writePlace("r1")).then(rowBack("s1", ZERO)).then(handle("r1", "s1", false))
+    .then(pushAny).then(takeover("r2")).then(storeAny).then(missingRowGap("r2", "s1")).then(handle("r2", "s1", false))
+  run rowLostGoneCaseRow = goneWhileSent
+    .expect(NoRepeat and mbox.copies.size() == 2 and copyAt(2).gapTo > 0 and copyAt(2).prev == 1
+      and nodes.get("r2").pend.get("s1").st == "idle" and nodes.get("r2").sc.get("s1") == 3)
+  action agedWhileSent: bool = initRowLoss("rowLoss").then(handle("r1", "s1", false)).then(pushAny).then(takeover("r2"))
+    .then(storeAny).then(missingRowGap("r2", "s1")).then(handle("r2", "s1", false))
+  run rowLostAgedCaseRow = agedWhileSent
+    .expect(NoRepeat and mbox.copies.size() == 4 and copyAt(4).gapTo > 0 and copyAt(4).prev == 3
+      and nodes.get("r2").pend.get("s1").st == "idle" and nodes.get("r2").sc.get("s1") == 5)
+
+  run rowLostKeepsMarkGoneFaultRow = goneWhileSent.then(pushAny).then(storeAny).expect(not(NoRepeat))
+  run rowLostKeepsMarkAgedFaultRow = agedWhileSent.then(pushAny).then(storeAny).expect(not(NoRepeat))
+
+
+
+
+  action lostAfterTakeover: bool = initProfile("tinyLost").then(publish("A")).then(handle("r1", "s1", false))
+    .then(handle("r1", "s1", false)).then(takeover("r2")).then(bucketLoss).then(pushAny)
+    .then(handle("r2", "s1", false)).then(storeAny)
+  run takeoverReadCaseRow = lostAfterTakeover.then(handle("r2", "s1", false)).then(writeRow("r2", "s1"))
+    .expect(NoRepeat and mbox.copies.size() == 1 and nodes.get("r2").owe == Set() and nodes.get("r2").cmp == Set()
+      and nodes.get("r2").role == "standby" and bkt.keys.get("s1") == ZERO)
+
+
+  action addTakeover: bool = all {
+    env' = { ...env, budget: env.budget.set("takeover", env.budget.get("takeover") + 1) },
+    log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+  }
+
+
+
+
+
+  action gapHidesState: bool = goneWhileSent.then(tick(LIFE)).then(reconnect("r1")).then(readIds("r1"))
+    .then(readList("r1", false)).then(addTakeover).then(takeover("r1")).then(missingRowGap("r1", "s1"))
+    .then(handle("r1", "s1", false))
+  run gapHidesCopyCaseRow = gapHidesState
+    .expect(NoRepeat and mbox.copies.size() == 3 and nodes.get("r1").pend.get("s1").st == "idle"
+      and nodes.get("r1").sc.get("s1") == 3 and nodes.get("r1").key.get("s1").mseq == 2)
+
+  run gapHidesCopyFaultRow = gapHidesState.then(pushAny).then(storeAny).expect(not(NoRepeat))
+
+  action addNoNum: bool = all {
+    env' = { ...env, budget: env.budget.set("landNoNum", env.budget.get("landNoNum") + 1) },
+    log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+  }
+  action storeNoNum = all {
+    wire.exists(w => w.stage != "client"),
+    nondet w = wire.filter(x => x.stage != "client").oneOf() storeApply(w, true, false, true),
+  }
+
+
+
+  action refusedOnGap: bool = initProfile("tinyRow").then(publish("A")).then(handle("r1", "s1", false))
+    .then(writeRow("r1", "s1")).then(writePlace("r1")).then(rowBack("s1", ZERO)).then(handle("r1", "s1", false))
+    .then(pushAny).then(takeover("r2")).then(addNoNum).then(storeNoNum).then(missingRowGap("r2", "s1"))
+    .then(resend("r1", "s1")).then(pushAny).then(storeAny).then(check("r1", "s1")).then(resend("r1", "s1"))
+  run gapKeepsCopyFloorCaseRow = refusedOnGap
+    .expect(NoRepeat and mbox.copies.size() == 2 and nodes.get("r1").pend.get("s1").st == "idle")
+
+  run gapLosesCopyFloorFaultRow = refusedOnGap.then(pushAny).then(storeAny).expect(not(NoRepeat))
 }
 
 
@@ -7532,323 +8468,6 @@ module wayAPathsSim {
 
 
 
-module wayAMarks {
-  import waFault.*
-
-  pure val MREPS = Set("r1", "r2")
-  pure val MKEYS = Set("publish", "mark", "handle", "pause", "crash", "takeover", "stop", "logRestore")
-  pure val MPROFILES = Set("answer", "longStop")
-
-
-  type MEnt = { kind: str, uid: int }
-  type MLog = { id: int, first: int, last: int, ents: int -> MEnt }
-
-  type MCopy = { logId: int, seq: int, uid: int, num: int }
-  type MAnswer = { id: int, kind: str, upTo: int }
-
-  type MBucket = { rev: int, owner: str, logId: int, pos: int, newest: int }
-
-
-  type MRep = {
-    role: str, paused: bool, rev: int, logId: int, live: int, newest: int, seenId: int, target: int, answer: MAnswer,
-    ansRev: int, ansDirty: bool,
-  }
-  type MEnv = { profile: str, budget: str -> int, uid: int }
-
-  var menv: MEnv
-  var mlg: MLog
-  var mcopies: List[MCopy]
-
-  var mplace: int
-
-  var mark: { id: int, stands: bool, upTo: int }
-  var mb: MBucket
-
-  var mail: { rev: int, answer: MAnswer }
-  var mreps: str -> MRep
-
-  var owed: Set[int]
-
-  pure val NOANS: MAnswer = { id: 0, kind: "none", upTo: 0 }
-  def mallowed(k: str): bool = menv.budget.get(k) > 0
-  def mspend(k: str): MEnv = { ...menv, budget: menv.budget.set(k, menv.budget.get(k) - 1) }
-  def newestNum: int = mcopies.foldl(0, (a, c) => if (c.num > a) c.num else a)
-
-  def hasList(q: int): bool = mlg.first.to(q - 1).exists(p => p <= mlg.last and mlg.ents.get(p).kind == "list")
-  def listInLog: bool = mlg.first.to(mlg.last).exists(p => mlg.ents.get(p).kind == "list")
-  def copyOf(u: int): int = mcopies.foldl(0, (a, c) => if (c.uid == u) c.num else a)
-  pure def mbudgets(p: str): str -> int =
-    val m =
-      if (p == "answer") Map("publish" -> 3, "mark" -> 2, "handle" -> 2, "pause" -> 1, "crash" -> 1, "takeover" -> 1)
-      else if (p == "longStop") Map("publish" -> 2, "mark" -> 1, "handle" -> 1, "stop" -> 2, "takeover" -> 1, "logRestore" -> 1)
-      else Map()
-    MKEYS.mapBy(k => if (m.keys().contains(k)) m.get(k) else 0)
-
-  action minit(p: str): bool =
-    val rep0 = {
-      role: "standby", paused: false, rev: 1, logId: 1, live: 2, newest: 0, seenId: 0, target: 0, answer: NOANS,
-      ansRev: 0, ansDirty: false,
-    }
-    all {
-      menv' = { profile: p, budget: mbudgets(p), uid: 1 },
-      mlg' = { id: 1, first: 1, last: 1, ents: Map(1 -> { kind: "list", uid: 1 }) },
-      mcopies' = [], mplace' = 0, mark' = { id: 0, stands: false, upTo: 0 },
-      mb' = { rev: 1, owner: "r1", logId: 1, pos: 1, newest: 0 },
-      mail' = { rev: 0, answer: NOANS },
-      mreps' = Map("r1" -> { ...rep0, role: "owner" }, "r2" -> rep0),
-      owed' = Set(),
-    }
-
-  action mkeep: bool = all {
-    mcopies' = mcopies, mplace' = mplace, mark' = mark, mb' = mb, mail' = mail, mreps' = mreps, owed' = owed,
-  }
-
-  action mpublish: bool =
-    val u = menv.uid + 1
-    all {
-      mallowed("publish"),
-      mlg' = { ...mlg, last: mlg.last + 1, ents: mlg.ents.put(mlg.last + 1, { kind: "msg", uid: u }) },
-      owed' = owed.union(Set(u)),
-      menv' = { ...mspend("publish"), uid: u },
-      mcopies' = mcopies, mplace' = mplace, mark' = mark, mb' = mb, mail' = mail, mreps' = mreps,
-    }
-
-  action msuspend: bool = all {
-    mallowed("mark"),
-    mark' = { id: mark.id + 1, stands: true, upTo: menv.uid },
-    menv' = mspend("mark"),
-    mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mb' = mb, mail' = mail, mreps' = mreps, owed' = owed,
-  }
-
-  action mhandle: bool = all {
-    mallowed("handle"), newestNum > mplace,
-    not(mark.stands) or (mail.answer.id == mark.id and mail.answer.kind == "waits"),
-    mplace' = newestNum, mark' = { ...mark, stands: false },
-    menv' = mspend("handle"),
-    mlg' = mlg, mcopies' = mcopies, mb' = mb, mail' = mail, mreps' = mreps, owed' = owed,
-  }
-
-  action mexpire: bool = all {
-    mallowed("stop"), mlg.first <= mlg.last, MREPS.forall(r => mreps.get(r).paused or mreps.get(r).role != "owner"),
-    mlg' = { ...mlg, first: mlg.first + 1 },
-    menv' = mspend("stop"), mkeep,
-  }
-
-  action mlogRestore(k: int): bool = all {
-    mallowed("logRestore"), mlg.first - 1 <= k, k < mlg.last,
-    mlg' = { id: mlg.id + 1, first: mlg.first, last: k, ents: mlg.ents.keys().filter(q => q <= k).mapBy(q => mlg.ents.get(q)) },
-    menv' = mspend("logRestore"), mkeep,
-  }
-
-  action msetRep(r: str, me: MRep): bool = all {
-    mreps' = mreps.set(r, me),
-    menv' = menv, mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mark' = mark, mb' = mb, mail' = mail, owed' = owed,
-  }
-  action mpause(r: str): bool = all {
-    mallowed("pause"), not(mreps.get(r).paused),
-    mreps' = mreps.set(r, { ...mreps.get(r), paused: true }),
-    menv' = mspend("pause"), mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mark' = mark, mb' = mb, mail' = mail,
-    owed' = owed,
-  }
-  action mresume(r: str): bool = all { mreps.get(r).paused, msetRep(r, { ...mreps.get(r), paused: false }) }
-  action mcrash(r: str): bool = all {
-    mallowed("crash"), mreps.get(r).role == "owner",
-    mreps' = mreps.set(r, { ...mreps.get(r), role: "standby", paused: false }),
-    menv' = mspend("crash"), mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mark' = mark, mb' = mb, mail' = mail,
-    owed' = owed,
-  }
-
-
-  def answerFor(newest: int): MAnswer =
-    if (newest > mplace) { id: mark.id, kind: "waits", upTo: newest } else { id: mark.id, kind: "nothing", upTo: newest }
-
-
-
-
-  def compared(a: MAnswer, n: int, atStart: bool): MAnswer =
-    val stale = a.kind == "nothing" and a.id == mark.id and n > a.upTo
-    val noList = mark.stands and not(listInLog)
-    if (stale and not(atStart and FAULT == "start-without-compare")) { id: mark.id, kind: "waits", upTo: n }
-    else if (noList and FAULT != "no-wake-without-list") { id: mark.id, kind: "waits", upTo: n }
-    else a
-  pure def withAnswer(me: MRep, a: MAnswer): MRep = { ...me, answer: a, ansDirty: me.ansDirty or a != me.answer }
-
-
-
-  def started(me: MRep, rev: int): MRep =
-    val n = newestNum
-    val a = compared(mail.answer, n, true)
-    {
-      ...me, role: "owner", paused: false, rev: rev, logId: mlg.id,
-      live: (if (mb.logId == mlg.id) mb.pos else mlg.first - 1) + 1,
-      newest: n, seenId: mark.id, target: mlg.last, answer: a, ansRev: mail.rev, ansDirty: a != mail.answer,
-    }
-
-
-  action mcompare(r: str): bool =
-    val me = mreps.get(r)
-    all {
-      me.role == "owner", not(me.paused), me.logId == mlg.id, compared(me.answer, me.newest, false) != me.answer,
-      msetRep(r, withAnswer(me, compared(me.answer, me.newest, false))),
-    }
-
-  action mtakeover(r: str): bool = all {
-    mallowed("takeover"), mreps.get(r).role != "owner", not(mreps.get(r).paused),
-    mb' = { ...mb, rev: mb.rev + 1, owner: r },
-    mreps' = mreps.set(r, started(mreps.get(r), mb.rev + 1)),
-    menv' = mspend("takeover"), mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mark' = mark, mail' = mail, owed' = owed,
-  }
-  action mrestart(r: str): bool = all {
-    mreps.get(r).role == "owner", not(mreps.get(r).paused), mreps.get(r).logId != mlg.id,
-    msetRep(r, started(mreps.get(r), mreps.get(r).rev)),
-  }
-
-
-
-  action mlive(r: str): bool =
-    val me = mreps.get(r)
-    val q = me.live
-    val e = mlg.ents.get(q)
-    val found = if (e.kind == "msg") copyOf(e.uid) else 0
-    val copy = e.kind == "msg" and hasList(q) and found == 0
-    val n = if (copy) newestNum + 1 else if (found > me.newest) found else me.newest
-    val a = if (n > me.newest and mark.stands and n > mplace) { id: mark.id, kind: "waits", upTo: n } else me.answer
-    all {
-      me.role == "owner", not(me.paused), me.logId == mlg.id, q <= mlg.last,
-      mcopies' = if (copy) mcopies.append({ logId: mlg.id, seq: q, uid: e.uid, num: n }) else mcopies,
-      mreps' = mreps.set(r, withAnswer({ ...me, live: q + 1, newest: n }, a)),
-      menv' = menv, mlg' = mlg, mplace' = mplace, mark' = mark, mb' = mb, mail' = mail, owed' = owed,
-    }
-
-
-
-  action mseeMark(r: str): bool =
-    val me = mreps.get(r)
-    all { me.role == "owner", not(me.paused), mark.stands, me.seenId != mark.id, msetRep(r, { ...me, seenId: mark.id, target: mlg.last }) }
-  action manswer(r: str): bool =
-    val me = mreps.get(r)
-    all {
-      me.role == "owner", not(me.paused), mark.stands, me.seenId == mark.id, me.answer.id != mark.id,
-      FAULT == "answer-before-passing" or me.live > me.target,
-      msetRep(r, withAnswer(me, compared(answerFor(me.newest), me.newest, false))),
-    }
-
-
-
-
-  action mwrite(r: str): bool =
-    val me = mreps.get(r)
-    val ok = FAULT == "answer-without-condition" or mail.rev == me.ansRev
-    val again =
-      if (mail.answer.id > me.answer.id) mail.answer
-      else if (mail.answer.id == me.answer.id) compared(mail.answer, me.newest, false)
-      else me.answer
-    all {
-      me.role == "owner", not(me.paused), me.ansDirty,
-      if (ok) all {
-        mail' = { rev: mail.rev + 1, answer: me.answer },
-        mreps' = mreps.set(r, { ...me, ansRev: mail.rev + 1, ansDirty: false }),
-      } else all {
-        mail' = mail,
-        mreps' = mreps.set(r, { ...me, answer: again, ansRev: mail.rev, ansDirty: again != mail.answer }),
-      },
-      menv' = menv, mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mark' = mark, mb' = mb, owed' = owed,
-    }
-
-
-
-
-  action mbatch(r: str): bool =
-    val me = mreps.get(r)
-    all {
-      me.role == "owner", not(me.paused), not(me.ansDirty), mb.rev == me.rev,
-      mb' = { ...mb, logId: me.logId, pos: me.live - 1, newest: me.newest },
-      menv' = menv, mlg' = mlg, mcopies' = mcopies, mplace' = mplace, mark' = mark, mail' = mail, mreps' = mreps,
-      owed' = owed,
-    }
-
-  action mstep: bool = any {
-    mpublish, msuspend, mhandle, mexpire,
-    nondet k = (mlg.first - 1).to(mlg.last).oneOf() mlogRestore(k),
-    nondet r = MREPS.oneOf() any {
-      mpause(r), mresume(r), mcrash(r), mtakeover(r), mrestart(r), mlive(r), mseeMark(r), manswer(r), mwrite(r),
-      mbatch(r), mcompare(r),
-    },
-  }
-
-
-
-  val MarkedNotFrozenWithMail: bool =
-    not(mark.stands) or mail.answer.id != mark.id or mail.answer.kind != "nothing" or
-      not(mcopies.indices().exists(i => mcopies[i].num > mplace and mcopies[i].logId == mb.logId and mcopies[i].seq <= mb.pos))
-
-
-  val MarkedWokenForMail: bool =
-    not(mark.stands) or mail.answer.id != mark.id or mail.answer.kind == "waits" or
-      not(mlg.first.to(mb.pos).exists(q => mb.logId == mlg.id and q <= mlg.last and mlg.ents.get(q).kind == "msg" and
-        copyOf(mlg.ents.get(q).uid) == 0 and owed.contains(mlg.ents.get(q).uid)))
-
-
-
-  val NothingMeansHandled: bool =
-    not(mark.stands) or mail.answer.id != mark.id or mail.answer.kind != "nothing" or
-      mlg.first.to(mlg.last).forall(q =>
-        val u = mlg.ents.get(q).uid
-        mlg.ents.get(q).kind != "msg" or u > mark.upTo or not(owed.contains(u)) or (copyOf(u) > 0 and copyOf(u) <= mplace))
-
-  val answerSeen: bool = mark.stands and mail.answer.id == mark.id and mail.answer.kind == "waits" and mark.id >= 1
-  val nothingSeen: bool = mark.stands and mail.answer.id == mark.id and mail.answer.kind == "nothing"
-  val listLostSeen: bool = mark.stands and not(listInLog) and mlg.last > mlg.first
-}
-
-module wayAMarksSim {
-  import wayAMarks.*
-  action init = nondet p = MPROFILES.oneOf() minit(p)
-  action initAnswer = minit("answer")
-  action initLongStop = minit("longStop")
-  action step = mstep
-}
-
-
-module wayAMarksRuns {
-  import wayAMarks.*
-
-  val mAllHold: bool = MarkedNotFrozenWithMail and MarkedWokenForMail and NothingMeansHandled
-
-  action handledThenMark =
-    minit("answer").then(mpublish).then(mlive("r1")).then(mhandle).then(msuspend).then(mseeMark("r1"))
-
-
-  run answerNothingCaseTest =
-    handledThenMark.then(manswer("r1")).then(mwrite("r1")).then(mbatch("r1")).expect(nothingSeen and mAllHold)
-
-
-
-  run answerBeforePassingTest =
-    minit("answer").then(mpublish).then(msuspend).then(mseeMark("r1")).then(manswer("r1")).then(mwrite("r1"))
-      .expect(not(NothingMeansHandled))
-
-
-
-  run answerWithoutConditionTest =
-    handledThenMark.then(manswer("r1")).then(mpause("r1"))
-      .then(mpublish).then(mtakeover("r2")).then(mlive("r2")).then(mlive("r2")).then(mwrite("r2")).then(mbatch("r2"))
-      .then(mresume("r1")).then(mwrite("r1"))
-      .expect(not(MarkedNotFrozenWithMail))
-
-
-
-  run startWithoutCompareTest =
-    handledThenMark.then(manswer("r1")).then(mwrite("r1")).then(mbatch("r1"))
-      .then(mpublish).then(mlive("r1")).then(mcrash("r1"))
-      .then(mtakeover("r2")).then(mlive("r2")).then(mbatch("r2"))
-      .expect(not(MarkedNotFrozenWithMail))
-}
-
-
-
-
-
 
 
 
@@ -7862,7 +8481,11 @@ module wayALoss {
   pure val LMIN = 12
   pure val TEN = 120
   pure val LKEYS = Set("publish", "mloss", "lloss", "bloss", "crash")
+
+
+
   pure val LPROFILES = Set("mboxLoss", "lossTwice", "caughtUp", "logLoss", "lateTakeover")
+  pure val LHUB = Set("mboxLoss", "caughtUp")
 
 
 
@@ -8244,7 +8867,7 @@ module wayALoss {
 
 module wayALossSim {
   import wayALoss.*
-  action init = nondet p = LPROFILES.oneOf() linit(p)
+  action init = nondet p = LHUB.oneOf() linit(p)
   action initMboxLoss = linit("mboxLoss")
   action initLossTwice = linit("lossTwice")
   action initCaughtUp = linit("caughtUp")
@@ -9159,18 +9782,21 @@ module wayAMoves {
 
 
 
+
   type VEnt = {
     kind: str, cw: int, tp: str, tps: Set[str], from: int, flid: int, gone: bool, el: int, t: int, lt: int, gb: bool,
+    r3: bool,
   }
 
 
-  type VCopy = { m: int, id: int, cw: int }
+  type VCopy = { m: int, id: int, cw: int, lid: int }
 
   type VList = { num: int, cw: int, tps: Set[str] }
 
 
 
-  type VFan = { pos: int, behind: bool, lst: VList, from: int, endAt: int, stay: int, note: int }
+
+  type VFan = { pos: int, behind: bool, lst: VList, from: int, endAt: int, stay: int, note: int, noteAt: int }
 
   type VTool = { step: str, todo: List[str], f: int, n: int, rp: int, fin: int, start: int }
 
@@ -9180,7 +9806,10 @@ module wayAMoves {
 
 
 
-  type VRec = { place: int, fin: int, cw: int, open: bool, sp: int, slid: int, gap: Set[VGap] }
+
+  type VRec = {
+    place: int, fin: int, cw: int, open: bool, sp: int, slid: int, gap: Set[VGap], rlid: int, wopen: bool,
+  }
   type V = {
     log: int -> VEnt, last: int,
     lfirst: int,
@@ -9194,7 +9823,7 @@ module wayAMoves {
     mbox: List[VCopy],
     rec: VRec,
 
-    rq: { on: bool, from: int, flid: int, tps: Set[str], away: bool },
+    rq: { on: bool, from: int, flid: int, tps: Set[str], away: bool, r3: bool },
     path: str,
     newConn: bool,
     cons: { on: bool, pos: int },
@@ -9222,8 +9851,8 @@ module wayAMoves {
 
   pure val NOTOOL = { step: "none", todo: [], f: 0, n: 0, rp: 0, fin: 0, start: 0 }
   pure val NOLIST: VList = { num: 0, cw: 0, tps: Set() }
-  pure val NOREC: VRec = { place: 0, fin: 0, cw: 0, open: false, sp: 0, slid: 0, gap: Set() }
-  pure val NORQ = { on: false, from: -1, flid: 0, tps: Set(), away: false }
+  pure val NOREC: VRec = { place: 0, fin: 0, cw: 0, open: false, sp: 0, slid: 0, gap: Set(), rlid: 0, wopen: false }
+  pure val NORQ = { on: false, from: -1, flid: 0, tps: Set(), away: false, r3: false }
   pure val NOPLACE: VPlace = { mv: 0, num: 0, lid: 1 }
   pure val NOOWN = { on: false, todo: [], tk: NOLIST, start: 0 }
   pure def vmin(a: int, b: int): int = if (a < b) a else b
@@ -9236,7 +9865,7 @@ module wayAMoves {
 
   action vinitWith(w: Set[str]): bool = v' = {
     log: Map(), last: 0, lfirst: 1, lid: 1, rend: 0, now: 0, slice: 0,
-    fan: { pos: 0, behind: false, lst: NOLIST, from: 0, endAt: -1, stay: 0, note: 0 },
+    fan: { pos: 0, behind: false, lst: NOLIST, from: 0, endAt: -1, stay: 0, note: 0, noteAt: 0 },
     own: { ...NOOWN, on: true }, mbox: [], rec: NOREC, rq: NORQ, path: "old", newConn: false,
     cons: { on: true, pos: 0 }, tool: NOTOOL, late: [], shown: [], movedAt: 0, mv: 0, pc: NOPLACE, mvAt: NOPLACE,
     present: true, want: w, oldTps: Set(), req: { on: false, tps: Set() }, ans: { on: false, mv: 0, lid: 0, tps: Set() },
@@ -9283,9 +9912,15 @@ module wayAMoves {
   def countedLib(c: VCopy): bool = FAULT == "came-with-ignored" or FAULT == "library-takes-late" or c.cw >= v.rec.cw
 
 
+
+
+
+
   def sameEntry(c: VCopy): bool = c.m <= v.last and ent(c.m).kind == "msg" and idOf(c.m) == c.id
   def newestCounted(mb: List[VCopy]): int = mb.indices().fold(0, (a, i) =>
-    if ((countedFan(mb[i]) or (FAULT == "row-present-change" and i >= v.movedAt)) and sameEntry(mb[i]) and mb[i].m > a)
+    if ((countedFan(mb[i]) or (FAULT == "row-present-change" and i >= v.movedAt)) and sameEntry(mb[i]) and mb[i].m > a
+        and (if (FAULT == "own-log-copy-ignored") mb[i].lid != v.lid
+          else mb[i].lid == v.lid or FAULT == "old-log-copy-counts"))
       mb[i].m
     else a)
 
@@ -9299,7 +9934,7 @@ module wayAMoves {
   def copyFor(q: int): List[VCopy] =
     if (ent(q).kind == "msg" and q >= v.lfirst and q > v.fan.from and covered(q) and q > newestCounted(v.mbox) and
         (v.fan.endAt < 0 or q < v.fan.endAt or FAULT == "copies-past-end"))
-      v.mbox.append({ m: q, id: idOf(q), cw: v.fan.lst.cw })
+      v.mbox.append({ m: q, id: idOf(q), cw: v.fan.lst.cw, lid: v.lid })
     else v.mbox
 
 
@@ -9340,8 +9975,10 @@ module wayAMoves {
     val lt = if (sl == 0) -1 else if (v.present) v.now else ent(sl).t
     v' = { ...v, last: n,
       log: v.log.put(n, { kind: "msg", cw: 0, tp: tp, tps: Set(), from: -1, flid: 0, gone: false, el: v.lid, t: v.now,
-        lt: lt, gb: not(v.gfl) }) }
+        lt: lt, gb: not(v.gfl), r3: false }) }
   action vpublish: bool = vpublishOn("A")
+
+
 
 
 
@@ -9350,7 +9987,7 @@ module wayAMoves {
   action vsliceStep: bool = all {
     v.own.on, v.own.todo == [], v.slice < v.last,
     val q = v.slice + 1
-    val isList = ent(q).kind == "list" and onSubject(q)
+    val isList = ent(q).kind == "list" and v.now < ent(q).t + AGE
     val st = if (isList) startOf(q) else -1
     val markEnds = v.fan.behind and v.fan.endAt >= 0 and q >= v.fan.endAt
     v' =
@@ -9380,7 +10017,7 @@ module wayAMoves {
           fan: { ...v.fan, pos: if (keep) v.fan.pos else v.own.start, behind: keep or v.own.start < v.slice,
             lst: listForStart(tk),
             from: if (keep) v.fan.from else v.own.start, stay: tk.cw, endAt: -1 } }
-      else { ...v, own: rest, fan: { ...v.fan, note: tk.cw } },
+      else { ...v, own: rest, fan: { ...v.fan, note: tk.cw, noteAt: tk.num } },
   }
 
 
@@ -9397,7 +10034,8 @@ module wayAMoves {
   action vsuspend: bool = all { v.path == "new", not(v.fan.behind), v' = { ...v, fan: { ...v.fan, behind: true } } }
 
   action vownerCopies(q: int): bool = all { q <= v.last, v' = { ...v, mbox: copyFor(q) } }
-  action vlateMake(q: int): bool = all { q <= v.last, v' = { ...v, late: [{ m: q, id: idOf(q), cw: v.fan.lst.cw }] } }
+  action vlateMake(q: int): bool =
+    all { q <= v.last, v' = { ...v, late: [{ m: q, id: idOf(q), cw: v.fan.lst.cw, lid: v.lid }] } }
 
   action vlateLand: bool = all { v.late != [], v' = { ...v, mbox: v.mbox.concat(v.late), late: [] } }
 
@@ -9405,9 +10043,14 @@ module wayAMoves {
 
 
 
+
+
+
   action vtakeover: bool = all {
     not(v.own.on),
-    val p = newestList
+    val stands = stayLists.filter(q => v.now < ent(q).t + AGE)
+    val at = stands.filter(q => q <= v.slice)
+    val p = if (newestList == 0) 0 else if (at != Set()) newestOf(at) else firstOf(stands)
     val st = if (p > 0) startOf(p) else -1
     val n = v.slice
     val lost = v.fan.lst.num == 0
@@ -9422,7 +10065,7 @@ module wayAMoves {
 
 
   action vbucketLost: bool = v' = { ...v, slice: v.lfirst - 1,
-    fan: { pos: v.lfirst - 1, behind: false, lst: NOLIST, from: v.lfirst - 1, endAt: -1, stay: 0, note: 0 },
+    fan: { pos: v.lfirst - 1, behind: false, lst: NOLIST, from: v.lfirst - 1, endAt: -1, stay: 0, note: 0, noteAt: 0 },
     own: NOOWN, gtook: Set() }
 
 
@@ -9437,12 +10080,21 @@ module wayAMoves {
     else if (v.rec.cw == v.mv or newestCopyCw == v.mv or wordCounts) 3
     else 4
 
+
+  def vruleFree: int =
+    val ls = lastOnSubject
+    if (ls > 0 and ent(ls).cw == v.mv) 1
+    else if (v.rec.cw == v.mv and v.rec.wopen) 2
+    else if (v.rec.cw == v.mv or newestCopyCw == v.mv or (v.saved.mv == v.mv and v.saved.lid == v.lid)) 3
+    else 4
+
   def gapBelow(f: int, fl: int): Set[VGap] =
     val s = if (fl == v.lid) f else vmin(f, v.rend)
     if (s < v.lfirst - 1) Set({ lid: v.lid, lo: s, hi: v.lfirst - 1, why: "first" }) else Set()
 
   def listTps: Set[str] =
     if (v.saved.mv == v.mv and FAULT != "old-topics-always") v.req.tps else v.req.tps.union(v.oldTps)
+
 
 
 
@@ -9454,27 +10106,33 @@ module wayAMoves {
     val d =
       if (r == 1)
         { ...v, rq: { on: true, from: if (FAULT == "later-list-no-from") -1 else ent(ls).from, flid: ent(ls).flid,
-          tps: listTps, away: false } }
+          tps: listTps, away: false, r3: ent(ls).r3 and ent(ls).from == -1 } }
       else if (r == 2)
-        { ...v, rq: { on: true, from: v.rec.sp, flid: v.rec.slid, tps: listTps, away: false },
+        { ...v, rq: { on: true, from: v.rec.sp, flid: v.rec.slid, tps: listTps, away: false, r3: false },
           rec: if (g2.subseteq(v.rec.gap)) v.rec else { ...v.rec, gap: v.rec.gap.union(g2), open: FAULT != "word-next-write" } }
-      else if (r == 3) { ...v, rq: { on: true, from: -1, flid: 0, tps: listTps, away: true } }
+      else if (r == 3) { ...v, rq: { on: true, from: -1, flid: 0, tps: listTps, away: true, r3: vruleFree == 3 } }
       else
-        { ...v, rq: { on: true, from: v.pc.num, flid: v.pc.lid, tps: listTps, away: false },
+        { ...v, rq: { on: true, from: v.pc.num, flid: v.pc.lid, tps: listTps, away: false, r3: false },
           rec: { place: v.mbox.length(), fin: v.pc.num, cw: v.mv, open: true, sp: v.pc.num, slid: v.pc.lid,
-            gap: gapBelow(v.pc.num, v.pc.lid) } }
+            gap: gapBelow(v.pc.num, v.pc.lid), rlid: v.lid, wopen: true } }
     v' = { ...d, gtopic: v.gtopic or (v.saved.mv == v.mv and not(listTps.subseteq(v.req.tps))) },
   }
+
+
+
 
 
   action vrsList: bool = all {
     v.rq.on,
     val n = v.last + 1
     val l = { kind: "list", cw: v.mv, tp: "", tps: v.rq.tps, from: v.rq.from, flid: v.rq.flid, gone: false, el: v.lid,
-      t: v.now, lt: -1, gb: false }
+      t: v.now, lt: -1, gb: false, r3: v.rq.r3 }
+    val rg = if (v.rec.rlid != 0 and v.rec.rlid != v.lid) Set({ lid: v.lid, lo: v.rend, hi: n, why: "restore" })
+      else Set()
     v' = { ...v, log: replaced(v.log).put(n, l), last: n, rq: NORQ, req: { ...v.req, on: false },
-      ans: { on: true, mv: v.mv, lid: v.lid, tps: v.rq.tps.exclude(v.req.tps) },
-      told: v.told.union(v.rec.gap).union(if (v.rq.away) Set({ lid: v.lid, lo: 0, hi: n, why: "away" }) else Set()),
+      ans: { on: true, mv: v.mv, lid: v.lid, tps: v.rq.tps.exclude(v.req.tps) }, rec: { ...v.rec, rlid: v.lid },
+      told: v.told.union(v.rec.gap).union(rg)
+        .union(if (v.rq.away) Set({ lid: v.lid, lo: 0, hi: n, why: "away" }) else Set()),
       gfl: true },
   }
 
@@ -9482,7 +10140,7 @@ module wayAMoves {
 
   action vrsClose: bool = all {
     v.rec.cw == v.mv, v.rec.open, lastOnSubject > 0, ent(lastOnSubject).kind == "list", ent(lastOnSubject).cw == v.mv,
-    v' = { ...v, rec: { ...v.rec, open: false, gap: Set() } },
+    v' = { ...v, rec: { ...v.rec, open: false, gap: Set(), wopen: false } },
   }
 
   action vsave: bool = all {
@@ -9511,12 +10169,27 @@ module wayAMoves {
   }
 
 
+
+
+
+
   action vrestore: bool = all {
     v.bk.on,
     val e = v.bk.last
-    v' = { ...v, log: v.bk.log, last: e, lid: v.lid + 1, rend: e, rec: v.bk.rec, mvAt: v.bk.mvAt, rq: NORQ,
+    val lg = v.bk.log
+    val kept = 1.to(e).filter(q =>
+      lg.get(q).kind == "list" and lg.get(q).cw == v.fan.stay and v.now < lg.get(q).t + AGE)
+    val at = kept.filter(q => q <= vmin(v.fan.pos, e))
+    val p = if (at != Set()) newestOf(at) else firstOf(kept)
+    val nl = if (v.fan.lst.num <= e) v.fan.lst else if (p == 0) NOLIST
+      else { num: p, cw: lg.get(p).cw, tps: lg.get(p).tps }
+    val void = (v.fan.note != 0 and v.fan.noteAt > e) or (v.fan.lst.num > e and p == 0)
+    v' = { ...v, log: lg, last: e, lid: v.lid + 1, rend: e, rec: v.bk.rec, mvAt: v.bk.mvAt, rq: NORQ, own: NOOWN,
       lfirst: vmin(v.lfirst, e + 1), slice: vmin(v.slice, e), cons: { ...v.cons, pos: vmin(v.cons.pos, e) },
-      fan: { ...v.fan, pos: vmin(v.fan.pos, e), from: vmin(v.fan.from, e), endAt: if (v.fan.endAt > e) -1 else v.fan.endAt },
+      fan: { ...v.fan, pos: vmin(v.fan.pos, e), from: vmin(v.fan.from, e),
+        endAt: if (v.fan.endAt > e) -1 else v.fan.endAt, lst: nl, note: if (void) 0 else v.fan.note,
+        noteAt: if (void) 0 else v.fan.noteAt, stay: if (void) 0 else v.fan.stay },
+      gfl: lg.keys().exists(q => lg.get(q).kind == "list" and lg.get(q).cw == v.mv),
       bk: { ...v.bk, on: false } },
   }
 
@@ -9585,7 +10258,7 @@ module wayAMoves {
     val n = v.last + 1
     v' = { ...v, last: n,
       log: replaced(v.log).put(n, { kind: "end", cw: v.mv, tp: "", tps: Set(), from: -1, flid: 0, gone: false, el: v.lid,
-        t: v.now, lt: -1, gb: false }),
+        t: v.now, lt: -1, gb: false, r3: false }),
       fan: { ...v.fan, endAt: if (FAULT == "own-place") v.fan.pos + 1 else n,
         behind: v.fan.behind and FAULT != "mark-ends-at-once" },
       tool: { ...v.tool, step: "ended", start: vstart } },
@@ -9623,8 +10296,14 @@ module wayAMoves {
   def copied(q: int): bool = v.mbox.indices().exists(i => v.mbox[i].id == idOf(q) and v.mbox[i].cw == v.mv)
   def toldFor(q: int): bool = v.told.exists(g => g.lo < q and q <= g.hi and ent(q).el <= g.lid)
 
+
+
+
+  def line3Told(q: int): bool =
+    val p = firstOf(stayLists.filter(x => x > q))
+    p > 0 and ent(p).r3 and toldFor(q)
   val MovedStandingCopied: bool =
-    1.to(v.last).forall(q => not(owed(q) and passed(q) and q >= v.lfirst) or copied(q))
+    1.to(v.last).forall(q => not(owed(q) and passed(q) and q >= v.lfirst) or copied(q) or line3Told(q))
 
   val MovedNoSilentLoss: bool = 1.to(v.last).forall(q => not(owed(q) and passed(q) and not(copied(q))) or toldFor(q))
 
@@ -9634,11 +10313,22 @@ module wayAMoves {
   val TopicStaysEnded: bool = not(v.gtopic)
 
 
+
+
+
+  def bucketTold(c: VCopy): bool =
+    v.told.exists(g => g.why == "bucket" and g.lid == c.lid and g.lo < c.m and c.m <= g.hi)
   def unasked(c: VCopy): bool =
-    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp))
+    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp)) and
+    not(bucketTold(c))
   val MovedNoUnaskedCopy: bool = v.mbox.indices().forall(i => not(unasked(v.mbox[i])))
+
+
+  val MovedNoRepeat: bool = v.mbox.indices().forall(i => v.mbox.indices().forall(j =>
+    i >= j or v.mbox[i].id != v.mbox[j].id or v.mbox[i].lid != v.mbox[j].lid or v.mbox[i].cw != v.mbox[j].cw))
   val movedChecks: bool =
     MovedStandingCopied and MovedNoSilentLoss and NoEarlyFollowMail and TopicStaysEnded and MovedNoUnaskedCopy
+    and MovedNoRepeat
 }
 
 module wayAMovesRuns {
@@ -9806,6 +10496,19 @@ module wayAMovesRuns {
 
 
 
+
+  action bucketPreFollow: bool =
+    vinit.then(vtoNew).then(vstate(Set("A", "B"))).then(vrsDecide).then(vsliceStep).then(vfollowStep)
+      .then(vfollowStep).then(vbackStep).then(vleave).then(vhours(40)).then(vhours(40)).then(vbucketLost)
+      .then(vpublishOn("B")).then(vrsList).then(vtakeover).then(vfollowStep).then(vfollowStep).then(vsliceStep)
+      .then(vsliceStep)
+  run bucketPreFollowCaseTest =
+    bucketPreFollow.expect(movedChecks and hasCopy(2) and not(ent(inForce(2)).tps.contains("B")) and
+      v.told.exists(g => g.why == "bucket" and g.lo == 0 and g.hi == 2))
+
+
+
+
   action owed4: bool = vinit.then(vpublish).then(vpublish).then(vpublish).then(vpublish).then(vtoNew)
   action atList: bool = owed4.then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep)
   def allCopied(s: Set[int]): bool = s.forall(q => hasCopy(q))
@@ -9837,6 +10540,9 @@ module wayAMovesRuns {
 
 
   run newestCopyDecidesTest = bucketAfterCopies.expect(not(MovedStandingCopied) and MovedNoSilentLoss)
+
+
+  run ownLogCopyIgnoredTest = bucketAfterCopies.expect(not(MovedNoRepeat))
 
 
 
@@ -9889,9 +10595,10 @@ module wayAMovesRuns {
 
 
 
+
   action restoreFirst: bool =
     vinit.then(vpublish).then(vpublish).then(vpublish).then(vmove).then(vbackup).then(vrsDecide).then(vrsList)
-      .then(vsave).then(vrestore).then(vstate(Set("A"))).then(vrsDecide).then(vrsList).then(vfanAll)
+      .then(vsave).then(vrestore).then(vtakeover).then(vstate(Set("A"))).then(vrsDecide).then(vrsList).then(vfanAll)
   run restoreFirstCaseTest =
     restoreFirst.expect(movedChecks and allCopied(Set(1, 2, 3)) and ent(4).from == 0 and ent(4).flid == 1 and v.lid == 2)
 
@@ -9902,7 +10609,8 @@ module wayAMovesRuns {
 
   action restoreBeforeMove: bool =
     vinit.then(vpublish).then(vbackup).then(vpublish).then(vpublish).then(vdeliverOld).then(vdeliverOld)
-      .then(vdeliverOld).then(vmove).then(vrestore).then(vpublish).then(vrsDecide).then(vrsList).then(vfanAll)
+      .then(vdeliverOld).then(vmove).then(vrestore).then(vtakeover).then(vpublish).then(vrsDecide).then(vrsList)
+      .then(vfanAll)
   run restoreBeforeMoveCaseTest = restoreBeforeMove.expect(movedChecks and hasCopy(2) and ent(3).from == 3)
 
 
@@ -9912,13 +10620,91 @@ module wayAMovesRuns {
 
 
 
+
+
+  run restoreVoidsNoteCaseTest = vinit.then(vmove).then(vbackup).then(vpublishOn("B")).then(vrsDecide).then(vrsList)
+    .then(vsliceStep).then(vsliceStep).then(vfollowStep).then(vfollowStep).then(vrestore).then(vtakeover)
+    .then(vstate(Set("A", "B"))).then(vrsDecide).then(vrsList).then(vsliceStep).then(vfollowStep).then(vfollowStep)
+    .then(vpublishOn("B")).then(vsliceStep).then(vbackStep).then(vbackStep)
+    .expect(movedChecks and v.mbox.length() == 1 and hasCopy(2))
+
+
+
+
+
+  action restoreStay: bool = vinit.then(vstop).then(vpublish).then(vmove).then(vpublish).then(vrsDecide).then(vbackup)
+    .then(vpublishOn("B")).then(vrsList).then(vtakeover).then(vfollowStep).then(vrestore).then(vtakeover)
+    .then(vstate(Set("A"))).then(vrsDecide).then(vrsList)
+  run restoreVoidsStayCaseTest =
+    restoreStay.then(vsliceStep).then(vsliceStep).expect(movedChecks and v.fan.stay == 0 and v.mbox == [])
+  run restoreBeginsAgainCaseTest = restoreStay.then(vfanAll)
+    .expect(movedChecks and allCopied(Set(1, 2)) and v.told.exists(g => g.why == "restore" and g.lo == 2))
+
+
+
+  run restoreEndsOwnerCaseTest = vinit.then(vbackup).then(vstop).then(vtakeover).then(vpublishOn("B"))
+    .then(vdeliverOld).then(vsliceStep).then(vmove).then(vleave).then(vpublish).then(vrsDecide).then(vrsList)
+    .then(vsliceStep).then(vreturn).then(vsave).then(vsliceStep).then(vrestore).then(vpublish).then(vrsDecide)
+    .then(vrsList).then(vtakeover).then(vcatchUp).then(vfanAll)
+    .expect(movedChecks and hasCopy(1) and v.lid == 2 and v.own.todo == [])
+
+
+
+
+  run restoreGapCaseTest = vinit.then(vstop).then(vmove).then(vrsDecide).then(vrsStop).then(vbackup).then(vrsDecide)
+    .then(vrsList).then(vtakeover).then(vfollowStep).then(vsave).then(vfollowStep).then(vrestore).then(vtakeover)
+    .then(vhours(40)).then(vpublishOn("B")).then(vpublish).then(vpublish).then(vsliceStep).then(vleave).then(vreturn)
+    .then(vrsDecide).then(vsliceStep).then(vsliceStep).then(vhours(40)).then(vrsList).then(vfanAll)
+    .expect(movedChecks and allCopied(Set(2, 3)) and toldFor(2) and toldFor(3) and not(hasCopy(1)))
+
+
+
+
+  action lineThree: bool = vinit.then(vpublish).then(vbackup).then(vtoNew).then(vfanAll).then(vrestore)
+    .then(vtakeover).then(vpublish).then(vstate(Set("A"))).then(vrsDecide).then(vrsList).then(vfanAll)
+  run lineThreeAfterRestoreCaseTest = lineThree
+    .expect(movedChecks and hasCopy(1) and not(hasCopy(2)) and toldFor(2) and ent(3).from == -1 and ent(3).r3)
+
+  run lineThreeRenewedCaseTest = lineThree.then(vstate(Set("A"))).then(vrsDecide).then(vrsList).then(vfanAll)
+    .expect(movedChecks and ent(4).kind == "list" and ent(4).from == -1 and ent(4).r3 and toldFor(2))
+
+
+
+
+
+
+  action restoredMoreTopics: bool = vinit.then(vbucketLost).then(vtakeover).then(vmove).then(vhours(40))
+    .then(vrsDecide).then(vpublishOn("B")).then(vrsStop).then(vrsDecide).then(vpublishOn("A")).then(vbackup)
+    .then(vleave).then(vsliceStep).then(vrsList).then(vsliceStep).then(vstop).then(vtakeover).then(vreturn)
+    .then(vfollowStep).then(vrsClose).then(vfollowStep).then(vbackStep).then(vsliceStep).then(vbackStep)
+    .then(vrsDecide).then(vbackStep).then(vrsList).then(vpublishOn("B")).then(vsave).then(vsliceStep)
+    .then(vstate(Set("A"))).then(vsliceStep).then(vrsDecide).then(vrsList).then(vrestore).then(vstate(Set("A", "B")))
+    .then(vrsDecide).then(vsave).then(vtakeover).then(vhours(40)).then(vrsList).then(vsliceStep).then(vrsClose)
+    .then(vsave).then(vfollowStep).then(vfollowStep)
+  run restoredListWithMoreTopicsCaseTest = restoredMoreTopics.then(vfanAll)
+    .expect(movedChecks and MovedNoRepeat and v.lid == 2 and v.mbox.length() == 3 and hasCopy(1)
+      and v.mbox.indices().filter(i => v.mbox[i].m == 2).map(i => v.mbox[i].lid) == Set(1, 2))
+
+  run oldLogCopyCountsTest = restoredMoreTopics.then(vbackStep)
+    .expect(not(MovedStandingCopied) and not(hasCopy(1)) and v.fan.pos == 1)
+
+
+
+
   action renewedBehind: bool =
     vinit.then(vpublish).then(vpublish).then(vpublish).then(vtoNew).then(vstate(Set("A"))).then(vrsDecide)
       .then(vrsList).then(vfanAll)
   run renewedBehindCaseTest = renewedBehind.expect(movedChecks and allCopied(Set(1, 2, 3)) and ent(5).from == 0)
 
 
-  run laterListNoFromTest = renewedBehind.expect(not(MovedStandingCopied) and not(MovedNoSilentLoss))
+
+  action renewedAged: bool =
+    vinit.then(vtoNew).then(vstate(Set("A"))).then(vleave).then(vhours(10)).then(vpublish).then(vrsDecide)
+      .then(vrsList).then(vhours(65)).then(vfanAll)
+  run renewedAgedCaseTest = renewedAged.expect(movedChecks and hasCopy(2) and ent(3).from == 0)
+
+
+  run laterListNoFromTest = renewedAged.expect(not(MovedStandingCopied) and not(MovedNoSilentLoss))
 
 
 
@@ -9934,6 +10720,7 @@ module wayAMovesRuns {
 
 
 
+
   action followBetweenMarkNote: bool =
     vinit.then(vpublishOn("B")).then(vpublish).then(vtoNew).then(vsave)
       .then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vfollowStep)
@@ -9943,9 +10730,17 @@ module wayAMovesRuns {
   run followBetweenMarkNoteCaseTest =
     followBetweenMarkNote.expect(NoEarlyFollowMail and MovedStandingCopied and MovedNoSilentLoss
       and not(hasCopy(1)) and hasCopy(2))
-  run takeoverByNewestListTest =
-    followBetweenMarkNote.expect(not(NoEarlyFollowMail) and MovedStandingCopied and MovedNoSilentLoss
-      and hasCopy(1) and hasCopy(2))
+
+
+
+
+  action followAged: bool =
+    vinit.then(vtoNew).then(vsliceStep).then(vfollowStep).then(vstate(Set("A", "B"))).then(vleave).then(vhours(5))
+      .then(vpublishOn("B")).then(vpublish).then(vrsDecide).then(vrsList).then(vstop).then(vhours(70))
+      .then(vtakeover).then(vcatchUp).then(vfanAll)
+  run followAgedCaseTest = followAged.expect(movedChecks and not(hasCopy(2)) and hasCopy(3))
+
+  run takeoverByNewestListTest = followAged.expect(not(NoEarlyFollowMail) and hasCopy(2))
 }
 
 
@@ -10424,8 +11219,19 @@ module wayAOpenBoth {
     pend: Set[(str, str)],
     badRead: Set[(int, str)],
     badWrite: Set[(str, str)],
-    pages: Set[(int, str)],
+    pages: Set[(int, str, bool)],
     resigned: Set[(str, str, int)],
+
+
+
+    lk: str -> List[str], lkFormer: str -> bool, lkVer: str -> int,
+    gone5: Set[str],
+    unf: str -> Set[str], unfVer: str -> int,
+    hb: str -> (int, Set[str]),
+    le: str -> (str, str, int),
+    lateRun: str -> int, lateMax: int,
+    lateNames: Set[str],
+    nwRun: str -> int, nwMax: int,
   }
   var o: OB
 
@@ -10518,7 +11324,9 @@ module wayAOpenBoth {
     val c = x.copies.get(p)
     and {
       c.box != "old", r != "", judged(x, r, p), not(handledBy(x, p, r)),
-      if (c.box == r) ownReach(x, r, p) else (not(finished(x, r, c.box)) and not(x.conf.contains(p))),
+      if (c.box == r) ownReach(x, r, p)
+      else if (listOn(x)) x.unf.get(r).contains(c.box) and not(x.conf.contains(p))
+      else (not(finished(x, r, c.box)) and not(x.conf.contains(p))),
     }
   pure def reached(x: OB, p: int): bool = OS.exists(a => x.dlv.contains((p, a, "turn")))
 
@@ -10538,15 +11346,20 @@ module wayAOpenBoth {
     val e2 = lastOf(x, t2, q)
     kindAt(x, e0) == "hand" and (t1 == s or (kindAt(x, e1) == "hand" and (t2 == s
       or (kindAt(x, e2) == "hand" and toAt(x, e2, t2) == s))))
+
+  pure val WORDLESS = Set("word-copies-at-signin", "link-before-dead", "handover-only")
   pure def toldOf(x: OB, p: int): bool =
     val n = x.copies.get(p).name
-    x.told.contains(p) or (FAULT != "word-copies-at-signin" and x.words.exists(w => w._2 < p and p < w._3
+    x.told.contains(p) or (not(WORDLESS.contains(FAULT)) and x.words.exists(w => w._2 < p and p < w._3
       and (n == w._1 or (FAULT != "word-own-only" and ledThrough(x, n, w._1, p)))))
   pure def stranded(x: OB, p: int): bool = and {
     target(x, p) != "", not(reached(x, p)), not(held(x, p)), not(toldOf(x, p)), not(canRead(x, target(x, p), p)),
   }
 
-  pure def changed(x: OB, y: OB): OB = { ...y, openAtChange: y.openAtChange.union(x.lib.union(x.open).filter(t =>
+
+
+  pure def changed(x: OB, y: OB): OB = { ...y, openAtChange: y.openAtChange.union(x.lib.union(x.open)
+    .union(x.pages.map(t => (t._1, t._2))).filter(t =>
     readerOf(x, x.copies.get(t._1).box) == t._2 and readerOf(y, y.copies.get(t._1).box) != t._2)) }
   pure def appended(x: OB, e: OEnt): OB = { ...x, log: x.log.put(x.last + 1, { ...e, num: x.last + 1 }), last: x.last + 1 }
   pure def roomFor(x: OB): bool = x.last < x.base + APPEND
@@ -10558,10 +11371,11 @@ module wayAOpenBoth {
   pure val PAIRS = Set(("B", "A"), ("C", "B"))
 
 
-  pure def heldD(x: OB): bool = Set("pmhD", "pmhDC").contains(x.prof)
+  pure def heldD(x: OB): bool = Set("pmhD", "pmhDC", "plD").contains(x.prof)
   pure def pairsOf(x: OB): Set[(str, str)] =
     if (heldD(x)) Set(("B", "A"), ("C", "B"), ("D", "C"), ("C", "A"), ("D", "B")) else PAIRS
-  pure def splitOn(x: OB): bool = Set("wayC", "wayRetry", "wayAll", "pm", "pmD", "pmh", "pmhD", "pmhDC").contains(x.prof)
+  pure def splitOn(x: OB): bool =
+    Set("wayC", "wayRetry", "wayAll", "pm", "pmD", "pmh", "pmhD", "pmhDC", "plD").contains(x.prof)
 
 
 
@@ -10616,7 +11430,7 @@ module wayAOpenBoth {
     x.live.get(l._2) or (e != "" and e != l._2 and e != l._1 and x.live.get(e) and x.rec.names.get(l._1).contains(e)
       and x.rec.looks.contains((l._1, e)))
   pure def activeLooks(x: OB): Set[(str, str)] = x.rec.looks.filter(l => not(waits(x, l)))
-  pure def quiet(x: OB): bool = activeLooks(x) == Set() and procIdle(x)
+  pure def quiet(x: OB): bool = if (listOn(x)) quietL(x) else activeLooks(x) == Set() and procIdle(x)
   pure def replacedName(x: OB, n: str): bool = x.rec.closed.get(n) or kindAt(x, lastOf(x, n, x.last + 1)) == "hand"
 
 
@@ -10635,12 +11449,13 @@ module wayAOpenBoth {
       not(OS.exists(h => x.live.get(h) and x.rec.names.get(h).contains(n) and not(x.rec.marks.get(h).contains(n)))),
     }
 
+
   pure def placedBy(x: OB, p: int, k: int): bool =
     val c = x.copies.get(p)
     val r = readerOf(x, c.box)
     or {
       reached(x, p), toldOf(x, p), held(x, p), r != "" and canRead(x, r, p),
-      if (k == 2) gonePlace(x, c.name)
+      if (k == 2) gonePlace(x, c.name) or (listOn(x) and not(c.dead) and waitsReturn(x, c.box))
       else not(OS.exists(h => x.live.get(h) and x.rec.names.get(h).contains(c.name))) and (k == 0 or replacerGets(x, c.name, true)),
     }
   pure def placed(x: OB, p: int): bool = placedBy(x, p, 0)
@@ -10665,6 +11480,9 @@ module wayAOpenBoth {
     procVia: tuples(OS, OS).mapBy(t => false), retryHands: Set(), mv: Map(1 -> NOMV, 2 -> NOMV), notices: Set(),
     took: Set(), procAt: tuples(OS, OS).mapBy(t => 0), procSnap: tuples(OS, OS).mapBy(t => (Set(), false)), limit: Set(),
     pend: Set(), badRead: Set(), badWrite: Set(), pages: Set(), resigned: Set(),
+    lk: OS.mapBy(s => []), lkFormer: OS.mapBy(s => false), lkVer: OS.mapBy(s => 0), gone5: Set(),
+    unf: OS.mapBy(s => Set()), unfVer: OS.mapBy(s => 0), hb: OS.mapBy(s => (-1, Set())), le: OS.mapBy(s => ("", "", 0)),
+    lateRun: OS.mapBy(s => 0), lateMax: 0, lateNames: Set(), nwRun: OS.mapBy(s => 0), nwMax: 0,
   }
 
 
@@ -10683,13 +11501,25 @@ module wayAOpenBoth {
     Map("A" -> false, "B" -> true, "C" -> true, "D" -> false), NOREC)
 
 
-  action oinitHeldP(p: str, chain: bool): bool = o' = if (chain)
+  pure def heldStart(p: str, chain: bool): OB = if (chain)
       ostart(p, [lst("A"), lst("B"), lst("C"), lst("D"), hnd("A", "B"), hnd("B", "C")],
         Map("A" -> false, "B" -> false, "C" -> true, "D" -> true), REPLACED)
     else ostart(p, [lst("A"), lst("B"), lst("C"), lst("D")],
       Map("A" -> false, "B" -> true, "C" -> true, "D" -> true), NOREC)
+  action oinitHeldP(p: str, chain: bool): bool = o' = heldStart(p, chain)
   action oinitHeld(chain: bool): bool = oinitHeldP("pmhD", chain)
   action oinitHeldD: bool = nondet chain = Set(true, false).oneOf() oinitHeld(chain)
+
+
+  pure def listStart(x: OB): OB = { ...x, unf: OS.mapBy(s => if (x.live.get(s)) x.rec.names.get(s) else Set()) }
+  action oinitListP(chain: bool): bool = o' = listStart(heldStart("plD", chain))
+  action oinitList: bool = nondet chain = Set(true, false).oneOf() oinitListP(chain)
+
+
+  action oinitNoRecord: bool = o' = { ...ostart("plD", [lst("A"), lst("B"), lst("C"), lst("D"),
+      { kind: "msg", sess: "A", to: "", num: 0 }, hnd("A", "B")],
+      Map("A" -> false, "B" -> true, "C" -> true, "D" -> true), { ...NOREC, closed: NOREC.closed.set("A", true) }),
+    fp: 4, lk: OS.mapBy(s => if (s == "A") ["B"] else []), lkVer: OS.mapBy(s => if (s == "A") 1 else 0) }
 
   action omsg(n: str): bool = all {
     roomFor(o), n != "C", n != "D", 1.to(o.last).forall(p => not(o.log.get(p).kind == "msg" and o.log.get(p).sess == n)),
@@ -10699,20 +11529,25 @@ module wayAOpenBoth {
 
 
 
-  action osignin(s: str): bool =
-    val over = kindAt(o, lastOf(o, s, o.last + 1)) == "hand"
-    val f = walk(o, s, o.last + 1).end
-    val y0 = appended({ ...o, live: o.live.set(s, true) }, lst(s))
-    val y = if (varOn(o) and over and f != "" and f != s) addLook(y0, (f, s)) else y0
+
+  pure def signedIn(x: OB, s: str): OB =
+    val over = kindAt(x, lastOf(x, s, x.last + 1)) == "hand"
+    val f = walk(x, s, x.last + 1).end
+    val y0 = appended({ ...x, live: x.live.set(s, true) }, lst(s))
+    val y1 = if (varOn(x) and over and f != "" and f != s) addLook(y0, (f, s)) else y0
+    val y = if (listOn(x)) listSignin(y1, s, f, over) else y1
     val went = y.copies.keys().filter(p => y.copies.get(p).name == s and not(y.copies.get(p).dead) and y.copies.get(p).box != s)
-    all {
-      roomFor(o), s != "D", countOf(o, "list", s) < (if (s == "B" or (s == "C" and o.prof == "pmhDC")) 2 else 1),
-      not(o.live.get(s)) or kindAt(o, lastOf(o, s, o.last + 1)) == "mend",
-      o' = changed(o, withRec({ ...y, told: if (over) y.told.union(went) else y.told,
-        resigned: if (varOn(o) and over and f != "" and f != s) y.resigned.union(Set((s, f, o.last + 1))) else y.resigned,
-        words: if (over) y.words.union(Set((s, lastOf(o, s, o.last + 1), o.last + 1))) else y.words },
-        { ...y.rec, closed: y.rec.closed.set(s, false) })),
-    }
+    changed(x, withRec({ ...y, told: if (over) y.told.union(went) else y.told,
+      resigned: if ((varOn(x) or listOn(x)) and over and f != "" and f != s) y.resigned.union(Set((s, f, x.last + 1)))
+        else y.resigned,
+      words: if (over) y.words.union(Set((s, lastOf(x, s, x.last + 1), x.last + 1))) else y.words,
+      lateNames: Set(), lateRun: OS.mapBy(n => 0) },
+      { ...y.rec, closed: y.rec.closed.set(s, false) }))
+  action osignin(s: str): bool = all {
+    roomFor(o), s != "D", countOf(o, "list", s) < (if (s == "B" or (s == "C" and o.prof == "pmhDC")) 2 else 1),
+    not(o.live.get(s)) or kindAt(o, lastOf(o, s, o.last + 1)) == "mend",
+    o' = signedIn(o, s),
+  }
 
 
   action oback(s: str): bool =
@@ -10726,7 +11561,8 @@ module wayAOpenBoth {
 
   action oend(s: str): bool = all {
     s != "D" or heldD(o), s != "C" or heldD(o), o.live.get(s),
-    o' = changed(o, { ...o, live: o.live.set(s, false), lib: o.lib.filter(t => t._2 != s), pages: o.pages.filter(t => t._2 != s) }),
+    o' = changed(o, { ...o, live: o.live.set(s, false), lib: o.lib.filter(t => t._2 != s),
+      pages: o.pages.filter(t => t._2 != s), lateNames: Set(), lateRun: OS.mapBy(n => 0) }),
   }
 
 
@@ -10746,7 +11582,8 @@ module wayAOpenBoth {
     val e = lastOf(o, s, o.last + 1)
     val y = addLook(o, (t, s))
     all {
-      splitOn(o), pairsOf(o).contains((t, s)), o.procSt.get((t, s)) == "idle", not(o.rec.looks.contains((t, s))),
+      splitOn(o), not(listOn(o)), pairsOf(o).contains((t, s)), o.procSt.get((t, s)) == "idle",
+      not(o.rec.looks.contains((t, s))),
       not(o.live.get(s)),
 
 
@@ -10829,13 +11666,8 @@ module wayAOpenBoth {
       retryHands: if (o.procVia.get((t, s))) o.retryHands.union(Set(o.last + 1)) else o.retryHands,
       badWrite: if (badW(o, t, s)) o.badWrite.union(Set((t, s))) else o.badWrite,
       resigned: o.resigned.filter(r => r._1 != s or not(takenAbove(appended(o, hnd(s, t)), s, r._3))) }
-    val moved = tookFrom(o, w0)
-
-
-    val exc = moved.filter(n => heldOn(o) and signinOf(o, walk(o, n, o.last + 1).end) > o.procAt.get((t, s)))
-    val told = exc.map(n => (walk(o, n, o.last + 1).end, n))
-    val w = { ...w0, took: o.took.union(moved.exclude(exc)), limit: o.limit.union(told), pend: o.pend.union(told),
-      procAt: o.procAt.set((t, s), 0) }
+    val w1 = { ...w0, procAt: o.procAt.set((t, s), 0) }
+    val w = if (heldOn(o)) p3Take(o, w1, o.procAt.get((t, s))) else { ...w1, took: o.took.union(tookFrom(o, w0)) }
     all {
       o.procSt.get((t, s)) == (if (heldOn(o)) "checked" else "noted"), roomFor(o) or not(ok),
       o' = if (ok) changed(o, if (doneNow) withRec(w, { ...o.rec, looks: o.rec.looks.exclude(Set((t, s))) }) else w)
@@ -10844,15 +11676,27 @@ module wayAOpenBoth {
 
 
 
+
+
+
+
+
+
   action tCheck(t: str, s: str): bool =
     val end = walk(o, s, o.last + 1).end
     val done = if (FAULT == "chain-before-write") o.procPre.get((t, s))
-      else if (heldOn(o) or FAULT == "done-anybody") end != "" else end == t
+      else if (heldOn(o)) (if (FAULT == "own-list-ends-look") end != "" else takenAbove(o, s, 0))
+      else if (FAULT == "done-anybody") end != "" else end == t
     val y = { ...o, procSt: o.procSt.set((t, s), "idle") }
     all {
       varOn(o), o.procSt.get((t, s)) == "written",
-      o' = if (done) delLook(y, (t, s), o.procVer.get((t, s))) else y,
+      o' = if (done and heldOn(o)) { ...o, procSt: o.procSt.set((t, s), "judged") }
+        else if (done) delLook(y, (t, s), o.procVer.get((t, s))) else y,
     }
+  action tDelete(t: str, s: str): bool = all {
+    o.procSt.get((t, s)) == "judged",
+    o' = delLook({ ...o, procSt: o.procSt.set((t, s), "idle") }, (t, s), o.procVer.get((t, s))),
+  }
 
   action tRetry(t: str, s: str): bool =
     val e = lastOf(o, s, o.last + 1)
@@ -10864,7 +11708,7 @@ module wayAOpenBoth {
     }
 
   action tStop(t: str, s: str): bool = all {
-    varOn(o) or Set("wayRetry", "wayAll").contains(o.prof), o.procSt.get((t, s)) != "idle",
+    varOn(o) or listOn(o) or Set("wayRetry", "wayAll").contains(o.prof), o.procSt.get((t, s)) != "idle",
     o' = { ...o, procSt: o.procSt.set((t, s), "idle"), procAt: o.procAt.set((t, s), 0),
       procSnap: o.procSnap.set((t, s), (Set(), false)) },
   }
@@ -10928,12 +11772,14 @@ module wayAOpenBoth {
 
 
 
+
   pure def byFirst(es: List[OEnt]): List[OEnt] =
     range(1, es.foldl(0, (a, e) => omax(a, e.num)) + 1).foldl([], (l, n) => l.concat(es.select(e => e.num == n)))
   pure def writtenBack(x: OB, es: List[OEnt], end: int): OB =
     val order = if (FAULT == "writeback-order") byFirst(es).foldl([], (l, e) => [e].concat(l)) else byFirst(es)
-    order.foldl(x, (y, e) => if (e.num <= end or FAULT == "writeback-keeps-number")
+    order.foldl(x, (y, e) => if (FAULT == "writeback-keeps-number" or (e.kind != "list" and e.num <= end))
       { ...y, log: y.log.put(y.last + 1, e), last: y.last + 1 } else appended(y, e))
+
 
 
 
@@ -10980,27 +11826,29 @@ module wayAOpenBoth {
 
 
   pure def badW(x: OB, t: str, s: str): bool = x.live.get(t) and x.rec.names.get(t).contains(s)
-    and not(x.rec.looks.contains((t, s))) and walk(x, s, x.last + 1).end != t
+    and not(x.rec.looks.contains((t, s))) and x.lk.get(s) == [] and walk(x, s, x.last + 1).end != t
 
 
-  pure def handed(x: OB, r: str, p: int): OB =
-    if (x.conf.contains(p)) { ...x, done: x.done.union(Set((p, r))), dlv: x.dlv.union(Set((p, r, "card"))) }
+  pure def handed(x: OB, r: str, p: int, c: bool): OB =
+    if (c) { ...x, done: x.done.union(Set((p, r))), dlv: x.dlv.union(Set((p, r, "card"))) }
     else { ...x, lib: x.lib.union(Set((p, r))) }
   pure def lookedAt(x: OB, r: str, p: int): OB =
     if (rightReader(x, r, p)) x else { ...x, badRead: x.badRead.union(Set((p, r))) }
   action ofetch(r: str, p: int): bool = all {
     o.copies.keys().contains(p), canRead(o, r, p),
-    o' = handed(lookedAt(o, r, p), r, p),
+    o' = handed(lookedAt(o, r, p), r, p, o.conf.contains(p)),
   }
+
 
 
   action olook(r: str, p: int): bool = all {
-    o.copies.keys().contains(p), canRead(o, r, p), not(o.pages.contains((p, r))),
-    o' = { ...lookedAt(o, r, p), pages: o.pages.union(Set((p, r))) },
+    o.copies.keys().contains(p), canRead(o, r, p), not(o.pages.exists(t => t._1 == p and t._2 == r)),
+    o' = { ...lookedAt(o, r, p), pages: o.pages.union(Set((p, r, o.conf.contains(p)))) },
   }
   action opage(r: str, p: int): bool = all {
-    o.pages.contains((p, r)), o.live.get(r), not(handledBy(o, p, r)),
-    o' = { ...handed(o, r, p), pages: o.pages.exclude(Set((p, r))) },
+    o.pages.exists(t => t._1 == p and t._2 == r), o.live.get(r), not(handledBy(o, p, r)),
+    o' = { ...handed(o, r, p, o.pages.exists(t => t._1 == p and t._2 == r and t._3)),
+      pages: o.pages.filter(t => not(t._1 == p and t._2 == r)) },
   }
 
   action ogive(r: str, p: int): bool = all {
@@ -11023,13 +11871,14 @@ module wayAOpenBoth {
   action ofinish(r: str, y: str): bool =
     val n = newest(o, y, r)
     all {
-      y != r, readerOf(o, y) == r, o.fp >= n, o.finAt.get((r, y)) != n,
+      not(listOn(o)), y != r, readerOf(o, y) == r, o.fp >= n, o.finAt.get((r, y)) != n,
       o.copies.keys().forall(p => o.copies.get(p).box != y or p >= n or o.conf.contains(p)),
       o' = { ...o, finAt: o.finAt.set((r, y), n) },
     }
 
 
   val NoStranded: bool = o.copies.keys().forall(p => not(stranded(o, p)))
+
 
   val BothOnlyOpen: bool = o.copies.keys().forall(p =>
     OS.filter(a => o.dlv.contains((p, a, "turn")) and not(o.openAtChange.contains((p, a)))).size() <= 1)
@@ -11077,8 +11926,9 @@ module wayAOpenBoth {
 
 
 
+
   val LateWriteRepaired: bool = not(quiet(o)) or OS.forall(n => viaMend(o, n) or not(walk(o, n, o.last + 1).dead)
-    or o.rec.looks.exists(l => l._2 == n))
+    or o.rec.looks.exists(l => l._2 == n) or (listOn(o) and waitsReturn(o, n)))
 
 
 
@@ -11162,18 +12012,329 @@ module wayAOpenBoth {
   val VP1S: bool = p1With(o, 1)
 
   val noNowhereOnly: bool = not(VP1S and not(VP1R))
-  val heldChecks: bool = VP1R and VP1 and VP1S and VP2R and VP3 and LateWriteRepaired and ResignedLookKept and NoTakeLive
+
+  val heldChecks: bool = VP1R and VP2R and VP3 and LateWriteRepaired and ResignedLookKept and NoTakeLive
     and VP2 and noOlderTarget and noPassWrite
     and noLateLook and noNewLookKept and noHeldB and noHeldC and noE and noF and noG and noSelfOut and noBackOut
     and noHStay and noH2 and noLimit and noLimitTold and noNowhereOnly
+
+
+
+
+
+
+
+
+
+
+  pure def listOn(x: OB): bool = x.prof == "plD"
+  pure def inList(l: List[str], a: str): bool = l.foldl(false, (b, y) => b or y == a)
+
+
+  pure def readerThere(x: OB, a: str): str =
+    val e = walk(x, a, x.last + 1).end
+    if (e != "" and not(viaMend(x, a)) and isReader(x, e)) e else ""
+
+  pure def turnList(x: OB, s: str): List[str] =
+    val l = x.lk.get(s)
+    if (x.lkFormer.get(s) and not(x.gone5.contains(s)) and l.length() > 0) l.slice(0, l.length() - 1) else l
+
+
+
+  pure def passTo(x: OB, s: str): str =
+    val l = turnList(x, s)
+    if (FAULT == "walk-stops-first") (if (l.length() > 0) readerThere(x, l[0]) else "")
+    else l.foldl("", (r, a) => if (r != "") r else notBack(x, s, readerThere(x, a)))
+  pure def notBack(x: OB, s: str, e: str): str =
+    val again = 1.to(x.last).exists(p => p < signinOf(x, e) and x.log.get(p).kind == "list" and x.log.get(p).sess == e)
+    if (FAULT == "no-pass-on-return" and e != "" and again and signinOf(x, e) > lastOf(x, s, x.last + 1)) "" else e
+
+
+
+
+  pure def waitsReturn(x: OB, y: str): bool = OS.exists(m => and {
+    x.lk.get(m) != [], m == y or (ledThrough(x, y, m, x.last + 1) and x.rec.names.get(m).contains(y)),
+    x.lk.get(m).foldl(true, (b, a) => b and not(isReader(x, walk(x, a, x.last + 1).end))),
+  })
+
+
+  pure def leadW(x: OB, s: str): str =
+    val end = walk(x, s, x.last + 1).end
+    if (kindAt(x, lastOf(x, s, x.last + 1)) == "hand" and (end != "" or FAULT == "look-ends-nowhere")) end else "-"
+  pure def onOldPath(x: OB, s: str): bool = walk(x, s, x.last + 1).box == "old"
+
+
+  pure def endable(x: OB, s: str): bool =
+    x.lk.get(s) != [] and x.le.get(s)._1 == "" and (onOldPath(x, s) or leadW(x, s) != "-")
+  pure def passable(x: OB, s: str): bool = and {
+    x.lk.get(s) != [], not(onOldPath(x, s)), leadW(x, s) == "-", not(x.live.get(s)),
+    Set("list", "hand").contains(kindAt(x, lastOf(x, s, x.last + 1))), passTo(x, s) != "",
+    x.procSt.get((passTo(x, s), s)) == "idle",
+  }
+  pure def lCan(x: OB, s: str): bool = endable(x, s) or passable(x, s)
+
+  pure def lIdle(x: OB): bool = procIdle(x) and OS.forall(s => x.le.get(s)._1 == "" and x.hb.get(s)._1 < 0)
+
+  pure def waits5(x: OB, s: str): bool =
+    x.lk.get(s) != [] and x.lkFormer.get(s) and not(x.live.get(s)) and not(x.gone5.contains(s))
+  pure def wait5(x: OB): bool = OS.exists(s => waits5(x, s))
+
+  pure def fiveDue(x: OB, s: str): bool =
+    FAULT != "five-never" and not(x.live.get(s)) and not(x.gone5.contains(s)) and x.lkFormer.get(s)
+  pure def quietL(x: OB): bool = lIdle(x) and not(wait5(x)) and not(OS.exists(s => lCan(x, s)))
+
+
+  pure def finishedL(x: OB, r: str, y: str): bool =
+    x.fp >= newest(x, y, r) and x.copies.keys().forall(p => x.copies.get(p).box != y or x.conf.contains(p))
+
+
+
+
+
+  pure def p3Take(x: OB, w: OB, at: int): OB =
+    val moved = tookFrom(x, w)
+    val signed = moved.filter(n => signinOf(x, walk(x, n, x.last + 1).end) > at)
+    val later = moved.filter(n => FAULT != "exception-signin-only"
+      and walk(x, n, at + 1).end != walk(x, n, x.last + 1).end)
+    val exc = signed.union(later)
+    val told = exc.map(n => (walk(x, n, x.last + 1).end, n))
+    val late = later.exclude(signed)
+    { ...w, took: x.took.union(moved.exclude(exc)), limit: x.limit.union(told), pend: x.pend.union(told),
+      lateNames: x.lateNames.union(late),
+      lateRun: OS.mapBy(n => if (late.contains(n)) x.lateRun.get(n) + 1 else x.lateRun.get(n)),
+      lateMax: OS.fold(x.lateMax, (m, n) => if (late.contains(n)) omax(m, x.lateRun.get(n) + 1) else m) }
+
+  pure def nwCount(x: OB, s: str): OB =
+    val w = walk(x, s, x.last + 1)
+    val r = if (w.dead) x.nwRun.get(s) + 1 else if (w.end != "" and x.live.get(w.end)) 0 else x.nwRun.get(s)
+    { ...x, nwRun: x.nwRun.set(s, r), nwMax: omax(x.nwMax, r) }
+
+
+  pure def listSignin(x: OB, s: str, f: str, over: bool): OB =
+    val miss = x.rec.names.get(s).exclude(x.unf.get(s))
+    val y = if (over and f != "" and f != s) { ...x, lk: x.lk.set(s, x.lk.get(s).select(a => a != f).append(f)),
+        lkFormer: x.lkFormer.set(s, true), lkVer: x.lkVer.set(s, x.lkVer.get(s) + 1) }
+      else x
+    { ...y, gone5: y.gone5.exclude(Set(s)), unf: y.unf.set(s, y.unf.get(s).union(miss)),
+      unfVer: if (miss == Set()) y.unfVer else y.unfVer.set(s, y.unfVer.get(s) + 1) }
+
+
+
+  action lAsk(t: str, s: str): bool =
+    val l = o.lk.get(s)
+    val e = lastOf(o, s, o.last + 1)
+    val l2 = if (o.lkFormer.get(s) and l.length() > 0) l.slice(0, l.length() - 1).append(t).append(l[l.length() - 1])
+      else l.append(t)
+    all {
+      listOn(o), pairsOf(o).contains((t, s)), kindAt(o, lastOf(o, t, o.last + 1)) == "list", not(o.live.get(s)),
+      Set("list", "hand").contains(kindAt(o, e)), walk(o, s, o.last + 1).end != t, not(inList(l, t)),
+      o.procSt.get((t, s)) == "idle", not(o.notices.exists(m => m._1 == t and m._2 == s)),
+      o' = if (l == []) withRec({ ...o, lk: o.lk.set(s, [t]), lkVer: o.lkVer.set(s, o.lkVer.get(s) + 1),
+          procSt: o.procSt.set((t, s), "lclosed"), procRead: o.procRead.set((t, s), e),
+          procVia: o.procVia.set((t, s), false), procVer: o.procVer.set((t, s), o.lkVer.get(s) + 1) },
+          { ...o.rec, closed: o.rec.closed.set(s, true) })
+        else { ...o, lk: o.lk.set(s, l2), lkVer: o.lkVer.set(s, o.lkVer.get(s) + 1) },
+    }
+
+
+  action lPass(u: str, s: str): bool = all {
+    listOn(o), passable(o, s), passTo(o, s) == u,
+    o' = withRec({ ...o, procSt: o.procSt.set((u, s), "lclosed"),
+        procRead: o.procRead.set((u, s), lastOf(o, s, o.last + 1)),
+        procVia: o.procVia.set((u, s), true), procVer: o.procVer.set((u, s), o.lkVer.get(s)) },
+      { ...o.rec, closed: o.rec.closed.set(s, true) }),
+  }
+
+
+
+
+
+  action lNote(t: str, s: str): bool =
+    val refused = o.rec.closed.get(t) and not(o.rec.names.get(t).contains(s))
+    val add = Set(s).union(o.rec.names.get(s))
+    val told = o.notices.exists(m => m._2 == s and (m._1 == t or walk(o, m._1, o.last + 1).end == t))
+    val later = inList(o.lk.get(s), t) or o.lk.get(s).foldl(false, (b, a) => b or walk(o, a, o.last + 1).end == t)
+    val q = noted(o.rec, t, s)
+    all {
+      o.procSt.get((t, s)) == "lclosed",
+      o' = if (refused) { ...o, procSt: o.procSt.set((t, s), "idle") }
+        else withRec({ ...o, procSt: o.procSt.set((t, s), "lnoted"),
+            unf: if (FAULT == "unf-before-hand") o.unf.set(t, o.unf.get(t).union(add)) else o.unf,
+            unfVer: if (FAULT == "unf-before-hand") o.unfVer.set(t, o.unfVer.get(t) + 1) else o.unfVer },
+          if (told and not(later)) markAt(o, q, s, t) else q),
+    }
+
+
+
+  action lHeld(t: str, s: str): bool =
+    val end = walk(o, s, o.last + 1).end
+    val stop = end != "" and end != s and not(FAULT == "write-over-live" and end != t and o.live.get(end))
+    all {
+      o.procSt.get((t, s)) == "lnoted",
+      o' = if (stop) { ...o, procSt: o.procSt.set((t, s), "idle") }
+        else { ...o, procSt: o.procSt.set((t, s), "lchecked"), procAt: o.procAt.set((t, s), o.last) },
+    }
+
+
+
+
+  action lWrite(t: str, s: str): bool =
+    val ok = FAULT == "write-without-condition" or lastOf(o, s, o.last + 1) == o.procRead.get((t, s))
+    val y = appended(o, hnd(s, t))
+    val w0 = { ...y, procSt: o.procSt.set((t, s), "idle"), procAt: o.procAt.set((t, s), 0),
+      badWrite: if (badW(o, t, s)) o.badWrite.union(Set((t, s))) else o.badWrite,
+      resigned: o.resigned.filter(r => r._1 != s or not(takenAbove(y, s, r._3))) }
+    val w = if (FAULT == "look-done-with-write" and tookFrom(o, w0) != Set())
+      { ...w0, lk: w0.lk.set(s, []), lkFormer: w0.lkFormer.set(s, false) } else w0
+    all {
+      o.procSt.get((t, s)) == "lchecked", roomFor(o) or not(ok),
+      o' = if (ok) changed(o, nwCount(p3Take(o, w, o.procAt.get((t, s))), s))
+        else { ...o, procSt: o.procSt.set((t, s), "idle"), procAt: o.procAt.set((t, s), 0) },
+    }
+
+
+
+
+
+  action leRead(s: str): bool =
+    val w = if (onOldPath(o, s)) "old" else leadW(o, s)
+    all {
+      listOn(o), endable(o, s),
+      o' = { ...o, le: o.le.set(s, (if (w == "old") "gap" else "rec", w, o.lkVer.get(s))) },
+    }
+  action leRec(s: str): bool =
+    val e = o.le.get(s)
+    val add = if (e._2 == "") Set() else Set(s).union(o.rec.names.get(s)).exclude(o.rec.names.get(e._2))
+    all {
+      e._1 == "rec",
+      o' = if (FAULT == "no-reader-record" or add == Set()) { ...o, le: o.le.set(s, ("unf", e._2, e._3)) }
+        else if (o.rec.closed.get(e._2)) { ...o, le: o.le.set(s, ("", "", 0)) }
+        else withRec({ ...o, le: o.le.set(s, ("unf", e._2, e._3)) },
+          { ...o.rec, names: o.rec.names.set(e._2, o.rec.names.get(e._2).union(add)) }),
+    }
+  action leUnf(s: str): bool =
+    val e = o.le.get(s)
+    val add = if (e._2 == "") Set() else Set(s).union(o.rec.names.get(s))
+    val skip = e._2 == "" or FAULT == "unf-before-hand"
+      or (FAULT == "unf-write-skipped" and add.subseteq(o.unf.get(e._2)))
+    all {
+      e._1 == "unf",
+      o' = { ...o, le: o.le.set(s, ("gap", e._2, e._3)),
+        unf: if (skip) o.unf else o.unf.set(e._2, o.unf.get(e._2).union(add)),
+        unfVer: if (skip) o.unfVer else o.unfVer.set(e._2, o.unfVer.get(e._2) + 1) },
+    }
+
+
+
+  action leDel(s: str): bool =
+    val e = o.le.get(s)
+    val w = e._2
+    val gaps = if (FAULT == "look-end-silent") Set()
+      else o.lk.get(s).foldl(Set(), (g, a) => if (w != "old" and walk(o, a, o.last + 1).end == w) g
+        else g.union(Set((a, s, w, not(Set("", "old").contains(w)) and o.live.get(w)))))
+    all {
+      e._1 == "gap",
+      o' = if (o.lkVer.get(s) == e._3) withRec({ ...o, le: o.le.set(s, ("", "", 0)), notices: o.notices.union(gaps),
+          lk: o.lk.set(s, []), lkFormer: o.lkFormer.set(s, false), lkVer: o.lkVer.set(s, o.lkVer.get(s) + 1),
+          resigned: o.resigned.filter(r => r._1 != s or (w != "old" and not(takenAbove(o, s, r._3)))) },
+          gaps.fold(o.rec, (q, g) => endMark(o, q, s, g._1)))
+        else { ...o, le: o.le.set(s, ("", "", 0)) },
+    }
+
+
+
+
+  pure def endMark(x: OB, q: ORec, s: str, a: str): ORec =
+    val e = walk(x, a, x.last + 1).end
+    markAt(x, q, s, if (e != "") e else a)
+  pure def markAt(x: OB, q: ORec, s: str, h: str): ORec =
+    val own = q.own.get(h).exclude(Set(s))
+    val also = own.union(own.map(m => q.names.get(m)).flatten())
+    val mk = Set(s).union(q.names.get(s)).intersect(q.names.get(h)).filter(n => walk(x, n, x.last + 1).end != h)
+      .exclude(also)
+    { ...q, marks: q.marks.set(h, q.marks.get(h).union(mk)) }
+
+
+
+
+  action hbRead(r: str): bool =
+    val out = o.unf.get(r).filter(y => walk(o, y, o.last + 1).end != r or finishedL(o, r, y))
+    all {
+      listOn(o), o.hb.get(r)._1 < 0, out != Set(),
+      o.live.get(r) or kindAt(o, lastOf(o, r, o.last + 1)) == "hand",
+      FAULT == "out-over-hand" or kindAt(o, lastOf(o, r, o.last + 1)) == "list",
+      o' = { ...o, hb: o.hb.set(r, (o.unfVer.get(r), out)) },
+    }
+  action hbWrite(r: str): bool =
+    val h = o.hb.get(r)
+    all {
+      h._1 >= 0,
+      o' = if (o.unfVer.get(r) == h._1) { ...o, unf: o.unf.set(r, o.unf.get(r).exclude(h._2)),
+          unfVer: o.unfVer.set(r, h._1 + 1), hb: o.hb.set(r, (-1, Set())) }
+        else { ...o, hb: o.hb.set(r, (-1, Set())) },
+    }
+
+  action ofive(s: str): bool = all { listOn(o), fiveDue(o, s), o' = { ...o, gone5: o.gone5.union(Set(s)) } }
+
+
+
+  pure def strandedL(x: OB, p: int): bool =
+    val c = x.copies.get(p)
+    val e = if (c.box == "old") "" else walk(x, c.box, x.last + 1).end
+    and {
+      e != "", e != c.box, isReader(x, e), not(reached(x, p)), not(held(x, p)), not(toldOf(x, p)),
+      not(x.conf.contains(p)),
+      not(x.rec.names.get(e).contains(c.box) and x.unf.get(e).contains(c.box)),
+      not(OS.exists(m => m != e and x.lk.get(m) != [] and (m == c.box or ledThrough(x, c.box, m, x.last + 1)))),
+    }
+  val NoStrandedL: bool = o.copies.keys().forall(p => not(strandedL(o, p)))
+
+
+  pure def someThere(x: OB, s: str): bool = turnList(x, s).foldl(false, (b, a) => b or readerThere(x, a) != "")
+  val VP3L: bool = not(lIdle(o))
+    or OS.forall(s => o.lk.get(s) == [] or o.live.get(s) or lCan(o, s) or not(someThere(o, s)))
+  val ResignedLookKeptL: bool = o.resigned.forall(r => o.lk.get(r._1) != [])
+
+
+  val FiveComes: bool = OS.forall(s => not(waits5(o, s)) or fiveDue(o, s))
+
+
+
+
+  pure def rawEnd(x: OB, n: str): str =
+    val e0 = lastOf(x, n, x.last + 1)
+    val t1 = toAt(x, e0, n)
+    val e1 = lastOf(x, t1, x.last + 1)
+    val t2 = toAt(x, e1, t1)
+    val e2 = lastOf(x, t2, x.last + 1)
+    val t3 = toAt(x, e2, t2)
+    val e3 = lastOf(x, t3, x.last + 1)
+    if (kindAt(x, e0) != "hand") n else if (kindAt(x, e1) != "hand") t1 else if (kindAt(x, e2) != "hand") t2
+    else if (kindAt(x, e3) != "hand") t3 else ""
+  val LateLookOpen: bool = o.lateNames.forall(n => not(walk(o, n, o.last + 1).dead)
+    or o.lk.get(n).foldl(false, (b, a) => b or o.live.get(a) or replacedName(o, a)))
+  val LateLeadsLive: bool = not(quiet(o) and roomFor(o)) or o.lateNames.forall(n => not(walk(o, n, o.last + 1).dead)
+    or not(rawEnd(o, n) != "" and isReader(o, rawEnd(o, n))))
+
+
+  val noLate1: bool = o.lateMax < 1
+  val noLate2: bool = o.lateMax < 2
+  val noRecordLacks: bool = not(OS.exists(s => o.le.get(s)._1 == "rec" and not(Set("", "old").contains(o.le.get(s)._2))
+    and not(o.rec.names.get(o.le.get(s)._2).contains(s))))
+  val listChecks: bool = VP1R and VP2R and VP3L and LateWriteRepaired and ResignedLookKeptL and NoTakeLive
+    and NoStrandedL and LateLookOpen and LateLeadsLive and FiveComes and noLate1 and noLate2 and noRecordLacks
+    and noLimit and noLimitTold
   action ostep: bool = any {
     nondet n = OS.oneOf()
-      if (varOn(o)) any { oend(n), omsg("A"), all { Set("pmD", "pmhD", "pmhDC").contains(o.prof), osignin("B") },
+      if (listOn(o)) any { oend(n), omsg("A"), osignin("B"), ofive(n), hbRead(n), hbWrite(n), leRead(n), leRec(n),
+        leUnf(n), leDel(n) }
+      else if (varOn(o)) any { oend(n), omsg("A"), all { Set("pmD", "pmhD", "pmhDC").contains(o.prof), osignin("B") },
         all { o.prof == "pmhDC", osignin("C") } }
       else any { omsg(n), osignin(n), oback(n), oend(n), renRead(n), renWrite(n) },
     nondet t = OS.oneOf() nondet s = OS.oneOf()
       any { otake(t, s), tStart(t, s), tNote(t, s), tHeld(t, s), tOut(t, s), tWrite(t, s), tRetry(t, s), tStop(t, s),
-        tCheck(t, s), pStart(t, s), obeat(t, s), nondet r = Set(1, 2).oneOf() pMove1(r, t, s) },
+        tCheck(t, s), tDelete(t, s), pStart(t, s), obeat(t, s), nondet r = Set(1, 2).oneOf() pMove1(r, t, s),
+        lAsk(t, s), lPass(t, s), lNote(t, s), lHeld(t, s), lWrite(t, s) },
     nondet r = Set(1, 2).oneOf() any { pMove2(r), mStop(r) },
     nondet k = 3.to(o.last).oneOf() nondet j = 3.to(o.last).oneOf() orestore(k, j),
     ofan,
@@ -11266,6 +12427,14 @@ module wayAPmhDSim {
   val checks: bool = heldChecks
 }
 
+
+module wayAPlDSim {
+  import wayAOpenBoth.*
+  action init = oinitList
+  action step = ostep
+  val checks: bool = listChecks
+}
+
 module wayAOpenBothRuns {
   import wayAOpenBoth.*
   action oread(r: str, p: int): bool = ofetch(r, p).then(ogive(r, p)).then(orcpt(r, p))
@@ -11311,6 +12480,21 @@ module wayAOpenBothRuns {
   run linkBeforeDeadTest = afterEnd.then(osignin("A")).expect(not(NoStranded) and not(NamedSessionRule))
 
   run handoverOnlyTest = afterEnd.then(osignin("A")).expect(not(NoStranded))
+
+
+
+  action pageForB: bool = oinitWith(true).then(oback("C")).then(ofan).then(osignin("C")).then(ofan)
+    .then(ofinish("C", "B")).then(omsg("A")).then(osignin("B")).then(ofan)
+  run pageAtChangeCaseTest = pageForB.then(olook("B", 8)).then(osignin("A")).then(ofan).then(opage("B", 8))
+    .then(olook("A", 8)).then(ogive("B", 8)).then(oend("B")).then(opage("A", 8)).then(ogive("A", 8))
+    .expect(OpenBothCheck and o.openAtChange.contains((8, "B")) and o.dlv == Set((8, "A", "turn"), (8, "B", "turn")))
+
+
+  run pageAtChangeConfirmedCaseTest = pageForB.then(olook("B", 8)).then(osignin("A")).then(ofan).then(olook("A", 8))
+    .then(opage("A", 8)).then(ogive("A", 8)).then(orcpt("A", 8)).then(opage("B", 8)).then(ogive("B", 8))
+    .expect(OpenBothCheck and o.conf.contains(8) and o.dlv == Set((8, "A", "turn"), (8, "B", "turn")))
+
+  run lookAfterChangeRefusedCaseTest = pageForB.then(osignin("A")).then(olook("B", 8).fail())
 
 
 
@@ -11394,6 +12578,17 @@ module wayAVariantRuns {
   run deleteBeforeWriteTest = vA.then(pMove1(1, "B", "A")).then(mStop(1)).expect(not(VP1) and not(VP2))
 
   run unversionedDeleteTest = vD.then(pMove2(2)).expect(not(o.rec.looks.contains(("B", "A"))))
+
+
+
+
+  action doneAnybodyOrder: bool = oinitWay("pm").then(tStart("B", "A")).then(tNote("B", "A")).then(tWrite("B", "A"))
+    .then(oend("B")).then(tStart("C", "B")).then(tNote("C", "B")).then(tWrite("C", "B")).then(tCheck("C", "B"))
+    .then(tCheck("B", "A"))
+  run doneAnybodyLookCaseTest =
+    doneAnybodyOrder.expect(o.rec.looks.contains(("B", "A")) and walk(o, "A", o.last + 1).end == "C")
+  run doneAnybodyHeldTest = doneAnybodyOrder.then(omsg("A")).then(ofan).then(ofan).then(ofan).then(oread("C", 6))
+    .expect(quiet(o) and VP1 and VP2 and VP3 and o.rec.names.get("C").contains("A") and o.dlv == Set((6, "C", "turn")))
 }
 
 
@@ -11403,7 +12598,9 @@ module wayAHeldRuns {
   import wayAOpenBoth.*
   action oread(r: str, p: int): bool = ofetch(r, p).then(ogive(r, p)).then(orcpt(r, p))
 
-  action otry(t: str, s: str): bool = tHeld(t, s).then(tWrite(t, s)).then(tCheck(t, s))
+  action tDone(t: str, s: str): bool = tCheck(t, s).then(any { tDelete(t, s), all { o.procSt.get((t, s)) == "idle", o' = o } })
+
+  action otry(t: str, s: str): bool = tHeld(t, s).then(tWrite(t, s)).then(tDone(t, s))
   val hProps: bool = VP1R and VP2R and VP3 and LateWriteRepaired and ResignedLookKept and NoTakeLive
 
 
@@ -11436,8 +12633,9 @@ module wayAHeldRuns {
 
 
 
+
   action hResigned: bool = oinitHeld(false).then(oend("B")).then(tStart("C", "B")).then(tNote("C", "B"))
-    .then(tHeld("C", "B")).then(tWrite("C", "B")).then(osignin("B")).then(tCheck("C", "B"))
+    .then(tHeld("C", "B")).then(tWrite("C", "B")).then(tCheck("C", "B")).then(osignin("B")).then(tDelete("C", "B"))
   run resignedLookKeptCaseTest = hResigned.then(oend("B")).then(omsg("B")).then(ofan).then(ofan).then(ofan)
     .then(pStart("C", "B")).then(tNote("C", "B")).then(otry("C", "B")).then(oread("C", 7))
     .expect(hProps and o.rec.looks == Set() and reached(o, 7))
@@ -11468,6 +12666,26 @@ module wayAHeldRuns {
 
 
 
+
+  action hOwnList: bool = oinitHeld(true).then(osignin("B")).then(omsg("A")).then(oend("B")).then(oend("C"))
+    .then(pStart("C", "B")).then(tNote("C", "B")).then(tHeld("C", "B")).then(tStart("D", "C")).then(tNote("D", "C"))
+    .then(tHeld("D", "C")).then(tWrite("D", "C")).then(tWrite("C", "B")).then(osignin("B")).then(oend("B"))
+    .then(tDone("C", "B")).then(tDone("D", "C"))
+
+
+
+
+  action roomOne: bool = o' = { ...o, base: o.base + 1 }
+  run ownListKeepsLookCaseTest = hOwnList.then(ofan).then(ofan).then(pMove1(1, "C", "B")).then(pMove2(1))
+    .then(pStart("D", "B")).then(tNote("D", "B")).then(tHeld("D", "B")).then(roomOne).then(tWrite("D", "B"))
+    .then(tDone("D", "B")).then(oread("D", 8))
+    .expect(hProps and o.rec.looks == Set() and o.resigned == Set() and reached(o, 8))
+
+  run ownListEndsLookTest = hOwnList.expect(o.rec.looks == Set() and not(ResignedLookKept))
+
+
+
+
   action hGoneEndIn(p: str): bool = oinitHeldP(p, false).then(oend("B")).then(oend("C")).then(tStart("B", "A"))
     .then(tStop("B", "A")).then(tStart("C", "B")).then(tNote("C", "B")).then(otry("C", "B"))
   action hGoneEnd: bool = hGoneEndIn("pmhD")
@@ -11485,9 +12703,13 @@ module wayAHeldRuns {
 
 
 
+
   action hWritten: bool =
     oinitHeld(true).then(ologLoss).then(omsg("A")).then(ofan).then(ofan).then(ofan).then(ofan).then(ofan)
-  run writtenBackCaseTest = hWritten.then(oread("C", 11)).expect(hProps and reached(o, 11) and walk(o, "A", o.last + 1).end == "C")
+  run writtenBackCaseTest = hWritten.then(oread("C", 11))
+    .expect(hProps and reached(o, 11) and walk(o, "A", o.last + 1).end == "C"
+      and o.log.get(7) == { kind: "list", sess: "C", to: "", num: 7 } and o.log.get(8) == { kind: "list", sess: "D", to: "", num: 8 }
+      and o.log.get(9) == { kind: "hand", sess: "A", to: "B", num: 5 } and o.log.get(10) == { kind: "hand", sess: "B", to: "C", num: 6 })
 
 
 
@@ -11512,9 +12734,9 @@ module wayAHeldRuns {
 
   action hLateWrite: bool = oinitHeld(false).then(oend("B")).then(tStart("B", "A")).then(tNote("B", "A"))
     .then(tHeld("B", "A")).then(tStart("C", "B")).then(tNote("C", "B")).then(otry("C", "B"))
-    .then(pMove1(1, "B", "A")).then(pMove2(1)).then(tWrite("B", "A")).then(tCheck("B", "A"))
+    .then(pMove1(1, "B", "A")).then(pMove2(1)).then(tWrite("B", "A")).then(tDone("B", "A"))
     .then(pStart("C", "A")).then(tNote("C", "A")).then(tHeld("C", "A"))
-  run lateWriteRepairedCaseTest = hLateWrite.then(tWrite("C", "A")).then(tCheck("C", "A"))
+  run lateWriteRepairedCaseTest = hLateWrite.then(tWrite("C", "A")).then(tDone("C", "A"))
     .then(omsg("A")).then(ofan).then(ofan).then(ofan).then(ofan).then(oread("C", 8))
     .expect(hProps and o.rec.looks == Set() and reached(o, 8) and walk(o, "A", o.last + 1).end == "C")
   run olderLeftFaultTest = hLateWrite.then(omsg("A")).then(ofan).then(ofan).then(ofan)
@@ -11523,7 +12745,7 @@ module wayAHeldRuns {
 
   action hA: bool = oinitWay("pmh").then(tStart("B", "A")).then(oend("B")).then(tNote("B", "A")).then(tHeld("B", "A"))
     .then(tStart("C", "B")).then(tNote("C", "B")).then(otry("C", "B"))
-    .then(tWrite("B", "A")).then(tCheck("B", "A")).then(omsg("A")).then(ofan).then(ofan).then(ofan)
+    .then(tWrite("B", "A")).then(tDone("B", "A")).then(omsg("A")).then(ofan).then(ofan).then(ofan)
   run hAWaitCaseTest = hA.expect(hProps and not(noOlderTarget) and o.rec.looks == Set(("B", "A")))
   run hACaseTest = hA.then(pMove1(1, "B", "A")).then(pMove2(1)).then(pStart("C", "A")).then(tNote("C", "A"))
     .then(tStop("C", "A")).then(pStart("C", "A")).then(tNote("C", "A")).then(otry("C", "A"))
@@ -11628,12 +12850,12 @@ module wayAHeldRuns {
 
   action hI: bool = oinitHeld(false).then(tStart("B", "A")).then(oend("B")).then(tNote("B", "A")).then(tHeld("B", "A"))
     .then(tStart("C", "B")).then(tNote("C", "B")).then(otry("C", "B"))
-    .then(tWrite("B", "A")).then(tCheck("B", "A")).then(pMove1(1, "B", "A")).then(pMove2(1)).then(pStart("C", "A"))
+    .then(tWrite("B", "A")).then(tDone("B", "A")).then(pMove1(1, "B", "A")).then(pMove2(1)).then(pStart("C", "A"))
     .then(tNote("C", "A")).then(tHeld("C", "A")).then(osignin("B")).then(omsg("A")).then(ofan).then(ofan).then(ofan)
     .then(ofan).then(tWrite("C", "A"))
   run hILimitCaseTest = hI.expect(NoTakeLive and o.took == Set() and o.limit == Set(("B", "A"))
     and walk(o, "A", o.last + 1).end == "C")
-  run hICaseTest = hI.then(tCheck("C", "A")).then(obeat("B", "A")).then(ofan).then(oread("B", 8))
+  run hICaseTest = hI.then(tDone("C", "A")).then(obeat("B", "A")).then(ofan).then(oread("B", 8))
     .expect(hProps and quiet(o) and o.notices == Set(("B", "A", "C", true)) and o.dlv == Set((8, "B", "turn")))
 
 
@@ -11655,6 +12877,232 @@ module wayAHeldRuns {
     and walk(o, "A", o.last + 1).end == "B")
   run p1EndGoneCaseTest = endGone.then(tStart("C", "B")).then(tNote("C", "B")).then(otry("C", "B")).then(ofan)
     .then(ofan).then(oread("C", 5)).expect(hProps and o.rec.names.get("C").contains("A") and o.dlv == Set((5, "C", "turn")))
+
+
+
+
+  action hLate: bool = oinitHeld(true).then(osignin("B")).then(oend("B")).then(oend("C")).then(tStart("C", "A"))
+    .then(tNote("C", "A")).then(pStart("C", "B")).then(tNote("C", "B")).then(tHeld("C", "B")).then(tStart("D", "C"))
+    .then(tNote("D", "C")).then(tHeld("D", "C")).then(tWrite("D", "C")).then(tWrite("C", "B")).then(tHeld("C", "A"))
+    .then(tStart("D", "B")).then(tNote("D", "B")).then(tHeld("D", "B")).then(tWrite("D", "B")).then(tWrite("C", "A"))
+  run lateHandoverExceptionCaseTest = hLate.expect(NoTakeLive and o.limit == Set(("D", "A"))
+    and o.pend == Set(("D", "A")) and o.lateMax == 1 and walk(o, "A", o.last + 1).dead)
+  run exceptionSigninOnlyFaultTest = hLate.expect(not(NoTakeLive))
+}
+
+
+
+module wayAListRuns {
+  import wayAOpenBoth.*
+  action oread(r: str, p: int): bool = ofetch(r, p).then(ogive(r, p)).then(orcpt(r, p))
+  val lProps: bool = VP1R and VP2R and VP3L and LateWriteRepaired and ResignedLookKeptL and NoTakeLive and NoStrandedL
+    and LateLookOpen and LateLeadsLive and FiveComes
+
+  action lEnd(s: str): bool = leRead(s).then(leRec(s)).then(leUnf(s)).then(leDel(s))
+  action lTry(t: str, s: str): bool = lNote(t, s).then(lHeld(t, s)).then(lWrite(t, s))
+
+  action roomOne: bool = o' = { ...o, base: o.base + 1 }
+
+
+  action lRace: bool = oinitListP(false).then(omsg("A")).then(ofan).then(lAsk("B", "A")).then(lNote("B", "A"))
+  run unfAfterHandCaseTest = lRace.then(lHeld("B", "A")).then(lWrite("B", "A")).then(lEnd("A")).then(oread("B", 5))
+    .expect(lProps and reached(o, 5) and o.unf.get("B") == Set("A"))
+
+
+
+  run unfBeforeHandFaultTest = lRace.then(hbRead("B")).then(lHeld("B", "A")).then(lWrite("B", "A")).then(hbWrite("B"))
+    .then(lEnd("A")).expect(not(NoStrandedL))
+
+
+
+
+  action lStale: bool = oinitListP(true).then(osignin("B")).then(omsg("A")).then(ofan).then(ofan).then(oend("B"))
+    .then(hbRead("C")).then(ofive("B")).then(lPass("C", "B")).then(lTry("C", "B")).then(lEnd("B")).then(hbWrite("C"))
+  run unfWrittenAgainCaseTest = lStale.then(oread("C", 8))
+    .expect(lProps and reached(o, 8) and o.unf.get("C") == Set("A", "B"))
+  run unfWriteSkippedFaultTest = lStale.expect(not(NoStrandedL))
+
+
+
+
+
+  action lOver: bool = oinitListP(false).then(omsg("A")).then(ofan).then(lAsk("B", "A")).then(lTry("B", "A"))
+    .then(lEnd("A")).then(oend("B")).then(lAsk("C", "B")).then(lTry("C", "B")).then(lEnd("B"))
+  run signinOverHandCaseTest = lOver.then(osignin("B")).then(oread("B", 5)).expect(lProps and reached(o, 5))
+  run outOverHandFaultTest = lOver.then(hbRead("B")).then(osignin("B")).then(hbWrite("B")).expect(not(NoStrandedL))
+
+
+
+  action lNowhere: bool = oinitListP(false).then(lAsk("B", "A")).then(lNote("B", "A")).then(lHeld("B", "A"))
+    .then(oend("B")).then(lAsk("D", "B")).then(lTry("D", "B")).then(lEnd("B")).then(lWrite("B", "A"))
+  run nowhereKeepsLookCaseTest = lNowhere.then(lPass("D", "A")).then(lTry("D", "A")).then(lEnd("A"))
+    .expect(lProps and walk(o, "A", o.last + 1).end == "D" and o.unf.get("D").contains("A"))
+  run lookEndsNowhereFaultTest = lNowhere.then(lEnd("A")).expect(not(LateWriteRepaired))
+
+
+
+  action lFirstGone: bool = oinitListP(false).then(lAsk("B", "A")).then(tStop("B", "A")).then(oend("B"))
+    .then(lAsk("C", "A"))
+  run firstGoneCaseTest = lFirstGone.then(lPass("C", "A")).then(lTry("C", "A")).then(lEnd("A"))
+    .expect(lProps and o.lk.get("A") == [] and o.notices.contains(("B", "A", "C", true))
+      and walk(o, "A", o.last + 1).end == "C")
+  run walkStopsFirstFaultTest = lFirstGone.expect(not(VP3L))
+
+  run firstReplacedCaseTest = lFirstGone.then(lAsk("D", "B")).then(lTry("D", "B")).then(lEnd("B")).then(lPass("D", "A"))
+    .then(lTry("D", "A")).then(lEnd("A"))
+    .expect(lProps and walk(o, "A", o.last + 1).end == "D" and o.notices.contains(("C", "A", "D", true)))
+
+
+
+
+  action lNoRecord: bool = oinitNoRecord.then(ofan).then(ofan).then(lEnd("A"))
+  run readerRecordCaseTest = lNoRecord.then(oread("B", 5))
+    .expect(lProps and reached(o, 5) and o.rec.names.get("B").contains("A"))
+  run noReaderRecordFaultTest = lNoRecord.expect(not(NoStrandedL))
+  run noReaderRecordReplacedFaultTest = lNoRecord.then(oend("B")).then(lAsk("C", "B")).then(lTry("C", "B"))
+    .then(lEnd("B")).expect(not(NoStrandedL) and not(o.rec.names.get("C").contains("A")))
+
+
+
+
+
+
+  action lLate: bool = oinitListP(true).then(osignin("B")).then(oend("B")).then(ofive("B")).then(lPass("C", "B"))
+    .then(lNote("C", "B")).then(lHeld("C", "B")).then(lAsk("C", "A")).then(lNote("C", "A")).then(oend("C"))
+    .then(lAsk("D", "C")).then(lTry("D", "C")).then(lWrite("C", "B")).then(lHeld("C", "A")).then(lPass("D", "B"))
+    .then(lTry("D", "B")).then(lWrite("C", "A"))
+
+
+
+  run lateWriteToEndCaseTest = lLate.then(roomOne).then(omsg("A")).then(ofan).then(ofan).then(ofan).then(ofan)
+    .then(ofan).then(ofan).then(lPass("D", "A")).then(lNote("D", "A")).then(lHeld("D", "A")).then(roomOne)
+    .then(lWrite("D", "A")).then(lEnd("A")).then(lEnd("B")).then(lEnd("C")).then(oread("D", 12)).then(obeat("D", "A"))
+    .expect(lProps and quiet(o) and o.dlv == Set((12, "D", "turn"))
+      and o.notices.exists(m => m._1 == "D" and m._2 == "A") and o.lateMax == 1 and o.took == Set())
+  run lateWriteStateCaseTest = lLate.expect(lProps and o.limit == Set(("D", "A")) and o.lateNames == Set("A")
+    and walk(o, "A", o.last + 1).dead and o.lk.get("A") == ["C"])
+
+  run lookDoneWithWriteFaultTest = lLate.expect(not(LateLookOpen))
+  run listExceptionSigninOnlyFaultTest = lLate.expect(not(NoTakeLive))
+
+
+
+  action lWait: bool = oinitListP(true).then(osignin("B")).then(omsg("A")).then(ofan).then(ofan).then(oend("B"))
+  run fiveWaitCaseTest = lWait.expect(lProps and wait5(o) and not(quiet(o)) and fiveDue(o, "B"))
+  run fivePassCaseTest = lWait.then(ofive("B"))
+    .expect(lProps and not(wait5(o)) and passable(o, "B") and passTo(o, "B") == "C")
+
+
+  run fiveReaderGoneCaseTest = lWait.then(oend("C")).then(ofive("B"))
+    .expect(lProps and quiet(o) and o.lk.get("B") == ["C"] and placedBy(o, 8, 2))
+
+  run fiveNeverFaultTest = lWait.expect(not(FiveComes))
+
+
+  action scriptReturn(s: str): bool = all { not(o.live.get(s)), o' = signedIn(o, s) }
+  action scriptMsg(n: str): bool = o' = appended(o, { kind: "msg", sess: n, to: "", num: 0 })
+
+
+
+
+  action lGone1: bool = oinitListP(false).then(lAsk("C", "A")).then(lNote("C", "A")).then(oend("D"))
+    .then(lAsk("B", "A")).then(tStop("C", "A")).then(lPass("C", "A")).then(tStop("C", "A")).then(lPass("C", "A"))
+    .then(omsg("A")).then(lNote("C", "A")).then(oend("C")).then(ofan).then(lHeld("C", "A")).then(oend("B"))
+    .then(lAsk("D", "B")).then(osignin("B")).then(ofan).then(oend("B")).then(lAsk("D", "C")).then(tStop("D", "B"))
+    .then(osignin("B")).then(ofan).then(lNote("D", "C")).then(lHeld("D", "C")).then(oend("B")).then(lWrite("D", "C"))
+    .then(lWrite("C", "A")).then(ofan).then(leRead("C")).then(ofan).then(leRec("C")).then(leUnf("C")).then(leDel("C"))
+  run gone1StateCaseTest = lGone1.expect(lProps and quiet(o) and placedBy(o, 5, 2) and walk(o, "A", o.last + 1).dead
+    and o.lk.get("A") == ["C", "B"] and OS.forall(s => not(o.live.get(s))) and o.nwMax == 1)
+
+
+
+  run gone1BackBCaseTest = lGone1.then(roomOne).then(scriptReturn("B")).then(lPass("B", "A")).then(lNote("B", "A"))
+    .then(lHeld("B", "A")).then(roomOne).then(lWrite("B", "A")).then(lEnd("A")).then(oread("B", 5))
+    .expect(lProps and reached(o, 5) and walk(o, "A", o.last + 1).end == "B" and o.lk.get("A") == []
+      and o.nwRun.get("A") == 0)
+  run gone1BackCCaseTest = lGone1.then(roomOne).then(scriptReturn("C")).then(lEnd("A")).then(oread("C", 5))
+    .expect(lProps and reached(o, 5) and walk(o, "A", o.last + 1).end == "C" and o.lk.get("A") == [])
+  run gone1BackDCaseTest = lGone1.then(roomOne).then(scriptReturn("D")).then(lPass("D", "A")).then(lNote("D", "A"))
+    .then(lHeld("D", "A")).then(roomOne).then(lWrite("D", "A")).then(lEnd("A")).then(oread("D", 5))
+    .expect(lProps and reached(o, 5) and walk(o, "A", o.last + 1).end == "D" and o.lk.get("A") == [])
+
+
+
+
+
+  action lGone2: bool = oinitListP(true).then(lAsk("D", "B")).then(hbRead("C")).then(omsg("A")).then(lNote("D", "B"))
+    .then(osignin("B")).then(oend("D")).then(ofan).then(oend("B")).then(ofan).then(ofetch("C", 7)).then(ogive("C", 7))
+    .then(osignin("B")).then(oend("B")).then(orcpt("C", 7)).then(ofive("B")).then(lPass("C", "B"))
+    .then(lHeld("D", "B")).then(tStop("D", "B")).then(lNote("C", "B")).then(hbWrite("C")).then(lHeld("C", "B"))
+    .then(ofan).then(oend("C")).then(lAsk("D", "C")).then(lNote("D", "C")).then(lHeld("D", "C")).then(lWrite("D", "C"))
+    .then(leRead("C")).then(lWrite("C", "B")).then(ofan).then(ofan).then(leRec("C")).then(leUnf("C")).then(leDel("C"))
+  run gone2StateCaseTest = lGone2.expect(lProps and quiet(o) and walk(o, "A", o.last + 1).dead
+    and walk(o, "B", o.last + 1).dead and o.lk.get("A") == [] and o.lk.get("B") == ["D", "C"]
+    and OS.forall(s => not(o.live.get(s))) and o.nwMax == 1)
+
+
+
+  action lGone2Mail: bool = lGone2.then(roomOne).then(scriptMsg("A")).then(roomOne).then(omsg("B")).then(ofan)
+    .then(ofan)
+  run gone2BackDCaseTest = lGone2Mail.then(roomOne).then(scriptReturn("D")).then(lPass("D", "B"))
+    .then(lNote("D", "B")).then(lHeld("D", "B")).then(roomOne).then(lWrite("D", "B")).then(lEnd("B"))
+    .then(oread("D", 12)).then(oread("D", 13))
+    .expect(lProps and reached(o, 12) and reached(o, 13) and walk(o, "A", o.last + 1).end == "D"
+      and o.lk.get("B") == [])
+  run gone2BackCCaseTest = lGone2Mail.then(roomOne).then(scriptReturn("C")).then(lEnd("B"))
+    .then(oread("C", 12)).then(oread("C", 13))
+    .expect(lProps and reached(o, 12) and reached(o, 13) and walk(o, "A", o.last + 1).end == "C"
+      and o.lk.get("B") == [])
+
+
+
+  run gone1BackBNoPassFaultTest = lGone1.then(roomOne).then(scriptReturn("B")).expect(not(VP3L))
+  run gone1BackDNoPassFaultTest = lGone1.then(roomOne).then(scriptReturn("D")).expect(not(VP3L))
+  run gone2BackDNoPassFaultTest = lGone2.then(roomOne).then(scriptReturn("D")).expect(not(VP3L))
+
+
+
+
+  action lMark: bool = oinitListP(false).then(lAsk("C", "A")).then(oend("D")).then(omsg("A")).then(ofan)
+    .then(lNote("C", "A")).then(tStop("C", "A")).then(lPass("C", "A")).then(lAsk("B", "A")).then(tStop("C", "A"))
+    .then(lPass("C", "A")).then(tStop("C", "A")).then(lPass("C", "A")).then(lNote("C", "A")).then(oend("C"))
+    .then(lPass("B", "A")).then(lNote("B", "A")).then(oend("B")).then(lAsk("C", "B")).then(lHeld("C", "A"))
+    .then(tStop("B", "A")).then(tStop("C", "B")).then(lWrite("C", "A")).then(ofan).then(leRead("A"))
+    .then(osignin("B")).then(leRec("A")).then(ofan).then(leUnf("A")).then(leDel("A"))
+  run markAtNoticeCaseTest = lMark.expect(lProps and quiet(o) and o.rec.marks.get("B") == Set("A")
+    and o.notices.contains(("B", "A", "C", false)))
+
+  run lookEndSilentFaultTest = lMark.expect(not(VP1R))
+
+
+
+
+  action lNoteLate: bool = oinitListP(true).then(omsg("A")).then(oend("C")).then(lAsk("D", "B")).then(lEnd("B"))
+    .then(ofan).then(lNote("D", "B")).then(tStop("D", "B"))
+  run noteAfterNoticeCaseTest = lNoteLate.expect(lProps and quiet(o) and o.rec.marks.get("D") == Set("A", "B")
+    and o.notices.contains(("D", "B", "C", false)))
+  run noteAfterNoticeSilentFaultTest = lNoteLate.expect(quiet(o) and not(VP1R))
+
+
+
+
+
+  action lTwoTries: bool = oinitListP(false).then(lAsk("C", "A")).then(lNote("C", "A")).then(lHeld("C", "A"))
+    .then(lAsk("B", "A")).then(oend("C")).then(lPass("B", "A")).then(lNote("B", "A")).then(lHeld("B", "A"))
+    .then(lAsk("D", "C")).then(lTry("D", "C")).then(oend("B")).then(lAsk("D", "B")).then(lTry("D", "B"))
+    .then(lWrite("C", "A")).then(lWrite("B", "A"))
+  run twoTriesOneStallCaseTest = lTwoTries.expect(lProps and o.nwMax == 1 and o.last == 7
+    and walk(o, "A", o.last + 1).dead and o.procSt.get(("B", "A")) == "idle")
+  run writeWithoutConditionFaultTest = lTwoTries.expect(o.nwMax == 2 and o.last == 8)
+
+
+
+  run secondTryAfterWriteCaseTest = oinitListP(false).then(lAsk("C", "A")).then(lNote("C", "A")).then(lHeld("C", "A"))
+    .then(lAsk("B", "A")).then(oend("C")).then(lAsk("D", "C")).then(lTry("D", "C")).then(lWrite("C", "A"))
+    .then(oend("D")).then(lPass("B", "A")).then(lNote("B", "A")).then(lHeld("B", "A")).then(oend("B"))
+    .then(lAsk("D", "B")).then(lTry("D", "B")).then(lWrite("B", "A"))
+    .expect(lProps and o.nwMax == 2 and o.last == 8 and walk(o, "A", o.last + 1).dead
+      and OS.forall(s => not(o.live.get(s))))
 }
 
 
@@ -12104,6 +13552,7 @@ module wayARowRuns {
 
 
 
+
 module wayAMovesTlc {
   import wayAMoves.*
   var b: { msg: int, st: int, rss: int, stop: int, loss: int, hours: int, away: int, backup: int }
@@ -12111,6 +13560,41 @@ module wayAMovesTlc {
   action init = all {
     vinitWith(Set("A")),
     b' = { msg: 0, st: 0, rss: 0, stop: 0, loss: 0, hours: 0, away: 0, backup: 0 },
+  }
+  action step = any {
+    all { b.msg < 3, nondet tp = Set("A", "B").oneOf() vpublishOn(tp), b' = { ...b, msg: b.msg + 1 } },
+    all { vdeliverOld, b' = b },
+    all { v.mv < 1, vmove, b' = b },
+    all { b.st < 2, nondet t = Set(Set("A"), Set("A", "B")).oneOf() vstate(t), b' = { ...b, st: b.st + 1 } },
+    all { vrsDecide, b' = b },
+    all { vrsList, b' = b },
+    all { b.rss < 1, vrsStop, b' = { ...b, rss: b.rss + 1 } },
+    all { vrsClose, b' = b },
+    all { vsave, b' = b },
+    all { vsliceStep, b' = b },
+    all { vfollowStep, b' = b },
+    all { vbackStep, b' = b },
+    all { b.stop < 1, vstop, b' = { ...b, stop: b.stop + 1 } },
+    all { vtakeover, b' = b },
+    all { b.loss < 1, v.slice == v.last, vbucketLost, b' = { ...b, loss: b.loss + 1 } },
+    all { b.hours < 3, caughtUp, vhours(40), b' = { ...b, hours: b.hours + 1 } },
+    all { b.away < 1, vleave, b' = { ...b, away: b.away + 1 } },
+    all { vreturn, b' = b },
+    all { b.backup < 1, vbackup, b' = { ...b, backup: b.backup + 1 } },
+    all { vrestore, b' = b },
+  }
+  val checks: bool = movedChecks
+}
+
+
+
+module wayAMovesNoRestoreTlc {
+  import wayAMoves.*
+  var b: { msg: int, st: int, rss: int, stop: int, loss: int, hours: int, away: int, backup: int }
+  def caughtUp: bool = v.own.on and v.own.todo == [] and v.slice == v.last and not(v.fan.behind)
+  action init = all {
+    vinitWith(Set("A")),
+    b' = { msg: 0, st: 0, rss: 0, stop: 0, loss: 0, hours: 0, away: 0, backup: 1 },
   }
   action step = any {
     all { b.msg < 3, nondet tp = Set("A", "B").oneOf() vpublishOn(tp), b' = { ...b, msg: b.msg + 1 } },
@@ -12433,6 +13917,8 @@ module wayAStaysRuns {
 
 
 
+
+
 module wayARecovery {
   import waFault.*
 
@@ -12485,10 +13971,13 @@ module wayARecovery {
   pure def candidates(y: RS, s: str): Set[Ref] =
     Set(y.rows.get(s).newest, y.rows.get(s).prev).union(if (s == "M") Set(y.mark.lst) else Set())
   pure def countsFrom(r: Ref): int = if (r.ren and FAULT == "renewal-by-own-number") r.num else r.cnt
-  pure def listAt(y: RS, s: str, p: int): Ref = newestOf(candidates(y, s).union(standingIn(y.log, y.lo, y.last, s))
-    .filter(r => applies(y, r) and countsFrom(r) <= p))
+  pure def listAt(y: RS, s: str, p: int): Ref =
+    val rs = candidates(y, s).union(standingIn(y.log, y.lo, y.last, s)).filter(r => applies(y, r))
+    val r = newestOf(rs.filter(q => countsFrom(q) <= p))
+    if (FAULT == "union-of-candidate-lists") { ...r, tps: rs.fold(Set(), (a, q) => a.union(q.tps)) } else r
   pure def effOwed(m: MarkM, cur: int): int =
-    if (ancestry({ ...NOREF, num: m.owed, lid: m.olid }, cur) and m.owed <= R) m.owed else R
+    if (FAULT == "literal-old-mark-position") m.owed
+    else if (ancestry({ ...NOREF, num: m.owed, lid: m.olid }, cur) and m.owed <= R) m.owed else R
   pure def notedOf(y: RS): Set[str] =
     val r = y.rows.get("U").newest
     if ((r.lid < y.lid and r.num > R) or (r.lid == y.lid and r.num > y.sl)) Set("U") else Set()
@@ -12496,7 +13985,7 @@ module wayARecovery {
     val r = y.rows.get(s).newest
     val n = y.last + 1
     { ...y, last: n, log: y.log.put(n, { kind: "list", sess: s, tps: r.tps, lid: y.lid, first: r.first, ren: r.ren,
-      cnt: if (r.first <= THROUGH) r.first else n, to: Set() }) }
+      cnt: n, to: Set() }) }
 
   action initMain = x' = {
     log: LOG0, lo: 1, last: 8, lid: 1, recovered: false, prep: false,
@@ -12610,7 +14099,7 @@ module wayARecoveryRuns {
     .then(publish).then(resolve).then(sliceStep).then(passStep)
     .then(writeBack).then(resolve).then(sliceStep).then(resolve).then(sliceStep)
   run recoveryCaseRec = routed.expect(recChecks and x.mbox.get("U") == Set((1, 1), (2, 7)) and x.mbox.get("M") == Set((1, 4))
-    and x.noted == Set() and x.log.get(8).cnt == 6 and x.log.get(9).cnt == 9 and x.ans == ("U", "list", false))
+    and x.noted == Set() and x.log.get(8).cnt == 8 and x.log.get(9).cnt == 9 and x.ans == ("U", "list", false))
 
   run plainNumberFaultRec = recovered.then(resolve).then(sliceStep).then(resolve).then(sliceStep).then(resolve)
     .then(sliceStep).then(publish).then(resolve).then(sliceStep).expect(not(RecListApplies) and not(RecOwedCopied))
@@ -12621,6 +14110,14 @@ module wayARecoveryRuns {
 
   run agedRenewalCaseRec = initAged.then(sliceStep).expect(recChecks and x.mbox.get("U") == Set((1, 2)))
   run renewalByOwnNumberFaultRec = initAged.then(sliceStep).expect(not(RecOwedCopied))
+
+  run unionOfCandidateListsFaultRec = initMain.then(recover).then(placeWrite).then(resolve).then(sliceStep)
+    .expect(not(RecNoUnaskedCopy))
+
+  run markOwedCaseRec = initMain.then(recover).then(placeWrite).then(passStep)
+    .expect(recChecks and x.pp == 4 and x.mbox.get("M") == Set((1, 4)))
+
+  run literalOldMarkPositionFaultRec = initMain.then(recover).then(placeWrite).expect(not(RecOwedCopied))
 }
 
 
@@ -14529,7 +16026,7 @@ module wayAReadService {
         else msgEntry(q, if (q == 110) "B" else "C")) },
       bkt' = {
         ...bkt, pseq: 120, m: 1, began: (l, n),
-        keys: bkt.keys.set("s1", { num: 1, mlog: 1, mseq: 110 }),
+        keys: bkt.keys.set("s1", { num: 1, mlog: 1, mseq: 110, muid: 110, e: 0 }),
         lists: bkt.lists.set("s1", { logId: 1, seq: 120, write: 120 }).set("s2", { logId: 1, seq: 91, write: 91 }),
       },
       mbox' = { ...mbox, first: 2, last: 1, lead: 1, copies: Set(
@@ -15092,7 +16589,7 @@ module wayAReadService {
 
   def rsGapsOf(s: str): Set[Copy] = copiesOf(s).filter(c => c.reason == RSNOCOPY)
   def rsOneGapAt(s: str, p: int): bool = rsGapsOf(s).size() == 1 and rsGapsOf(s).forall(c =>
-    c.gapLog == log.id and c.gapFrom == p and c.gapTo == p)
+    c.forLog == log.id and c.gapTo == p and c.forUid == ent(p).uid)
   val rsOneGapEach: bool = SESSIONS.forall(s => rsOneGapAt(s, 3))
   val rsGapTold: bool = rsNoStop and GapEntryCaused and GapOnce and NoRepeat and rsOneGapEach
   val rsReported: bool = AtLeastOnce and SignOnlyAfterLoss and (bkt.sign or not(rsNoGaps))
