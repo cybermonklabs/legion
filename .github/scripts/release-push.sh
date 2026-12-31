@@ -970,8 +970,8 @@ case "$command" in
     # commit pushes nothing. The push sends no object: origin's branch already holds the commit.
     [ $# -eq 4 ] || fail_error "usage: release-push.sh push-tag <tag> <commit> <branch>"
     tag=$2 commit=$3 branch=$4
-    [[ $branch =~ ^release/legion-envoy-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
-      fail_error "the branch $(quote_all "$branch") is no release/legion-envoy-v<MAJOR>.<MINOR>"
+    [[ $branch =~ ^release/legion-envoy-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$ ]] ||
+      fail_error "the branch $(quote_all "$branch") is no release/legion-envoy-<MAJOR>.<MINOR>.x"
     [[ $tag == "$pin_tag_prefix${BASH_REMATCH[1]}.${BASH_REMATCH[2]}."* && $tag =~ \.[1-9][0-9]*$ ]] &&
       is_plain_version "${tag#"$pin_tag_prefix"}" ||
       fail_error "the tag $(quote_all "$tag") is no patch release of $branch"

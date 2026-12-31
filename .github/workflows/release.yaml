@@ -23,7 +23,7 @@ on:
         type: string
       release_branch:
         description: >-
-          To release a repair: the branch release/legion-envoy-v<MAJOR>.<MINOR> that holds source_commit. The run
+          To release a repair: the branch release/legion-envoy-<MAJOR>.<MINOR>.x that holds source_commit. The run
           checks the branch, builds the Listener images and archives, and tags and signs them as the next patch.
         type: string
 
@@ -83,7 +83,7 @@ jobs:
           printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           printf "Workflow revision: \`%s\`\n\nImage source: \`%s\`\n" "$GITHUB_WORKFLOW_SHA" "$SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
-  # A run from main with release_branch builds a repair from release/legion-envoy-v<MAJOR>.<MINOR>:
+  # A run from main with release_branch builds a repair from release/legion-envoy-<MAJOR>.<MINOR>.x:
   # every commit after the minor's .0 tag must be a reviewed pull request whose ci passed.
   release_branch_check:
     needs: image_source

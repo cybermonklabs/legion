@@ -30,7 +30,7 @@ SH
 chmod +x "$work/bin/gh"
 export PATH="$work/bin:$PATH" GH_CALLS="$work/gh-calls"
 
-branch=release/legion-envoy-v59.3
+branch=release/legion-envoy-59.3.x
 origin=$work/origin.git
 seed=$work/seed
 git init -q --bare -b main "$origin"
@@ -126,9 +126,9 @@ git -C "$seed" tag -d -q legion-envoy-v59.3.1
 
 echo "case: the branch, the commit and the base tag"
 fresh shape
-run check release/legion-envoy-59.3.x "$r2"
-check "a branch outside release/legion-envoy-v<MAJOR>.<MINOR>: refused" "$(refused 'the branch must be')"
-run check release/legion-envoy-v59.03 "$r2"
+run check release/legion-envoy-v59.3 "$r2"
+check "a branch outside release/legion-envoy-<MAJOR>.<MINOR>.x: refused" "$(refused 'the branch must be')"
+run check release/legion-envoy-59.03.x "$r2"
 check "a minor with a leading zero: refused" "$(refused 'the branch must be')"
 run check "$branch" "${r2^^}"
 check "an uppercase commit: refused" "$(refused 'the commit must be a full lowercase')"
@@ -136,14 +136,14 @@ run check "$branch" "$main_after"
 check "a commit the branch does not hold: refused" "$(refused "$branch (at $r2) does not hold $main_after")"
 run check "$branch" "$base"
 check "the base tag's own commit: refused" "$(refused "$base is legion-envoy-v59.3.0 itself")"
-run check release/legion-envoy-v59.4 "$r2"
+run check release/legion-envoy-59.4.x "$r2"
 check "a minor with no .0 tag: refused" "$(refused 'origin has no tag legion-envoy-v59.4.0')"
-git -C "$origin" update-ref refs/heads/release/legion-envoy-v59.5 "$r2"
+git -C "$origin" update-ref refs/heads/release/legion-envoy-59.5.x "$r2"
 git -C "$origin" update-ref refs/tags/legion-envoy-v59.5.0 "$main_after"
-run check release/legion-envoy-v59.5 "$r2"
+run check release/legion-envoy-59.5.x "$r2"
 check "a base tag that is not an ancestor: refused" "$(refused "legion-envoy-v59.5.0 ($main_after) is not an ancestor of $r2")"
-git -C "$origin" update-ref -d refs/heads/release/legion-envoy-v59.5
-run check release/legion-envoy-v59.6 "$r2"
+git -C "$origin" update-ref -d refs/heads/release/legion-envoy-59.5.x
+run check release/legion-envoy-59.6.x "$r2"
 check "a branch origin lacks: refused" "$(refused 'origin has no tag legion-envoy-v59.6.0')"
 
 echo "case: each commit is a reviewed squash merge whose ci passed"

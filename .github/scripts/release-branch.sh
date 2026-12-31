@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Checks a release branch of the Envoy Listener family before release.yaml, run from main, builds
-# and signs one of its commits. A release branch is release/legion-envoy-v<MAJOR>.<MINOR>. It starts
+# and signs one of its commits. A release branch is release/legion-envoy-<MAJOR>.<MINOR>.x. It starts
 # at the tag legion-envoy-v<MAJOR>.<MINOR>.0 and takes repairs only through reviewed pull requests.
 #
 #   release-branch.sh check <branch> <commit>
 #     Run before any build. Exits 0 and prints commit=, branch=, base_tag=, version= and tag= when:
-#     - <branch> is release/legion-envoy-v<MAJOR>.<MINOR> and holds <commit>;
+#     - <branch> is release/legion-envoy-<MAJOR>.<MINOR>.x and holds <commit>;
 #     - the base tag legion-envoy-v<MAJOR>.<MINOR>.0 is an ancestor of <commit>;
 #     - each commit from the base tag to <commit>, first parent only, has one parent and is the
 #       squash merge of a merged pull request into <branch> that a user other than its author
@@ -43,8 +43,8 @@ esac
 branch=$2
 commit=$3
 number='(0|[1-9][0-9]*)'
-[[ $branch =~ ^release/legion-envoy-v$number\.$number$ ]] ||
-  refuse "the branch must be release/legion-envoy-v<MAJOR>.<MINOR>, not $(printf '%q' "$branch")"
+[[ $branch =~ ^release/legion-envoy-$number\.$number\.x$ ]] ||
+  refuse "the branch must be release/legion-envoy-<MAJOR>.<MINOR>.x, not $(printf '%q' "$branch")"
 minor=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || refuse 'the commit must be a full lowercase commit SHA'
 prefix=legion-envoy-v$minor.
