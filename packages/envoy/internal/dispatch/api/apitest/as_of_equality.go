@@ -446,6 +446,25 @@ func MeInboxWindow(_ asof.Cut, then, asOf any) []string {
 	return problems
 }
 
+// WholePageWindow checks that a page which holds a whole list counts the elements it holds. A
+// document removed since the cut leaves the page and its total, so the total read at the cut is set
+// to the elements left of it.
+func WholePageWindow(_ asof.Cut, then, asOf any) []string {
+	held := func(doc any) (map[string]any, json.Number) {
+		page, _ := doc.(map[string]any)
+		items, _ := page["items"].([]any)
+		return page, json.Number(strconv.Itoa(len(items)))
+	}
+	if page, count := held(then); page != nil {
+		page["total"] = count
+	}
+	page, count := held(asOf)
+	if page["total"] != count {
+		return []string{fmt.Sprintf("/total is %v as of the cut, want %s, the elements of a page that holds the whole list", page["total"], count)}
+	}
+	return nil
+}
+
 func NamesInstant(raw string, instant time.Time) bool {
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
 	return err == nil && parsed.Equal(instant)

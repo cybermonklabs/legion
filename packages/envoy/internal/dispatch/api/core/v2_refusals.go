@@ -59,6 +59,19 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	)
 }
 
+var (
+	AsOfUnreadableRefusal      = apicode.Refusal{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf}
+	FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
+)
+
+// DocumentAtACutRefusals adds the refusals of an /api/v2 row that reads documents and answers a past
+// time: DocumentRefusals, an as_of it cannot read, and a version that stores nothing.
+func DocumentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentRefusals(append(more, AsOfUnreadableRefusal,
+		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
+}
+
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
 }

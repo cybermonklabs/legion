@@ -117,7 +117,7 @@ func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	return text, &listed, nil
 }
 
-func (s *Server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+func (s *Server) artifactBlocksAtTheCut(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
 	stored, _, digests, err := s.versionAtTheCut(ctx, artifactID, 0, blockDigestsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
@@ -130,7 +130,7 @@ func (s *Server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) 
 	if err != nil {
 		return nil, err
 	}
-	blocksAtTheCut(ctx, rendered, blocks, digests, "")
+	blocksAtTheCut(ctx, rendered, blocks, digests, place)
 	return blocks, nil
 }
 

@@ -30,9 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, own or inherited, which an entry of no priority leaves out. Entries " +
 			"are newest first by at, ids breaking ties; total counts the entries the query keeps. Dispatch-As-Of " +
-			"gives the time of the answer. as_of reads " +
-			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). " +
-			meInboxAtACut,
+			"gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
 		Resource: "inbox", Kind: core.KindReportForAPI,
 		Query: meInboxQuery{},
@@ -53,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
-			{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf},
+			core.AsOfUnreadableRefusal,
 		},
 		RefusalForm: core.RefusalProblem,
 	}
