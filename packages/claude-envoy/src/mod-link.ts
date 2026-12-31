@@ -609,6 +609,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       answer([])
       return
     }
+    if (places.size > 1) queued.length = 0
     leaveOthers()
     const { apartSince, polls } = seat.holder
     if (queued.length > 0 && apartSince === undefined) {
