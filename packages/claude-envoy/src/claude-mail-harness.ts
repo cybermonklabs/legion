@@ -163,6 +163,7 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
       )
     },
     async mayHaveSeen(identity) {
+      if (runtime.mayBeRepeat(identity)) return true
       const take = openTake(await runtime.read(), identity, runtime.now())
       if (take === undefined) return false
       const lines = await runtime.takenLines()

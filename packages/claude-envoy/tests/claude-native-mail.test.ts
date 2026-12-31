@@ -207,6 +207,27 @@ test("a person's message runs as their turn, is accepted once, and does not run 
   expect(await machine.shown()).toBe(1)
 })
 
+test("a person's message that a killed process handed over and lost shows once more, and says that it may be a repeat", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const { envoy, process } = await startNative({ machine })
+  process.harness("took it and lost its row")
+  void envoy.library.give("m-1", raw)
+  await until("Claude Code to hold the message", process.holds)
+  await process.kill()
+  expect(await machine.texts()).toEqual([])
+
+  machine.dispatch = new RecordedDispatch(machine.dispatch)
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-1", raw)).toBe("handled")
+  const [text, ...others] = await machine.texts()
+  expect(text).toContain(WORDS)
+  expect(text?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+  expect(others).toEqual([])
+  expect(await next.envoy.library.give("m-1", raw)).toBe("handled-before")
+})
+
 test.each([
   { what: "a side question", mail: { mode: "btw" }, answer: sideAnswer(WORDS), runs: 0 },
   { what: "a command", mail: { body: "/cost" }, answer: "it ran", runs: 1 },
