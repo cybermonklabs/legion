@@ -152,6 +152,9 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 		return err
 	}
 	defer unix.Close(dir)
+	if err := c.activateRetirementQueue(dir); err != nil {
+		c.log("retire-index: record activation of %q: %v", queue, err)
+	}
 	lease, err := lockRetirementEntry(dir, "owner-"+checkoutHash(view)+".lock", true)
 	if err != nil {
 		return fmt.Errorf("claim retirement owner for %q: %w", view, err)

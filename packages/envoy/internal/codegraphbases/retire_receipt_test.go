@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,5 +180,167 @@ esac
 			t.Log(logs.String())
 			assertLegacyIndex(t, index, true)
 		})
+	}
+}
+
+// TestRetirementDeadlineStartsAtTheLastClose checks spec line 667: a deletion's
+// deadline is one hour after the last close of the index, and one hour after the
+// first eligible observation for an index already closed when the queue was
+// activated. A read-write SQLite close removes the -wal and -shm files, so the
+// index directory's modification time is that close. The activation record ties
+// the queue's filesystem time to the retirement clock. The index directory times
+// are in 2100, after the change time of every entry that the test leaves alone.
+func TestRetirementDeadlineStartsAtTheLastClose(t *testing.T) {
+	retirementClock := func(hour, minute int) time.Time {
+		return time.Date(2000, time.January, 2, hour, minute, 0, 0, time.UTC)
+	}
+	filesystem := func(hour, minute int) time.Time {
+		return time.Date(2100, time.January, 2, hour, minute, 0, 0, time.UTC)
+	}
+	const activated = `{"activatedAt":"2000-01-02T01:00:00Z","filesystemTime":"2100-01-02T01:00:00Z"}`
+	activate := func(t *testing.T, c Consumer, record string) {
+		t.Helper()
+		lifecycleWrite(t, filepath.Join(c.Root, pendingDeletions, "activation.json"), record+"\n")
+	}
+	closeIndex := func(t *testing.T, index string, readOnly bool, at time.Time) {
+		t.Helper()
+		if !readOnly {
+			for _, suffix := range []string{"-wal", "-shm"} {
+				if err := os.Remove(filepath.Join(index, legacyDatabase+suffix)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.Chtimes(index, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkReceipt := func(t *testing.T, pending, eligible, deadline string) {
+		t.Helper()
+		record, err := readJSONFile[pendingIndexDeletion](pending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := record.EligibleAt.UTC().Format(time.RFC3339); got != eligible {
+			t.Errorf("first eligibility = %s, want %s", got, eligible)
+		}
+		if got := record.Deadline.UTC().Format(time.RFC3339); got != deadline {
+			t.Errorf("deadline = %s, want %s", got, deadline)
+		}
+	}
+	for _, tc := range []struct {
+		name, activation string
+		readOnly         bool
+		closed           time.Time
+		deadline         string
+	}{
+		{"read-write close after activation", activated, false, filesystem(3, 0), "2000-01-02T04:00:00Z"},
+		{"read-write close before activation", activated, false, filesystem(0, 30), "2000-01-02T05:30:00Z"},
+		{"read-only close after activation", activated, true, filesystem(3, 0), "2000-01-02T05:30:00Z"},
+		{"read-write close after an unreadable activation", `{"activatedAt":"2000-01-02T01:00:00Z"}`, false, filesystem(3, 0), "2000-01-02T05:30:00Z"},
+	} {
+		t.Run("enqueue after a "+tc.name, func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			fake := clocktest.New(retirementClock(1, 0))
+			c.retirementClock = fake
+			activate(t, c, tc.activation)
+			closeIndex(t, index, tc.readOnly, tc.closed)
+			fake.Advance(3*time.Hour + 30*time.Minute)
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			checkReceipt(t, retirePendingFile(c, checkout), "2000-01-02T04:30:00Z", tc.deadline)
+			lifecycleExists(t, filepath.Join(index, legacyDatabase), true)
+		})
+	}
+	t.Run("owner after a read-write close that followed the enqueue", func(t *testing.T) {
+		c, checkout, index, _ := retireFixture(t)
+		fake := clocktest.New(retirementClock(1, 0))
+		c.retirementClock = fake
+		activate(t, c, activated)
+		reader := lifecycleFlock(t, index, unix.LOCK_SH)
+		if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+			t.Fatal(err)
+		}
+		pending := retirePendingFile(c, checkout)
+		if record, err := readJSONFile[pendingIndexDeletion](pending); err != nil || !record.EligibleAt.IsZero() || !record.Deadline.IsZero() {
+			t.Fatalf("premise: the receipt queued under a reader has a deadline: %+v, %v", record, err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+		closeIndex(t, index, false, filesystem(3, 0))
+		fake.Advance(2*time.Hour + 15*time.Minute)
+		c.CodeGraph = lifecycleCLI(t, `
+if [ "$1" = retirement-verifier ]; then
+	[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
+	while IFS= read -r request; do
+		printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"
+	done
+else
+	[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
+	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		done := make(chan error, 1)
+		go func() { done <- c.RunRetirementOwner(ctx, "fixture", nil) }()
+		awaitRetirementState(t, "the owner starts the deadline", func() (string, bool) {
+			record, err := readJSONFile[pendingIndexDeletion](pending)
+			return fmt.Sprintf("deadline %s, %v", record.Deadline, err), err == nil && !record.Deadline.IsZero()
+		})
+		stop()
+		if err := awaitRetirementPass(t, "the owner to stop", done); err != nil {
+			t.Fatal(err)
+		}
+		checkReceipt(t, pending, "2000-01-02T03:15:00Z", "2000-01-02T04:00:00Z")
+		lifecycleExists(t, filepath.Join(index, legacyDatabase), true)
+	})
+}
+
+// TestRetirementQueueRecordsItsActivationOnce checks that the first retirement
+// entry point records when the design was activated, on the retirement clock and
+// on the queue's filesystem clock, and that later entry points keep that record.
+func TestRetirementQueueRecordsItsActivationOnce(t *testing.T) {
+	c, checkout, _, _ := retireFixture(t)
+	fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
+	c.retirementClock = fake
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(c.Root, pendingDeletions, "activation.json")
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		ActivatedAt    time.Time `json:"activatedAt"`
+		FilesystemTime time.Time `json:"filesystemTime"`
+	}
+	if err := json.Unmarshal(first, &record); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := record.ActivatedAt.UTC().Format(time.RFC3339); got != "2000-01-02T01:00:00Z" {
+		t.Errorf("activation on the retirement clock = %s, want 2000-01-02T01:00:00Z", got)
+	}
+	if record.FilesystemTime.IsZero() || record.FilesystemTime.After(info.ModTime()) {
+		t.Errorf("activation on the filesystem clock = %s, want the record's creation, no later than its write at %s", record.FilesystemTime, info.ModTime())
+	}
+	fake.Advance(time.Hour)
+	if err := c.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := c.RunRetirementOwner(stopped, "fixture", nil); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := os.ReadFile(path); err != nil || !bytes.Equal(again, first) {
+		t.Fatalf("a later entry point rewrote the activation record:\nbefore: %s\nafter: %s (%v)", first, again, err)
 	}
 }
