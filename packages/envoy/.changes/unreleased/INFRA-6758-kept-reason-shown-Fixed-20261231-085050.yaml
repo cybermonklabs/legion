@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a request for changes sent again with Retry lands while the reader has changed its reason, the card now shows the changed reason under the recorded answer, to copy, and says that the answer was recorded with the words sent and the changed words were not sent. Before, the changed reason was kept but nothing showed it until the card was drawn again.
-time: 2026-12-31T08:50:50Z
-custom:
-  Issue: INFRA-6758
