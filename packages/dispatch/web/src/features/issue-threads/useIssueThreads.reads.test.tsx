@@ -51,7 +51,11 @@ import type {
   MyReplyThreadRow,
   UserIssueState,
 } from "../../api/types";
+import { composerNameOf } from "../conversation/composer-names";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { INBOX_REPLY_BOX } from "../inbox/ReadingView";
+import { threadSendKey } from "../inbox/ThreadBody";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
@@ -2840,12 +2844,12 @@ async function drawKeyedThreads(
     title: ISSUE.title,
   } as unknown as IssueDetails);
   client.setQueryData(["subscribers", ISSUE.key], []);
-  const readThread = (id: string) => {
+  const threadRead = (id: string): CommentRead => {
     const read = commentBody as unknown as CommentRead;
-    client.setQueryData(commentQuery(id).queryKey, {
-      ...read,
-      comment: { ...read.comment, id, issue_key: ISSUE.key },
-    });
+    return { ...read, comment: { ...read.comment, id, issue_key: ISSUE.key } };
+  };
+  const readThread = (id: string) => {
+    client.setQueryData(commentQuery(id).queryKey, threadRead(id));
   };
   for (const id of ["c-5", "c-4", "c-3", "c-old"]) if (!unread.includes(id)) readThread(id);
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([...asks], false));
@@ -2871,6 +2875,7 @@ async function drawKeyedThreads(
   );
   if (record === undefined || width >= 1_000) await rowDrawn("reply:c-3");
   return {
+    client,
     editLabels,
     focused: () =>
       document.activeElement?.getAttribute("data-inbox-row") ??
@@ -2882,6 +2887,7 @@ async function drawKeyedThreads(
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
     },
     setPriority,
+    threadRead,
     user: userEvent.setup(),
   };
 }
@@ -3005,11 +3011,11 @@ test("a reply box that comes late takes the caret only from the reader who still
     act(() => row.focus());
     await user.keyboard("r");
     expect(page.opened()).toEqual(openThread("c-4"));
-    await user.keyboard("jk");
+    await user.keyboard("{Escape}jk");
     expect(page.opened()).toEqual(openThread("c-4"));
     expect(page.focused()).toBe("reply:c-4");
     page.readThread("c-4");
-    await screen.findByRole("textbox", { name: "Reply" });
+    await replyBoxDrawn();
     expect(page.focused(), "after a walk away and back").toBe("reply:c-4");
   } finally {
     held.mockRestore();
@@ -3024,9 +3030,9 @@ test("r on a thread whose read is slow puts the caret in its reply box once it i
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
     await page.user.keyboard("r");
-    expect(page.focused()).toBe("reply:c-4");
+    expect(page.focused()).not.toBe("reply:c-4");
     page.readThread("c-4");
-    const box = await screen.findByRole("textbox", { name: "Reply" });
+    const box = await replyBoxDrawn();
     await waitFor(() => expect(document.activeElement).toBe(box));
   } finally {
     held.mockRestore();
@@ -3122,6 +3128,366 @@ test("a reply box that comes late leaves the caret of a reader who went to the s
     page.restore();
   }
 });
+
+function replyBox(): HTMLTextAreaElement | null {
+  return document.querySelector<HTMLTextAreaElement>(INBOX_REPLY_BOX);
+}
+
+function replyBoxDrawn(): Promise<HTMLTextAreaElement> {
+  return waitFor(() => {
+    const box = replyBox();
+    if (box === null) throw new Error("the reply box is not drawn yet");
+    return box;
+  });
+}
+
+function searchBox(): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>("searchbox", { name: "Search threads" });
+}
+
+function searchText(): string {
+  return (
+    document.querySelector<HTMLInputElement>("[data-issue-threads-head] input[type='search']")
+      ?.value ?? ""
+  );
+}
+
+function draftOf(client: QueryClient, threadId: string): string | undefined {
+  return unsentDraftsOf(client).read(composerNameOf(threadSendKey(threadId)))?.body;
+}
+
+function heldField(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("[data-text-hold]");
+}
+
+const SLOW_LAYOUTS = [
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+];
+
+test.each(SLOW_LAYOUTS)(
+  "r on a thread whose read is slow, $layout, takes the letters typed at once into its reply box and no key of the page",
+  async ({ width }) => {
+    const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    const page = await drawKeyedThreads(width, { unread: ["c-5"] });
+    try {
+      await page.user.keyboard("j");
+      await page.user.keyboard("rhalf a reply");
+      expect(replyBox()).toBeNull();
+      page.readThread("c-5");
+      const box = await replyBoxDrawn();
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe("half a reply");
+      expect(box.selectionStart).toBe("half a reply".length);
+      expect(searchText()).toBe("");
+      expect(page.editLabels).not.toHaveBeenCalled();
+      expect(page.setPriority).not.toHaveBeenCalled();
+      expect(page.opened()).toEqual(openThread("c-5"));
+      expect(heldField()).toBeNull();
+    } finally {
+      held.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+test.each(SLOW_LAYOUTS)(
+  "the letters typed after r on a slow thread go after the words of its stored draft, $layout",
+  async ({ width }) => {
+    const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    const page = await drawKeyedThreads(width, { unread: ["c-5"] });
+    try {
+      unsentDraftsOf(page.client).write(composerNameOf(threadSendKey("c-5")), {
+        body: "Earlier words",
+        replacement: "",
+      });
+      await page.user.keyboard("jr and more");
+      page.readThread("c-5");
+      const box = await replyBoxDrawn();
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe("Earlier words and more");
+      expect(box.selectionStart).toBe(box.value.length);
+      await page.user.keyboard("!");
+      expect(box.value).toBe("Earlier words and more!");
+      expect(draftOf(page.client, "c-5")).toBe("Earlier words and more!");
+    } finally {
+      held.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+test("letters held for a slow thread stay out of the search box the reader clicks into, and out of the thread", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    const { user } = page;
+    await user.keyboard("jrha");
+    await user.click(searchBox());
+    await user.keyboard("xy");
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(searchBox());
+    expect(searchBox().value).toBe("xy");
+    expect(box.value).toBe("");
+    expect(draftOf(page.client, "c-5")).toBeUndefined();
+    expect(heldField()).toBeNull();
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("Escape drops the letters held in the first second, f then reaches the search box, and r again on that thread starts empty", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    const { user } = page;
+    await user.keyboard("jrha{Escape}");
+    expect(page.focused()).toBe("reply:c-5");
+    await user.keyboard("fxy");
+    expect(document.activeElement).toBe(searchBox());
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(searchBox());
+    expect(searchBox().value).toBe("xy");
+    expect(box.value).toBe("");
+    await user.clear(searchBox());
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("reply:c-5");
+    await user.keyboard("r");
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("");
+    expect(draftOf(page.client, "c-5")).toBeUndefined();
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("letters held for a slow thread do not follow the reader to another row, and are not in either thread", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    const { user } = page;
+    await user.keyboard("jrha");
+    await user.click(await rowDrawn("reply:c-3"));
+    expect(page.opened()).toEqual(openThread("c-3"));
+    const other = await replyBoxDrawn();
+    page.readThread("c-5");
+    await afterFrameAndTasks();
+    expect(page.focused()).toBe("reply:c-3");
+    expect(other.value).toBe("");
+    await user.click(await rowDrawn("reply:c-5"));
+    expect(page.opened()).toEqual(openThread("c-5"));
+    await waitFor(() => expect(replyBox()).not.toBe(other));
+    expect((await replyBoxDrawn()).value).toBe("");
+    expect(draftOf(page.client, "c-5")).toBeUndefined();
+    expect(draftOf(page.client, "c-3")).toBeUndefined();
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test.each(SLOW_LAYOUTS)(
+  "Ctrl+Enter and Cmd+Enter among the letters held for a slow thread send nothing, and the box gets every letter, $layout",
+  async ({ width }) => {
+    const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    const createComment = spyOn(api, "createComment");
+    const page = await drawKeyedThreads(width, { unread: ["c-5"] });
+    try {
+      await page.user.keyboard("jrhalf{Control>}{Enter}{/Control}{Meta>}{Enter}{/Meta} done");
+      page.readThread("c-5");
+      const box = await replyBoxDrawn();
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe("half done");
+      expect(createComment).not.toHaveBeenCalled();
+    } finally {
+      createComment.mockRestore();
+      held.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+test.each(SLOW_LAYOUTS)(
+  "a long text typed and a text pasted while a slow thread's reply box is coming arrive whole, $layout",
+  async ({ width }) => {
+    const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    const page = await drawKeyedThreads(width, { unread: ["c-5"] });
+    const typed = "a long reply that goes on and on ".repeat(10);
+    const pasted = "\nA pasted line with 1 2 3 and j k f l in it.";
+    try {
+      await page.user.keyboard("jr");
+      await page.user.keyboard(typed);
+      await page.user.paste(pasted);
+      page.readThread("c-5");
+      const box = await replyBoxDrawn();
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe(typed + pasted);
+      expect(box.selectionStart).toBe(box.value.length);
+      expect(searchText()).toBe("");
+      expect(page.editLabels).not.toHaveBeenCalled();
+      expect(page.setPriority).not.toHaveBeenCalled();
+      expect(heldField()).toBeNull();
+    } finally {
+      held.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+test("Tab drops the letters held in the first second, and the reply box comes empty without the caret", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    await page.user.keyboard("jrha{Tab}");
+    expect(heldField()).toBeNull();
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await afterFrameAndTasks();
+    expect(box.value).toBe("");
+    expect(document.activeElement).not.toBe(box);
+    expect(draftOf(page.client, "c-5")).toBeUndefined();
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("an arrow key right after r, with nothing typed yet, leaves the held letters to the page: it walks to the next row, and the first thread's box gets no letter", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    await page.user.keyboard("jr");
+    expect(heldField()).toHaveFocus();
+    await page.user.keyboard("{ArrowDown}");
+    expect(heldField()).toBeNull();
+    expect(page.focused()).toBe("reply:c-4");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await page.user.keyboard("{ArrowUp}");
+    expect(page.focused()).toBe("reply:c-5");
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await afterFrameAndTasks();
+    expect(box.value).toBe("");
+    expect(document.activeElement).not.toBe(box);
+    expect(draftOf(page.client, "c-5")).toBeUndefined();
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("an arrow key among letters already held moves the caret in them and keeps them for the thread", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    await page.user.keyboard("jrha{ArrowDown}{ArrowUp}lf");
+    expect(heldField()).toHaveValue("half");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(box.value).toBe("half");
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test.each(SLOW_LAYOUTS)(
+  "letters held for a thread whose read fails go into its draft, the keys work again, and Retry shows them in its reply box, $layout",
+  async ({ width }) => {
+    const refused = Promise.withResolvers<never>();
+    const read = spyOn(api, "getComment").mockReturnValue(refused.promise);
+    const page = await drawKeyedThreads(width, { unread: ["c-5"] });
+    try {
+      unsentDraftsOf(page.client).write(composerNameOf(threadSendKey("c-5")), {
+        body: "First",
+        replacement: "",
+      });
+      await page.user.keyboard("jrhalf");
+      read.mockResolvedValue(page.threadRead("c-5"));
+      await act(async () => {
+        refused.reject(new ApiError(500, { error: "The read failed." }));
+        await refused.promise.catch(() => {});
+        await afterFrameAndTasks();
+      });
+      await screen.findByText("Could not load this thread.");
+      await waitFor(() => expect(draftOf(page.client, "c-5")).toBe("First half"));
+      expect(heldField()).toBeNull();
+      expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+      await page.user.keyboard("r");
+      expect(heldField(), "r on a thread that cannot take a reply now").toBeNull();
+      await page.user.click(screen.getByRole("button", { name: "Retry" }));
+      const box = await replyBoxDrawn();
+      expect(box.value).toBe("First half");
+    } finally {
+      read.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+// SLOW(>=1s): it waits for the held letters to show.
+test("letters held past a second show over the thread's opening place, and a click elsewhere keeps them in the thread's draft", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    const { user } = page;
+    await user.keyboard("jrhalf");
+    expect(heldField()?.getAttribute("data-text-hold")).toBe("");
+    await waitFor(() => expect(heldField()?.getAttribute("data-text-hold")).toBe("shown"), {
+      timeout: 2_000,
+    });
+    expect(heldField()).toHaveValue("half");
+    expect(heldField()).toHaveFocus();
+    await user.click(searchBox());
+    expect(heldField()).toBeNull();
+    expect(draftOf(page.client, "c-5")).toBe("half");
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    expect(box.value).toBe("half");
+    expect(document.activeElement).toBe(searchBox());
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+// SLOW(>=1s): it waits for the held letters to show.
+test.each([
+  { focus: "reply:c-5", layout: "beside the list, goes to its row", width: 1_440 },
+  { focus: "TEXTAREA", layout: "in the single-item layout, keeps the caret", width: 700 },
+])(
+  "Escape in the held letters once they show does what it does in the reply box, $layout, and keeps the words",
+  async ({ focus, width }) => {
+    const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    const page = await drawKeyedThreads(width, { unread: ["c-5"] });
+    try {
+      const { user } = page;
+      await user.keyboard("jrhalf");
+      await waitFor(() => expect(heldField()?.getAttribute("data-text-hold")).toBe("shown"), {
+        timeout: 2_000,
+      });
+      await user.keyboard("{Escape}");
+      expect(page.focused()).toBe(focus);
+      page.readThread("c-5");
+      const box = await replyBoxDrawn();
+      await afterFrameAndTasks();
+      expect(box.value).toBe("half");
+      expect(page.focused()).toBe(focus);
+      expect(heldField()).toBeNull();
+    } finally {
+      held.mockRestore();
+      page.restore();
+    }
+  }
+);
 
 test.each([
   { layout: "beside the list", width: 1_440 },
