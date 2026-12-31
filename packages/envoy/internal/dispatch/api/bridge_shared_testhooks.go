@@ -605,6 +605,8 @@ var ReadsDocumentByIDForTest = readsDocumentByID
 
 type ReferenceReadForTest = referenceRead
 
+type ReferencesV2ForTest = referencesV2
+
 const ReferencesClosureBoundForTest = referencesClosureBound
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
