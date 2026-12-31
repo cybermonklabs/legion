@@ -895,7 +895,8 @@ export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
 
 /** Whether every member a search request carries is one of `SEARCH_MEMBERS_EVERY_BUILD_READS`,
  *  which is the one rule that picks a search's path: a request carrying anything beyond them
- *  goes to `GET /api/v1/search/results`. A Dispatch released before that route answers the
+ *  goes to `GET /api/v1/search/results` from the dashboard, and to `GET /api/v2/search-results`
+ *  from `dispatch search` at the present. A Dispatch released before that route answers the
  *  new path `404 no route`, which is a refusal, where it answers `GET /api/v1/search` `200` with
  *  the member dropped, which is unnarrowed rows under the filters a person chose. A key whose
  *  value is `undefined` is not carried, which is how both clients build a request out of

@@ -955,7 +955,7 @@ test("a search of the members every build reads stays on GET /api/v1/search", ()
   ).toBe(true);
 });
 
-test("a search carrying anything beyond them goes to GET /api/v1/search/results", () => {
+test("a search carrying anything beyond them goes to the route that reads every member", () => {
   const beyond: Record<string, unknown> = {
     number_project: "INFRA",
     status: "in_progress",

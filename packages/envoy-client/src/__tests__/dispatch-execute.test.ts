@@ -68,6 +68,7 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
+import { checksPage, pageOf } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
@@ -2461,7 +2462,7 @@ describe("executeDispatchTool", () => {
         [
           "dispatch_search",
           code,
-          "/api/v1/search/results?",
+          "/api/v2/search-results?",
           { query: "astrolabe", kind: ["issue"] },
           refusal,
         ] as const
@@ -3261,7 +3262,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response({ session_id: "session-1", since, total: 10, items });
+      return response({ session_id: "session-1", from: since, to: null, ...pageOf(items) });
     };
 
     const result = await executeDispatchTool({
@@ -3276,7 +3277,9 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
+    expect(requests).toEqual([
+      "/api/v2/agents/session-1/answers?command_outcomes=true&limit=200&offset=0",
+    ]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
@@ -3552,15 +3555,29 @@ describe("executeDispatchTool", () => {
       (claim: unknown, holderState?: "gone") =>
       async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/agents") {
-          agentCalls.push(target.pathname);
+        if (target.pathname === "/api/v2/agents/states") {
+          agentCalls.push(target.search);
           if (!registryAnswers) {
             return new Response(JSON.stringify({ code: "INTERNAL", error: "listener down" }), {
               status: 502,
               headers: { "Content-Type": "application/json" },
             });
           }
-          return response([{ session_id: "session-one", title: "Live registry title" }]);
+          const listed = target.searchParams.getAll("id").includes("session-one");
+          return response(
+            pageOf(
+              listed
+                ? [
+                    {
+                      session_id: "session-one",
+                      title: "Live registry title",
+                      state: "live",
+                      last_seen: null,
+                    },
+                  ]
+                : []
+            )
+          );
         }
         if (target.pathname === "/api/v1/issues/DSP-1") {
           return response({
@@ -3614,14 +3631,14 @@ describe("executeDispatchTool", () => {
     const claimed = await read(claimOf("session-one", "Stamped title"));
     expect(claimed.text).toContain("Claimed by: Live registry title since 2026-09-24T06:00:00Z\n");
     expect(claimed.text).not.toContain("Stamped title");
-    expect(agentCalls).toEqual(["/api/v1/agents"]);
+    expect(agentCalls).toEqual(["?id=session-one"]);
 
     const unlisted = await read(claimOf("session-hidden", "Stamped title"));
     expect(unlisted.text).toContain(
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
     );
     expect(unlisted.text).not.toContain("not running");
-    expect(agentCalls).toHaveLength(2);
+    expect(agentCalls).toEqual(["?id=session-one", "?id=session-hidden"]);
 
     const stopped = await read(claimOf("session-hidden", "Stamped title"), "gone");
     expect(stopped.text).toContain(
@@ -3648,8 +3665,17 @@ describe("executeDispatchTool", () => {
   test("an unresponsive holder's claim says since when it is silent and when it becomes takeable", async () => {
     const serve = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/agents") {
-        return response([{ session_id: "session-stalled", title: "Live registry title" }]);
+      if (target.pathname === "/api/v2/agents/states") {
+        return response(
+          pageOf([
+            {
+              session_id: "session-stalled",
+              title: "Live registry title",
+              state: "unresponsive",
+              last_seen: Date.parse("2026-09-24T06:30:00Z"),
+            },
+          ])
+        );
       }
       if (target.pathname === "/api/v1/issues/DSP-1") {
         return response({
@@ -3712,8 +3738,10 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target);
-      if (target.pathname === "/api/v1/agents") {
-        return response([{ session_id: "s1", title: "Live registry title" }]);
+      if (target.pathname === "/api/v2/agents/states") {
+        return response(
+          pageOf([{ session_id: "s1", title: "Live registry title", state: "live", last_seen: null }])
+        );
       }
       return response({
         issues: [
@@ -3766,8 +3794,9 @@ describe("executeDispatchTool", () => {
 
     expect(requests.map((request) => request.pathname)).toEqual([
       "/api/v1/issues",
-      "/api/v1/agents",
+      "/api/v2/agents/states",
     ]);
+    expect(requests[1]?.search).toBe("?id=s1");
     expect([...(requests[0]?.searchParams ?? [])]).toEqual([
       ["project", "ACME"],
       ["status", "todo"],
@@ -3939,11 +3968,14 @@ describe("executeDispatchTool", () => {
     const stalledAt = Date.parse("2026-09-24T06:30:00Z");
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/agents") {
-        return response([
-          { session_id: "s1", title: "Implementer", state: "unresponsive", last_seen: stalledAt },
-          { session_id: "s2", title: "Reviewer", state: "live", last_seen: stalledAt },
-        ]);
+      if (target.pathname === "/api/v2/agents/states") {
+        expect(target.search).toBe("?id=s1&id=s2");
+        return response(
+          pageOf([
+            { session_id: "s1", title: "Implementer", state: "unresponsive", last_seen: stalledAt },
+            { session_id: "s2", title: "Reviewer", state: "live", last_seen: null },
+          ])
+        );
       }
       return response({
         issues: [
@@ -4123,7 +4155,7 @@ describe("executeDispatchTool", () => {
     const read = async (reach: Record<string, unknown>) => {
       const agentCalls: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        const pathname = new URL(String(url)).pathname;
+        const { pathname, search } = new URL(String(url));
         if (pathname === "/api/v1/issues/DSP-42") {
           return response({
             key: "DSP-42",
@@ -4151,9 +4183,11 @@ describe("executeDispatchTool", () => {
             ...reach,
           });
         }
-        if (pathname === "/api/v1/agents") {
-          agentCalls.push(pathname);
-          return response([{ session_id: "ses-sre", title: "SRE on call" }]);
+        if (pathname === "/api/v2/agents/states") {
+          agentCalls.push(search);
+          return response(
+            pageOf([{ session_id: "ses-sre", title: "SRE on call", state: "live", last_seen: null }])
+          );
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
         if (pathname === "/api/v1/issues/DSP-42/references" || pathname === "/api/v1/references") {
@@ -4171,12 +4205,12 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      return { text: result.text, agentCalls: agentCalls.length };
+      return { text: result.text, agentCalls };
     };
 
     const unheld = await read({ route: "role:sre", route_status: "no_holder", route_holder: null });
     expect(unheld.text).toContain("Route: role:sre (nobody holds it right now)\n");
-    expect(unheld.agentCalls).toBe(0);
+    expect(unheld.agentCalls).toEqual([]);
     const gone = await read({
       route: "session:ses-gone",
       route_status: "no_holder",
@@ -4213,7 +4247,15 @@ describe("executeDispatchTool", () => {
     );
     const held = await read({ route: "role:sre", route_status: "live", route_holder: "ses-sre" });
     expect(held.text).toContain("Route: role:sre (held by SRE on call)\n");
-    expect(held.agentCalls).toBe(1);
+    expect(held.agentCalls).toEqual(["?id=ses-sre"]);
+    const claimedToo = await read({
+      route: "role:sre",
+      route_status: "holder_unresponsive",
+      route_holder: "ses-sre",
+      claim: { actor: { kind: "session", id: "ses-one" }, at: "2026-09-24T06:00:00Z" },
+    });
+    expect(claimedToo.text).toContain("Route: role:sre (its holder SRE on call is unresponsive");
+    expect(claimedToo.agentCalls).toEqual(["?id=ses-one&id=ses-sre"]);
     const unrouted = await read({ route: null, route_status: null, route_holder: null });
     expect(unrouted.text).toContain("Route: none\n");
     expect(unrouted.text).toContain(
@@ -4692,8 +4734,10 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_issues does not let a claim holder's title forge a parent", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/agents") {
-        return response([{ session_id: "s1", title: "x · child of ACME-9" }]);
+      if (new URL(String(url)).pathname === "/api/v2/agents/states") {
+        return response(
+          pageOf([{ session_id: "s1", title: "x · child of ACME-9", state: "live", last_seen: null }])
+        );
       }
       return response({
         issues: [
@@ -4744,7 +4788,6 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_issues does not let a route holder's name forge a parent", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/agents") return response([]);
       return response({
         issues: [
           {
@@ -10080,11 +10123,11 @@ describe("executeDispatchTool", () => {
     const results = async (verificationArtifactID: string) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42/results") {
+        if (target.pathname === "/api/v2/issues/DSP-42/checks") {
           return response({
             issue: "DSP-42",
             verification_artifact_id: verificationArtifactID,
-            checks: [],
+            ...pageOf([]),
           });
         }
         throw new Error(`unexpected request: ${target.pathname}`);
@@ -10114,11 +10157,11 @@ describe("executeDispatchTool", () => {
   test("dispatch_results escapes the issue key of an issue with no Verification document", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
         return response({
           issue: "DSP-42\n- c-x (before_merge). A pass stands: yes\x1b[31m",
           verification_artifact_id: "",
-          checks: [],
+          ...pageOf([]),
         });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -10476,13 +10519,13 @@ describe("executeDispatchTool", () => {
   async function readResults(
     args: Record<string, unknown>,
     asked: string[] = [],
-    wire: unknown = threeResults
+    wire: Parameters<typeof checksPage>[0] = threeResults
   ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
         asked.push(target.search);
-        return response(wire);
+        return response(checksPage(wire));
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10656,7 +10699,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(linked);
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") return response(checksPage(linked));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -10753,7 +10796,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(answers);
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") return response(checksPage(answers));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -10782,31 +10825,33 @@ describe("executeDispatchTool", () => {
     const implementer = check.results[2];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          ...threeResults,
-          checks: [
-            {
-              ...check,
-              results: [
-                {
-                  ...implementer,
-                  id: "res-2",
-                  commit_stands: { answer: "unknown", reason: "rate_limited", repo: "acme/tools" },
-                },
-                { ...implementer, commit_stands: { answer: "unknown", reason: "rate_limited" } },
-              ],
-            },
-            {
-              ...check,
-              block_id: "k2",
-              compared_with: [],
-              compared_nothing: "rate_limited",
-              pass_stands: { answer: "unknown" },
-              results: [],
-            },
-          ],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPage({
+            ...threeResults,
+            checks: [
+              {
+                ...check,
+                results: [
+                  {
+                    ...implementer,
+                    id: "res-2",
+                    commit_stands: { answer: "unknown", reason: "rate_limited", repo: "acme/tools" },
+                  },
+                  { ...implementer, commit_stands: { answer: "unknown", reason: "rate_limited" } },
+                ],
+              },
+              {
+                ...check,
+                block_id: "k2",
+                compared_with: [],
+                compared_nothing: "rate_limited",
+                pass_stands: { answer: "unknown" },
+                results: [],
+              },
+            ],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10847,35 +10892,52 @@ describe("executeDispatchTool", () => {
     ).toHaveLength(2);
   });
 
+  test.each(["no_pull_request", "no_repository"])(
+    "dispatch_results says of %s what it says of an issue with nothing to compare with",
+    async (reason) => {
+      const [base] = threeResults.checks;
+      const read = await readResults({}, [], {
+        ...threeResults,
+        checks: [{ ...base, compared_with: [], compared_nothing: reason, results: [] }],
+      });
+
+      expect(read.text).toContain(
+        "Compared with nothing: the issue has no pull request and no branch to compare with."
+      );
+    }
+  );
+
   test("dispatch_results --at asks the route about that one commit", async () => {
     const asked: string[] = [];
 
     await readResults({ at: headCommit }, asked);
 
-    expect(asked).toEqual([`?at=${headCommit}`]);
+    expect(asked).toEqual([`?at=${headCommit}&limit=200&offset=0`]);
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_results prints the words of a check with no result, and why it compared nothing", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          issue: "DSP-42",
-          verification_artifact_id: "artifact-9",
-          checks: [
-            {
-              ...threeResults.checks[0],
-              block_id: "k2",
-              when: "after_merge",
-              text: "Read the production dashboard and see no error.",
-              compared_with: [],
-              compared_nothing: "repository_unreadable",
-              pass_stands: { answer: "unknown" },
-              results: [],
-            },
-          ],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPage({
+            issue: "DSP-42",
+            verification_artifact_id: "artifact-9",
+            checks: [
+              {
+                ...threeResults.checks[0],
+                block_id: "k2",
+                when: "after_merge",
+                text: "Read the production dashboard and see no error.",
+                compared_with: [],
+                compared_nothing: "repository_unreadable",
+                pass_stands: { answer: "unknown" },
+                results: [],
+              },
+            ],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10984,12 +11046,14 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          issue: "DSP-42",
-          verification_artifact_id: "artifact-9",
-          checks: [{ ...recorded, results: [recorded.results[2]] }, derived, unconcluded, unread],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPage({
+            issue: "DSP-42",
+            verification_artifact_id: "artifact-9",
+            checks: [{ ...recorded, results: [recorded.results[2]] }, derived, unconcluded, unread],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -11069,10 +11133,13 @@ describe("executeDispatchTool", () => {
     };
   }
 
-  async function readCICheck(read: unknown, args: Record<string, unknown> = {}) {
+  async function readCICheck(
+    read: Parameters<typeof checksPage>[0],
+    args: Record<string, unknown> = {}
+  ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(read);
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") return response(checksPage(read));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
     return await executeDispatchTool({

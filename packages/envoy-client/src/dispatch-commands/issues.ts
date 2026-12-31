@@ -60,12 +60,12 @@ import {
 } from "./older-server";
 import {
   claimText,
-  holdsSession,
   type LiveAgents,
   liveAgents,
   priorityText,
   progressText,
   routeText,
+  sessionOf,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
 import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
@@ -724,7 +724,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   }
   const agents = await liveAgents(
     client,
-    issues.some((row) => holdsSession(row.claim))
+    issues.flatMap((row) => sessionOf(row.claim?.actor))
   );
   const isPartial = offset !== 0 || issues.length !== total;
   const showing = !isPartial

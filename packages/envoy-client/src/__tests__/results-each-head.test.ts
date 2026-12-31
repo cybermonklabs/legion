@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { IssueCheckResults } from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
+import type { IssueChecks } from "../dispatch-http";
 
 function printed(answer: unknown): string[] {
-  return formatCheckResults(answer as IssueCheckResults).split("\n");
+  return formatCheckResults(answer as IssueChecks).split("\n");
 }
 
 function checkBlock(lines: readonly string[], id: string): string[] {

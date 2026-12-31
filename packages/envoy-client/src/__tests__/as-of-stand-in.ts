@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  type Agent,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
@@ -9,6 +8,7 @@ import {
   type SessionAnswer,
   type WhoamiAgent,
 } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -20,11 +20,13 @@ import {
   actor,
   askBody,
   askReadBody,
+  checksPage,
   commentBody,
   coverageBody,
   ISSUE,
   issueBody,
   issueResultsBody,
+  pageOf,
 } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -41,7 +43,7 @@ const ASK_REPLY = "c0e00003-0000-4000-8000-000000000003";
 
 const HOUR = 3_600_000;
 
-export type RouteKind = "answers" | "no history" | "caller now";
+export type RouteKind = "answers" | "present only" | "no history" | "caller now";
 
 const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}",
@@ -79,11 +81,16 @@ const ANSWERS_ROUTES = [
   "/api/v2/me/inbox",
 ];
 
+const PRESENT_ONLY_ROUTES = [
+  "/api/v2/agents/{session_id}/answers",
+  "/api/v2/issues/{key}/checks",
+];
+
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
   "/api/v1/issues/{key}/references",
   "/api/v1/issues/{key}/coverage",
-  "/api/v1/agents",
+  "/api/v2/agents/states",
   "/api/v1/credential-requests",
 ];
 
@@ -100,6 +107,7 @@ function matchRoute(method: string, pathname: string): MatchedRoute {
   let best: { readonly matched: MatchedRoute; readonly literals: number } | undefined;
   const tables: [readonly string[], RouteKind][] = [
     [ANSWERS_ROUTES, "answers"],
+    [PRESENT_ONLY_ROUTES, "present only"],
     [NO_HISTORY_ROUTES, "no history"],
     [[WHOAMI_ROUTE], "caller now"],
   ];
@@ -228,14 +236,12 @@ const EVENTS = [
   },
 ];
 
-const HOLDER_AGENT: Agent = {
+const HOLDER_AGENT: AgentStateRow = {
   capabilities: [],
   dir: "/workspace",
   host: "omp",
-  last_activity: null,
-  last_seen: Date.parse(AT),
+  last_seen: null,
   machine_id: "machine-1",
-  open_asks: 0,
   roles: ["implementer"],
   session_id: HOLDER,
   state: "live",
@@ -400,7 +406,7 @@ function documentText(when: When, blocks: boolean): Answered {
   };
 }
 
-function results(when: When): Answered {
+function results(when: When) {
   const body = issueResultsBody();
   return {
     body: {
@@ -461,7 +467,7 @@ function sessionMessage(id: string, at: number, text: string): SessionAnswer {
   };
 }
 
-function answers(when: When): Answered {
+function answers(when: When) {
   const answered: SessionAnswer = {
     kind: "answer",
     relation: "answered_your_ask",
@@ -656,11 +662,17 @@ function answerFor(
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
       return results(when);
+    case "GET /api/v2/issues/{key}/checks":
+      return { body: checksPage(results(when).body) };
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return searchResults(when);
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);
+    case "GET /api/v2/agents/{session_id}/answers": {
+      const { items, since: from, session_id } = answers(when).body;
+      return { body: { session_id, from, to: null, ...pageOf(items) } };
+    }
     case "GET /api/v1/asks/open":
       return openAsks(when);
     case "GET /api/v2/me/inbox":
@@ -676,8 +688,8 @@ function answerFor(
       return { body: { members: [], truncated: false } };
     case "GET /api/v1/issues/{key}/coverage":
       return { body: coverageBody() };
-    case "GET /api/v1/agents":
-      return { body: [HOLDER_AGENT] };
+    case "GET /api/v2/agents/states":
+      return { body: pageOf(query.getAll("id").includes(HOLDER) ? [HOLDER_AGENT] : []) };
     case "GET /api/v1/credential-requests":
       return { body: { pending: [] } };
   }
@@ -744,7 +756,7 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
         } satisfies WhoamiAgent);
       }
       const tokenCut = options.whoamiCut;
-      if (tokenCut !== undefined && kind === "no history") {
+      if (tokenCut !== undefined && kind !== "answers") {
         return refusal(
           403,
           DISPATCH_AS_OF_TOKEN_NOT_SERVED,
@@ -862,6 +874,7 @@ export function callsAtCutProblems(run: Run, cut: string): string[] {
     ...run.calls.flatMap((call) => {
       if (call.method !== "GET") return [`${call.text}: a read command wrote`];
       if (call.kind === "no history") return [`${call.text}: a route that holds no history`];
+      if (call.kind === "present only") return [`${call.text}: a route that answers the present`];
       if (call.kind === "caller now") {
         return call.asOf.length === 0 ? [] : [`${call.text}: whoami was sent as_of`];
       }

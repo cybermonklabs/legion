@@ -243,6 +243,15 @@ function checkResultBody(read?: Record<string, unknown>) {
   };
 }
 
+export function pageOf<Row>(items: readonly Row[]) {
+  return { items, total: items.length, limit: 200, offset: 0 };
+}
+
+export function checksPage<Rest extends { readonly checks: readonly unknown[] }>(read: Rest) {
+  const { checks, ...document } = read;
+  return { ...document, ...pageOf(checks) };
+}
+
 export function issueResultsBody() {
   return {
     issue: ISSUE,

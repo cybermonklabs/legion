@@ -46,8 +46,16 @@ afterAll(() => {
   standIn.stop();
 });
 
-function sameRow(routes: readonly string[]): string[] {
-  return routes.map((route) => route.replace("/api/v1/search/results", "/api/v1/search")).sort();
+const PAST_ROUTES: Readonly<Record<string, string>> = {
+  "GET /api/v2/agents/{session_id}/answers": "GET /api/v1/agents/{session_id}/answers",
+  "GET /api/v2/issues/{key}/checks": "GET /api/v1/issues/{key}/results",
+  "GET /api/v1/search": "GET /api/v1/search/results",
+};
+
+function pastRoutes(present: Run): string[] {
+  return [...routesCalled(present, "answers"), ...routesCalled(present, "present only")]
+    .map((route) => PAST_ROUTES[route] ?? route)
+    .sort();
 }
 
 function said(run: Run): string {
@@ -76,13 +84,13 @@ async function readBothWays(
       ...callsAtCutProblems(past, CUT),
       ...["undefined", "does not say"].filter((words) => past.stdout.includes(words)),
     ],
-    answersAtTheCut: sameRow(routesCalled(past, "answers")),
+    answersAtTheCut: routesCalled(past, "answers"),
     noHistoryAtThePresent: routesCalled(present, "no history"),
     leftOut: leftOutParts(past.stdout, CUT),
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: sameRow(routesCalled(present, "answers")),
+    answersAtTheCut: pastRoutes(present),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });
@@ -138,10 +146,10 @@ describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
-        "GET /api/v1/agents",
         "GET /api/v1/issues/{key}/coverage",
         "GET /api/v1/issues/{key}/references",
         "GET /api/v1/references",
+        "GET /api/v2/agents/states",
       ],
       parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
       fields: ISSUE_FIELDS,

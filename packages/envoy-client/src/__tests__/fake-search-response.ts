@@ -4,6 +4,7 @@ import type {
   SearchResultsPage,
   SearchResultsPageAbsentAs,
 } from "@legion/contracts";
+import type { SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 
 type SearchResponseOverrides = { readonly took_ms?: number } & (
   | SearchResultsPageAbsentAs<never>
@@ -17,6 +18,11 @@ const PAGING_FIELD_MARKERS: Record<keyof SearchResultsPage, true> = {
   offset: true,
 };
 const PAGING_FIELDS = Object.keys(PAGING_FIELD_MARKERS) as (keyof SearchResultsPage)[];
+
+export function fakeSearchPage(...asked: Parameters<typeof fakeSearchResponse>) {
+  const { results, ...answer } = fakeSearchResponse(...asked);
+  return { ...answer, items: results, filters: { project: [] } } satisfies SearchResultsV2;
+}
 
 export function fakeSearchResponse(
   hits: readonly SearchResult[],

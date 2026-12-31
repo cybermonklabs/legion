@@ -16,6 +16,7 @@ import {
   askBody,
   askReadBody,
   checkResultRecordedBody,
+  checksPage,
   commentBody,
   commentFollowersBody,
   constraintBody,
@@ -33,6 +34,7 @@ import {
   needsChangeBody,
   nodeStateBody,
   OTHER_UUID,
+  pageOf,
   planReviewBody,
   plansBody,
   pointerBody,
@@ -149,8 +151,8 @@ function answerFor(
       return response(fakeSearchResponse([]));
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
-    case "GET /api/v1/agents":
-      return response([]);
+    case "GET /api/v2/agents/states":
+      return response(pageOf([]));
     case "POST /api/v2/deploys":
       return response(deployBody(), 201);
     case "GET /api/v2/deploys":
@@ -219,7 +221,7 @@ function answerFor(
       });
     }
     if (rest === "answers") {
-      return response({ session_id: SESSION, since: AT, total: 0, items: [] });
+      return response({ session_id: SESSION, from: AT, to: null, ...pageOf([]) });
     }
     if (rest === "messages" && method === "POST") {
       return response(
@@ -294,7 +296,7 @@ function answerFor(
     if (rest === "artifacts") return response([artifactBody("spec.md")]);
     if (rest === "references") return response({ members: [], truncated: false });
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
-    if (rest === "results") return response(issueResultsBody());
+    if (rest === "checks") return response(checksPage(issueResultsBody()));
     if (rest === "coverage") return response(coverageBody());
     if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (rest === "handoffs" && query.has("phase")) {
