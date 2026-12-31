@@ -71,6 +71,15 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 	server.awaitLinesQueuedSoFar(t)
 
 	shown := key + "/{slug}#"
+	var ofTheIssue []string
+	for _, line := range server.serverLines() {
+		if strings.Contains(line.Raw, "quillwort") {
+			t.Errorf("a line holds the document's slug: %s", line.Raw)
+		}
+		if strings.Contains(line.Raw, shown) {
+			ofTheIssue = append(ofTheIssue, line.Raw)
+		}
+	}
 	for _, want := range []lineWant{
 		logLine("dispatch: a block the version no longer holds takes its pointers with it", "block", shown+"gone"),
 		logLine("dispatch: a decision whose stored value does not parse is left out of the read", "node", shown+"unread"),
@@ -78,12 +87,7 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 		logLine("dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it", "node", shown+"cut"),
 	} {
 		if len(server.linesMatching(want)) == 0 {
-			t.Errorf("the server logged no line of %s. Its lines on the issue:\n%s", want, strings.Join(server.logLines(shown), "\n"))
-		}
-	}
-	for _, line := range server.serverLines() {
-		if strings.Contains(line.Raw, "quillwort") {
-			t.Errorf("a line holds the document's slug: %s", line.Raw)
+			t.Errorf("the server logged no line of %s. Its lines on the issue:\n%s", want, strings.Join(ofTheIssue, "\n"))
 		}
 	}
 }
