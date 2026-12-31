@@ -124,6 +124,9 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 	if kept := accesslog.Clip(want.CallerID); got.CallerID != kept {
 		wrong("caller_id", got.CallerID, kept)
 	}
+	if got.ActingSession != want.ActingSession {
+		wrong("acting_session", got.ActingSession, want.ActingSession)
+	}
 	if kept := accesslog.Clip(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
 	}
@@ -603,8 +606,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 
 // Each field of a search's record that the search sends is stored as the request sent it: the
 // words, the filters, keyword-only, the page, the source, the caller's kind and id as the access
-// log names them, the client (the User-Agent), and the time, between the request's start and its
-// answer; and the results it answered, each as its kind and id in rank order.
+// log names them, the session a broker token proved, the client (the User-Agent), and the time,
+// between the request's start and its answer; and the results it answered, each as its kind and id
+// in rank order.
 func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -652,7 +656,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			send: func(t *testing.T, target string) *http.Request {
 				return caller.Presenting(t, http.MethodGet, target, brokerToken, nil)
 			},
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: apitest.BrokerTestSession, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
 		{name: "a person's search at a cut", send: person, agent: "claude-envoy/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {cut.String()}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
 				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
