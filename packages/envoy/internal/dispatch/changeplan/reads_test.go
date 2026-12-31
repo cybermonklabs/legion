@@ -181,6 +181,32 @@ func TestAReadItsWordsCannotFillAsksForTheValueAndNeverSpeaksOfAChange(t *testin
 	}
 }
 
+func TestARepositoryTheWordsNameAsOwnerAndNameFillsBothPartsOfItsPath(t *testing.T) {
+	t.Parallel()
+	const installation = "GET /api/v2/repositories/{owner}/{repo}/app-installation"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: installation, Method: "GET", Pattern: "/api/v2/repositories/{owner}/{repo}/app-installation", Group: "repositories", Description: "Whether the GitHub app is installed on the repository."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &readsSource{picks: map[string]string{"path:owner": "acme", "path:repo": "widgets"}}
+	calls, why, _, err := QuestionReads(catalogue, Request{Words: "is the GitHub app installed on acme/widgets"}).Fill(t.Context(), source, installation, true)
+	if err != nil || why != "" {
+		t.Fatalf("a read of the repository the words name was filled with %v, %q", err, why)
+	}
+	if got := targets(catalogue, installation, calls); !slices.Equal(got, []string{"/api/v2/repositories/acme/widgets/app-installation"}) {
+		t.Errorf("the read is %v, want the installation of acme/widgets", got)
+	}
+	for id, want := range map[string]string{"path:owner": "acme", "path:repo": "widgets"} {
+		var options map[string]string
+		_ = json.Unmarshal(source.asked[id].Criteria, &options)
+		if _, offered := options[want]; !offered {
+			t.Errorf("%s was offered %v, want %s, which the words name", id, options, want)
+		}
+	}
+}
+
 func TestAListReadTakesTheRoutesOwnLargestPageUpToFifty(t *testing.T) {
 	t.Parallel()
 	catalogue := readsCatalogue(t)

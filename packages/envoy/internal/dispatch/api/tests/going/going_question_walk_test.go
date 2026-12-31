@@ -21,7 +21,16 @@ import (
 
 const walkRecord = "0b6f0e2c-1d1e-4c47-9a39-3d8f1f5b8a10"
 
-var questionReadsLeftOut = map[string]string{}
+var questionReadsLeftOut = map[string]string{
+	"GET /api/v2/ci-verification": "it checks one pull request's commit: only words that give the pull request's number, its repository as owner/name and the commit's sha fill it, " +
+		"and the walk's words give none (changeplan TestAReadItsWordsCannotFillAsksForTheValueAndNeverSpeaksOfAChange)",
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": repositoryLeftOut,
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    repositoryLeftOut,
+	"GET /api/v2/repositories/{owner}/{repo}/snippet":          repositoryLeftOut,
+}
+
+const repositoryLeftOut = "no read lists repositories, so only words that name the repository as owner/name fill it, and the walk's words name none " +
+	"(changeplan TestARepositoryTheWordsNameAsOwnerAndNameFillsBothPartsOfItsPath)"
 
 func TestEveryReadOfTheCatalogueIsReachableFromWordsOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
