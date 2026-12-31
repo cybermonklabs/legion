@@ -146,12 +146,26 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	project := apitest.BrokerTestProject
 	candidate := rig.Issue(t, project, "Prerequisite", nil)
 	middle := rig.Issue(t, project, "Issue at the middle of the board", nil)
-	previous := candidate
-	for link := 1; link <= 33; link++ {
-		previous = rig.Issue(t, project, fmt.Sprintf("Dependent %d", link), map[string]any{"blocked_by": []string{previous}})
-		apitest.SetBoardRank(t, rig.Database, previous, fmt.Sprintf("y%02d", link))
-	}
-	apitest.SetBoardRank(t, rig.Database, previous, "a")
+	const links = 33
+	last := fmt.Sprintf("%s-%d", project, links+2)
+	apitest.SeedExec(t, rig.Database, "the delivery rank chain", `
+		with dependents as (
+			insert into issues (key, project_key, number, title, created_by, rank, last_seq)
+			select $1::text || '-' || (n + 2), $1, n + 2, 'Dependent ' || n,
+			       (select created_by from issues where key = $2), 'z', 1
+			from generate_series(1, $3::int) n
+			returning key, number
+		)
+		insert into issue_links (issue_key, kind, target_key)
+		select key, 'blocked_by', case when number = 3 then $2::text else $1 || '-' || (number - 1) end
+		from dependents
+	`, project, candidate, links)
+	apitest.SeedExec(t, rig.Database, "the delivery rank board ranks", `
+		update issues
+		set rank = 'y' || lpad((number - 2)::text, 2, '0')
+		where project_key = $1 and number between 3 and $2::int + 2
+	`, project, links)
+	apitest.SetBoardRank(t, rig.Database, last, "a")
 	apitest.SetBoardRank(t, rig.Database, middle, "m")
 	apitest.SetBoardRank(t, rig.Database, candidate, "z")
 	request := apiMoveIssues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{middle, candidate}}
@@ -161,7 +175,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	if !reflect.DeepEqual(answer.Holders, []deliveryrank.Holder{}) || answer.First != nil || !strings.Contains(response.Body.String(), `"first":null`) {
 		t.Errorf("omitting holding and waiting must return an empty holders array and a null first, got %s", response.Body.String())
 	}
-	if len(answer.ReadSet.Issues) != 35 || answer.ReadSet.Issues[previous] == 0 {
+	if len(answer.ReadSet.Issues) != 35 || answer.ReadSet.Issues[last] == 0 {
 		t.Fatalf("read set = %+v, want all 35 issues including the last dependent", answer.ReadSet)
 	}
 }
