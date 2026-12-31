@@ -1841,6 +1841,13 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				return answer
 			}
+			var prepare, frozen, wholeRead, addedCheck, pageRead, pageCheck time.Duration
+			var leaves, wholeReads int
+			readStarted := time.Now()
+			defer func() {
+				t.Logf("SEARCH PROFILE oracle-reads word=%s elapsed=%s leaves=%d whole_reads=%d bm25_prepare=%s frozen_reference=%s whole_read=%s added_issue_check=%s page_read=%s page_check=%s",
+					kind.word, time.Since(readStarted), leaves, wholeReads, prepare, frozen, wholeRead, addedCheck, pageRead, pageCheck)
+			}()
 			for _, key := range cases {
 				statement := statements[key.statement]
 				scope := "every project"
@@ -1856,22 +1863,38 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				var addedRead bool
 				for _, offset := range offsetsOf(filter) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+						leaves++
 						page := parameters
 						(*core.SearchParametersOffsetForTest(&page)) = offset
+						started := time.Now()
 						arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+						prepare += time.Since(started)
+						started = time.Now()
 						original := reference(t, key)
+						frozen += time.Since(started)
 						if !addedRead {
+							wholeReads++
 							whole := parameters
 							(*core.SearchParametersLimitForTest(&whole)) = 1 << 20
-							reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
-								testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+							started = time.Now()
+							wholeArguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole))
+							prepare += time.Since(started)
+							started = time.Now()
+							reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, wholeArguments, settings)
+							wholeRead += time.Since(started)
 							requireWholeAnswer(t, reachable)
+							started = time.Now()
 							added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*core.SearchParametersTextForTest(&parameters)))
+							addedCheck += time.Since(started)
 							addedRead = true
 						}
 						want := original.Page(offset, (*core.SearchParametersLimitForTest(&page)))
+						started = time.Now()
 						got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+						pageRead += time.Since(started)
+						started = time.Now()
 						testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+						pageCheck += time.Since(started)
 						switch filter.total {
 						case totalEvery:
 							matches := int64(searchResultsItems)
