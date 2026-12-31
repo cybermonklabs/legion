@@ -134,8 +134,11 @@ func (w *workflowRuntime) applyAdmissionFact(ctx context.Context, source, eventI
 			result.Duplicate = true
 			return nil
 		}
-		result, err = w.admission.Apply(ctx, tx, fact)
-		return err
+		ctx = w.admission.OpenFact(ctx)
+		if result, err = w.admission.Apply(ctx, tx, fact); err != nil {
+			return err
+		}
+		return w.admission.SettleFact(ctx, tx)
 	})
 	return result, err
 }
