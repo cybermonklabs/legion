@@ -322,13 +322,16 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 		return ErrPullRequestNotFound
 	}
 	refused := headIdentity(in).refusedID
-	if refused == held.refusedID {
+	if refused == held.refusedID && (held.pullID > 0 || in.pullID <= 0) {
 		_, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
 		return err
 	}
 
 	// A refusal belongs to the exact head observed before the fetch. Lock it
-	// before changing the delivery row, as the full head writer does.
+	// before changing the delivery row, as the full head writer does. A row
+	// read before it held its pull request's id may have had another write
+	// store one during the fetch: the read's inputs land only where that id
+	// is the read's own.
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -342,17 +345,25 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 		return err
 	}
 	_, locked, found, err := headIssueBefore(ctx, tx, headRepo, number)
-	if err != nil || !found || !held.sameRow(locked) {
+	if err != nil {
 		return err
+	}
+	if found && differentPullRequestIDs(in.pullID, locked.pullID) {
+		return ErrPullRequestNotFound
+	}
+	if refused != held.refusedID && (!found || !held.sameRow(locked)) {
+		return nil
 	}
 	wrote, err := storeAttributionInputs(ctx, tx, repo, number, listed, inputs, sessions, "")
 	if err != nil || !wrote {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_heads set head_repository_refused_id = nullif($3::bigint, 0)
-		where repo = $1 and number = $2`, headRepo, number, refused); err != nil {
-		return err
+	if refused != held.refusedID {
+		if _, err := tx.Exec(ctx, `
+			update pull_request_heads set head_repository_refused_id = nullif($3::bigint, 0)
+			where repo = $1 and number = $2`, headRepo, number, refused); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

@@ -1526,6 +1526,72 @@ func TestTheAttributionRefreshKeepsTheInputsOfTheOriginalPullRequest(t *testing.
 	}
 }
 
+// StoreAttributionInputs stores a read's inputs only on the row of the pull request the read got.
+// The refresh above never reaches it with a replacement, since its fetch refuses one first
+// (fetchAttributionFacts); this test holds the store's own guards. A replacement of the number,
+// whose pull request id is another, takes the gone path (ErrPullRequestNotFound), whether the row
+// held the original's id when the read began or another write stored that id during the read. A
+// row whose id is unknown, or whose id another write stored as the read's own, takes the inputs.
+func TestTheStoreKeepsAReplacementsInputsOffTheOriginalPullRequest(t *testing.T) {
+	t.Parallel()
+	const original, replacement = 82011, 82022
+	for _, tc := range []struct {
+		name             string
+		held, live, read int64
+		refused          bool
+	}{
+		{name: "the row held the original's id", held: original, live: original, read: replacement, refused: true},
+		{name: "another write stored the original's id during the read", live: original, read: replacement, refused: true},
+		{name: "another write stored the read's own id during the read", live: original, read: original},
+		{name: "the row's id is unknown", read: replacement},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, true)
+			other := seedHeadIssue(t, r.ctx, r.pool, 4)
+			pull := writerPull{repo: parentRepo, number: 1506, headRepo: forkRepo, headRef: "legion/" + r.issue,
+				commits: []string{"Original work\n\nDispatch: " + r.issue}}
+			r.storedPassRow(pull, new(forkRepo), writerSeed{
+				headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: writerBaseID, issue: r.issue,
+			}, &r.issue)
+			storeID := func(id int64) {
+				t.Helper()
+				if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set pull_request_id = nullif($3::bigint, 0) where repo = $1 and number = $2`,
+					pull.repo, pull.number, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			storeID(tc.held)
+			held, err := storedHeadOf(r.ctx, r.pool, pull.repo, pull.number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			storeID(tc.live)
+			var listed time.Time
+			if err := r.pool.QueryRow(r.ctx, `select updated_at from delivery_pull_requests where repo = $1 and number = $2`,
+				pull.repo, pull.number).Scan(&listed); err != nil {
+				t.Fatal(err)
+			}
+			in := identityIn{rowKey: pull.repo, pullRepo: parentRepo, headName: forkRepo, headID: writerForkID,
+				pullID: tc.read, stored: held, source: identityGitHubRead}
+			err = StoreAttributionInputs(r.ctx, r.pool, pull.repo, pull.number, listed,
+				AttributionInputs{BranchKeys: []string{other}, HeadRepo: new(forkRepo)}, nil, in)
+			var branchKeys []string
+			if scanErr := r.pool.QueryRow(r.ctx, `select attribution_branch_keys from delivery_pull_requests where repo = $1 and number = $2`,
+				pull.repo, pull.number).Scan(&branchKeys); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			stored := slices.Equal(branchKeys, []string{other})
+			if tc.refused && (!errors.Is(err, ErrPullRequestNotFound) || stored) {
+				t.Errorf("the store of pull request %d's inputs answered %v and left branch keys %v, want ErrPullRequestNotFound and the original's keys", tc.read, err, branchKeys)
+			}
+			if !tc.refused && (err != nil || !stored) {
+				t.Errorf("the store of pull request %d's inputs answered %v and left branch keys %v, want them stored: [%s]", tc.read, err, branchKeys, other)
+			}
+		})
+	}
+}
+
 // TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository holds rows S1 to S4: the stored pass
 // judges a parent's merged pull request by its head repository, and keeps the head row's issue where
 // the head row holds the fork's id.
