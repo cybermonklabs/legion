@@ -78,6 +78,9 @@ func TestScratchEqualParagraphsAfterTheSettlement(t *testing.T) {
 			}
 			beside := covered()
 			t.Logf("beside the unsettled removal: live %v, window and covers %v, swapped %t", live(), beside, slices.Equal(beside[1:], []string{was[1], was[0]}))
+			if !slices.Equal(beside[1:], []string{was[1], was[0]}) {
+				t.Fatalf("the set-up made no swap: the live IDs were %v, and the window covers %v", was, beside)
+			}
 
 			if after != "the removal stays" {
 				edit(func(tree *pmdoc.Node) {
