@@ -149,6 +149,9 @@ func ParseDeployRecorderRows(value string) (core.DeployRecorderRows, error) {
 		if err != nil || !deployProgram.MatchString(fields[3]) {
 			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
 		}
+		if fields[3] == delivery.TimelineProgram {
+			return nil, fmt.Errorf("entry %d names the program %s, which the delivery timeline writes itself", i+1, fields[3])
+		}
 		row := core.DeployRecorderRow{Repo: repo, Program: fields[3]}
 		if _, exists := rows[row]; exists {
 			return nil, fmt.Errorf("entry %d repeats a deploy row", i+1)

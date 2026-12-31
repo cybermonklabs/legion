@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const TimelineProgram = "delivery"
+
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
 	generation, image_digest, config_fingerprint`
 
@@ -241,7 +243,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
+	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, TimelineProgram); err != nil {
 		return 0, err
 	}
 	production := settings.Production()
@@ -268,7 +270,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	}
 	var candidates []model.Deploy
 	for rows.Next() {
-		deploy := model.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}
+		deploy := model.Deploy{Repo: settings.DeployRepo, Program: TimelineProgram, Source: "delivery_run", RecordedBy: DeployedEventActor}
 		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
 			rows.Close()
 			return 0, err
@@ -316,7 +318,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		}
 		stored = append(stored, row)
 	}
-	pointer, err := keepDeployPointer(ctx, tx, settings.DeployRepo, "delivery")
+	pointer, err := keepDeployPointer(ctx, tx, settings.DeployRepo, TimelineProgram)
 	if err != nil {
 		return 0, err
 	}
