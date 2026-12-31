@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -31,7 +32,19 @@ const (
 	readerCostHidden = 10 * readerCostOpen
 )
 
-func seedReaderCostCorpus(t *testing.T, database *store.Store) {
+func readerCostFilled(t testing.TB) storetest.Filled {
+	t.Helper()
+	requireEagerUser(t, readerCostUsers)
+	return storetest.Filled{
+		Key: "OPEN and VAULT, ten times its size, each item holding the word routine (seedReaderCostCorpus)",
+		Fill: func(_ context.Context, database *store.Store) error {
+			seedReaderCostCorpus(t, database)
+			return nil
+		},
+	}
+}
+
+func seedReaderCostCorpus(t testing.TB, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
@@ -205,8 +218,8 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywo
 func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists core.SearchKeywordListsForTest) {
 	t.Helper()
 	ctx := context.Background()
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	seedReaderCostCorpus(t, database)
+	database := storetest.OpenFilled(t, readerCostFilled(t))
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 
 	stages := []struct {
 		name string
