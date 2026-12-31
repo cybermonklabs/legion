@@ -123,7 +123,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare the removal of a document (`internal/dispatch/api/documents/artifact_removal.go`).
 
   - A database function that reads the text of a document's version: does it call `public.artifact_version_text`?
-    A direct read of `artifact_versions.markdown` gives null for a version that is stored as a difference (`ARCHITECTURE.md`, "Invariants").
+    A direct read of `artifact_versions.markdown` gives null for a version that is stored as a difference (`ARCHITECTURE.md`, "The Dispatch server").
 
   - A migration that switches off Squawk's rule `ban-drop-constraint` for a statement: which rows does the database take now that it refused before, and is that meant?
 
