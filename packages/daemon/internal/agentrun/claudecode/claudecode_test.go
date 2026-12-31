@@ -133,7 +133,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := opened.Meta.Claude.Options
-			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
+			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || !strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\nWhen a person stops your work, ") ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" {
 				t.Fatalf("the program got %s", requests[1].Params)

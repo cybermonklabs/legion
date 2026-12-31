@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,7 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*rig, *viewer) {
 	t.Helper()
 	r := newRig(t)
+	r.agent.Steering = true
 	r.launch()
 	r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
 	pass(time.Second)
@@ -149,11 +151,12 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"a-steered-message-runs-on-together-with-a-new-message":      {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": read, "p3": read}},
 		"the-message-completes-after-the-stop":                       {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": held}},
 		"dropped-in-the-turn-of-a-job-that-completes":                {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
-		"a-job-completed-before-the-stop":                            {[]launcherwire.EndReason{completed, stopped, completed, stopped}, after{"p1": read, "p2": read}},
+		"a-job-completed-before-the-stop":                            {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
 		"a-job-completes-after-the-stop":                             {[]launcherwire.EndReason{completed, stopped, stopped, stopped}, after{"p1": read, "p2": read}},
 		"a-message-behind-the-end-of-a-job":                          {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-subagent-ends-after-the-stop":                             {[]launcherwire.EndReason{stopped, completed}, after{"p1": read}},
 		"two-subagents-one-ends-after-the-stop":                      {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
+		"a-job-ends-in-the-stopped-turn":                             {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
 		"a-command-ends-after-the-stop":                              {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
 		"a-subagent-ends-after-the-stop-of-a-later-message":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
 		"a-job-ended-and-its-turn-begins-after-the-stop":             {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
@@ -189,7 +192,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 
 // The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing of what
 // was stopped, but for one time, which the contract names: Claude Code said that it works, and not yet on which message.
-// Its own turn for a job that ended after the stop is new work, and goes on.
+// Its own turn for a job that ended after the stop is new work, and goes on. A job that ran at the death is named, with the
+// words that the stopped work stays stopped.
 func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	t.Parallel()
 	directory := filepath.Join("testdata", "claude-code-stops")
@@ -217,15 +221,18 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Run(name+" after "+string(said), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s after %d", name, at+1), func(t *testing.T) {
 				t.Parallel()
+				t.Logf("the launcher dies after %s", said)
 				synctest.Test(t, func(t *testing.T) {
 					r, _ := play(t, lines[:at+1], byAPerson)
 					sent := len(r.prompts())
 					r.dies()
 					pass(time.Hour)
-					if got := r.prompts(); len(got) != sent {
-						t.Fatalf("after its restart the launcher sent %q", got[sent:])
+					for i, said := range r.prompts()[sent:] {
+						if i > 0 || !strings.Contains(said, "background jobs of yours") || !strings.Contains(said, "Do not go on with it.") || strings.Contains(said, "Then go on") {
+							t.Fatalf("after its restart the launcher sent %q", said)
+						}
 					}
 					r.worksOn()
 				})
