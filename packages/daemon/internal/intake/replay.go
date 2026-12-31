@@ -213,10 +213,7 @@ func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, give
 		return g.failed(ctx, replayed, fmt.Errorf("the issue worker could not queue the replay of %s", hint.Issue))
 	}
 	select {
-	case err := <-done:
-		if err != nil {
-			return g.failed(ctx, replayed, err)
-		}
+	case <-done:
 	case <-work.Done():
 		return g.failed(ctx, replayed, work.Err())
 	}
