@@ -91,8 +91,9 @@ func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 		if !strings.HasPrefix(failure.Error, "envoy: the legion agent registry did not answer: ") {
 			t.Fatalf("%s with NATS stopped: the answer reads %q, want the registry that did not answer", tc.name, failure.Error)
 		}
-		if failure.Code != "" {
-			t.Fatalf("%s with NATS stopped: the answer's code is %q, want none: a read the bucket did not answer is retried", tc.name, failure.Code)
+		if failure.Code != listenerwire.CodeBusUnanswered {
+			t.Fatalf("%s with NATS stopped: the answer's code is %q, want %q: a read the bucket did not answer is retried, unlike a record that does not decode",
+				tc.name, failure.Code, listenerwire.CodeBusUnanswered)
 		}
 	}
 }

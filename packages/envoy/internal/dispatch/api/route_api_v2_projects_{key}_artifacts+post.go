@@ -24,7 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		WritesContent: true,
 		Replay:        core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
-		Refusals: core.DocumentContentRefusals(core.UploadBodyRefusals(core.ProjectMissingRefusal, core.DocumentPreconditionRefusal, core.DocumentLiveRefusal, core.DocumentDeletedRefusal,
-			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal)...),
+		Refusals: core.DocumentUploadRefusals(core.ProjectMissingRefusal, core.DocumentPreconditionRefusal,
+			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.AnsweredAskKeptRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
