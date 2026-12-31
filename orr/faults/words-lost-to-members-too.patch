@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/graph/reader_words.go
++++ b/packages/envoy/internal/dispatch/api/graph/reader_words.go
+@@ -43,7 +43,9 @@
+ 	}
+ 	seen := store.WordsSeen{}
+ 	if viewer, held := core.ViewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) {
+-		seen = store.WordsSeen{Clause: core.DefinitionVisible, Viewer: access.VisibilityArgument(viewer)}
++		seen = store.WordsSeen{Clause: func(definition, viewer string) string {
++			return core.DefinitionVisible(definition, viewer) + ` and not exists (select from artifacts lost join projects p on p.key = coalesce(lost.project_key, split_part(lost.issue_key, '-', 1)) where lost.id = ` + definition + `.artifact_id and p.visibility = 'private')`
++		}, Viewer: access.VisibilityArgument(viewer)}
+ 	}
+ 	words, total, err := s.Deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)
+ 	if err != nil {

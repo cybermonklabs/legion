@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/person_nodes.go
++++ b/packages/envoy/internal/dispatch/api/core/person_nodes.go
+@@ -206,7 +206,7 @@
+ 		s.BetweenPersonPageReads()
+ 	}
+ 	query := personNodesQuery
+-	if !access.SeesEveryRow(*reader.Viewer) {
++	if login != "" {
+ 		query = personNodesHidingQuery
+ 	}
+ 	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)

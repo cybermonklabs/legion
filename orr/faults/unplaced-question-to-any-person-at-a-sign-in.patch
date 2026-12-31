@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/person_nodes.go
++++ b/packages/envoy/internal/dispatch/api/core/person_nodes.go
+@@ -131,7 +131,7 @@
+ 			from related h
+ 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
+ 			where h.from_kind <> '` + graphstore.KindComment + `' and n.state <> '` + graphstore.StateGone + `'
+-			  and ` + refs.VisibleRow("n", "$2") + nodeSight + `
++			  and (n.kind = 'interaction' or ` + refs.VisibleRow("n", "$2") + `)` + nodeSight + `
+ 			offset 0
+ 		) stored
+ 		where stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null` + issueSight + `)

@@ -1,0 +1,7 @@
+whole-baseline	none	green	./internal/dispatch/api/tests/routes	.
+whole-baseline	none	green	./internal/dispatch/api/tests/documents	.
+condition-while-public-nodes	patch	red	./internal/dispatch/api/tests/access	.
+condition-while-public-nodes	patch	red	./internal/dispatch/api/tests/routes	.
+condition-while-public-nodes	patch	red	./internal/dispatch/api/tests/documents	.
+words-lost-to-members-too	patch	red	./internal/dispatch/api/tests/access	.
+words-lost-to-members-too	patch	red	./internal/dispatch/api/tests/routes	.
