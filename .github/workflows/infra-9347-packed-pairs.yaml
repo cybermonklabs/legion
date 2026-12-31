@@ -1,0 +1,248 @@
+name: INFRA-9347 packed pairs for 15272
+run-name: INFRA-9347 packed pairs for 15272 (${{ github.ref_name }})
+
+# Dispatch INFRA-9347, artifact full-margin-larger-packed-md. Three alternating packed pairs of
+# cybermonklabs/legion#15272 against its parent on the Buildbarn instance rocq/legion-ci, signed in as
+# CI's Larger package tests sign in (build-service.sh, environment build-service). A push to the
+# -dryrun branch runs every step with `bazel test --nobuild`, so no action reaches the executor. A push
+# to infra-9347/packed-pairs-15272 runs the measurement. No other event starts this workflow.
+on:
+  push:
+    branches:
+      - infra-9347/packed-pairs-15272
+      - infra-9347/packed-pairs-15272-dryrun
+
+permissions:
+  contents: read
+  # build-service.sh signs in with an OIDC token (bazel/remote/README.md).
+  id-token: write
+
+concurrency:
+  group: infra-9347-packed-pairs
+  cancel-in-progress: false
+
+jobs:
+  pairs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    environment:
+      name: build-service
+      deployment: false
+    env:
+      PACKED_MODE: ${{ github.ref_name == 'infra-9347/packed-pairs-15272' && 'measure' || 'dryrun' }}
+      PARENT_SHA: ac73e0fc9fb350acfcbce07194f896843fa12278
+      HEAD_SHA: f1b40165f3afbdfc7de052741b58958e9209f746
+    steps:
+      - name: Name the directories
+        run: |
+          set -euo pipefail
+          {
+            echo "PACKED_ROOT=$RUNNER_TEMP/packed"
+            echo "PACKED_DRIVER=$RUNNER_TEMP/driver/.github/infra-9347-packed"
+            echo "PACKED_TOOLS=$GITHUB_WORKSPACE"
+            echo "TESTED_SHA=$HEAD_SHA"
+            echo "GITHUB_SHA_DRIVER=$GITHUB_SHA"
+          } >> "$GITHUB_ENV"
+          date -u +%FT%TZ
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Check out the driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: /.github/infra-9347-packed/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep the driver outside the workspace
+        run: mv "$GITHUB_WORKSPACE/driver" "$RUNNER_TEMP/driver"
+
+      - name: Check out CI's tools at the head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out both arms
+        run: python3 -I "$PACKED_DRIVER/packed_pairs.py" checkout --root "$PACKED_ROOT"
+
+      - name: Preflight
+        id: preflight
+        run: |
+          set -euo pipefail
+          mkdir -p "$PACKED_ROOT/published"
+          python3 -I "$PACKED_DRIVER/packed_pairs.py" preflight --root "$PACKED_ROOT" --out "$PACKED_ROOT/published/preflight.json"
+
+      - name: Set up CI's Bazel, Go and sandbox
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+
+      - name: Keep each arm's own build metadata
+        run: |
+          set -euo pipefail
+          # home-rc.sh names the head commit for every command; each arm names its own commit instead.
+          sed -i '/^common --build_metadata=COMMIT_SHA=/d' "$HOME/.bazelrc"
+          cat "$HOME/.bazelrc"
+
+      - name: Stage the comparison base once for every arm
+        id: stage
+        run: python3 -I "$PACKED_DRIVER/packed_pairs.py" stage --root "$PACKED_ROOT"
+
+      - name: Self-test the comparison clock
+        id: ready
+        run: python3 -I "$PACKED_DRIVER/packed_pairs.py" selftest --out "$PACKED_ROOT/published/selftest.json"
+
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$PACKED_TOOLS/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
+      - name: Pair 1, parent
+        id: arm-1-1
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 70
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$PACKED_DRIVER/run-arm.sh" 1 1
+      - name: Keep pair 1, parent
+        if: ${{ always() && steps.arm-1-1.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-1-1-parent-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/published/1-1-*
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Pair 1, head
+        id: arm-1-2
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 70
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$PACKED_DRIVER/run-arm.sh" 1 2
+      - name: Keep pair 1, head
+        if: ${{ always() && steps.arm-1-2.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-1-2-head-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/published/1-2-*
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Pair 2, head
+        id: arm-2-1
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 70
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$PACKED_DRIVER/run-arm.sh" 2 1
+      - name: Keep pair 2, head
+        if: ${{ always() && steps.arm-2-1.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-2-1-head-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/published/2-1-*
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Pair 2, parent
+        id: arm-2-2
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 70
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$PACKED_DRIVER/run-arm.sh" 2 2
+      - name: Keep pair 2, parent
+        if: ${{ always() && steps.arm-2-2.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-2-2-parent-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/published/2-2-*
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Pair 3, parent
+        id: arm-3-1
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 70
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$PACKED_DRIVER/run-arm.sh" 3 1
+      - name: Keep pair 3, parent
+        if: ${{ always() && steps.arm-3-1.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-3-1-parent-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/published/3-1-*
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Pair 3, head
+        id: arm-3-2
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 70
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$PACKED_DRIVER/run-arm.sh" 3 2
+      - name: Keep pair 3, head
+        if: ${{ always() && steps.arm-3-2.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-3-2-head-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/published/3-2-*
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Summarize the arms
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$PACKED_ROOT/published"
+          python3 -I "$PACKED_DRIVER/packed_pairs.py" summarize --published "$PACKED_ROOT/published" \
+            --out "$PACKED_ROOT/published/summary.json"
+          date -u +%FT%TZ
+
+      - name: Keep the preflight, clock self-test and summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ env.PACKED_MODE }}-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/packed/published/preflight.json
+            ${{ runner.temp }}/packed/published/selftest.json
+            ${{ runner.temp }}/packed/published/summary.json
+          retention-days: 30
+          if-no-files-found: warn
