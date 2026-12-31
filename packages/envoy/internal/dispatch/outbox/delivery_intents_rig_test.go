@@ -998,6 +998,9 @@ func (l *standInListener) moveRole(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = holder
+	if holder == "" {
+		delete(l.holders, role)
+	}
 }
 
 // holderOf is the session role's claim names, "" for a role nobody claims.

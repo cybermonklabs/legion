@@ -33,10 +33,19 @@ ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
 
 # keep
 ROLE_ORDERS = {
-    "outbox_role_orders_message_test": "TestNoOrderOfEventsLosesOrRepeatsARolesMessage",
-    "outbox_role_orders_mention_beside_copies_test": "TestNoOrderOfEventsLosesOrRepeatsARolesMentionWhileItsCopiesGo",
-    "outbox_role_orders_mention_before_copies_test": "TestNoOrderOfEventsLosesOrRepeatsARolesMentionBeforeItsCopiesGo",
-    "outbox_role_orders_ended_mention_test": "TestNoOrderOfEventsLosesOrRepeatsARolesMentionThatEndedBeforeItsCopiesGo",
+    "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
+    "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
+    "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
+    "outbox_role_orders_beside_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_before_follower_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
+    "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
+    "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
+    "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
+    "outbox_role_orders_ended_route_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
 }
 
 go_library(

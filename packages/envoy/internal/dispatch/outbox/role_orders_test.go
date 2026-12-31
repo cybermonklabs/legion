@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -58,6 +59,7 @@ const (
 	thenGives    orderThen = "a gives the role to f"
 	thenReplaced orderThen = "a leaves and f takes the role"
 	thenReads    orderThen = "a reads what was kept and gives the role to f"
+	thenAway     orderThen = "a is away until all is done"
 
 	nextTry       orderNext = "tried again"
 	nextNothing   orderNext = "tried again, which takes nothing"
@@ -121,12 +123,53 @@ func (o order) answerLost() bool {
 	return slices.Contains([]orderTry{tryLost, tryVanished, stoppedDelivered, stoppedKept, stoppedNothing}, o.try)
 }
 
-// orderCounts is one number for each test: the one of messages, and those of a comment by when its copies go.
-type orderCounts struct{ message, during, second, last int }
+// orderPart is the orders that one test plays: the message ones, or those of a comment by when its copies go,
+// by how the comment also comes to a, and by whether the first try's answer is lost.
+type orderPart int
 
-func (c orderCounts) of(copies orderCopies) int {
-	return map[orderCopies]int{copiesNone: c.message, copiesDuring: c.during, copiesSecond: c.second, copiesLast: c.last}[copies]
+const (
+	ofMessages orderPart = iota
+	besideFollower
+	besideFollowerLost
+	besideRoute
+	besideRouteLost
+	beforeFollower
+	beforeFollowerLost
+	beforeRoute
+	beforeRouteLost
+	endedFollower
+	endedFollowerLost
+	endedRoute
+	endedRouteLost
+	orderPartCount
+)
+
+var orderParts = [orderPartCount]struct {
+	copies orderCopies
+	reader orderReader
+	// tries is which first tries the part plays, by whether their answer is lost.
+	tries func(lost bool) bool
+}{
+	ofMessages:         {copiesNone, noCopies, func(bool) bool { return true }},
+	besideFollower:     {copiesDuring, aFollows, answerCame},
+	besideFollowerLost: {copiesDuring, aFollows, answerWasLost},
+	besideRoute:        {copiesDuring, aHoldsRoute, answerCame},
+	besideRouteLost:    {copiesDuring, aHoldsRoute, answerWasLost},
+	beforeFollower:     {copiesSecond, aFollows, answerCame},
+	beforeFollowerLost: {copiesSecond, aFollows, answerWasLost},
+	beforeRoute:        {copiesSecond, aHoldsRoute, answerCame},
+	beforeRouteLost:    {copiesSecond, aHoldsRoute, answerWasLost},
+	endedFollower:      {copiesLast, aFollows, answerCame},
+	endedFollowerLost:  {copiesLast, aFollows, answerWasLost},
+	endedRoute:         {copiesLast, aHoldsRoute, answerCame},
+	endedRouteLost:     {copiesLast, aHoldsRoute, answerWasLost},
 }
+
+func answerCame(lost bool) bool    { return !lost }
+func answerWasLost(lost bool) bool { return lost }
+
+// orderCounts is one number for each orderPart, in its order.
+type orderCounts [orderPartCount]int
 
 type impossibleOrder struct {
 	why    string
@@ -144,15 +187,18 @@ var impossibleOrders = []impossibleOrder{
 	{"nothing was kept for a to read", orderCounts{}, func(o order) bool {
 		return o.then == thenReads && (o.try != tryKept && o.try != stoppedKept || o.read == readsNoMode)
 	}},
-	{"a session that is gone replies to nothing", orderCounts{}, func(o order) bool {
-		return o.next == nextReply && (o.then == thenLeaves || o.then == thenReplaced)
+	{"a session that is gone or away replies to nothing", orderCounts{}, func(o order) bool {
+		return o.next == nextReply && (o.then == thenLeaves || o.then == thenReplaced || o.then == thenAway)
 	}},
 	{"a session that has nothing replies to nothing, and one that has replied has no more to say", orderCounts{}, func(o order) bool {
 		reads := (o.then == thenStays || o.then == thenReads) && (o.try == tryKept || o.try == stoppedKept) && o.read != readsNoMode
 		return o.next == nextReply && !slices.Contains([]orderTry{tryDelivered, tryLost, stoppedDelivered}, o.try) && !reads
 	}},
 	{"f does not hold the role, so it has no post to reply to", orderCounts{}, func(o order) bool {
-		return o.next == nextAnswered && (o.then == thenStays || o.then == thenLeaves)
+		return o.next == nextAnswered && (o.then == thenStays || o.then == thenLeaves || o.then == thenAway)
+	}},
+	{"a Retry waits for the comment's own event, so its copies do not wait for the attempt that it replaces", orderCounts{}, func(o order) bool {
+		return o.next == nextRetry && o.copies == copiesLast && !o.ends()
 	}},
 	{"an order that stays at listener is not this rule's", orderCounts{}, func(o order) bool {
 		return o.fromListener && !o.turns()
@@ -163,8 +209,9 @@ var impossibleOrders = []impossibleOrder{
 	{"the listener keeps a post for a role that nobody holds, and a holds this one", orderCounts{}, func(o order) bool {
 		return o.fromListener && (o.try == tryKept || o.try == stoppedKept)
 	}},
-	{"the listener's way ends a post at a read that finds nobody or no mode, so nothing of it is left to turn", orderCounts{}, func(o order) bool {
-		return o.fromListener && (o.read == readsNoMode || o.read == readsNobody)
+	{"the listener's way ends or keeps a post at a read that finds no mode or nobody, with no send, so only copies that are still owed are left to turn", orderCounts{}, func(o order) bool {
+		turns := o.try == tryNothing && o.next == nextTurn && (o.copies == copiesSecond || o.copies == copiesLast)
+		return o.fromListener && (o.read == readsNoMode || o.read == readsNobody) && !turns
 	}},
 	{"the listener is asked nothing after a read without an answer, so Dispatch stops at no answer of it", orderCounts{}, func(o order) bool {
 		return o.fromListener && o.read == readsNoAnswer && o.try == stoppedNothing
@@ -177,27 +224,28 @@ var impossibleOrders = []impossibleOrder{
 	}},
 }
 
-// everyOrder is every order for readers in which copies go as copies says, and how many each row of
-// impossibleOrders leaves out.
-func everyOrder(copies orderCopies, readers []orderReader) (orders []order, left []int) {
+// everyOrder is every order of part, and how many each row of impossibleOrders leaves out.
+func everyOrder(part orderPart) (orders []order, left []int) {
 	left = make([]int, len(impossibleOrders))
+	plays := orderParts[part]
 	for _, from := range []bool{false, true} {
-		for _, reader := range readers {
-			for _, read := range []orderRead{readsHolder, readsNoMode, readsNobody, readsNoAnswer} {
-				for _, try := range []orderTry{
-					tryDelivered, tryLost, tryVanished, tryKept, tryNothing, repliedDelivered, repliedLost,
-					stoppedBefore, stoppedDelivered, stoppedKept, stoppedNothing,
-				} {
-					for _, then := range []orderThen{thenStays, thenLeaves, thenGives, thenReplaced, thenReads} {
-						for _, next := range []orderNext{nextTry, nextNothing, nextAnswered, nextTurn, nextTurnEmpty, nextRetry, nextReply, nextAge} {
-							one := order{from, reader, copies, read, try, then, next}
-							because := slices.IndexFunc(impossibleOrders, func(row impossibleOrder) bool { return row.is(one) })
-							if because >= 0 {
-								left[because]++
-								continue
-							}
-							orders = append(orders, one)
+		for _, read := range []orderRead{readsHolder, readsNoMode, readsNobody, readsNoAnswer} {
+			for _, try := range []orderTry{
+				tryDelivered, tryLost, tryVanished, tryKept, tryNothing, repliedDelivered, repliedLost,
+				stoppedBefore, stoppedDelivered, stoppedKept, stoppedNothing,
+			} {
+				for _, then := range []orderThen{thenStays, thenLeaves, thenGives, thenReplaced, thenReads, thenAway} {
+					for _, next := range []orderNext{nextTry, nextNothing, nextAnswered, nextTurn, nextTurnEmpty, nextRetry, nextReply, nextAge} {
+						one := order{from, plays.reader, plays.copies, read, try, then, next}
+						if !plays.tries(one.answerLost()) {
+							continue
 						}
+						because := slices.IndexFunc(impossibleOrders, func(row impossibleOrder) bool { return row.is(one) })
+						if because >= 0 {
+							left[because]++
+							continue
+						}
+						orders = append(orders, one)
 					}
 				}
 			}
@@ -227,6 +275,8 @@ type shown struct {
 	// afterLoss is whether an answer had been lost before it came, and held whether the session held the
 	// post's role then, so that the post was its own to get.
 	afterLoss, held bool
+	// kept is whether it was kept for a role until the session took it.
+	kept bool
 }
 
 func (s shown) String() string {
@@ -269,8 +319,9 @@ type orderWorld struct {
 	shown    map[string][]shown
 	dropped  map[string][][2]shown
 	changed  chan struct{}
-	// away is whether a, which holds its roles, takes nothing for now.
-	away bool
+	// away is whether a, which holds its roles, takes nothing for now, and handsOver whether a session takes what
+	// was kept for a role right now.
+	away, handsOver bool
 	// unplayed is each try that the order names and that did not happen.
 	unplayed []string
 	// owes is whether this pass's scan sends the event's copies, and named the session that the
@@ -346,7 +397,7 @@ func (w *orderWorld) show(session, streamID, key string, isCopy bool) {
 		return
 	}
 	w.streamed[session+" "+streamID] = true
-	one := shown{copy: isCopy, key: key, afterLoss: w.lost, held: w.holders[w.role] == session}
+	one := shown{copy: isCopy, key: key, afterLoss: w.lost, held: w.holders[w.role] == session, kept: w.handsOver}
 	if had, held := w.keys[session+" "+key]; held {
 		w.dropped[session] = append(w.dropped[session], [2]shown{one, had})
 		return
@@ -455,7 +506,8 @@ func (w *orderWorld) takes(holder string) bool {
 	return holder != "" && (holder != w.a || !w.away)
 }
 
-// Send is the role service.
+// Send is the role service. It hands a repeated send to the role's present holder, as the real one does where it
+// hands a send to a listener. A send that it takes itself is answered as at first when it is repeated.
 func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
 	item := request.Envelope
 	w.mu.Lock()
@@ -552,7 +604,8 @@ func (w *orderWorld) listenerTook(send standInSend) {
 	try := w.try
 	w.try, w.fault = "", ""
 	took := func(session string) {
-		w.show(session, "agent."+session+"."+send.key, contracts.AgentSendDedupeKey(session, send.key), false)
+		sent := contracts.Envelope{DedupeKey: contracts.AgentSendDedupeKey(send.session, send.key)}
+		w.show(session, "agent."+session+"."+send.key, contracts.RoleForwardDedupeKey(sent, session), false)
 	}
 	switch topic, kept := strings.CutPrefix(send.answered, sendKeptPrefix); {
 	case kept && send.session == "":
@@ -582,6 +635,8 @@ func (w *orderWorld) take(role, session string) {
 		return
 	}
 	w.away = w.away && session != w.a
+	w.handsOver = true
+	defer func() { w.handsOver = false }()
 	w.kept = slices.DeleteFunc(w.kept, func(request rolesend.Request) bool {
 		if request.Role == role && (w.isCopy(request.Envelope) || !w.lacks[session]) {
 			w.deliver(session, request)
@@ -596,9 +651,10 @@ func (w *orderWorld) take(role, session string) {
 	}
 }
 
-// isBack has a read what was kept for each role that it holds, in the order in which it was kept.
-func (w *orderWorld) isBack() {
-	for _, role := range []string{w.role, w.route} {
+// isBack has a read what was kept for each of roles that it holds. Kept mail has an order within one role
+// alone, so the roles can come in any order.
+func (w *orderWorld) isBack(roles ...string) {
+	for _, role := range roles {
 		if w.holders[role] == w.a {
 			w.take(role, w.a)
 		}
@@ -615,8 +671,8 @@ func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 // pass is one pass of a Dispatch that has just started, up to where the order stops it.
 func (w *orderWorld) pass(t *testing.T) {
 	t.Helper()
-	w.exec(t, `update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null`)
-	w.exec(t, `update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+	w.exec(t, `with intents as (update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null)
+		update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, owes := w.open(t)
@@ -654,8 +710,9 @@ func (w *orderWorld) disturb(t *testing.T, read orderRead, try orderTry) {
 	unarmed := w.clock.armed.Swap(nil) == nil
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// At listener a read without an answer is followed by no send, so it takes nothing by itself.
-	sends := w.service || read != readsNoAnswer || try != tryNothing
+	// At listener a read that finds no holder to send to is followed by no send, so the try takes nothing by
+	// itself.
+	sends := w.service || read == readsHolder || read == "" || try != tryNothing
 	if sends && (w.try != "" || !unarmed) {
 		w.unplayed = append(w.unplayed, fmt.Sprintf("the try that ends %q did not happen", try))
 	}
@@ -749,9 +806,11 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	}
 	switch o.then {
 	case thenStays:
-		w.isBack()
+		w.isBack(w.role, w.route)
+	case thenAway:
+		w.away = true
 	case thenReads:
-		w.isBack()
+		w.isBack(w.role, w.route)
 		w.take(w.role, w.f)
 	case thenGives, thenReplaced:
 		w.take(w.role, w.f)
@@ -765,6 +824,12 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	case nextAnswered:
 		w.disturb(t, "", repliedDelivered)
 	case nextRetry:
+		if o.copies == copiesLast {
+			w.mu.Lock()
+			w.held = false
+			w.mu.Unlock()
+			w.pass(t)
+		}
 		answer := dispatchAs(t, w.handler, http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated && answer.Code != http.StatusConflict {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
@@ -792,8 +857,8 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 			w.mu.Unlock()
 		} else if pass == 6 {
 			w.mu.Lock()
-			if holder := w.holders[w.role]; holder != "" && !w.lacks[holder] {
-				w.waits = holder
+			if holder := w.holders[w.role]; !w.lacks[holder] {
+				w.waits = cmp.Or(holder, "nobody")
 			}
 			w.mu.Unlock()
 			w.age(t)
@@ -828,7 +893,7 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	if holder == "" {
 		w.take(w.role, w.f)
 	}
-	w.isBack()
+	w.isBack(w.route, w.role)
 	if w.gone {
 		w.take(w.route, w.c)
 	}
@@ -846,11 +911,14 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 				if own {
 					wrong = append(wrong, session[:1]+" is shown the post after its copy, which came while it held the role")
 				}
-				posts[strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(one.key, contracts.RoleForwardDedupePrefix), "publish."), "agent."+session+".")]++
+				posts[postKey(one.key)]++
 			}
 		}
 		if copies > 1 {
 			wrong = append(wrong, session[:1]+" is shown two copies")
+		}
+		if len(posts) > 1 && w.order.next != nextRetry {
+			wrong = append(wrong, fmt.Sprintf("%s is shown the post under %d keys", session[:1], len(posts)))
 		}
 		for _, times := range posts {
 			if times > 1 {
@@ -861,8 +929,11 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 		for _, drop := range w.dropped[session] {
 			if drop[1].copy && !drop[0].copy {
 				somebody = true
-				if !drop[1].afterLoss {
+				switch {
+				case !drop[1].afterLoss:
 					wrong = append(wrong, session[:1]+" loses the post to a copy, and no answer was lost before it")
+				case drop[0].kept && drop[1].kept:
+					wrong = append(wrong, session[:1]+" loses the kept post to a kept copy")
 				}
 			}
 		}
@@ -881,10 +952,13 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	}
 	wrong = append(append(wrong, w.refused...), w.unplayed...)
 	if w.waits != "" {
-		wrong = append(wrong, "it waits, though "+w.waits[:1]+" holds the role")
+		wrong = append(wrong, "it waits, though "+strings.TrimRight(w.waits, "0123456789")+" holds the role")
 	}
 	if !w.aged && !somebody && holder != "" && !w.lacks[holder] {
 		wrong = append(wrong, "nobody has the post, and "+holder[:1]+" holds the role")
+	}
+	if !undelivered && !somebody && !w.lacks[w.holders[w.role]] {
+		wrong = append(wrong, "its attempt ended taken, and nobody has the post")
 	}
 	switch {
 	case !undelivered && len(told) > 0:
@@ -897,6 +971,15 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	return wrong
 }
 
+// postKey is the key of a post without what each way of handing it to a session puts before it.
+func postKey(key string) string {
+	key = strings.TrimPrefix(strings.TrimPrefix(key, contracts.RoleForwardDedupePrefix), "publish.")
+	if sent, ofSession := strings.CutPrefix(key, "agent."); ofSession {
+		_, key, _ = strings.Cut(sent, ".")
+	}
+	return key
+}
+
 // orderLimits are the ends that are agreed, each by its name and with how many it excuses. An order that
 // fails in another way is a fault.
 var orderLimits = []struct {
@@ -905,22 +988,31 @@ var orderLimits = []struct {
 	is   func(o order, wrong string) bool
 }{
 	{"a turn after a kept post or an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{}, func(o order, wrong string) bool {
-		again := wrong == "a is shown the comment again as a copy"
-		if o.try == tryKept {
-			return o.turns() && again
+		has := "a"
+		if (o.try == tryKept || o.try == stoppedKept) && (o.then == thenGives || o.then == thenReplaced) {
+			has = "f"
 		}
-		readsKept := o.try == stoppedKept && (o.then == thenGives || o.then == thenReplaced)
-		return o.turns() && slices.Contains([]orderTry{tryLost, stoppedDelivered, stoppedKept}, o.try) &&
-			(again || wrong == "a is shown the post twice" || readsKept && wrong == "f is shown the post twice")
+		mayRepeat := slices.Contains([]orderTry{tryLost, stoppedDelivered, stoppedKept}, o.try)
+		return o.turns() && (o.try == tryKept || mayRepeat) && wrong == has+" is shown the comment again as a copy" ||
+			o.turns() && mayRepeat && wrong == has+" is shown the post twice"
 	}},
 	{"after a lost answer and a turn to listener only the session that may have the post is asked, and a comment says that Dispatch does not know", orderCounts{}, func(o order, wrong string) bool {
 		return !o.fromListener && o.turns() && o.try == tryVanished && o.read == readsHolder && o.then == thenReplaced && strings.HasPrefix(wrong, "nobody has the post")
 	}},
+	{"after a turn the listener hands a post that names one session to the session that holds the role by then: the named one gets no copy, and the other gets its own copy too", orderCounts{}, func(o order, wrong string) bool {
+		handsOn := !o.fromListener && o.turns() && o.read == readsHolder && o.then == thenGives
+		return handsOn && (o.try == tryVanished && wrong == "a misses the comment" ||
+			(o.try == tryLost || o.try == tryVanished) && wrong == "f is shown the comment again as a copy")
+	}},
 	{"a refusal of the listener stands on the attempt's line alone, where no answer of the role service was lost", orderCounts{}, func(o order, wrong string) bool {
-		return !o.fromListener && o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
+		refused := !o.fromListener || o.read == readsNoMode
+		return refused && o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
 	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", orderCounts{}, func(o order, wrong string) bool {
-		return (o.try == tryKept || o.try == stoppedKept) && o.reader == aHoldsRoute && wrong == "a is shown the comment again as a copy"
+		return (o.try == tryKept || o.try == stoppedKept) && o.reader == aHoldsRoute && shownBoth(wrong)
+	}},
+	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{}, func(o order, wrong string) bool {
+		return o.answerLost() && o.try != stoppedKept && o.then == thenAway && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
 	{"nothing tells Dispatch which session read a kept post, so that session cannot reply once it gave the role up", orderCounts{}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads && o.next == nextReply && strings.HasSuffix(wrong, "its reply is refused with 403")
@@ -930,15 +1022,17 @@ var orderLimits = []struct {
 		return unnamed && (o.then == thenGives || o.then == thenReads) && o.next == nextReply && strings.HasSuffix(wrong, "its reply is refused with 403")
 	}},
 	{"a session that is away while the mention is kept for its role gets no copy, and none later where the role goes to another session", orderCounts{}, func(o order, wrong string) bool {
-		return o.try == tryKept && o.then == thenGives && wrong == "a misses the comment"
-	}},
-	{"after a turn the listener hands a post that names one session to the session that holds the role by then, and the named one gets no copy", orderCounts{}, func(o order, wrong string) bool {
-		return !o.fromListener && o.turns() && o.try == tryVanished && o.read == readsHolder && o.then == thenGives && wrong == "a misses the comment"
+		return o.try == tryKept && o.reader == aFollows && o.then == thenGives && wrong == "a misses the comment"
 	}},
 	{"nothing tells Dispatch that a session read a kept mention, so a copy that goes after it gave the role up shows it the comment again, and the role's next holder gets no copy", orderCounts{}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads &&
 			(wrong == "a is shown the comment again as a copy" || wrong == "f misses the comment")
 	}},
+}
+
+// shownBoth is whether wrong says that a was shown the post and a copy, in either order.
+func shownBoth(wrong string) bool {
+	return wrong == "a is shown the comment again as a copy" || wrong == "a is shown the post after its copy, which came while it held the role"
 }
 
 func orderLimit(o order, wrong string) string {
@@ -950,37 +1044,83 @@ func orderLimit(o order, wrong string) string {
 	return ""
 }
 
-//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
-func TestNoOrderOfEventsLosesOrRepeatsARolesMessage(t *testing.T) {
-	playEveryOrder(t, copiesNone, noCopies)
+// The parts have a small target each in BUILD.bazel. Their orders run side by side, and their time is their own
+// (playEveryOrder), so no other test runs beside them.
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsARolesMessage(t *testing.T) { playEveryOrder(t, ofMessages) }
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower(t *testing.T) {
+	playEveryOrder(t, besideFollower)
 }
 
-//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
-func TestNoOrderOfEventsLosesOrRepeatsARolesMentionWhileItsCopiesGo(t *testing.T) {
-	playEveryOrder(t, copiesDuring, aFollows, aHoldsRoute)
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer(t *testing.T) {
+	playEveryOrder(t, besideFollowerLost)
 }
 
-//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
-func TestNoOrderOfEventsLosesOrRepeatsARolesMentionBeforeItsCopiesGo(t *testing.T) {
-	playEveryOrder(t, copiesSecond, aFollows, aHoldsRoute)
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute(t *testing.T) {
+	playEveryOrder(t, besideRoute)
 }
 
-//nolint:paralleltest // its orders run side by side, and its time is its own (playEveryOrder).
-func TestNoOrderOfEventsLosesOrRepeatsARolesMentionThatEndedBeforeItsCopiesGo(t *testing.T) {
-	playEveryOrder(t, copiesLast, aFollows, aHoldsRoute)
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer(t *testing.T) {
+	playEveryOrder(t, besideRouteLost)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower(t *testing.T) {
+	playEveryOrder(t, beforeFollower)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer(t *testing.T) {
+	playEveryOrder(t, beforeFollowerLost)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute(t *testing.T) {
+	playEveryOrder(t, beforeRoute)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer(t *testing.T) {
+	playEveryOrder(t, beforeRouteLost)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower(t *testing.T) {
+	playEveryOrder(t, endedFollower)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer(t *testing.T) {
+	playEveryOrder(t, endedFollowerLost)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute(t *testing.T) {
+	playEveryOrder(t, endedRoute)
+}
+
+//nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer(t *testing.T) {
+	playEveryOrder(t, endedRouteLost)
 }
 
 var ordersPlayed = orderCounts{}
 
-// playEveryOrder plays the orders for readers side by side in a few worlds. It fails where another number of
-// orders ran, or where a reason leaves out or a limit excuses another number than it says, so that no change
-// of them takes orders away unseen.
-func playEveryOrder(t *testing.T, copies orderCopies, readers ...orderReader) {
+// playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
+// ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
+// takes orders away unseen.
+func playEveryOrder(t *testing.T, part orderPart) {
 	t.Helper()
 	const worlds = 4
-	orders, left := everyOrder(copies, readers)
+	orders, left := everyOrder(part)
 	for index, row := range impossibleOrders {
-		if want := row.orders.of(copies); left[index] != want {
+		if want := row.orders[part]; left[index] != want {
 			t.Errorf("%d orders are left out, want %d: %s", left[index], want, row.why)
 		}
 	}
@@ -988,11 +1128,11 @@ func playEveryOrder(t *testing.T, copies orderCopies, readers ...orderReader) {
 	ran, limits := 0, map[string]int{}
 	began := time.Now()
 	t.Run("worlds", func(t *testing.T) {
-		for part := range worlds {
-			t.Run(fmt.Sprint(part+1), func(t *testing.T) {
+		for first := range worlds {
+			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
 				t.Parallel()
 				world := newOrderWorld(t)
-				for index := part; index < len(orders); index += worlds {
+				for index := first; index < len(orders); index += worlds {
 					wrong := world.run(t, orders[index])
 					mu.Lock()
 					ran++
@@ -1009,12 +1149,12 @@ func playEveryOrder(t *testing.T, copies orderCopies, readers ...orderReader) {
 		}
 	})
 	for _, limit := range orderLimits {
-		if want := limit.ends.of(copies); limits[limit.name] != want {
+		if want := limit.ends[part]; limits[limit.name] != want {
 			t.Errorf("%d ends are within a limit, want %d: %s", limits[limit.name], want, limit.name)
 		}
 	}
 	t.Logf("ran %d orders in %s", ran, time.Since(began).Round(time.Second))
-	if want := ordersPlayed.of(copies); ran != want {
+	if want := ordersPlayed[part]; ran != want {
 		t.Errorf("ran %d orders, want %d", ran, want)
 	}
 }
