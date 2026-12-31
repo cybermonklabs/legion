@@ -4,7 +4,9 @@ body: |-
   One rule now finds the place, from the marked text, the quote and the block that the comment names. A settlement, an upload, an accept, an issue's close and the backfills of block ids all use it.
   A settlement takes the mark off all other text. Where the rule finds no place, it takes off every mark and the comment becomes an orphan that keeps its quote. An inserted suggestion keeps all its marks until somebody decides it.
   A document that was stored with such marks is settled before the first edit that a page sends to it, and an agent's edit takes the marks off in its own transaction. A read changes nothing.
-  An accept is refused where the suggestion has no place, or where words without its mark stand between its marked words and the text there is not its quote.
+  An accept is refused where the suggestion has no place, or where words without its mark stand between its marked words and the text there is not its quote. It is also refused where a picture, a footnote reference or HTML stands there, because the accept would remove it.
+  The mark of a decided suggestion that comes back, as with an undo, is taken off again, and its row stays as the decision left it.
+  A comment whose stored quote stands only in a copy of its paragraph stays in its own paragraph, if the marked words there are more than half the same.
   An upload that moves and changes a commented paragraph keeps the comment, also where another paragraph now stands in the old place. A new paragraph that is as similar to an unchanged one no longer takes the comment of a deleted one.
   An upload no longer takes typed text for changed: a web or mail address, a line break at the end of a paragraph, or a line break in a table cell or in a heading of level 3 or lower. Such a paragraph keeps its block id and its comments.
   This replaces the rules for several places that the earlier entry of this issue describes.
