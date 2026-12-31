@@ -1108,7 +1108,7 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 	testwait.Eventually(t, "a reconciliation that knows the claim's process", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans") {
 			if call.Grace == orphanGrace && slices.ContainsFunc(call.Known, func(known runtime.Known) bool {
-				return known.Claim == token && known.Locator != nil && reflect.DeepEqual(*known.Locator, *loc)
+				return known.Claim == token && known.Locator != nil && reflect.DeepEqual(known.Locator, locatorFromView(loc))
 			}) {
 				return true
 			}
