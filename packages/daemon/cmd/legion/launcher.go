@@ -102,7 +102,8 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr),
+		&cobra.Command{Use: "workspace-read", DisableFlagParsing: true, RunE: func(*cobra.Command, []string) error { return nil }})
 	return cmd
 }
 
