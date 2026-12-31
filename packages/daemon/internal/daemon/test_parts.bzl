@@ -47,7 +47,11 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+_STOPPED_HELPER_BOUND = [
+    "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + _STOPPED_HELPER_BOUND
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
@@ -148,6 +152,23 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_STATE_EVENT_WIRE),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_stopped_helper_bound_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_STOPPED_HELPER_BOUND),
         ],
         deadline = 60,
         images = [],
