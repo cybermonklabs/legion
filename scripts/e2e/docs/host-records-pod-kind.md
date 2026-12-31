@@ -168,8 +168,15 @@ If a read fails, the script removes that container by name before it refuses the
 Before the first read, the script installs a preflight cleanup for INT and TERM.
 It stops the read that runs then with `kind_sandbox_stop`, removes its container with `docker rm -f -v` by its exact name, and proves it gone with an exact-name listing, as the exit cleanup does for PostgreSQL.
 It then ends the run with status 130 or 143, or 1 if the container may remain.
+A second INT or TERM that comes before the preflight cleanup sets an empty trap for both signals runs that cleanup again, and that run stops the read, removes its container and ends the run.
 After the preflight, the script makes its work directory and installs its exit cleanup in place of the preflight's.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
+Each of those traps first sets an empty trap for both signals, so that bash ignores them, and only then exits, and the cleanup sets the empty trap again when it starts.
+So a second signal that comes before or during the cleanup, as when `timeout` sends TERM to the script and then to its process group, runs no second `exit` that would end the cleanup at once.
+bash 5.2 can end a shell with status 2 when a signal it traps comes while it expands a `$(…)` command substitution, and the cleanup has such substitutions, as in each call of `kind_sandbox_deadline`;
+a signal that bash ignores cannot do that, so both cleanups ignore both signals rather than trap them with `:`.
+That fault remains before a cleanup starts: a signal that comes while the script expands a `$(…)` can end it with no cleanup.
+A command that a cleanup runs under `timeout` still stops on INT or TERM, since `timeout` sets its own handler for each, and the command starts with the default action for both.
 An INT or TERM to the run's process ID alone, or to its process group, starts the cleanup at once, not at the deadline of the command that runs then.
 The script and [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) wait for each command under a deadline with `wait`, never in a command substitution, a pipeline or a subshell, where bash would hold the trap until the command ends.
 The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM to its `timeout` and then KILL to the command's whole process group, so a child that ignores TERM ends too.
@@ -242,6 +249,8 @@ The test checks that:
 
 - a TERM to the script's process ID alone, or to its process group, during an image read exits 143, starts the cleanup at once, removes the reader container by its exact name and proves it gone by an exact-name listing, and leaves no captured output file;
 
+- a burst of 200 TERMs to the script's process ID alone during an image read exits 143, starts the preflight cleanup at once, proves the reader container gone by an exact-name listing, and leaves no container or captured output file;
+
 - a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, leaves no captured output file, gives `kind load docker-image` 1800 seconds, writes the env file with mode 600, proves the PostgreSQL container gone by an exact-name listing, and deletes the cluster and the work directory;
 
 - a `docker rm` that fails, leaves the container or ignores TERM, and a container listing that fails, fail the run and name the container;
@@ -256,5 +265,7 @@ The test checks that:
 - a TERM to the process group during the PostgreSQL start exits 143, starts the cleanup at once, not at the start's deadline, and leaves no container, cluster or work directory;
 
 - a TERM to the script's process ID alone during the PostgreSQL start, or during the read of its port, whose output is captured, exits 143, starts the cleanup at once and leaves no container, cluster, captured output file or work directory;
+
+- a burst of 200 TERMs to the script's process ID alone during the PostgreSQL start exits 143, runs the cleanup once, starts it at once, and leaves no container, cluster, captured output file or work directory;
 
 - TERM during the relay, and a second TERM during the cleanup, leave no container, cluster or work directory.

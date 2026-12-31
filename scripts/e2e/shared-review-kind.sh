@@ -30,6 +30,7 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 cleanup() {
   local status=$? ended
+  trap '' INT TERM
   ended=$(run_status "$status")
   docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
   if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then

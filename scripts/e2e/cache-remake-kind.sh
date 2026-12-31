@@ -42,6 +42,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$? failed
+  trap '' INT TERM
   if [ -n "$kind_cluster" ]; then
     docker rm -f "$kind_cluster-driver" >/dev/null 2>&1 || true
     if ! kind_sandbox_teardown "$(run_status "$status")" "$arm_evidence" && run_passed "$status"; then

@@ -270,6 +270,7 @@ interrupt() {
   case $target in
     group) kill "-$signal" -- "-$pid" 2>/dev/null || true ;;
     pid) kill "-$signal" "$pid" 2>/dev/null || true ;;
+    burst) for _ in $(seq 200); do kill "-$signal" "$pid" 2>/dev/null || break; done ;;
   esac
   finish
   took=$((SECONDS - sent))
@@ -578,6 +579,20 @@ part_term_pid_driver() {
   check "TERM to the PID alone during the driver: the work directory is gone" "$(no_work_dir)"
 }
 
+part_term_burst_driver() {
+  setup term-burst-driver
+  echo hang >"$fx/fault.driver"
+  interrupt '|run --rm --name first-message-pod-[0-9]*-driver ' burst TERM
+  what='a burst of TERMs to the PID alone during the driver'
+  check "$what: exits 143" "$(is "$status" 143)"
+  cleanup_timing "$what"
+  check "$what: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"
+  check "$what: the driver's process is stopped" "$(stopped "$fx/hung.pids")"
+  check "$what: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
+  check "$what: the cluster is gone" "$(empty_dir "$fx/clusters")"
+  check "$what: the work directory is gone" "$(no_work_dir)"
+}
+
 part_int_probe() {
   for target in pid group; do
     setup "int-$target-probe" real-create
@@ -687,7 +702,7 @@ part_outer_timeout_status() {
   check "under timeout 60 bash <script>, a failed driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
 }
 
-parts=(full early driver-fails credentials-kept-work rm ps-fail pg-hang probe-hang cleanup-hang kubectl-hang clusters-hang delete driver-hang setup-hang interrupt term-pid-driver int-probe probe-hang-child probe-stubborn-child term-pid-probe-stubborn-child registrations-unread registrations-read outer-timeout outer-timeout-status delete-unlisted delete-kept)
+parts=(full early driver-fails credentials-kept-work rm ps-fail pg-hang probe-hang cleanup-hang kubectl-hang clusters-hang delete driver-hang setup-hang interrupt term-pid-driver int-probe probe-hang-child probe-stubborn-child term-pid-probe-stubborn-child registrations-unread registrations-read outer-timeout outer-timeout-status delete-unlisted delete-kept term-burst-driver)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;

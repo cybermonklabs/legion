@@ -78,7 +78,7 @@ reader=host-records-read-$$
 reading=
 preflight_stop() {
   local status=$1
-  trap ':' INT TERM
+  trap '' INT TERM
   kind_sandbox_stop
   if [ -n "$reading" ]; then remove_container "$reading" || status=1; fi
   exit "$status"
@@ -146,7 +146,7 @@ pg=host-records-pg-$$
 cleanup() {
   local status=$?
   trap - EXIT
-  trap ':' INT TERM
+  trap '' INT TERM
   kind_sandbox_stop
   rm -f -- "$work/postgres.env" || { printf 'host-records-pod-kind: could not remove %s\n' "$work/postgres.env" >&2; status=1; }
   if [ -n "$kind_cluster" ]; then
@@ -162,8 +162,8 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap "trap '' INT TERM; exit 130" INT
+trap "trap '' INT TERM; exit 143" TERM
 kind_sandbox_install_kind "$work"
 kind_sandbox_create "host-records-$$" "$work"
 kind_sandbox_install_agent_sandbox "$work"

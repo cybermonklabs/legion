@@ -31,6 +31,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$?
+  trap '' INT TERM
   docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
   if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"

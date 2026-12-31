@@ -697,7 +697,45 @@ part_term_read() {
   done
 }
 
-parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal delete-unlisted delete-kept load-hang term-pg term term-twice term-pid term-read)
+part_term_burst() {
+  for during in pg read; do
+    setup "term-burst-$during"
+    echo hang >"$fx/fault.$during"
+    case $during in
+      pg) pattern='|run -d --name host-records-pg-' what='a burst of TERMs to the PID alone during the PostgreSQL start' ;;
+      read) pattern='|run --rm --name host-records-read-' what='a burst of TERMs to the PID alone during an image read' extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1) ;;
+    esac
+    start --host pi
+    tenths=0
+    until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+      sleep 0.1
+      tenths=$((tenths + 1))
+    done
+    sleep 0.5
+    sent=$SECONDS
+    sent_ms=$(date +%s%3N)
+    for _ in $(seq 200); do kill -TERM "$pid" 2>/dev/null || break; done
+    finish
+    took=$((SECONDS - sent))
+    check "$what: exits 143" "$(is "$status" 143)"
+    cleanup_timing "$what"
+    check "$what: no container remains" "$(empty_dir "$fx/containers")"
+    check "$what: no captured output file is left" "$(no_capture_file)"
+    case $during in
+      pg)
+        check "$what: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name host-records-[0-9]* ')" 1)"
+        check "$what: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+        check "$what: the work directory is gone" "$(no_work_dir)"
+        ;;
+      read)
+        check "$what: the reader's removal was proven by an exact-name listing" \
+          "$(is "$(lines "$fx/docker.log" '^60|ps -aq --no-trunc --filter name=^/host-records-read-[0-9]*\$$')" 1)"
+        ;;
+    esac
+  done
+}
+
+parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal delete-unlisted delete-kept load-hang term-pg term term-twice term-pid term-read term-burst)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;

@@ -88,11 +88,11 @@ kind_sandbox_deadline() {
   local limit=$1 started=$SECONDS status=0 int='' term=''
   shift
   if [ "$BASHPID" != "$$" ] || [ -z "$(trap -p INT)" ]; then
-    trap 'kind_sandbox_stop; exit 130' INT
+    trap "trap '' INT TERM; kind_sandbox_stop; exit 130" INT
     int=1
   fi
   if [ "$BASHPID" != "$$" ] || [ -z "$(trap -p TERM)" ]; then
-    trap 'kind_sandbox_stop; exit 143' TERM
+    trap "trap '' INT TERM; kind_sandbox_stop; exit 143" TERM
     term=1
   fi
   kind_sandbox_launch=${!:-none}

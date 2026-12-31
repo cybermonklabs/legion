@@ -39,6 +39,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$? pid
+  trap '' INT TERM
   for pid in "${proxies[@]}"; do
     kill "$pid" 2>/dev/null || true
   done

@@ -44,6 +44,7 @@ mkdir -p "$evidence" "$work/tmp" "$work/storage" "$work/bin"
 pg="issue-create-production-pg-$$"
 cleanup() {
   local status=$?
+  trap '' INT TERM
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     for ns in $kind_broker_pod_namespaces; do
       kind_k -n "$ns" logs --all-containers --prefix --tail=-1 -l legion.dev/project \

@@ -114,6 +114,14 @@ case $name in
         for flag in "${!last[@]}"; do settings+=("$flag=${last[$flag]}"); done
         printf '%s\n' "${settings[@]}" | LC_ALL=C sort >"$FIXTURE_CASE/docker-run.effective"
         [ "$FIXTURE_MODE" != docker-run-hang ] || exec sleep 30
+        if [ "$FIXTURE_MODE" = term-burst ]; then
+          read -r _ _ _ script _ <"/proc/$PPID/stat"
+          bounded=$PPID
+          (
+            while kill -0 "$bounded" 2>/dev/null; do :; done
+            for ((sent = 0; sent < 200; sent++)); do kill -TERM "$script" 2>/dev/null || break; done
+          ) </dev/null >/dev/null 2>&1 &
+        fi
         echo fixture-container ;;
       exec)
         [ "$2" = "$(<"$container")" ]
@@ -575,6 +583,13 @@ case_name='Job rejects a subtest regex'
 run --daemon-ref current --dispatch-ref current --run TestAlpha/subtest --job
 expect_status 2
 check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+
+mode=term-burst
+case_name='a burst of TERMs to the script alone as its PostgreSQL start returns'
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 143
+check "$case_name: runs its cleanup to the end" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 143)')"
+mode=pass
 
 blob=$(git -C "$repo" rev-parse "historical:$groups")
 rm -f -- "$repo/.git/objects/${blob:0:2}/${blob:2}"

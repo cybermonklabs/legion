@@ -142,6 +142,8 @@ It then searches `--out` for the password:
 a match fails the run with exit status 3 and names each file that holds it, and a search that fails is UNKNOWN and also exits 3.
 Last, it removes its scratch directory.
 The cleanup ignores SIGINT, SIGTERM and SIGHUP.
+SIGINT, SIGTERM and SIGHUP end the run with status 130, 143 and 129 through that cleanup, and each of their traps first ignores all three signals and only then exits.
+So a second signal that comes before the cleanup starts does not run a second `exit` that would end the cleanup at once.
 
 ## Selector regression fixture
 
@@ -162,4 +164,6 @@ With each call made to hang in turn, `docker run`, `docker exec`, `docker inspec
 The test then checks that a hung readiness probe is followed by a new probe, and that each other hung call fails the run by name.
 A readiness probe that exits 3 fails the run by name after that one probe, and the container is still removed.
 It also checks an `--out` that `find` cannot list, an `--out` that holds a file, a worktree registry that git cannot read at exit, and a scratch path that does not resolve.
+In the mode `term-burst`, the stand-in `docker run` starts a process that, once the script has reaped the call's `timeout`, sends 200 TERMs to the script alone;
+the run must exit 143 and end with `SKEW FAIL (exit 143)`, and the cleanup must remove the container, both worktrees and the scratch files.
 Bazel runs it as `//scripts:daemon_dispatch_skew_test`.

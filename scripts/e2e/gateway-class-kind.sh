@@ -40,6 +40,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$? ended name
+  trap '' INT TERM
   ended=$(run_status "$status")
   [ -z "$build_pid" ] || kill "$build_pid" 2>/dev/null || true
   for name in "${drivers[@]}"; do

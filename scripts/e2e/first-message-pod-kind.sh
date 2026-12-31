@@ -45,7 +45,7 @@ evidence=
 pg="first-message-pod-pg-$$"
 cleanup() {
   local status=$?
-  trap ':' INT TERM
+  trap '' INT TERM
   kind_sandbox_stop
   rm -f -- "$work/driver.env" "$work/postgres.env" || { echo "could not remove the run's credential files from $work" >&2; status=1; }
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
@@ -72,8 +72,8 @@ cleanup() {
 }
 work=$(mktemp -d "$base/first-message-pod.XXXXXXXX")
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap "trap '' INT TERM; exit 130" INT
+trap "trap '' INT TERM; exit 143" TERM
 evidence=${FIRST_MESSAGE_POD_EVIDENCE_DIR:-$(mktemp -d "$base/first-message-pod-evidence.XXXXXXXX")}
 mkdir -p "$evidence" "$work/tmp" "$work/storage"
 kind_sandbox_install_kind "$work"

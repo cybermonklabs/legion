@@ -43,6 +43,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$?
+  trap '' INT TERM
   if ! run_passed "$status" && [ -n "$kind_cluster" ]; then
     kind_k -n legion get pods -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' \
       >"$evidence/pods-at-failure.json" 2>"$evidence/pods-at-failure.error.txt" || status=1

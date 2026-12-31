@@ -13,6 +13,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 work=$(mktemp -d)
 cleanup() {
   local status=$?
+  trap '' INT TERM
   kind_sandbox_teardown "$status" "$work" || status=1
   if [ "$status" -eq 0 ]; then
     rm -rf -- "$work"

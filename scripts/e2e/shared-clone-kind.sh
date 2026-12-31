@@ -29,6 +29,7 @@ lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
 cleanup() {
   local status=$? ended
+  trap '' INT TERM
   ended=$(run_status "$status")
   docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
   if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then

@@ -44,6 +44,7 @@ release_shares() {
 
 cleanup() {
   local status=$? ended
+  trap '' INT TERM
   ended=$(run_status "$status")
   docker rm -f "$cluster-driver" "$cluster-probe" >/dev/null 2>&1 || true
   release_shares "$ended"

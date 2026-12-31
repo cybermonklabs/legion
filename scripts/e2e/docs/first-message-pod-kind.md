@@ -38,6 +38,12 @@ Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector; 
 
 The script installs its exit cleanup as soon as it has made the work directory.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
+Each of those traps first sets an empty trap for both signals, so that bash ignores them, and only then exits, and the cleanup sets the empty trap again when it starts.
+So a second signal that comes before or during the cleanup, as when `timeout` sends TERM to the script and then to its process group, runs no second `exit` that would end the cleanup at once.
+bash 5.2 can end a shell with status 2 when a signal it traps comes while it expands a `$(…)` command substitution, and the cleanup has such substitutions, as in each call of `kind_sandbox_deadline`;
+a signal that bash ignores cannot do that, so the cleanup ignores both signals rather than trap them with `:`.
+That fault remains before the cleanup starts: a signal that comes while the script expands a `$(…)` can end it with no cleanup.
+A command that the cleanup runs under `timeout` still stops on INT or TERM, since `timeout` sets its own handler for each, and the command starts with the default action for both.
 An INT or TERM to the run's process ID alone, or to its process group, starts the cleanup at once, not at the deadline of the command that runs then.
 The script and its libraries wait for each command under a deadline with `wait`, never in a command substitution, a pipeline or a subshell, where bash would hold the trap until the command ends.
 The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM to its `timeout` and then KILL to the command's whole process group, so a child that ignores TERM ends too.
@@ -102,6 +108,8 @@ The test checks that:
 - an INT to the process group during the driver or during the PostgreSQL start exits 130, starts the cleanup at once, not at the command's deadline, and leaves no work directory, container or cluster;
 
 - a TERM to the script's process ID alone during the driver exits 143, starts the cleanup at once, stops the driver's process and leaves no work directory, container or cluster;
+
+- a burst of 200 TERMs to the script's process ID alone during the driver exits 143, runs the cleanup once, starts it at once, stops the driver's process and leaves no work directory, container or cluster;
 
 - with the library's own `kind_sandbox_create`, an INT to the process ID alone or to the process group during the `/dev` probe, whose output is captured, exits 130, starts the cleanup at once and leaves no probe process, container, cluster, captured output file or work directory;
 

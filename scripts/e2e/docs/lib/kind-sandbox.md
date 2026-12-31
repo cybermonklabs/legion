@@ -17,6 +17,15 @@ Ordinary callers pass the status [`lib/run-verdict.sh`](./run-verdict.md#librun-
 `claude-plugin-layout-kind.sh` saves failure metadata and logs itself and passes zero to teardown, to exclude credential-bearing specs from the shared failure dump.
 `LEGION_E2E_KIND` names the kind binary when it is not on `PATH`.
 
+A signal that comes outside any call of `kind_sandbox_deadline` ends the shell through its `EXIT` trap with no trap of the library's, and each call of that cleanup would then set the call's own trap for its length.
+So every script that sources the library and sets no INT or TERM trap of its own sets an empty trap for both signals, so that bash ignores them, as its exit cleanup's second step, after it reads the status.
+bash 5.2 can still end such a script before its `EXIT` trap's first line when a second TERM comes outside any call:
+with no trap for TERM, the first TERM starts the `EXIT` trap, and bash ends at once on a TERM that comes before the cleanup sets that empty trap (`termsig_sighandler` in bash's `sig.c`).
+Measured with bash 5.2.37 on the cleanup of each of the 14 proofs, a second TERM a tenth of a second after the cleanup began lost it in none of 140 runs, against all 140 before this change.
+Two TERMs sent back to back, as `timeout` sends them, lost it in 2 of 140 runs when the first came during a builtin, against 4 of 140 before, and in none of 140 during a call of the library.
+A burst of 200 TERMs lost it in 4 of 70 runs during a builtin, against 13 of 70 before, and in none of 70 during a call.
+Only a trap of the script's own closes that window, and [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh) says why a proof sets none.
+
 Each item below names a function, then what it does.
 
 - `kind_sandbox_install_kind WORK`
@@ -58,7 +67,8 @@ Each item below names a function, then what it does.
   So that a trap between those steps finds the call, the call first notes in `kind_sandbox_launch` the `$!` it had before the start, and clears the note once it has copied the new one.
   bash runs a trap while `wait` waits, so an INT or TERM to the caller's process ID alone, or to its process group, runs the caller's trap at once, not at the deadline.
   A signal to the caller's process group does not reach `COMMAND`'s group, so the caller's cleanup stops the call with `kind_sandbox_stop`.
-  Where the calling shell has no trap for INT or TERM, and in every subshell, the call sets one for its own length that stops `COMMAND` the same way and exits with status 130 or 143.
+  Where the calling shell has no trap for INT or TERM, and in every subshell, the call sets one for its own length that first sets an empty trap for both signals, then stops `COMMAND` the same way and exits with status 130 or 143.
+  That empty trap stays set when it exits the shell, so bash ignores a second INT or TERM during the caller's exit cleanup, rather than run a second `exit` that would end the cleanup, or end the shell with status 2 while the cleanup expands a `$(…)`, as bash 5.2 can for a signal it traps.
   The `--` ends `timeout`'s options, so `timeout` and the source scan of `lib/start-settings.test.ts` both read `LIMIT` as the duration and `COMMAND` as the program, though `LIMIT` is not literal text.
   A node or container that a killed `kind` or `docker` leaves is the caller's cleanup's to remove
 
@@ -96,7 +106,7 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_wait PID`
 
-  waits for `PID` and returns its status; a trap that returns, such as the `:` of a cleanup that ignores a second INT, does not end the wait
+  waits for `PID` and returns its status; a trap that returns does not end the wait
 
 - `kind_k_within LIMIT ARGS…`
 

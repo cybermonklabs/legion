@@ -52,6 +52,7 @@ remove_arm_volumes() {
 
 cleanup() {
   local status=$? ended failed
+  trap '' INT TERM
   ended=$(run_status "$status")
   [ -z "$cluster" ] || docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
   if ! kind_sandbox_teardown "$ended" "$arm_evidence" && run_passed "$status"; then
