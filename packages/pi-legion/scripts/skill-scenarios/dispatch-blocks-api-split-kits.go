@@ -31,15 +31,15 @@ type (
 
 var (
 	artifactKind                    = apidocuments.SkillScenariosArtifactKind
-	artifactKindMismatch            = apidocuments.SkillScenariosArtifactKindMismatch
-	blankWriteToADocumentThatExists = apidocuments.SkillScenariosBlankWrite
-	createRoleNameRefusal           = apidocuments.SkillScenariosCreateRoleName
+	artifactKindMismatch            = documentkit.ArtifactKindMismatch
+	blankWriteToADocumentThatExists = documentkit.SkillScenariosBlankWrite
+	createRoleNameRefusal           = documentkit.SkillScenariosCreateRoleName
 	decodeJSON                      = core.DecodeJSON
 	decodeJSONBody                  = core.DecodeJSONBody
-	documentRole                    = apidocuments.DocumentRole
+	documentRole                    = documentkit.DocumentRole
 	documentTextRefusal             = documentkit.DocumentTextRefusal[[]byte]
 	errUploadTooLarge               = core.ErrUploadTooLarge
-	fileUnderRoleNameRefusal        = apidocuments.SkillScenariosRoleNameRefusal
+	fileUnderRoleNameRefusal        = documentkit.FileUnderRoleNameRefusal
 	parseEventListOptions           = core.ParseEventListOptions
 	replaceFieldsRefusal            = documentkit.ReplaceFieldsRefusal
 	unstorableText                  = core.UnstorableText

@@ -153,6 +153,7 @@ const SPLIT_CORE_SOURCE = "dispatch-blocks-api-core.go";
 const SPLIT_SUBJECT_INPUTS_SOURCE = "dispatch-blocks-api-split-subject-inputs.go";
 const SPLIT_SUBJECT_INPUTS_PLACED = "internal/dispatch/api/skill_scenarios_subject_inputs.go";
 const SPLIT_KITS_API_SOURCE = "dispatch-blocks-api-split-kits.go";
+const SPLIT_DOCUMENTKIT_SOURCE = "dispatch-blocks-api-documentkit.go";
 const LEGACY_SERVER_SOURCE = "dispatch-blocks-api-legacy-server.go";
 
 const HANDLER_ERROR_GLUE = {
@@ -542,8 +543,8 @@ const SPLIT_CORE_GLUE = {
 } as const satisfies Glue;
 
 /** The glue of a checkout whose api/core gave the documents and the issues their own packages: what
- * the root glue SPLIT_KITS_API_SOURCE names, each in the package that declares it, and the glue in
- * api/documents that opens its private functions. */
+ * the root glue SPLIT_KITS_API_SOURCE names, each in the package that declares it. The glue in
+ * api/documents and the one in api/core/documentkit open the private functions of their package. */
 const SPLIT_KITS_GLUE = {
   reads: "api/documents",
   placed: "internal/dispatch/api/documents/skill_scenarios_blocks.go",
@@ -572,10 +573,13 @@ const SPLIT_KITS_GLUE = {
       "documents",
       declaredFunction("Server.readPreparedArtifactUpload")
     ),
-    fileUnderRoleNameRefusal: inPackage("documents", declaredFunction("fileUnderRoleNameRefusal")),
-    createRoleNameRefusal: inPackage("documents", declaredFunction("createRoleNameRefusal")),
+    FileUnderRoleNameRefusal: inPackage(
+      "documentkit",
+      declaredFunction("FileUnderRoleNameRefusal")
+    ),
+    createRoleNameRefusal: inPackage("documentkit", declaredFunction("createRoleNameRefusal")),
     blankWriteToADocumentThatExists: inPackage(
-      "documents",
+      "documentkit",
       declaredFunction("blankWriteToADocumentThatExists")
     ),
     AnswerMarkdownRoundTrip: inPackage("graph", declaredFunction("Server.AnswerMarkdownRoundTrip")),
@@ -609,8 +613,8 @@ const SPLIT_KITS_GLUE = {
           /^func \(\w+ \*Server\) PrepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*ArtifactUploadPreparation, \w+ ArtifactUploadMedia\) \{/,
         readPreparedArtifactUpload:
           /^func \(\w+ \*Server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*documentkit\.ArtifactUploadPreparation\) \(documentkit\.ArtifactUploadInput, bool\)/,
-        fileUnderRoleNameRefusal:
-          /^func fileUnderRoleNameRefusal\(\w+ core\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
+        FileUnderRoleNameRefusal:
+          /^func FileUnderRoleNameRefusal\(\w+ core\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
         createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
         blankWriteToADocumentThatExists:
           /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
@@ -1154,6 +1158,10 @@ export function parserOverlay(
       ? [
           placed(SPLIT_ROOT_GLUE.placed, SPLIT_KITS_API_SOURCE),
           placed(SPLIT_KITS_GLUE.placed, SPLIT_KITS_GLUE.forms.kits.source),
+          placed(
+            "internal/dispatch/api/core/documentkit/skill_scenarios_blocks.go",
+            SPLIT_DOCUMENTKIT_SOURCE
+          ),
         ]
       : forms.glue === SPLIT_HANDLER
         ? [
@@ -1253,6 +1261,7 @@ export const SOURCE_FILES = [
     ...SOURCES.map(([, source]) => source),
     LEGACY_SERVER_SOURCE,
     SPLIT_KITS_API_SOURCE,
+    SPLIT_DOCUMENTKIT_SOURCE,
     ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
     ...Object.values(ROLE_NAME_GLUE_SOURCES),
     ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
@@ -1374,7 +1383,7 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
     )
   );
   return {
-    fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
+    fileUnderRoleNameRefusal: declaresFunction(api, "[fF]ileUnderRoleNameRefusal"),
     roleFileConversion: sql.some((source) => ROLE_FILE_CONVERSION.test(source)),
     filePreconditionRefusal: api.some((file) =>
       spansOf(FILE_PRECONDITION_REFUSAL, file).some(({ text }) =>

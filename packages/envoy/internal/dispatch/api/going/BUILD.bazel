@@ -129,6 +129,7 @@ go_library(
 
 go_test(
     name = "going_test",
+    size = "small",  # keep
     srcs = ["going_plan_refusal_test.go"],
     embed = [":going"],
     deps = [

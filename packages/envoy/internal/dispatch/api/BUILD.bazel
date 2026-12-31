@@ -157,10 +157,6 @@ filegroup(
 
 exports_files(
     [
-        "handler_errors.go",
-        "legion_fence.go",
-        "route_api_v2_projects_{key}_legion_fence+put.go",
-        "route_callers.go",
         "server.go",
     ],
     visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
@@ -170,7 +166,7 @@ exports_files(
 go_control_test(
     name = "control_composed_workflows_accept_dependency_cycle",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = "//packages/envoy/internal/dispatch/api/core",
+    library = "//packages/envoy/internal/dispatch/api/issues/issuekit",
     patch = "//scripts:e2e/controls/composed-workflows/accept-dependency-cycle.patch",
 )
 
@@ -202,6 +198,6 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_parent_approval",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = "//packages/envoy/internal/dispatch/api/core",
+    library = "//packages/envoy/internal/dispatch/api/core/legionkit",
     patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
 )

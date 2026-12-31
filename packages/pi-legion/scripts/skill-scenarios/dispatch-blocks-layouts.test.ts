@@ -168,6 +168,9 @@ const KITS_LAYOUT = {
     "type ArtifactUploadInput struct {",
     "\tPrecondition *model.EditPrecondition",
     "}",
+    "func FileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, found *model.Artifact, minted string) error { return nil }",
+    "func createRoleNameRefusal(name, slug, role string) error { return nil }",
+    "func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error { return nil }",
     "func ReplaceFieldsRefusal(ops []model.EditOp, body []byte) error { return nil }",
     "func DocumentTextRefusal[T string | []byte](content T, file bool) error { return nil }",
     "func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {}",
@@ -185,9 +188,6 @@ const KITS_LAYOUT = {
   [`${ROOT_API}/documents/artifacts.go`]: [
     "package documents",
     "type ApprovalRequestInput struct{}",
-    "func fileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, found *model.Artifact, minted string) error { return nil }",
-    "func createRoleNameRefusal(name, slug, role string) error { return nil }",
-    "func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error { return nil }",
     "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *documentkit.ArtifactUploadPreparation) (documentkit.ArtifactUploadInput, bool) { return documentkit.ArtifactUploadInput{}, false }",
   ],
   "internal/dispatch/asks/routes/list.go": [
@@ -209,6 +209,8 @@ test("the parser plan opens api/documents once api/core gave the documents their
   expect(path.basename(root)).toBe("dispatch-blocks-api-split-kits.go");
   expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
   expect(readFileSync(documents, "utf8")).toMatch(/^package documents$/m);
+  const documentkit = placed(`${CORE_API}/documentkit/skill_scenarios_blocks.go`);
+  expect(readFileSync(documentkit, "utf8")).toMatch(/^package documentkit$/m);
   expect(placed(`${CORE_API}/skill_scenarios_blocks.go`)).toBeUndefined();
   expect(placed(`${ROOT_API}/skill_scenarios_subject_inputs.go`)).toBeUndefined();
   expect(parserDeclarations(module)).toMatchObject({

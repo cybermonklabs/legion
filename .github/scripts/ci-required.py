@@ -79,7 +79,7 @@ STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
-    'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'store', 'processes',
+    'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'

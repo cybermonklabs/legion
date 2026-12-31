@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# keep
+exports_files(
+    ["route_callers.go"],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)
+
 go_library(
     name = "usecases",
     srcs = [

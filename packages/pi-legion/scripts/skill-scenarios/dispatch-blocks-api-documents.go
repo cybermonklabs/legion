@@ -8,13 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
-var (
-	SkillScenariosArtifactKind         = artifactKind
-	SkillScenariosArtifactKindMismatch = artifactKindMismatch
-	SkillScenariosBlankWrite           = blankWriteToADocumentThatExists
-	SkillScenariosCreateRoleName       = createRoleNameRefusal
-	SkillScenariosRoleNameRefusal      = fileUnderRoleNameRefusal
-)
+var SkillScenariosArtifactKind = artifactKind
 
 func SkillScenariosReadUploadInput(w http.ResponseWriter, r *http.Request) (documentkit.ArtifactUploadInput, bool) {
 	s := &Server{Server: &core.Server{}}
