@@ -1557,6 +1557,95 @@ func TestReceiptUsesCompleteRunBesideAFilteredHistoricalChild(t *testing.T) {
 	})
 }
 
+func TestReceiptChecksAncestorsInFilteredRun(t *testing.T) {
+	const root, parent, leaf = "TestGate", "TestGate/group", "TestGate/group/leaf"
+	const completeSelector = "^TestGate$/^group$/^leaf$"
+	const filteredSelector = completeSelector + "/^one$"
+	run := func(rootAction, leafAction, children, sibling string) string {
+		packageAction := "pass"
+		if rootAction == "fail" {
+			packageAction = "fail"
+		}
+		return packageLog(newPackage, packageAction, eventLine("run", newPackage, root)+
+			eventLine("run", newPackage, parent)+eventLine("run", newPackage, leaf)+children+
+			eventLine(leafAction, newPackage, leaf)+eventLine("pass", newPackage, parent)+sibling+
+			eventLine(rootAction, newPackage, root))
+	}
+	one, old := caseLog(newPackage, leaf+"/one", "pass"), caseLog(newPackage, leaf+"/old", "pass")
+	complete := run("pass", "pass", one+old, "")
+	command := []string{"go", "test", "-json", "-count=1", "-run"}
+	for _, tc := range []struct {
+		name, rootAction, selector string
+		reverse                    bool
+	}{
+		{"pass", "pass", filteredSelector, false},
+		{"fail", "fail", filteredSelector, false},
+		{"skip", "skip", filteredSelector, false},
+		{"fail first", "fail", filteredSelector, true},
+		{"skip first", "skip", filteredSelector, true},
+		{"leaf skip before enclosing failure", "fail", "^TestGate$/^(group|sibling)$/^leaf$/^one$", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lone := tc.name == "leaf skip before enclosing failure"
+			logs := []string{complete, run(tc.rootAction, "pass", one, "")}
+			completeIndex, filteredIndex := 0, 1
+			if lone {
+				logs = []string{run("fail", "skip", "", caseLog(newPackage, root+"/sibling", "fail"))}
+				filteredIndex = 0
+			} else if tc.reverse {
+				logs[0], logs[1] = logs[1], logs[0]
+				completeIndex, filteredIndex = 1, 0
+			}
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, newPackage, leaf)}, logs...)
+			dir := filepath.Dir(files[0])
+			writeFixture(t, dir, "baseline.jsonl", packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+
+				caseLog(oldPackage, failedCase+"/old", "fail")+eventLine("fail", oldPackage, failedCase)+caseLog(oldPackage, skippedCase, "skip")))
+			approval := writeFixture(t, dir, "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
+				"current_package":"example.org/project/internal/api","current_test":"TestGate/group/leaf",
+				"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/gate",
+				"required_current_tests":["TestGate/group/leaf"]
+			}]`)
+			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+			args, records := fixtureRunEvidence(t, args, append(slices.Clone(command), completeSelector, "."))
+			records[filteredIndex].Args = append(slices.Clone(command), tc.selector, ".")
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			if tc.rootAction == "pass" {
+				wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", "absent-mapping")
+				return
+			}
+			rootTerminal := map[string]any{"test": root, "verdict": strings.ToUpper(tc.rootAction), "file": files[filteredIndex], "line": float64(13)}
+			filteredLeaf := map[string]any{"test": leaf, "verdict": "PASS", "file": files[filteredIndex], "line": float64(9)}
+			want := []any{rootTerminal, filteredLeaf}
+			if lone {
+				wantOutcomes(t, rows, "UNKNOWN", "missing-historical-subtest", "UNKNOWN", "absent-mapping")
+				filteredLeaf["line"], filteredLeaf["verdict"] = float64(6), "SKIP"
+				if rows[0]["observed_current_verdict"] != "SKIP" {
+					t.Fatalf("receipt lost the leaf's SKIP: %v", rows[0])
+				}
+			} else {
+				wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "absent-mapping")
+				want = append(want, map[string]any{"test": leaf + "/one", "verdict": "PASS", "file": files[filteredIndex], "line": float64(7)})
+				file := files[completeIndex]
+				completeTerminals := []any{
+					map[string]any{"test": leaf, "verdict": "PASS", "file": file, "line": float64(12)},
+					map[string]any{"test": leaf + "/old", "verdict": "PASS", "file": file, "line": float64(10)},
+					map[string]any{"test": leaf + "/one", "verdict": "PASS", "file": file, "line": float64(7)},
+				}
+				if tc.reverse {
+					want = append(want, completeTerminals...)
+				} else {
+					want = append(completeTerminals, want...)
+				}
+			}
+			if !reflect.DeepEqual(rows[0]["observed_current_terminals"], want) {
+				t.Fatalf("receipt did not retain the exact enclosing and leaf terminals: %v", rows[0])
+			}
+		})
+	}
+}
+
 func TestReceiptRejectsUnauthenticatedBytesBeforeDecodingArchive(t *testing.T) {
 	path := writeFixture(t, t.TempDir(), "corrupt.tar.gz", "not a gzip file")
 	_, _, err := readRunArchive(path, strings.Repeat("a", 64))
