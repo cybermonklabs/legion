@@ -139,9 +139,7 @@ func refreshCheckTimeline(t *testing.T, store *telemetrytest.Store) {
 
 func timelineCheckRefreshEvents(t *testing.T, store *telemetrytest.Store) []timelineCheckRefreshEvent {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatalf("flush timeline refresh events: %v", err)
-	}
+	store.FlushLogs(t)
 	rows := store.Query(t, telemetrytest.Admin, "SELECT DISTINCT query_id, type, exception_code, exception FROM system.query_log "+
 		"WHERE startsWith(log_comment, 'refresh of events."+timelineRefresh+"') "+
 		"AND ((type = 'QueryFinish' AND exception_code = 0 AND query_kind = 'Insert' "+
@@ -527,7 +525,7 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 
 func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", checkAttemptsVersion, err)
 	}
 	store.GrantReaders(t)
