@@ -121,7 +121,19 @@ function privatePostgresRootFor(stackDir: string): string {
 
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
-  return [`max_connections=${await maxConnections}`, ...settings];
+  const configured = [`max_connections=${await maxConnections}`, ...settings];
+  if (env.DISPATCH_E2E_LEG_NAME === "full-shard-2020") {
+    configured[1] = "shared_preload_libraries=pg_textsearch,pg_stat_statements";
+    configured.push(
+      "pg_stat_statements.track=all",
+      "pg_stat_statements.track_planning=on",
+      "track_io_timing=on",
+      "log_lock_waits=on",
+      "deadlock_timeout=10ms",
+      "track_wal_io_timing=on"
+    );
+  }
+  return configured;
 }
 const socketPort = 5432;
 const socketPathLimit = 107;

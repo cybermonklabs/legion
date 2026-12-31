@@ -1,4 +1,8 @@
 /** @stack real opens the spec's live editor and its margin for every assertion */
+import { readFileSync, statfsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+
 import { DISPATCH_TEXT_REFERENCES, isIdPrefix } from "@legion/contracts";
 
 import {
@@ -17,6 +21,7 @@ import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
 import { DONE, inboxList, inboxRow } from "./inbox-pane";
 import { loadedDoneIds } from "./inbox-window";
+import { spawnPsql, sql } from "./psql";
 import {
   ANCHOR,
   ANSWER_PREVIEW,
@@ -463,10 +468,92 @@ test("a margin thread's replies link each reference the shared table links and n
   }
 });
 
+type PreviewRequestPhase = { route: "create" | "answer"; started: number; ended: number };
+type PreviewWaitSamples = { samples: unknown[]; errors: string[] };
+
+const PREVIEW_WAIT_QUERY = `select json_build_object(
+  'at', extract(epoch from clock_timestamp()) * 1000,
+  'active', coalesce(json_agg(json_build_object(
+    'pid', pid, 'application', application_name, 'state', state,
+    'waitType', wait_event_type, 'waitEvent', wait_event, 'queryId', query_id::text,
+    'verb', lower(substring(ltrim(query) from '^[[:alpha:]]+'))
+  )) filter (where pid is not null), '[]'::json)
+) from pg_stat_activity
+where datname = current_database() and pid <> pg_backend_pid()
+  and state in ('active', 'idle in transaction', 'idle in transaction (aborted)');`;
+
+function previewCPUState(): unknown {
+  const cgroup = /^0::(\/.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+  if (cgroup === undefined) return { error: "the test process has no cgroup v2 path" };
+  const read = (path: string): string | null => {
+    try {
+      return readFileSync(path, "utf8").trim();
+    } catch {
+      return null;
+    }
+  };
+  const levels = [];
+  let entry = cgroup;
+  for (;;) {
+    const dir = join("/sys/fs/cgroup", entry);
+    levels.push({
+      entry,
+      max: read(join(dir, "cpu.max")),
+      stat: read(join(dir, "cpu.stat")),
+      pressure: read(join(dir, "cpu.pressure")),
+    });
+    if (entry === "/") break;
+    entry = dirname(entry);
+  }
+  const allowed = /^Cpus_allowed_list:\s*(.*)$/m.exec(read("/proc/self/status") ?? "")?.[1];
+  return { cgroup, allowed, levels, hostPressure: read("/proc/pressure/cpu") };
+}
+
+async function previewPostgresState(): Promise<unknown> {
+  const reading = JSON.parse(await sql(`select json_build_object(
+    'dataDirectory', current_setting('data_directory'),
+    'settings', (select json_object_agg(name, setting || coalesce(' ' || unit, ''))
+      from pg_settings where name in ('fsync', 'synchronous_commit', 'full_page_writes',
+        'shared_buffers', 'wal_level', 'wal_sync_method', 'max_wal_size', 'checkpoint_timeout',
+        'track_io_timing', 'track_wal_io_timing', 'log_lock_waits', 'deadlock_timeout')),
+    'wal', (select to_jsonb(w) from pg_stat_wal w),
+    'io', (select json_agg(to_jsonb(i)) from pg_stat_io i where object = 'wal'),
+    'database', (select to_jsonb(d) from pg_stat_database d where datname = current_database())
+  )`)) as { dataDirectory: string };
+  const fs = statfsSync(reading.dataDirectory);
+  return { ...reading, fsType: fs.type, blockBytes: fs.bsize, availableBlocks: fs.bavail };
+}
+
+function startPreviewWaitSamples(): () => Promise<PreviewWaitSamples> {
+  const psql = spawnPsql("dispatch-e2e-preview-waits");
+  const samples: unknown[] = [];
+  const errors: string[] = [];
+  const lines = createInterface({ input: psql.stdout, crlfDelay: Infinity });
+  lines.on("line", (line) => {
+    if (!line.startsWith("{")) return;
+    try {
+      samples.push(JSON.parse(line));
+    } catch {
+      errors.push("a sample was not valid JSON");
+    }
+  });
+  psql.stderr.setEncoding("utf8").on("data", (chunk: string) => errors.push(chunk));
+  psql.stdin.on("error", (error) => errors.push(error.message));
+  psql.on("error", (error) => errors.push(error.message));
+  const closed = new Promise<void>((resolve) => psql.once("close", () => resolve()));
+  psql.stdin.end(`${PREVIEW_WAIT_QUERY}\n\\watch 0.05\n`);
+  return async () => {
+    psql.kill("SIGTERM");
+    await closed;
+    lines.close();
+    return { samples, errors };
+  };
+}
+
 // SLOW(>=2s): the reference world, one answered ask per row of the shared table, and every row's
 test("the one-line preview shows each reference the shared table links as its target's name, an issue as its status mark and its key", async ({
   browser,
-}) => {
+}, testInfo) => {
   test.setTimeout(60_000 + DISPATCH_TEXT_REFERENCES.length * 1_500);
   const world = await seedReferenceWorld();
   const cases = casesFor(world, world.questions).filter(
@@ -477,15 +564,88 @@ test("the one-line preview shows each reference the shared table links as its ta
   );
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
+  const profiling = process.env.DISPATCH_E2E_LEG_NAME === "full-shard-2020";
+  if (profiling) {
+    await sql("create extension if not exists pg_stat_statements");
+    await sql(`select pg_stat_statements_reset(0,
+      (select oid from pg_database where datname = current_database()), 0)`);
+  }
+  const beforePostgres = profiling ? await previewPostgresState() : null;
+  const beforeCPU = profiling ? previewCPUState() : null;
+  const stopSamples = profiling ? startPreviewWaitSamples() : null;
+  const phases: PreviewRequestPhase[] = [];
+  const now = () => performance.timeOrigin + performance.now();
   const asks = new Map<Case, string>();
-  for (const item of cases) {
-    const ask = await createAsk(
-      world.host.key,
-      { options: [{ label: "Yes" }, { label: "No" }], question: item.body },
-      referenceAgent
-    );
-    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
-    asks.set(item, ask.id);
+  let sampled: PreviewWaitSamples | undefined;
+  try {
+    for (const item of cases) {
+      const createdAt = now();
+      const ask = await createAsk(
+        world.host.key,
+        { options: [{ label: "Yes" }, { label: "No" }], question: item.body },
+        referenceAgent
+      );
+      const answeredAt = now();
+      await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
+      if (profiling) {
+        phases.push({ route: "create", started: createdAt, ended: answeredAt });
+        phases.push({ route: "answer", started: answeredAt, ended: now() });
+      }
+      asks.set(item, ask.id);
+    }
+  } finally {
+    sampled = await stopSamples?.();
+  }
+  if (sampled) {
+    const afterCPU = previewCPUState();
+    const afterPostgres = await previewPostgresState();
+    await testInfo.attach("reference-preview PostgreSQL waits", {
+      body: JSON.stringify({ ...sampled, phases, beforePostgres, afterPostgres, beforeCPU, afterCPU }),
+      contentType: "application/json",
+    });
+    expect.soft(sampled.errors, "the wait sampler ran without errors").toEqual([]);
+    expect.soft(sampled.samples.length, "the wait sampler observed the writes").toBeGreaterThan(10);
+    expect.soft(phases.length, "the wait sampler recorded every real write").toBe(cases.length * 2);
+  }
+  const profile = profiling
+    ? await sql(`
+    with measured as materialized (
+      select queryid::text, toplevel, calls, plans, rows,
+             round(total_plan_time::numeric, 3) as plan_ms,
+             round(total_exec_time::numeric, 3) as exec_ms,
+             shared_blks_hit, shared_blks_read,
+             round(shared_blk_read_time::numeric, 3) as shared_read_ms,
+             round(shared_blk_write_time::numeric, 3) as shared_write_ms,
+             btrim(regexp_replace(query, '[[:space:]]+', ' ', 'g')) as statement
+      from pg_stat_statements
+      where dbid = (select oid from pg_database where datname = current_database())
+        and calls > 0
+    ), ranked as (
+      select *, row_number() over (
+        partition by toplevel order by plan_ms + exec_ms desc, queryid
+      ) as rank
+      from measured
+    )
+    select json_build_object(
+      'matchingCreateCalls', coalesce((select sum(calls) from measured where toplevel
+        and starts_with(statement, 'insert into asks (id, issue_key, artifact_id, block_id,')), 0),
+      'matchingSettleCalls', coalesce((select sum(calls) from measured where toplevel
+        and starts_with(statement, 'update asks set state = ')), 0),
+      'projectedAnswers', (select count(*) from person_answers where login = 'alice'
+        and issue_key = 'CORE-1' and event_id is not null),
+      'observedQueries', (select count(*) from measured),
+      'commitStatements', (select json_agg(measured) from measured
+        where statement ~* '^(commit|end)($|[ ;])'),
+      'statements', (select json_agg(ranked order by toplevel desc, rank)
+        from ranked)
+    )
+      `)
+    : undefined;
+  if (profile !== undefined) {
+    await testInfo.attach("reference-preview SQL profile", {
+      body: profile,
+      contentType: "application/json",
+    });
   }
   const questions = new Map<string, string>();
   for (let offset = 0; ; ) {
@@ -547,6 +707,18 @@ test("the one-line preview shows each reference the shared table links as its ta
       );
     });
     expect(new Set(drawn)).toEqual(new Set(byAsk.keys()));
+    if (profile !== undefined) {
+      const observed = JSON.parse(profile) as {
+        matchingCreateCalls: number;
+        matchingSettleCalls: number;
+        projectedAnswers: number;
+        observedQueries: number;
+      };
+      expect(observed.observedQueries, "the profile covered the private database").toBeGreaterThan(0);
+      expect(observed.matchingCreateCalls, "the profile saw each question insert").toBe(asks.size);
+      expect(observed.matchingSettleCalls, "the profile saw each answer state write").toBe(asks.size);
+      expect(observed.projectedAnswers, "the answer events fed the real projection").toBe(asks.size);
+    }
   } finally {
     await context.close();
   }
