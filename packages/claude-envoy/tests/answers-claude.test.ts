@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import type { PersonRowAttribution } from "@legion/envoy-client/host/records"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
@@ -1313,6 +1313,91 @@ describe("over NATS", () => {
       expect(providerTexts(last.body).join("\n").split(send.body)).toHaveLength(2)
       await takesRecorded(setup, send)
       await host.end()
+    },
+  )
+
+  const HELD_TURN = "Start this turn once both messages are here."
+
+  async function turnHolder(setup: RealClaudeSetup, words: readonly string[]) {
+    const path = "/turn-holder"
+    const directory = join(setup.root, "turn-holder")
+    const files = {
+      ".claude-plugin/plugin.json": JSON.stringify({
+        name: "turn-holder",
+        description: "Another plugin of the same session, which holds a turn's start",
+        version: "1.0.0",
+      }),
+      "hooks/hooks.json": JSON.stringify({ hooks: {}, modules: ["./mod.ts"] }),
+      "hooks/mod.ts": `
+        const awaited = new Set(${JSON.stringify(words)})
+        const arrived = Promise.withResolvers()
+        const say = ($, said) =>
+          $.http.fetch(${JSON.stringify(setup.standin.base + path)}, {
+            method: "POST",
+            body: JSON.stringify(said),
+          })
+        export function register(on) {
+          on("turn.start", async ($, e, next) => {
+            await say($, { started: e.text })
+            if (e.text === ${JSON.stringify(HELD_TURN)}) await arrived.promise
+            return await next(e)
+          })
+          on("session.append", { door: "note" }, async (_, e, next) => {
+            const stored = await next(e)
+            const text = e.message.content.map((part) => part.text ?? "").join(" ")
+            for (const each of awaited) if (text.includes(each)) awaited.delete(each)
+            if (awaited.size === 0) arrived.resolve()
+            return stored
+          })
+          on("turn.complete", async ($, e, next) => {
+            const ended = await next(e)
+            await say($, { ended: e.turnId })
+            return ended
+          })
+        }
+      `,
+    }
+    for (const [file, content] of Object.entries(files)) {
+      await mkdir(dirname(join(directory, file)), { recursive: true })
+      await writeFile(join(directory, file), content)
+    }
+    const said = (key: "started" | "ended"): readonly unknown[] =>
+      setup.routes.requests.flatMap((request) =>
+        request.path === path && key in request.body ? [request.body[key]] : [],
+      )
+    return { directory, started: () => said("started"), ended: () => said("ended") }
+  }
+
+  test.skipIf(skipped)(
+    "two agents' messages that come while another plugin holds a turn's start are quoted in one prompt after that turn",
+    async () => {
+      const setup = await realSetUp()
+      const cards = ["FIRST-IN-A-HELD-START", "SECOND-IN-A-HELD-START"]
+      const holder = await turnHolder(setup, cards)
+      const host = streamSession(setup, [
+        "--session-id",
+        setup.session,
+        "--plugin-dir",
+        holder.directory,
+      ])
+      await host.turn("Establish the session.")
+      await modConnected(setup)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const held = host.turn(HELD_TURN)
+      await until("the other plugin to hold the turn", () => holder.started().includes(HELD_TURN))
+      for (const card of cards) await relay.send(card)
+      await held
+      await until("the end of the held turn", () => holder.ended().length >= 2)
+      await host.turn("Go on with your own work.")
+      await host.end()
+
+      const request = turnOf(setup.standin.messages, HELD_TURN)
+      expect(cards.filter((card) => carries(request, card))).toEqual([])
+      const quotes = holder
+        .started()
+        .map((text) => cards.filter((card) => String(text).includes(card)))
+        .filter(({ length }) => length > 0)
+      expect(quotes).toEqual([cards])
     },
   )
 
