@@ -170,6 +170,7 @@ go_library(
         "going_link_words.go",
         "going_mutation.go",
         "going_plan_adapter.go",
+        "going_plan_beside.go",
         "going_plan_caller.go",
         "going_plan_calls.go",
         "going_plan_lookups.go",

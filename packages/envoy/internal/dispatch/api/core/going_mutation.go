@@ -20,6 +20,7 @@ type GoingRouteMutation struct {
 	BeforeIssue func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
 	Keep        func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
 	made        []string
+	withdrawn   []string
 }
 
 func withGoingMutation(ctx context.Context, m *GoingRouteMutation) context.Context {
@@ -97,7 +98,8 @@ func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind stri
 			}
 		}
 		if len(changed) != 0 {
-			effect = &goingplan.Effect{Kind: kind, Item: after.Key, Sequence: after.LastSeq, Fields: changed, Before: was, After: now}
+			effect = &goingplan.Effect{Kind: kind, Item: after.Key, Sequence: after.LastSeq, Fields: changed, Before: was, After: now,
+				Beside: m.beside(before, after)}
 		}
 	}
 	return m.Keep(ctx, tx, effect, status)

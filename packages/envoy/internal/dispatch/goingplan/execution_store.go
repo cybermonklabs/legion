@@ -53,6 +53,7 @@ type Effect struct {
 	Undo     *goingapi.Call             `json:"undo,omitempty"`
 	Read     string                     `json:"read,omitempty"`
 	Compare  []string                   `json:"compare,omitempty"`
+	Beside   *Beside                    `json:"beside,omitempty"`
 }
 
 type Landing struct {

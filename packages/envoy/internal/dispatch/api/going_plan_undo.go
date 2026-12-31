@@ -171,7 +171,7 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		return keys, true
 	}
 	if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
-		len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
+		len(effect.Fields) == 0 || !goingplan.BesideReceipt(receipt.Fields, len(effect.Fields)) {
 		return nil, false
 	}
 	switch effect.Kind {
@@ -435,7 +435,12 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line, keptGoingReason(line)); err != nil {
+			left, err := s.goingBesideLeft(ctx, tx, l.Effect, line)
+			if err != nil {
+				return err
+			}
+			told := goingplan.UndoLine{Plan: line.Plan, Row: line.Row, Fields: append(slices.Clone(line.Fields), left...)}
+			if err := goingplan.KeepReversal(ctx, tx, id, l, told, keptGoingReason(line)); err != nil {
 				return err
 			}
 			if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
