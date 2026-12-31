@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -634,41 +633,6 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 	}
 }
 
-func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
-	r.t.Helper()
-	if len(r.queue) > 0 {
-		next := r.queue[0]
-		r.queue = r.queue[1:]
-		return next.agent, next.prompt
-	}
-	var got takenPrompt
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		r.attach()
-		r.observe()
-		tokens := make([]claim.Token, 0, len(r.claims))
-		for token := range r.claims {
-			tokens = append(tokens, token)
-		}
-		slices.Sort(tokens)
-		for _, token := range tokens {
-			select {
-			case prompt := <-r.claims[token].prompts:
-				got = takenPrompt{agent: r.claims[token], prompt: prompt}
-				return true
-			default:
-			}
-		}
-		return false
-	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
-	}
-	first, _, _ := strings.Cut(got.prompt.Message, "\n")
-	step, _ := taskStepOf(got.prompt)
-	r.prompts = append(r.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
-	r.observe()
-	return got.agent, got.prompt
-}
-
 func (r *tasksRig) taskStates() map[string]record.TaskState {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, state from plan_tasks where issue = $1
@@ -812,30 +776,6 @@ func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	}
 	c.waitState(supervise.StateWorking)
 	c.endTurn()
-}
-
-func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
-	r.t.Helper()
-	return r.stepWhere(what, func(taskStep) bool { return true })
-}
-
-func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
-	r.t.Helper()
-	var held []takenPrompt
-	for {
-		c, prompt := r.nextPrompt(what)
-		step, ok := taskStepOf(prompt)
-		switch {
-		case !ok:
-			r.passOver(c, prompt)
-		case want(step):
-			r.queue = append(held, r.queue...)
-			r.take(c, prompt, step)
-			return c, step
-		default:
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-		}
-	}
 }
 
 func (r *tasksRig) workOf(task string) map[string]string {

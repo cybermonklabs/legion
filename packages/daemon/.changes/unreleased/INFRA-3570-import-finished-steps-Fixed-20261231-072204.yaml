@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  After an upgrade, an issue that the release before left at a step of a task goes on from that
+  step with its recorded worker, which is now given its step once. The task workflow import now
+  carries each earlier step whose completion the release before kept only in the step's phase row
+  as a passed attempt, so the new daemon no longer takes that step again and starts a new worker in
+  a fresh session beside the recorded one. A step that the release before left running with no
+  counted start now starts at the commit where the step before it ended, so a review names the
+  commit it reviews and the step finds the work it attests as its input. The import binds the kept
+  launch to a process only when the daemon recorded that process, so the process that resumes the
+  recorded session takes the launch up, and that process is recognized in the issue's own working
+  copy however the import named it.
+time: 2026-12-31T07:22:04Z
+custom:
+  Issue: INFRA-3570
