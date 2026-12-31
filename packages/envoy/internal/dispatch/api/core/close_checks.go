@@ -437,7 +437,6 @@ func (s *Server) readCloseChecksUnderSchema(
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
 		request := reader.Live().requestOf(ctx)
-		request.storedShared = request.storedShared || reader.Live().storedShared
 		if err := read.authorizeWholeReads(ctx, request); err != nil {
 			return nil, err
 		}
@@ -519,7 +518,6 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 		return nil, err
 	}
 	flushed = request.flushWholeReads(ctx, pool)
-	request.storedShared = request.storedShared || read.run.live.storedShared
 	return flushed, nil
 }
 

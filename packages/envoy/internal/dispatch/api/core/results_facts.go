@@ -205,7 +205,6 @@ type liveFacts struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
-	storedShared      bool
 	Observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	branchRows        map[delivery.CloseBranchQuery]bool
 	holdRows          map[[3]string]delivery.HoldAnswer
@@ -336,7 +335,7 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 		keepAnswer(&f.branchRows, delivery.CloseBranchQuery{Repo: key[0], Branch: branch, Commit: sha}, observed.Found)
 	}
 	if observed.Stored {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	return answer
 }
@@ -352,7 +351,7 @@ func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) 
 		keepAnswer(&request.branches, key, asked)
 	}
 	if observed.Stored {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 		query := delivery.CloseBranchQuery{Repo: key[0], Branch: branch, Commit: sha}
 		keepAnswer(&f.Observed, query, observed.Answer)
 		keepAnswer(&f.branchRows, query, true)
@@ -523,7 +522,7 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 	case err != nil:
 		return mergeRefresh{outcome: mergeLookupFailed}
 	}
-	f.storedShared = true
+	f.requestOf(ctx).storedShared = true
 	return mergeRefresh{outcome: mergeStored}
 }
 
@@ -536,7 +535,7 @@ func (f *liveFacts) storeFetched(ctx context.Context, pulls delivery.CommitPulls
 		written, err = delivery.StoreAcceptedCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	}
 	if written > 0 {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	return err == nil && written == len(pulls.Heads), err
 }
@@ -610,7 +609,7 @@ func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls del
 	pulls.Heads = []delivery.PullRequestHead{head}
 	written, err := delivery.StoreAcceptedCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	if written > 0 {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	if err == nil && written == 1 {
 		err = s.Deps.Store.Pool.QueryRow(ctx, `
@@ -713,7 +712,7 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 	answer, stored, before := s.Branches.CommitHolds(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), repo, commit, merge, s.ResultsNow(), f.readOnly)
 	keepAnswer(&f.holdRows, key, before)
 	if stored {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	return keepAnswer(&request.holds, key, answer)
 }
@@ -992,7 +991,7 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	if written > 0 {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
