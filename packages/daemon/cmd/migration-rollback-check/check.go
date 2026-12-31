@@ -17,6 +17,12 @@ import (
 // column has none. A CHECK that reads only that column then accepts those rows exactly when it is
 // true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
 // text, or says why it cannot.
+//
+// The text decides it only with PostgreSQL's built-in types and comparison operators, as the
+// daemon's schema has them: its migrations create no operator, domain, collation or inherited
+// table, and the classifier refuses a new migration that would. A comparison with a NULL literal,
+// which transform_null_equals rewrites, and a text literal with a backslash, which
+// standard_conforming_strings reads, are undecided, so neither setting can change a result here.
 
 type sqlTruth int
 
@@ -231,13 +237,22 @@ func literalValue(literal *pgquery.A_Const) (sqlValue, error) {
 		number := val.Ival.GetIval()
 		return sqlValue{family: "number", number: big.NewRat(int64(number), 1), shown: strconv.FormatInt(int64(number), 10)}, nil
 	case *pgquery.A_Const_Fval:
-		number, ok := new(big.Rat).SetString(val.Fval.GetFval())
-		if !ok {
-			return sqlValue{}, undecided("it has the number " + val.Fval.GetFval())
+		// PostgreSQL bounds numeric literals far below what big.Rat takes, so a long number or one
+		// with an exponent is undecided.
+		text := val.Fval.GetFval()
+		if len(text) > 40 || strings.ContainsAny(text, "eE") {
+			return sqlValue{}, undecided("it has the number " + text)
 		}
-		return sqlValue{family: "number", number: number, shown: val.Fval.GetFval()}, nil
+		number, ok := new(big.Rat).SetString(text)
+		if !ok {
+			return sqlValue{}, undecided("it has the number " + text)
+		}
+		return sqlValue{family: "number", number: number, shown: text}, nil
 	case *pgquery.A_Const_Sval:
 		text := val.Sval.GetSval()
+		if strings.Contains(text, `\`) {
+			return sqlValue{}, undecided("it has a text literal with a backslash, which standard_conforming_strings reads")
+		}
 		return sqlValue{family: "text", text: text, shown: "'" + strings.ReplaceAll(text, "'", "''") + "'"}, nil
 	}
 	return sqlValue{}, undecided("it has a literal that is not a number, text or NULL")
@@ -358,10 +373,13 @@ func (e addedColumnCheck) value(node *pgquery.Node) (sqlValue, error) {
 	return sqlValue{}, describe(node)
 }
 
-// compare applies a built-in comparison, which is strict: NULL on either side gives unknown.
-// Text compares for equality alone, since its order depends on the collation.
+// compare applies a built-in comparison, which is strict: the column's NULL gives unknown. Text
+// compares for equality alone, since its order depends on the collation.
 func compare(left sqlValue, operator string, right sqlValue) (sqlTruth, error) {
-	if left.family != "" && right.family != "" && left.family != right.family {
+	if left.family == "" || right.family == "" {
+		return truthUnknown, undecided("it compares with a NULL literal, which transform_null_equals can rewrite")
+	}
+	if left.family != right.family {
 		return truthUnknown, undecided(fmt.Sprintf("it compares a %s with a %s", left.family, right.family))
 	}
 	text := left.family == "text" || right.family == "text"
