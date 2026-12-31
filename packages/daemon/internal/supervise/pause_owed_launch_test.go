@@ -159,7 +159,7 @@ func TestAPausesEndThatCutAStartShortAndFailedEndsTheStartAgainAtTheProbe(t *tes
 		owed      bool
 	}{
 		{name: "the pause's read fails and the pause stays open", readFails: true, owed: true},
-		{name: "the pause's read fails and the resume lands before the probe", readFails: true, resumed: true},
+		{name: "the pause's read fails and the resume lands before the probe", readFails: true, resumed: true, owed: true},
 		{name: "the end's claim write fails and the pause stays open", owed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

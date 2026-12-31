@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -110,14 +111,29 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			owed := &owedLaunches{}
-			var flag *pauseFlag
+			var (
+				mu     sync.Mutex
+				stands error
+				flag   *pauseFlag
+			)
 			start := &cutAtTheStart{entered: make(chan struct{}, 1), cut: func() {
-				owed.refuseWith(tc.answer)
+				mu.Lock()
+				stands = tc.answer
+				mu.Unlock()
 				if !tc.lags {
 					flag.set(0)
 				}
 			}}
 			h, f := pauseHarness(t, queuedClaim(), owed.deps, func(d *Deps) {
+				d.PauseStands = func(ctx context.Context, p int64) error {
+					mu.Lock()
+					err := stands
+					mu.Unlock()
+					if err != nil {
+						return err
+					}
+					return owed.stands(ctx, p)
+				}
 				start.Runtime = d.Runtime.(*fake.Runtime)
 				d.Runtime = start
 			})
@@ -133,13 +149,13 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			if c := h.claim(); endErr != nil || c.State != StateQueued || c.Locator != nil {
-				t.Fatalf("the end of the start it cut short (launch answered %v), with the resume landed meanwhile, answered %v and left the claim %s with process %+v; want it ended and queued, so that the outbox's late resume starts it",
+				t.Fatalf("the end of the start it cut short (launch answered %v), with the resume landed meanwhile, answered %v and left the claim %s with process %+v; want it ended and queued",
 					launchErr, endErr, c.State, c.Locator)
 			}
 			if stored := h.store.load(h.token); stored.State != StateQueued {
 				t.Fatalf("the store holds the claim %s, want it queued", stored.State)
 			}
-			owed.want(t, pause, false)
+			owed.want(t, pause, true)
 		})
 	}
 }
