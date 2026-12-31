@@ -1622,9 +1622,12 @@ sh_test rule //pkg/new:moved
         self.assertNotIn(check, kept.stdout)
         self.assertIn(f'Omitted from required check (fails on main): {check}\n', kept.stderr)
         survivors = build + f'sh_test rule {other}\n'
-        self.results(survivors, path='present')
-        rejected = self.select(head, survivors, fails=True)
-        self.assertIn(f'Removed or renamed a check that every pull request runs: {check}\n', rejected.stderr)
+        for present in (survivors, survivors + f'filegroup rule {check}\n'):
+            with self.subTest(present=present):
+                self.results(present, path='present')
+                rejected = self.select(head, survivors, fails=True)
+                self.assertIn(f'No test rule in the merge for a check that every pull request runs: {check}\n',
+                              rejected.stderr)
 
     def test_a_macro_change_compares_each_test_that_the_selector_names(self):
         gcp = 'packages/envoy/infra/gcp'
