@@ -282,7 +282,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if !w.Open || !a.Current || latest.Retired || !PlanTask(a.Definition).Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
-		decision, serial, tested := w.TestingDecision(a, placement, head, false)
+		decision, serial, tested := w.TestingDecision(a, placement, head)
 		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
 			continue
 		}

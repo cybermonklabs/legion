@@ -202,6 +202,33 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 	}
 }
 
+// R7: when neither the report nor the task's launch gives a commit, Dispatch tells the owner once
+// and the task stays in testing. Control: send no notice, or send one per replay.
+func TestTaskTesterReportWithoutACommitTellsTheOwnerOnce(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester", "workspace": "issue"})
+	owner := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-headless-tester")
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "confirm the issue workspace without a revision", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon,
+		map[string]any{"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+			"repository": apitest.SettlementRepo, "readiness_revision": f.LaunchRevision(t, attempt)}), http.StatusOK)
+	facts := report.Facts{Summary: "Tested the issue workspace", Body: "{}"}
+	first := f.ReportFor(t, attempt, binding, worker, facts)
+	if replay := f.ReportFor(t, attempt, binding, worker, facts); replay.ID != first.ID {
+		t.Fatalf("the replay answered receipt %s, want %s", replay.ID, first.ID)
+	}
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.Decision != report.TaskWaiting || got.PassStands {
+		t.Fatalf("the report without a commit decided %q (pass stands %t), want the task to stay in testing", got.Decision, got.PassStands)
+	}
+	notices := taskNoticeDeliveries(t, f)
+	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, first.ID) {
+		t.Fatalf("notices = %+v, want one notice to %s naming receipt %s", notices, owner.Token, first.ID)
+	}
+}
+
 // R34: the report of a retired launch is history only. A failure at a merged input records no
 // defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
@@ -599,24 +626,30 @@ func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *
 	}
 }
 
-// R7 and v-testing-all-applicable: a failure names every applicable non-CI check that did not pass at
-// the tested commit, and no other check. Control: name only the first failed check, or include the
-// passing or CI check, and the names differ.
+// R7 and v-testing-all-applicable: while an applicable check has no decisive state the task stays in
+// testing, even though other checks failed; once the states decide, the failure names every applicable
+// non-CI check that did not pass at the tested commit, and no other check. Control: fail at the first
+// failed check, or name only it, or include the passing or CI check.
 func TestTaskTesterFailureNamesEveryApplicableCheckThatDidNotPass(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil,
+	states := []api.CheckStateAtForTest{
 		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "a-proof", State: "no", Reason: "fail", Version: 1}),
 		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "b-proof", State: "yes", Version: 1}),
 		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "c-proof", State: "no", Reason: "fail", Version: 1}),
 		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "d-proof", State: "no", Reason: "no_result", Version: 1}),
-		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
+		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}),
+	}
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, states...)
 	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	(*api.CheckStateAtStateForTest(&states[3])), (*api.CheckStateAtReasonForTest(&states[3])) = "yes", ""
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, states...)
 	f.RequireStoredDecision(t, receipt.ID, "fail")
-	if got := testerAttemptView(t, f, attempt).ChecksNotPassed; !slices.Equal(got, []string{"a-proof", "c-proof", "d-proof"}) {
-		t.Fatalf("the failure names checks %v, want a-proof, c-proof and d-proof", got)
+	if got := testerAttemptView(t, f, attempt).ChecksNotPassed; !slices.Equal(got, []string{"a-proof", "c-proof"}) {
+		t.Fatalf("the failure names checks %v, want a-proof and c-proof", got)
 	}
 }
 

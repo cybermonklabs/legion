@@ -1314,11 +1314,11 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 	return &ReviewPullIdentity{Observed: current, CanPost: original.Known()}, nil
 }
 
-// TestingDecision judges a tester's launch from the checks published at its tested head.
-// A historical report with checks still pending waits rather than fails. At a failure it also
-// names each applicable check, other than CI, that did not pass, in order, and the attested
-// inputs whose own pull requests hold a failed check.
-func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string, historical bool) (report.TaskDecision, int64, TestingResult) {
+// TestingDecision judges a tester's launch from the checks published at its tested head. An
+// applicable check without a decisive state keeps it waiting, even when another check failed. At a
+// failure it also names each applicable check, other than CI, that did not pass, in order, and the
+// attested inputs whose own pull requests hold a failed check.
+func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string) (report.TaskDecision, int64, TestingResult) {
 	var serial int64
 	result := TestingResult{Head: head, Traced: true}
 	var notPassed, failedInputs []string
@@ -1351,16 +1351,13 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			failedInputs = unionTaskIDs(failedInputs, []string{owner})
 		}
 	})
-	if !bound || !scopeKnown {
+	if !bound || !scopeKnown || waiting {
 		return report.TaskWaiting, serial, result
 	}
-	if failed && !(historical && waiting) {
+	if failed {
 		slices.Sort(notPassed)
 		result.NotPassed, result.Failed = notPassed, failedInputs
 		return report.TaskFail, serial, result
-	}
-	if waiting {
-		return report.TaskWaiting, serial, result
 	}
 	return report.TaskPass, serial, result
 }
@@ -1782,7 +1779,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 			continue
 		}
 		if latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch {
-			decision, serial, _ := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement), false)
+			decision, serial, _ := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement))
 			if decision == report.TaskPass && serial >= a.CheckSerial {
 				continue
 			}

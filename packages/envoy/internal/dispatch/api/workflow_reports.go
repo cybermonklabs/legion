@@ -1067,6 +1067,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		events = append(events, notices...)
+		if workflowstore.PlanTask(taskReport.attempt.Definition).Testing() && taskReport.tested.Head == "" {
+			untested, err := s.noticeUntestedReport(ctx, write.tx, write.Issue, taskReport.attempt, receipt.ID)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, untested...)
+		}
 	}
 	write.events = events
 	return receipt, nil

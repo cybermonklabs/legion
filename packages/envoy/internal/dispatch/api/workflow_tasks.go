@@ -1314,7 +1314,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if liveSubmission && !historical {
 			head = workflow.CompletionHead(placement, facts.Commit)
 		}
-		result.decision, result.serial, result.tested = workflow.TestingDecision(a, placement, head, historical)
+		result.decision, result.serial, result.tested = workflow.TestingDecision(a, placement, head)
 		if facts.Verdict != "" {
 			result.notice = testerVerdictNotice
 		}
@@ -1564,6 +1564,17 @@ func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	events, err := appendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, []taskNoticeMessage{{session: architect, body: body}})
 	write.events = append(write.events, events...)
 	return err
+}
+
+// noticeUntestedReport tells the architect that a tester's report gives no commit to test, so its
+// task stays in testing. Dispatch accepts a report once, so it tells the architect once.
+func (s *server) noticeUntestedReport(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt, receipt string) ([]model.Event, error) {
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	body := fmt.Sprintf("Tester report `%s` for task `%s` names no commit, and its launch gives no pull request head or revision to test, so the task stays in testing.", receipt, attempt.Task)
+	return appendTaskNotices(ctx, tx, s.Deps.Events, issue, []taskNoticeMessage{{session: architect, body: body}})
 }
 
 func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {
