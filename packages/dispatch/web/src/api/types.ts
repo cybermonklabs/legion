@@ -54,7 +54,6 @@ export type {
   AskResolution,
   AskResolutionWithTrees,
   AskRewriteAnswer,
-  AskSnooze,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -104,9 +103,6 @@ export type {
   DecisionKeep,
   DecisionLink,
   DecisionResponse,
-  DefineInput,
-  Definition,
-  DefinitionAgent,
   DeliveryCapability,
   DeliveryDailyPoint,
   DeliveryDeployFlagCounts,
@@ -328,3 +324,5 @@ export interface ProjectDefaultAssignee {
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
+
+export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";

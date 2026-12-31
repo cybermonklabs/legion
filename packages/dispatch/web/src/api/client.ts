@@ -644,21 +644,19 @@ export function projectAccessPersonRequest(key: string, email: string, listed: b
   return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
-export function askSnoozeRequest(id: string, snoozedUntil: string) {
+const marksPrefix = "/api/v2/me/marks/";
+
+export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
   return writeRequest(
-    "put",
-    "/api/v1/me/asks/{id}/snooze",
-    { id },
+    "patch",
+    `${marksPrefix}{kind}/{id}`,
+    { id, kind: "ask" },
     { snoozed_until: snoozedUntil }
   );
 }
 
 export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
   return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
-}
-
-export function askUnsnoozeRequest(id: string) {
-  return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
@@ -1287,7 +1285,7 @@ export class DispatchApiClient {
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
     const keepalive =
-      (method === "DELETE" || method === "PUT" || pageGoing) &&
+      (method === "DELETE" || method === "PUT" || path.startsWith(marksPrefix) || pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
@@ -1656,7 +1654,7 @@ export class DispatchApiClient {
   }
 
   getAsksWaitingCount() {
-    return this.read("/api/v1/me/asks/waiting-count", {});
+    return this.read("/api/v2/me/asks/waiting-count", {});
   }
 
   getProjectAsksWaitingCount(key: string) {
@@ -1669,14 +1667,6 @@ export class DispatchApiClient {
 
   getSessionAskCounts() {
     return this.read("/api/v1/me/asks/by-session", {});
-  }
-
-  async snoozeAsk(id: string, snoozedUntil: string, bounds: WriteBounds) {
-    return this.send(askSnoozeRequest(id, snoozedUntil), bounds);
-  }
-
-  async unsnoozeAsk(id: string, bounds: WriteBounds): Promise<void> {
-    await this.send(askUnsnoozeRequest(id), bounds);
   }
 
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
@@ -1787,18 +1777,18 @@ export class DispatchApiClient {
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
     const { body, method, path } =
       instructions === undefined
-        ? writeRequest("post", "/api/v1/asks/{id}/rewrites", { id })
-        : writeRequest("post", "/api/v1/asks/{id}/instructed-rewrites", { id }, { instructions });
+        ? writeRequest("post", "/api/v2/asks/{id}/rewrites", { id })
+        : writeRequest("post", "/api/v2/asks/{id}/instructed-rewrites", { id }, { instructions });
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
-  defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/definitions", {}, input, bounds);
+  defineWords(input: Body<"/api/v2/definitions", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/definitions", {}, input, bounds);
   }
 
   getDefinition(id: string, signal?: AbortSignal) {
     return this.read(
-      "/api/v1/definitions/{id}",
+      "/api/v2/definitions/{id}",
       { id },
       undefined,
       signal ? { signal } : undefined
