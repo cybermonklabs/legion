@@ -9142,7 +9142,7 @@ describe("the vendor base trial", () => {
         childContext
       );
     }
-    expect(reads).toBe(1);
+    expect(reads).toBe(0);
     expect(vendorRecords(child.entries)).toHaveLength(1);
   });
 
@@ -9218,7 +9218,7 @@ describe("the vendor base trial", () => {
     expect(await start(restarted.handlers)).toEqual(own);
   });
 
-  test("after a restart, a session that ran on the vendor base gets the host's prompt only once its assignee is read", async () => {
+  test("after a restart, a session that ran on the vendor base stays on it until its assignee is read", async () => {
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(await trialDir(), "trial.json");
     const roster = testAgentRoster();
     const registry = { list: () => roster };
@@ -9231,7 +9231,7 @@ describe("the vendor base trial", () => {
     });
     const worker = await claimPane({
       role: "implementer",
-      issue: "REPO-45",
+      issue: "REPO-54",
       sessionId: "ses_vendor_outage",
     });
     process.env.DISPATCH_URL = "http://dispatch.trial.test";
@@ -9246,7 +9246,7 @@ describe("the vendor base trial", () => {
     const live = {
       experiment: "vendor-base-hook-4",
       arm: "vendor",
-      issueKey: "REPO-45",
+      issueKey: "REPO-54",
       status: "applied",
       surface: "system_prompt",
       transform: "vendor-base",
@@ -9263,13 +9263,59 @@ describe("the vendor base trial", () => {
     const start = () =>
       hook(worker.handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
     const settings = { url: process.env.DISPATCH_URL, token: process.env.DISPATCH_TOKEN };
-    expect(await start()).toBeUndefined();
+    const onTrial = { systemPrompt: ["VENDOR", "context"], replaceSystemPromptPrefix: true };
+    expect(await start()).toEqual(onTrial);
     delete process.env.DISPATCH_URL;
     delete process.env.DISPATCH_TOKEN;
-    expect(await start()).toBeUndefined();
+    expect(await start()).toEqual(onTrial);
+    const request = () =>
+      hook(worker.handlers, "before_provider_request")(
+        { payload: { system: "base", messages: [] } },
+        context
+      );
+    expect(await request()).toEqual({ system: "VENDOR", messages: [] });
     process.env.DISPATCH_URL = settings.url;
     process.env.DISPATCH_TOKEN = settings.token;
-    answer = () => Response.json({ key: "REPO-45", assignee: "other@example.com" });
+    answer = () => Response.json({ key: "REPO-54", assignee: "other@example.com" });
+    expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });
+  });
+
+  test("a trial applied only at the request is recorded, so its end gives the host's prompt back", async () => {
+    const trialPath = path.join(await trialDir(), "trial.json");
+    process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_late");
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-55",
+      sessionId: "ses_vendor_late",
+    });
+    await worker.start();
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
+    };
+    const systemPrompt = ["base", "context"];
+    const start = () =>
+      hook(worker.handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    expect(await start()).toBeUndefined();
+    trialLineageFor(registry).registerAssignee("REPO-55", "person@example.com");
+    expect(
+      await hook(worker.handlers, "before_provider_request")(
+        { payload: { system: "base", messages: [] } },
+        context
+      )
+    ).toEqual({ system: "VENDOR", messages: [] });
+    expect(vendorRecords(worker.entries).at(-1)).toMatchObject({ status: "applied" });
+    const config = await readFile(trialPath, "utf8");
+    await writeFile(trialPath, config.replace("2099-01-01", "2026-01-02"));
     expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });
   });
 
