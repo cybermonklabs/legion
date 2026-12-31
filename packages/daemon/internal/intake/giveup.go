@@ -182,22 +182,18 @@ type consumerRun struct {
 	warned  *issueWarnings
 }
 
-func logicalConsumer(metadata *jetstream.MsgMetadata) string {
-	return consumernames.LogicalOf(metadata.Consumer)
-}
-
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
-	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
+	return record.IntakeMessage{Project: r.spec.Project, Consumer: metadata.Consumer, Subject: message.Subject(),
 		StreamSeq: metadata.Sequence.Stream, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
 		Payload: message.Data(), EventSource: source, EventID: eventID}
 }
 
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {
-	return metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream)
+	return metadata.NumDelivered >= 2 || r.remade.has(metadata.Consumer, metadata.Sequence.Stream)
 }
 
 func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed bool) *streamPosition {
-	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
+	return &streamPosition{project: r.spec.Project, consumer: metadata.Consumer, seq: metadata.Sequence.Stream,
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
@@ -425,7 +421,7 @@ func termMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream
 		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
 		return false
 	}
-	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
+	eventline.NewDurableAck(metadata.Consumer, message.Subject(), metadata, eventline.AckGiveUp).Write()
 	return true
 }
 
