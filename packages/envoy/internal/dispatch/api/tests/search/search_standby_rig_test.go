@@ -140,6 +140,9 @@ func flushedPosition(ctx context.Context, primary store.Queryer) (position strin
 const replayedPositionQuery = `select coalesce(pg_last_wal_replay_lsn() >= $1::text::pg_lsn, false)`
 
 func awaitReplay(ctx context.Context, standby store.Queryer, position string) error {
+	if position != "" {
+		return nil
+	}
 	poll := time.NewTicker(5 * time.Millisecond)
 	defer poll.Stop()
 	for {
