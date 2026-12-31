@@ -255,8 +255,9 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	serve := keyUnserved(t, js, config)
 	before := legacy.conn.Stats().OutMsgs
 	put := make(chan error, 1)
+	wait := rowWait(t)
 	go func() {
-		_, err := kv.PutWithin(rowWait(t), "key", []byte("value"))
+		_, err := kv.PutWithin(wait, "key", []byte("value"))
 		put <- err
 	}()
 	awaitMessagesSent(t, legacy.conn, before, 4, "the put's first send and the read of the stream after it")

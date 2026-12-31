@@ -1470,6 +1470,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
+- For a moment after a durable's create is sent, and again as its leader is elected, no NATS server answers a request about that durable.
+  So a listener sends an unanswered read of the ClickHouse or retention durable again, within the limit of the step that asks.
+  It also sends an unanswered create of either durable again, because with `action=create` the server changes no durable that exists.
+  A send that drew no answer in time stays open, and the first answer of any send counts, so a hub that answers slowly serves a start no worse than one send that waits.
+  If the client identifies a resend as refused before it left a reconnecting connection, it waits for reconnection while any earlier send can still answer.
+  A refusal that does not identify that connection, as with the durable creates, ends the wait only if no earlier send is open.
+  Before sending again, the listener gives any open sends another 25 ms to answer, after waiting for reconnection if the send was lost with its connection.
+  ClickHouse's create and the read of a durable that another start made first share 10 s.
+  Each starts with an answer wait of at most half the time remaining, even after a slow read before the create.
+  A server can answer that second create before the durable has a leader, so after the create of the retention durable the listener waits for the leader.
+  It asks about the retention durables at a start, after a reconnect and at each keeper pass, and about the ClickHouse durable at a start alone.
+  A keeper pass starts with a 10 s answer wait for each durable request, because nothing waits for the pass and a slow hub needs no more requests.
+
 - The listener's owed-copy presence, CI-copy reference resolution and Dispatch's interior CI receipt recovery share one exact-sequence membership proof in the bus, on the stream each caller names.
   An exact message GET's not-found reply alone cannot distinguish removal from unreadable storage.
   Each batch collects its selected exact GETs before at most one final leader-authoritative detailed stream-info response; that response never decides a later GET.
