@@ -22,8 +22,52 @@ var started = time.Now()
 
 const eventuallySpare = time.Second
 
+const repeatCostCase = "TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden"
+
+// RepeatCostSpan measures one operation in the hidden-project repeat diagnostic.
+type RepeatCostSpan struct {
+	t          testing.TB
+	kind       string
+	start      time.Time
+	predicates int
+	reading    time.Duration
+}
+
+// RepeatCost starts an observation scoped to the named repeat case and its leaves.
+func RepeatCost(t testing.TB, kind string) *RepeatCostSpan {
+	name := t.Name()
+	if name != repeatCostCase && !strings.HasPrefix(name, repeatCostCase+"/") {
+		return nil
+	}
+	return &RepeatCostSpan{t: t, kind: kind, start: time.Now()}
+}
+
+// End records the observation with its original scope and elapsed time.
+func (span *RepeatCostSpan) End() {
+	if span == nil {
+		return
+	}
+	elapsed := time.Since(span.start).Nanoseconds()
+	span.t.Logf("REPEAT_COST %s %s %d %d %d %d",
+		span.kind, span.t.Name(), span.start.UnixNano(), elapsed, span.predicates, span.reading.Nanoseconds())
+}
+
+func (span *RepeatCostSpan) read(holds func() bool) bool {
+	start := time.Now()
+	ready := holds()
+	span.predicates++
+	span.reading += time.Since(start)
+	return ready
+}
+
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
+	span := RepeatCost(t, "eventually")
+	if span != nil {
+		defer span.End()
+		read := holds
+		holds = func() bool { return span.read(read) }
+	}
 	began := time.Now()
 	end, when, description := eventuallyEnd(t, began)
 	if !askedBy(end, holds) {
@@ -80,12 +124,24 @@ func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-cha
 
 func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
 	t.Helper()
+	span := RepeatCost(t, "change-wait")
+	if span != nil {
+		defer span.End()
+	}
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	var expired <-chan time.Time
 	over := false
 	for {
+		var start time.Time
+		if span != nil {
+			start = time.Now()
+		}
 		value, holds, changed := read()
+		if span != nil {
+			span.predicates++
+			span.reading += time.Since(start)
+		}
 		if holds {
 			return value
 		}
@@ -119,6 +175,7 @@ func ReceiveReading[T, R any](t testing.TB, what string, ch <-chan T, read func(
 
 func receive[T any](t testing.TB, what string, ch <-chan T, reading func() string) T {
 	t.Helper()
+	defer RepeatCost(t, "receive").End()
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
@@ -191,6 +248,7 @@ func (s *Stream[T]) passed(index int) {
 
 func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T {
 	t.Helper()
+	defer RepeatCost(t, "stream-wait").End()
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
@@ -360,6 +418,12 @@ func requireWhy(t testing.TB, function, why, says string) {
 
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
+	span := RepeatCost(t, "poll")
+	if span != nil {
+		defer span.End()
+		read := holds
+		holds = func() bool { return span.read(read) }
+	}
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	if !asked(end, bounded, holds) {

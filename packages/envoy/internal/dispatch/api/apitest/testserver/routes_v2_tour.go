@@ -104,6 +104,7 @@ func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request To
 
 func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
+	defer testwait.RepeatCost(t, "request-build").End()
 	target := route.Pattern
 	for _, name := range core.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]

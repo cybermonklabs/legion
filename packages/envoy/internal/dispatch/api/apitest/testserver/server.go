@@ -269,7 +269,17 @@ func NewTestServer(t testing.TB, options TestServerOptions) (http.Handler, *stor
 
 func NewRegisteredTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
-	return buildTestServer(t, options, apitest.CleanupsOf(t))
+	boot := testwait.RepeatCost(t, "server-boot")
+	defer boot.End()
+	handler, database, deps, served := buildTestServer(t, options, apitest.CleanupsOf(t))
+	if boot != nil {
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer testwait.RepeatCost(t, "http").End()
+			next.ServeHTTP(w, r)
+		})
+	}
+	return handler, database, deps, served
 }
 
 func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler http.Handler, deps core.Deps, served *api.ServerForTest, stop func()) {
@@ -320,7 +330,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
 	leaveOwed := database == nil || options.LeavesOwedSettlements
 	if database == nil {
+		clone := testwait.RepeatCost(t, "database-open")
 		database = storetest.Open(t)
+		clone.End()
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
@@ -344,6 +356,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}))
 	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
+		defer testwait.RepeatCost(t, "document-shutdown").End()
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
 	apitest.SeedPeople(t, database, apitest.TestServerPeople...)
@@ -463,6 +476,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 
 func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "background-shutdown").End()
 	apitest.ReleaseHeld(t)
 	apitest.FinishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		api.ServerWaitBackgroundForTest(served)
@@ -487,6 +501,7 @@ func DirectServer(deps core.Deps) *api.ServerForTest {
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "detached-work").End()
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -698,6 +713,7 @@ func QuietServersOn(name string) []*QuietServer {
 
 func RelayBesideOnce(t *testing.T, database *store.Store) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "relay-start").End()
 	name := database.Pool.Config().ConnConfig.Database
 	var held bool
 	if err := database.Pool.QueryRow(context.Background(),
@@ -731,6 +747,7 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	quietServers.Unlock()
 	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
+			defer testwait.RepeatCost(t, "relay-stop").End()
 			stop()
 			beside.Relaying.Store(false)
 		})

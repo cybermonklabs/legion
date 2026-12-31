@@ -10,6 +10,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"testing"
@@ -29,10 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func countWritten(t *testing.T, database *store.Store) (written string) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "durable-count").End()
 	if err := database.Pool.QueryRow(t.Context(), `select format('%s issues, %s comments, %s questions, %s projects, %s asks, %s documents, %s versions',
 		(select count(*) from issues), (select count(*) from comments), (select count(*) from going_requests), (select count(*) from projects),
 		(select count(*) from asks), (select count(*) from artifacts), (select count(*) from artifact_versions))`).Scan(&written); err != nil {
@@ -46,6 +50,7 @@ func countWritten(t *testing.T, database *store.Store) (written string) {
 func settleWrites(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, served)
+	defer testwait.RepeatCost(t, "document-quiesce").End()
 	if err := api.ServerDepsForTest(served).Docs.Quiesce(t.Context()); err != nil {
 		t.Fatalf("settle the documents: %v", err)
 	}
@@ -53,6 +58,7 @@ func settleWrites(t *testing.T, served *api.ServerForTest) {
 
 func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "stored-names").End()
 	if err := database.Pool.QueryRow(t.Context(), `select array_agg(name) from (
 		select key from projects union all select key from issues union all select title from issues
 		union all select id::text from artifacts union all select id::text from asks
@@ -118,8 +124,33 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
+	control := testwait.RepeatCost(t, "control")
+	reads := 0
+	testwait.Until(t, "the observer to see two unsuccessful polls before a match", func() (int, bool) {
+		reads++
+		return reads, reads == 3
+	})
+	control.End()
+
+	var beforeGC, afterGC debug.GCStats
+	debug.ReadGCStats(&beforeGC)
+	gcCPU := []metrics.Sample{{Name: "/cpu/classes/gc/total:cpu-seconds"}}
+	metrics.Read(gcCPU)
+	beforeCPU := gcCPU[0].Value.Float64()
+	whole := testwait.RepeatCost(t, "case")
+	t.Cleanup(func() {
+		whole.End()
+		debug.ReadGCStats(&afterGC)
+		metrics.Read(gcCPU)
+		t.Logf("REPEAT_COST_GC cycles=%d pause_ns=%d gc_cpu_seconds=%.6f",
+			afterGC.NumGC-beforeGC.NumGC, (afterGC.PauseTotal - beforeGC.PauseTotal).Nanoseconds(),
+			gcCPU[0].Value.Float64()-beforeCPU)
+	})
+	defer testwait.RepeatCost(t, "case-body").End()
 	begin := time.Now()
+	fixture := testwait.RepeatCost(t, "fixture")
 	tour := witnessedTour(t)
+	fixture.End()
 	t.Logf("repeat-phase fixture=%s", time.Since(begin))
 	totals := map[string]time.Duration{}
 	refused := map[string]int{}
@@ -130,6 +161,9 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			continue
 		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
+			leaf := testwait.RepeatCost(t, "leaf")
+			t.Cleanup(leaf.End)
+			defer testwait.RepeatCost(t, "leaf-body").End()
 			at := time.Now()
 			mark := func(phase string) {
 				now := time.Now()
@@ -138,7 +172,9 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 				t.Logf("repeat-phase %s=%s", phase, elapsed)
 				at = now
 			}
+			setup := testwait.RepeatCost(t, "setup")
 			tour, request := step.SetupMethod(t, tour)
+			setup.End()
 			mark("step-setup")
 			if request.As.Login == "" {
 				sentByAToken = append(sentByAToken, step.NameMethod())
@@ -146,27 +182,35 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 			key := uuid.NewString()
 			first := tour.Send(t, route, request, key)
+			firstCheck := testwait.RepeatCost(t, "response-check")
 			requireWritten(t, "the first send", first, step.Status)
+			firstCheck.End()
 			mark("first-write")
 			settleWrites(t, tour.Served)
 			mark("settle")
 			var before []byte
+			snapshot := testwait.RepeatCost(t, "project-snapshot")
 			if err := tour.Database.Pool.QueryRow(t.Context(),
 				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
+			snapshot.End()
 			mark("project-snapshot")
 			restore := func() {
 				at = time.Now()
+				restoring := testwait.RepeatCost(t, "project-restore")
 				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
 					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+				restoring.End()
 				mark("restore")
 			}
 			hidden := namesOfStoredRows(t, tour.Database)
 			mark("read-hidden-names")
 			written := countWritten(t, tour.Database)
 			mark("read-before-count")
+			hiding := testwait.RepeatCost(t, "project-hide")
 			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
+			hiding.End()
 			mark("hide")
 			defer restore()
 			again := tour.Send(t, route, request, key)
@@ -201,13 +245,16 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 				restore()
 				back := tour.Send(t, route, request, key)
 				mark("visible-repeat")
+				check := testwait.RepeatCost(t, "response-check")
 				if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
 					apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
 					t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
 						back.Code, back.Body.String(), first.Code, first.Body.String())
 				}
+				check.End()
 				return
 			}
+			check := testwait.RepeatCost(t, "response-check")
 			sending := tour.Request(t, route, request, key)
 			sent := sending.URL.String()
 			if sending.Body != nil {
@@ -222,6 +269,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 					t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
 				}
 			}
+			check.End()
 			mark("check-hidden-names")
 		})
 	}

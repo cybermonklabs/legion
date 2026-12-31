@@ -67,6 +67,7 @@ func ReplaceDocumentText(database *store.Store, documentService docs.API, artifa
 
 func SessionRequest(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	build := testwait.RepeatCost(t, "request-build")
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("encode session request: %v", err)
@@ -75,6 +76,7 @@ func SessionRequest(t testing.TB, handler http.Handler, method, target string, b
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
+	build.End()
 	handler.ServeHTTP(response, request)
 	return response
 }

@@ -102,6 +102,7 @@ func RequireWithdrawn(t *testing.T, handler http.Handler, issue, ask string, clo
 
 func AwaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "document-wait").End()
 	var clocks []*clocktest.Fake
 	for _, quiet := range QuietServersOn(database.Pool.Config().ConnConfig.Database) {
 		if quiet.documentClock != nil {

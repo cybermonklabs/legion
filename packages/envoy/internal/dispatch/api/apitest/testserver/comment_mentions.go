@@ -25,6 +25,7 @@ func WaitForCommentDeliveries(
 	t *testing.T, database *store.Store, commentID, want string, done func([]model.CommentDelivery) bool,
 ) []model.CommentDelivery {
 	t.Helper()
+	defer testwait.RepeatCost(t, "delivery-wait").End()
 	type reading struct {
 		Attempts []model.CommentDelivery
 		Err      error

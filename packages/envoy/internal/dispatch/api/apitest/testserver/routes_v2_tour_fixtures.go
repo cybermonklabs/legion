@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type RouteTour struct {
@@ -229,6 +230,7 @@ func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core
 
 func (tour *RouteTour) Project(t *testing.T) string {
 	t.Helper()
+	defer testwait.RepeatCost(t, "project-fixture").End()
 	key := fmt.Sprintf("TOUR%d", tour.Keys.Add(1))
 	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": key, "name": key + " project",
@@ -240,6 +242,7 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
+	defer testwait.RepeatCost(t, "issue-fixture").End()
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")

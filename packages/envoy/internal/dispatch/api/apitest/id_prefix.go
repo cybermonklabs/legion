@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func ChosenID(prefix string, nth int) string {
@@ -25,6 +26,7 @@ type RefusedAnswer struct {
 
 func SeedExec(t testing.TB, database *store.Store, what, query string, args ...any) {
 	t.Helper()
+	defer testwait.RepeatCost(t, "seed-sql").End()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), query, args...)
 		return err

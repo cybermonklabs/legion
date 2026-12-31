@@ -302,6 +302,7 @@ func DispatchRequest(t testing.TB, handler http.Handler, method, target string, 
 
 func NewDispatchRequest(t testing.TB, method, target string, body any, login string) *http.Request {
 	t.Helper()
+	defer testwait.RepeatCost(t, "request-build").End()
 	if strings.HasSuffix(target, "/answer") {
 		data, err := json.Marshal(body)
 		if err != nil {
@@ -420,6 +421,7 @@ func AssertRefusal(t *testing.T, request string, status int, body []byte, code, 
 
 func DecodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	t.Helper()
+	defer testwait.RepeatCost(t, "response-decode").End()
 	var value T
 	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
 		t.Fatalf("decode response body %q: %v", response.Body.String(), err)

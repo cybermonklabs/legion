@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type CommandWitness struct {
@@ -38,7 +39,10 @@ type CommandWitness struct {
 
 func NewCommandWitness(t *testing.T) CommandWitness {
 	t.Helper()
-	return NewCookieCommandWitness(t, storetest.Open(t), false)
+	clone := testwait.RepeatCost(t, "database-open")
+	database := storetest.Open(t)
+	clone.End()
+	return NewCookieCommandWitness(t, database, false)
 }
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
