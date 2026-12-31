@@ -565,6 +565,7 @@ interface MentionComposerProps {
   readonly replyParent?: ReplyParent;
   readonly saveEdit?: SaveCommentEdit;
   readonly standing?: boolean;
+  readonly readPending?: boolean;
   readonly stoppedAside?: OfferedDraft;
   readonly takeAutoFocus?: () => boolean;
   readonly onKindChange?: (kind: ComposerKind) => string | undefined;
@@ -604,6 +605,7 @@ export function MentionComposer({
   replyTo = null,
   saveEdit,
   standing = false,
+  readPending = false,
   stoppedAside,
   takeAutoFocus,
 }: MentionComposerProps): ReactNode {
@@ -1039,7 +1041,7 @@ export function MentionComposer({
   const footId = useId();
   const canSubmit = canSubmitComposer(
     submitReason,
-    sending || (unread && editRead.reading),
+    sending || readPending || (unread && editRead.reading),
     upload.pending
   );
   const outlineReason = resolveOutlineReason(outlined, deletedReply, elsewhereReason);

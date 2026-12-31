@@ -739,12 +739,13 @@ function CommentThreadBody({
     [read?.replies, thread.thread_id]
   );
   const root = read?.comment;
+  const known = root ?? (opening?.failed === true ? undefined : pendingRoot(thread));
   return (
     <QuotableReplyThread
       composer={
-        root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
+        known === undefined || owner === undefined ? null : postDeletion(known) !== null ? (
           <KeptReplyToDeleted
-            actor={root.author}
+            actor={known.author}
             mutationKey={threadSendKey(thread.thread_id)}
             parentKind="comment"
           />
@@ -760,13 +761,14 @@ function CommentThreadBody({
             onClose={noReturn}
             onSent={noReturn}
             owner={owner}
-            replyParent={root}
+            readPending={root === undefined}
+            replyParent={known}
             replyTo={{
-              actor: root.author,
+              actor: known.author,
               excerpt: "",
-              id: root.id,
+              id: known.id,
               parentKind: "comment",
-              questionDocument: root.question_document,
+              questionDocument: known.question_document,
             }}
             standing
           />
@@ -787,6 +789,28 @@ function CommentThreadBody({
       turnActions={turnActions}
     />
   );
+}
+
+function pendingRoot(thread: MyReplyRow):
+  | {
+      readonly author: Actor;
+      readonly deleted_at?: string;
+      readonly deleted_by?: Actor;
+      readonly edited_at?: string;
+      readonly id: string;
+      readonly question_document: string | null;
+    }
+  | undefined {
+  const author = thread.root_author;
+  if (author === undefined) return undefined;
+  return {
+    author,
+    deleted_at: thread.deleted_at,
+    deleted_by: thread.deleted_by,
+    edited_at: thread.edited_at,
+    id: thread.thread_id,
+    question_document: thread.question_document ?? null,
+  };
 }
 
 function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
@@ -856,14 +880,16 @@ function MessageThreadBody({
   });
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   const root = messages.data?.message;
+  const opening = firstRead(messages);
+  const known = root ?? (opening?.failed === true ? undefined : pendingRoot(thread));
   const replies = messages.data?.replies ?? NO_REPLIES;
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
     <QuotableReplyThread
       composer={
-        root === undefined ? null : postDeletion(root) !== null ? (
+        known === undefined ? null : postDeletion(known) !== null ? (
           <KeptReplyToDeleted
-            actor={root.author}
+            actor={known.author}
             mutationKey={threadSendKey(thread.thread_id)}
             parentKind="message"
           />
@@ -878,14 +904,15 @@ function MessageThreadBody({
               onClose={noReturn}
               onSent={noReturn}
               owner={{ issueKey, kind: "issue" }}
-              replyParent={root}
+              readPending={root === undefined}
+              replyParent={known}
               replyTo={{
-                actor: root.author,
+                actor: known.author,
                 excerpt: "",
-                id: root.id,
+                id: known.id,
                 parentKind: "message",
-                questionDocument: root.question_document,
-                ...(root.target === null
+                questionDocument: known.question_document,
+                ...(root === undefined || root.target === null
                   ? {}
                   : {
                       thread: {
@@ -899,7 +926,7 @@ function MessageThreadBody({
           </StoredReplies>
         )
       }
-      opening={firstRead(messages)}
+      opening={opening}
       openAtFirstUnread={openAtFirstUnread}
       owner={{ issueKey, kind: "issue" }}
       replies={replies.map((message) => messageTurn(message))}
