@@ -2,6 +2,7 @@ package oauthstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,7 +21,8 @@ import (
 // HoldAccess keeps each loss that names claims waiting until the transaction of ctx ends, and
 // answers accesscount.ErrMoved where the decision of ctx rests on access that has been lost. A trade
 // calls it before every other statement of its transaction, since a loss takes these locks before
-// those of the tokens. A name that the transaction holds already is not locked again.
+// those of the tokens. A name that the transaction holds already is not locked again. A new name
+// outside a decision (accesscount.Track) is an error, since nothing could be compared.
 func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	state, err := txOf(ctx)
 	if err != nil {
@@ -36,11 +38,15 @@ func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 		names = append(names, accesscount.Project(project))
 	}
 	names = slices.DeleteFunc(names, func(name accesscount.Name) bool { return state.held[name] })
+	decision := accesscount.From(ctx)
+	if decision == nil && len(names) > 0 {
+		return errors.New("oauthstore: a token or a grant that names a person or a project is stored outside a decision (accesscount.Track)")
+	}
 	counts, err := accesscount.Share(ctx, state.tx, names)
 	if err != nil {
 		return err
 	}
-	if accesscount.From(ctx).Moved(counts) {
+	if decision.Moved(counts) {
 		return accesscount.ErrMoved
 	}
 	for _, name := range names {
@@ -137,8 +143,12 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	return tx.Commit(ctx)
 }
 
-// namedLosses answers those of losses that Dispatch's own table takes, with each person as
-// record.CanonicalLogin spells it.
+// maxLostName is the most bytes of a person or a project in a loss. A longer one can fail the whole
+// request each time that it is told: the primary key of access_counts holds at most 2,704 bytes.
+const maxLostName = 2048
+
+// namedLosses answers those of losses that Dispatch's own table takes and access_counts can hold, with
+// each person as record.CanonicalLogin spells it.
 func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 	var named []wire.AccessLoss
 	for _, loss := range losses {
@@ -148,6 +158,7 @@ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
 		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
 		case loss.Limited && loss.Project != "":
+		case len(person) > maxLostName, len(loss.Project) > maxLostName:
 		default:
 			loss.ID, loss.Person = id.String(), person
 			named = append(named, loss)

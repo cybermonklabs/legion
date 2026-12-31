@@ -10,8 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 )
 
+// keepMemberKindSQL lets only a kind that says the person is no restricted member take a restricted away.
 const keepMemberKindSQL = `insert into person_member_kind (person, member_kind, as_of) values ($1, nullif($2, ''), $3)
-	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of
+	on conflict (person) do update set as_of = excluded.as_of, member_kind = case
+		when person_member_kind.member_kind = 'restricted' and excluded.member_kind in ('full', 'none') is not true then 'restricted'
+		else excluded.member_kind end
 	where person_member_kind.as_of < excluded.as_of`
 
 const keepPersonStandingSQL = `insert into person_standing (person, held, answered_at, not_held_until) values ($1, $2, $3, $4)
