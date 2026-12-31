@@ -370,8 +370,8 @@ all_files()
 # keep
 exports_files(
     [
-        "fixtures/approval-readers/v1-artifact.json",
-        "fixtures/approval-readers/v1-reviews.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
@@ -413,9 +413,9 @@ exports_files(
 exports_files(
     [
         "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-artifact.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
-        "fixtures/approval-readers/v2-artifact.json",
-        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/v1-reviews.json",
         "fixtures/approval-readers/write-answers.json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
@@ -579,7 +579,6 @@ exports_files(
         "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-push.json",
-        "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/subjects.json",
@@ -594,6 +593,12 @@ exports_files(
         "//packages/envoy/positions:__pkg__",
         "//packages/envoy/presence:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/dispatch-endpoints.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep
@@ -614,6 +619,16 @@ exports_files(
 exports_files(
     ["fixtures/envoy-native/role-question.json"],
     visibility = ["//packages/envoy/rolecaller:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/role-service.json"],
+    visibility = [
+        "//packages/daemon/internal/notify:__pkg__",
+        "//packages/daemon/internal/notify/rolestandin:__pkg__",
+        "//packages/envoy/listenerwire/native:__pkg__",
+    ],
 )
 
 # keep
@@ -941,7 +956,6 @@ filegroup(
     name = "files_fixtures_dispatch_results_any",
     srcs = glob(["fixtures/dispatch-results/*"]),
     visibility = [
-        "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],

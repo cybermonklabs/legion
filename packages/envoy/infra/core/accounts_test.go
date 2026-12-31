@@ -121,7 +121,10 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
-var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+var (
+	controlReads  = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+	transferReads = []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
+)
 
 func accountReplies(machineID string) []string {
 	var replies []string
@@ -131,7 +134,7 @@ func accountReplies(machineID string) []string {
 	return replies
 }
 
-func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
+func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
 	require.Equal(t, natslayout.StepNone, a.Layout)
@@ -160,6 +163,12 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		}
 	}
 	withoutCopyInfo := strings.Join(lines, "\n")
+	recordReaders := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch", "example-edge"}
+	records := `, "` + strings.Join(transferReads, `", "`) + `"`
+	require.Equal(t, len(recordReaders), strings.Count(withoutCopyInfo, records), "the render's lists that hold the reads of the records of moves")
+	recordReplies := `, "` + bus.TransferReplyPrefix + `>"`
+	require.Equal(t, len(recordReaders)-1, strings.Count(withoutCopyInfo, recordReplies), "the render's subscribes of the replies about the records of moves")
+	withoutCopyInfo = strings.NewReplacer(records, "", recordReplies, "").Replace(withoutCopyInfo)
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"`
 	require.Equal(t, 1, strings.Count(withoutCopyInfo, reads), "the render's lists that hold the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
@@ -184,6 +193,12 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
 		}
+		for _, read := range transferReads {
+			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
+			require.Equal(t, slices.Contains(recordReaders, u.Name), holds, "%s's publish allow holds %s", u.Name, read)
+		}
+		hears := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, bus.TransferReplyPrefix+">")
+		require.Equal(t, u.Name != "example-edge" && slices.Contains(recordReaders, u.Name), hears, "%s subscribes to the replies about the records of moves", u.Name)
 	}
 
 	require.NotContains(t, text, "accounts {")
@@ -205,13 +220,20 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
 		without.Users[at].Publish, without.Users[at].Subscribe = &publish, &subscribe
 		for i, u := range without.Users {
-			if !slices.Contains(listeners, u.Name) {
+			if u.Publish == nil || !slices.Contains(recordReaders, u.Name) {
 				continue
 			}
-			own, bare := accountReplies(u.Name), *u.Subscribe
-			bare.Allow = slices.DeleteFunc(slices.Clone(bare.Allow), func(s string) bool { return slices.Contains(own, s) })
-			require.Len(t, bare.Allow, len(u.Subscribe.Allow)-len(own), "%s subscribes its account replies", u.Name)
-			without.Users[i].Subscribe = &bare
+			publish := *u.Publish
+			publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(transferReads, s) })
+			require.Len(t, publish.Allow, len(u.Publish.Allow)-len(transferReads), "%s holds the reads of the records of moves", u.Name)
+			subscribe := *u.Subscribe
+			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == bus.TransferReplyPrefix+">" })
+			if slices.Contains(listeners, u.Name) {
+				own, held := accountReplies(u.Name), len(subscribe.Allow)
+				subscribe.Allow = slices.DeleteFunc(subscribe.Allow, func(s string) bool { return slices.Contains(own, s) })
+				require.Len(t, subscribe.Allow, held-len(own), "%s subscribes its account replies", u.Name)
+			}
+			without.Users[i].Publish, without.Users[i].Subscribe = &publish, &subscribe
 		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)

@@ -43,6 +43,12 @@ func (h *outboxHold) release(issue string) {
 	delete(h.held, issue)
 }
 
+func (h *outboxHold) releaseKind(issue string, kind record.OutboxKind) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.held[issue], kind)
+}
+
 func (h *outboxHold) releaseRow(id int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

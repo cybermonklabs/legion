@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -87,7 +90,7 @@ func whoLines(t *testing.T, logs *syncBuffer) []string {
 }
 
 func (m whoMaker) listed(state string, version int, at time.Time) map[string]any {
-	review := map[string]any{"version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
+	review := map[string]any{"id": docID(fmt.Sprint(state, version, m.actor, at)), "version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
 		"created_at": at.Format(time.RFC3339Nano), "reason": nil, "carries_version": nil}
 	if m.kind != nil {
 		review["kind"] = *m.kind
@@ -102,11 +105,17 @@ func (m whoMaker) listed(state string, version int, at time.Time) map[string]any
 }
 
 func reviewList(reviews ...map[string]any) string {
-	raw, err := json.Marshal(append([]map[string]any{}, reviews...))
+	raw, err := json.Marshal(dispatchtest.Page(nil, reviews))
 	if err != nil {
 		panic(err)
 	}
 	return string(raw)
+}
+
+func docID(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	h := hex.EncodeToString(sum[:16])
+	return h[:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
 func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool, record.Store, *workflow.Engine) {
@@ -261,7 +270,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				rig.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 				history := reviewList(m.listed("approved", 4, basisAt(6)), whoMakers()[0].listed("approved", 3, basisAt(5)))
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if req.Method != http.MethodGet || req.URL.Path != "/api/v1/artifacts/"+reconcileDoc+"/reviews" {
+					if req.Method != http.MethodGet || req.URL.Path != "/api/v2/artifacts/"+reconcileDoc+"/reviews" {
 						t.Errorf("Dispatch request = %s %s, want the review history of %s", req.Method, req.URL.Path, reconcileDoc)
 						http.NotFound(w, req)
 						return
