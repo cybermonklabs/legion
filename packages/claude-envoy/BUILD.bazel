@@ -901,3 +901,133 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_given_back_unnamed",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'hears of a message that another plugin drops'"],
+    env = {"LEGION_CONTROL": "given-back-unnamed", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wait_holds",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a session that ends .(prompt_input_exit|logout|other)'"],
+    env = {"LEGION_CONTROL": "wait-holds", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_follow_goes_on",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a session that ends .(prompt_input_exit|logout|other)'"],
+    env = {"LEGION_CONTROL": "follow-goes-on", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_steps_pile",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a session that opens without a server'"],
+    env = {"LEGION_CONTROL": "steps-pile", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_events_dropped",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'the next server hears of'"],
+    env = {"LEGION_CONTROL": "events-dropped", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_events_dropped_0",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a session that opens without a server'"],
+    env = {"LEGION_CONTROL": "events-dropped", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_end_goes_on_1",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a session that ends .(prompt_input_exit|logout|other)'"],
+    env = {"LEGION_CONTROL": "end-goes-on", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_clear_ends_2",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a session that ends .clear'"],
+    env = {"LEGION_CONTROL": "clear-ends", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_given_back_any_3",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'gave back to the server before it is taken here'"],
+    env = {"LEGION_CONTROL": "given-back-any", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_given_back_none_4",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'gave back to this server is refused here'"],
+    env = {"LEGION_CONTROL": "given-back-none", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

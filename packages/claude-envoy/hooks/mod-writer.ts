@@ -461,7 +461,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       messageIds: messages.flatMap(({ message }) =>
         message.kind === "person" ? message.messageId : [],
       ),
-      tokens: messages.flatMap(({ name }) => name?.token ?? []),
+      ...(process.env["LEGION_CONTROL"] === "given-back-unnamed" ? {} : { tokens: messages.flatMap(({ name }) => name?.token ?? []) }),
     })
   }
 

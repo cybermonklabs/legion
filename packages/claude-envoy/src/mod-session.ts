@@ -425,7 +425,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     if (event.kind === "rows-given-back") {
       const { messageIds, tokens } = event
       const isOwn = ({ token }: OpenMessage): boolean =>
-        token === undefined || tokens === undefined || tokens.includes(token)
+        process.env["LEGION_CONTROL"] === "given-back-any" || token === undefined || tokens === undefined || (!(process.env["LEGION_CONTROL"] === "given-back-none") && tokens.includes(token))
       for (const messageId of messageIds) {
         const sent = [...open].filter((message) => message.messageId === messageId)
         if (sent.some(isOwn)) for (const message of sent) endRow(message, "given back")

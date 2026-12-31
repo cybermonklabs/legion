@@ -408,8 +408,9 @@ function createLink(): SessionLink {
       connected = isSearching() && (await probe())
       if (connected || !isSearching() || !isInteractive) return connected
       isAway = true
+      if (process.env["LEGION_CONTROL"] === "events-dropped") queued.length = 0
       let isSeen = false
-      while (!connected && isSearching() && (await sleep(AWAY_PROBE_MS, signal))) {
+      while (!connected && isSearching() && (await sleep(AWAY_PROBE_MS, process.env["LEGION_CONTROL"] === "wait-holds" ? undefined : signal))) {
         const isThere = await probe()
         connected = isSeen && isThere
         isSeen = isThere
@@ -465,7 +466,7 @@ function createLink(): SessionLink {
   }
 
   const send = (event: ModEvent): void => {
-    if (finished) return
+    if (finished || (process.env["LEGION_CONTROL"] === "events-dropped" && isAway)) return
     const last = queued.at(-1)
     const isNewerSnapshot =
       !connected &&
@@ -473,7 +474,7 @@ function createLink(): SessionLink {
       last?.kind === "step" &&
       last.turnId === event.turnId &&
       last.index === event.index
-    if (isNewerSnapshot) queued.pop()
+    if (!(process.env["LEGION_CONTROL"] === "steps-pile") && isNewerSnapshot) queued.pop()
     queued.push(event)
     if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
     wakeEvents?.()
@@ -820,7 +821,7 @@ function createLink(): SessionLink {
     const ended = lastEnded
     if (ended === undefined) return
     const until = Date.now() + SESSION_ID_FOLLOW_MS
-    const isFollowed = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
+    const isFollowed = (): boolean => ended === lastEnded && (process.env["LEGION_CONTROL"] === "follow-goes-on" || !sessionOver.signal.aborted)
     try {
       while (host !== undefined && isFollowed() && Date.now() < until) {
         await sleep(SESSION_ID_WAIT_MS)
@@ -1059,7 +1060,7 @@ function createLink(): SessionLink {
     followSessionId,
     sessionEnded(reason) {
       send({ kind: "session-end", reason })
-      if (reason !== "clear" && reason !== "resume") sessionOver.abort()
+      if (!(process.env["LEGION_CONTROL"] === "end-goes-on") && (process.env["LEGION_CONTROL"] === "clear-ends" || reason !== "clear") && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
       if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
       lastEnded?.followed.resolve()
