@@ -86,11 +86,11 @@ type workflowRuntime struct {
 	agentRuns                                               *taskwayRuns
 	agentProgramRole                                        func(claim.Role) bool
 	custodyRefusals                                         taskCustodyRefusals
+	unprovedEnds                                            sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
-	dialed                                                  func(name string)
 	consumers                                               *intake.Consumers
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
