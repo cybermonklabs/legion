@@ -615,6 +615,10 @@ func (w *liveWrite) outlivedDelete(deletes int64) bool {
 	return w.point.cursor.outlivedDelete(deletes)
 }
 
+func (w *liveWrite) tookOthersAfter(version int64) bool {
+	return w.point.cursor.tookOthersAfter(version)
+}
+
 func (w *liveWrite) withOwnAppends(base int64) int64 {
 	return foldAppended(base, w.flushed.appended(w.versions))
 }

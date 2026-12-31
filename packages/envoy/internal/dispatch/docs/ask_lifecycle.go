@@ -224,9 +224,16 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 		if err != nil {
 			return nil, fmt.Errorf("read the latest version of document %s: %w", document.artifactID, err)
 		}
-		owed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
+		changed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
+		}
+		pending := pendingRoomOf(ctx, tx, document.artifactID)
+		owed := pending != nil && pending.changed
+		if changed && !owed {
+			if owed, err = settlementPending(ctx, tx, document.artifactID); err != nil {
+				return nil, fmt.Errorf("read whether document %s owes a settlement: %w", document.artifactID, err)
+			}
 		}
 		if !owed {
 			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, stored: latest.stored(), mover: mover})
