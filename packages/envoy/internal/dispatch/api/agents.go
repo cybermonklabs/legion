@@ -211,6 +211,7 @@ func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	if len(projects) == 0 {
 		return sessions, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
 		access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
 	if err != nil {

@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Each event's name is one that Dispatch writes: reply, text, call, block, plan, row or end. " +
 			"A plan, row or end frame whose reason names one keeps its state and loses the reason. " +
 			"An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. " +
-			"The stream closes after the run ends, when the caller's credential ends, or after five minutes with no frame.",
+			"The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves.",
 		Handler: (&server{Server: s}).streamGoingRunEvents, Resource: "events", Kind: core.KindStreamForAPI,
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Opaque: "server-sent events with an id, name and JSON data per frame", OpaqueContentTypes: []string{"text/event-stream"}},
 		IDs: &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},

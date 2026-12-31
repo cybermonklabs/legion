@@ -15,7 +15,7 @@ import (
 func TestTheBarsOwnReadsAreLoggedAsThePersonTheyAreMadeFor(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
-	ctx, w := t.Context(), newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Logger: logger})
+	ctx, w := t.Context(), testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Logger: logger})
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	run := w.Claimed(t, w.Bob, "when does the pelican sail")
 	before := len(apitest.AccessLines(t, logged))
