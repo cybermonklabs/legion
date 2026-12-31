@@ -41,7 +41,7 @@ export function githubVisibleWrite(
   let method: string | undefined;
   let input = false;
   let afterOptions = false;
-  const fields: string[] = [];
+  const fields: { value: string; raw: boolean }[] = [];
   for (let index = 2; index < cmd.length; index++) {
     const argument = cmd[index] ?? "";
     if (!afterOptions && argument === "--") {
@@ -76,7 +76,7 @@ export function githubVisibleWrite(
         input = true;
         break;
       case "field":
-        fields.push(value);
+        fields.push({ value, raw: flag === "--raw-field" || flag === "-f" });
         break;
     }
   }
@@ -89,10 +89,11 @@ export function githubVisibleWrite(
 
   const normalizedPath = new URL(path, "https://github.invalid/").pathname.toLowerCase();
   if (normalizedPath === "/graphql" || normalizedPath === "/graphql/") {
-    const queries = fields.filter((value) => /^query(?:=|\[|$)/.test(value));
+    const queries = fields.filter(({ value }) => /^query(?:=|\[|$)/.test(value));
+    const [field] = queries;
     const query =
-      queries.length === 1 && queries[0]?.startsWith("query=")
-        ? queries[0].slice("query=".length)
+      queries.length === 1 && field?.raw && field.value.startsWith("query=")
+        ? field.value.slice("query=".length)
         : undefined;
     if (
       endpoint === "graphql" &&

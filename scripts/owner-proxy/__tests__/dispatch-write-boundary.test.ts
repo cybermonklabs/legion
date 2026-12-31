@@ -140,6 +140,28 @@ test("an unsupported wrapper cannot start a visible write directly or through th
   expect(calls).toHaveLength(2);
 });
 
+test("the command boundary refuses unaudited Dispatch method files", async () => {
+  const endpoint = "/api/v1/issues/PROBE-1/comments";
+  const { calls, codes } = await fixture(true, false, false, false, {
+    argv: [
+      ["dispatch", "api", "--method", "GET", "--path", endpoint],
+      ["dispatch", "api", "--method-file", "method.txt", "--path", endpoint],
+      [
+        "agent-secrets",
+        "READER=DISPATCH_TOKEN",
+        "--",
+        "dispatch",
+        "api",
+        "--method-file=method.txt",
+        "--path",
+        endpoint,
+      ],
+    ],
+  });
+  expect(codes).toEqual([0, 77, 77]);
+  expect(calls).toEqual([`api --method GET --path ${endpoint}`]);
+});
+
 const comments = "repos/example/project/issues/2/comments";
 const rerun = "repos/example/project/actions/jobs/55/rerun";
 const loopback = "127.0.0.1:32111";
@@ -243,6 +265,26 @@ test("the GitHub command boundary permits REST and GraphQL reads without an atte
     "gh api --method=HEAD repos/example/project/issues/2/comments",
     "gh api graphql --hostname github.com -f query=query{viewer{login}} -F number=2",
   ]);
+});
+
+test("only literal raw queries qualify for the GraphQL read exemption", async () => {
+  const query = "query=query{viewer{login}}";
+  const { calls, codes, refusals } = await fixture(false, false, false, false, {
+    argv: [
+      ["gh", "api", "graphql", "-F", "number=2", "--raw-field", query],
+      ["gh", "api", "graphql", "-F", query],
+      ["gh", "api", "graphql", `--field=${query}`],
+      ["gh", "api", "graphql", "-f", query, "-F", query],
+    ],
+  });
+  expect(codes).toEqual([0, 77, 77, 77]);
+  expect(calls).toEqual([`gh api graphql -F number=2 --raw-field ${query}`]);
+  expect(refusals).toMatchObject(
+    Array.from({ length: 3 }, () => ({
+      type: "destination_refused",
+      destination: "github://github.com/graphql",
+    }))
+  );
 });
 
 test("isolated GitHub writes use the same attempted-post cap as Dispatch", async () => {

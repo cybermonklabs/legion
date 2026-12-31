@@ -76,6 +76,11 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
   if (basename(command[0] ?? "") !== "dispatch") return;
   const [, subcommand, ...args] = command;
   if (subcommand && nonInboxCommands.has(subcommand)) return;
+  if (
+    subcommand === "api" &&
+    args.some((argument) => argument === "--method-file" || argument.startsWith("--method-file="))
+  )
+    throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
   return (
