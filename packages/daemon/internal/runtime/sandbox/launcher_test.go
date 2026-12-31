@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -330,9 +331,10 @@ func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
 	}
 	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
 	projected(t, controller, claim.RoleController)
-	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), GHConfigDir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
-		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, GHConfigDir)
+	gh := roleDir(claim.RoleController) + "/" + launcher.RoleGHDir
+	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), gh+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != gh || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, gh)
 	}
 }
 
