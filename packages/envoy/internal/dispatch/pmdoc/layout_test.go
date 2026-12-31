@@ -80,8 +80,19 @@ func layoutsEqual(a, b *Layout) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.spanCells == b.spanCells && a.incremental == b.incremental &&
-		sameSlice(a.ends, b.ends) && sameSlice(a.flags, b.flags)
+	return a.incremental == b.incremental && sameSlice(a.ends, b.ends) && sameSlice(a.flags, b.flags) &&
+		sameSlice(a.charges, b.charges) && labelsEqual(a.labels, b.labels) && footnotesEqual(a.footnotes, b.footnotes)
+}
+
+func labelsEqual(a, b []blockLabels) bool {
+	return (a == nil) == (b == nil) && slices.EqualFunc(a, b, func(x, y blockLabels) bool {
+		return x.block == y.block && sameSlice(x.labels, y.labels)
+	})
+}
+
+func footnotesEqual(a, b footnoteLabelSet) bool {
+	return a.longestRuneCount == b.longestRuneCount && a.hasBracket == b.hasBracket &&
+		sameMap(a.keys, b.keys) && sameMap(a.lowered, b.lowered)
 }
 
 func offsetsEqual(a, b []BlockOffset) bool {
@@ -101,10 +112,20 @@ func sameSlice[E comparable](a, b []E) bool {
 	return (a == nil) == (b == nil) && slices.Equal(a, b)
 }
 
+func sameMap[K, V comparable](a, b map[K]V) bool {
+	return (a == nil) == (b == nil) && maps.Equal(a, b)
+}
+
 func TestSpliceEqualityComparesEveryField(t *testing.T) {
 	t.Parallel()
-	if fields := reflect.TypeFor[Layout]().NumField(); fields != 4 {
-		t.Errorf("Layout has %d fields and layoutsEqual compares 4: compare the new one there and give it a sample here", fields)
+	if fields := reflect.TypeFor[Layout]().NumField(); fields != 6 {
+		t.Errorf("Layout has %d fields and layoutsEqual compares 6: compare the new one there and give it a sample here", fields)
+	}
+	if fields := reflect.TypeFor[blockLabels]().NumField(); fields != 2 {
+		t.Errorf("blockLabels has %d fields and labelsEqual compares 2: compare the new one there and give it a sample here", fields)
+	}
+	if fields := reflect.TypeFor[footnoteLabelSet]().NumField(); fields != 4 {
+		t.Errorf("footnoteLabelSet has %d fields and footnotesEqual compares 4: compare the new one there and give it a sample here", fields)
 	}
 	if fields := reflect.TypeFor[BlockOffset]().NumField(); fields != 5 {
 		t.Errorf("BlockOffset has %d fields and offsetsEqual compares 5: compare the new one there and give it a sample here", fields)
@@ -117,23 +138,51 @@ func TestSpliceEqualityComparesEveryField(t *testing.T) {
 	}
 
 	layout := func(change func(*Layout)) *Layout {
-		layout := &Layout{ends: []uint32{3, 9}, flags: []blockFlags{0, blockHoldsFootnoteDefinition}, spanCells: 2, incremental: true}
+		layout := &Layout{
+			ends:        []uint32{3, 9},
+			flags:       []blockFlags{0, blockHoldsFootnoteDefinition},
+			labels:      []blockLabels{{block: 1, labels: []string{"a"}}},
+			charges:     []blockCharge{{block: 0, cells: 4}},
+			footnotes:   footnoteLabelSet{keys: map[string]bool{"a": true}, lowered: map[string]bool{"a": true}, longestRuneCount: 1},
+			incremental: true,
+		}
 		change(layout)
 		return layout
 	}
 	layouts := map[string]*Layout{
-		"the base":              layout(func(*Layout) {}),
-		"no layout":             nil,
-		"nil ends":              layout(func(l *Layout) { l.ends = nil }),
-		"empty ends":            layout(func(l *Layout) { l.ends = []uint32{} }),
-		"another end":           layout(func(l *Layout) { l.ends[1] = 8 }),
-		"one end more":          layout(func(l *Layout) { l.ends = append(l.ends, 12) }),
-		"nil flags":             layout(func(l *Layout) { l.flags = nil }),
-		"empty flags":           layout(func(l *Layout) { l.flags = []blockFlags{} }),
-		"another flag":          layout(func(l *Layout) { l.flags[0] = blockHoldsFootnoteDefinition }),
-		"another span count":    layout(func(l *Layout) { l.spanCells = 3 }),
-		"not incremental":       layout(func(l *Layout) { l.incremental = false }),
-		"a copy of the base":    layout(func(l *Layout) { l.ends, l.flags = slices.Clone(l.ends), slices.Clone(l.flags) }),
+		"the base":                layout(func(*Layout) {}),
+		"no layout":               nil,
+		"nil ends":                layout(func(l *Layout) { l.ends = nil }),
+		"empty ends":              layout(func(l *Layout) { l.ends = []uint32{} }),
+		"another end":             layout(func(l *Layout) { l.ends[1] = 8 }),
+		"one end more":            layout(func(l *Layout) { l.ends = append(l.ends, 12) }),
+		"nil flags":               layout(func(l *Layout) { l.flags = nil }),
+		"empty flags":             layout(func(l *Layout) { l.flags = []blockFlags{} }),
+		"another flag":            layout(func(l *Layout) { l.flags[0] = blockHoldsFootnoteDefinition }),
+		"nil labels":              layout(func(l *Layout) { l.labels = nil }),
+		"empty labels":            layout(func(l *Layout) { l.labels = []blockLabels{} }),
+		"another labelled block":  layout(func(l *Layout) { l.labels[0].block = 2 }),
+		"another label":           layout(func(l *Layout) { l.labels[0].labels[0] = "b" }),
+		"nil labels of a block":   layout(func(l *Layout) { l.labels[0].labels = nil }),
+		"empty labels of a block": layout(func(l *Layout) { l.labels[0].labels = []string{} }),
+		"nil charges":             layout(func(l *Layout) { l.charges = nil }),
+		"empty charges":           layout(func(l *Layout) { l.charges = []blockCharge{} }),
+		"another charged block":   layout(func(l *Layout) { l.charges[0].block = 2 }),
+		"other charged cells":     layout(func(l *Layout) { l.charges[0].cells = 5 }),
+		"nil footnote keys":       layout(func(l *Layout) { l.footnotes.keys = nil }),
+		"empty footnote keys":     layout(func(l *Layout) { l.footnotes.keys = map[string]bool{} }),
+		"another footnote key":    layout(func(l *Layout) { l.footnotes.keys = map[string]bool{"b": true} }),
+		"a false footnote key":    layout(func(l *Layout) { l.footnotes.keys["a"] = false }),
+		"nil lowered labels":      layout(func(l *Layout) { l.footnotes.lowered = nil }),
+		"another lowered label":   layout(func(l *Layout) { l.footnotes.lowered = map[string]bool{"b": true} }),
+		"a longer label":          layout(func(l *Layout) { l.footnotes.longestRuneCount = 2 }),
+		"a bracket":               layout(func(l *Layout) { l.footnotes.hasBracket = true }),
+		"not incremental":         layout(func(l *Layout) { l.incremental = false }),
+		"a copy of the base": layout(func(l *Layout) {
+			l.ends, l.flags, l.charges = slices.Clone(l.ends), slices.Clone(l.flags), slices.Clone(l.charges)
+			l.labels = []blockLabels{{block: l.labels[0].block, labels: slices.Clone(l.labels[0].labels)}}
+			l.footnotes.keys, l.footnotes.lowered = maps.Clone(l.footnotes.keys), maps.Clone(l.footnotes.lowered)
+		}),
 		"a copy of empty ends":  layout(func(l *Layout) { l.ends = make([]uint32, 0, 4) }),
 		"a copy of empty flags": layout(func(l *Layout) { l.flags = make([]blockFlags, 0, 4) }),
 	}
