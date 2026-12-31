@@ -1,0 +1,18 @@
+# nats-people-role-stores-mailboxes-by-pattern: the list names the four mailbox streams by ENVOY_ROLE_MAILBOXES_*, in which NATS reads the star as a letter, so the operator deletes none of the four.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/released
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
+--- a/packages/envoy/natsgrant/role_stores.go
++++ b/packages/envoy/natsgrant/role_stores.go
+@@ -12,10 +12,7 @@
+ 		"KV_envoy_role_leases",
+ 		"KV_envoy_role_outcomes",
+ 		"KV_envoy_role_succession",
+-		"ENVOY_ROLE_MAILBOXES_0",
+-		"ENVOY_ROLE_MAILBOXES_1",
+-		"ENVOY_ROLE_MAILBOXES_2",
+-		"ENVOY_ROLE_MAILBOXES_3",
++		"ENVOY_ROLE_MAILBOXES_*",
+ 	}
+ }
+ 
