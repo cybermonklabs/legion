@@ -344,6 +344,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
+        "TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait",
     ],
     "telemetry_containers_9_test": [
         "TestTelemetryVisibilityAndDeliveryReads",
@@ -835,7 +836,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
