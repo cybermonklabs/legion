@@ -221,6 +221,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	var proof liveProof
 	if inputs != nil {
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
+		// A deployment's ClickHouse durable reads the github_rate lane. Without it, each stop of a
+		// daemon here waits githubrateevents.ShutdownGrace for a reader that never comes.
+		readRateLaneAt(t, os.Getenv(liveNATSURLEnv))
 	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")

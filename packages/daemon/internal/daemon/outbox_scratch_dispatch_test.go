@@ -1404,12 +1404,12 @@ func readRateLaneAt(t *testing.T, natsURL string) {
 	t.Helper()
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
-		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+		t.Fatalf("connect to the bus at %s to declare ClickHouse's durable: %v", natsURL, err)
 	}
 	defer conn.Close()
 	js, err := conn.JetStream()
 	if err != nil {
-		t.Fatalf("open scratch Dispatch's JetStream: %v", err)
+		t.Fatalf("open JetStream at %s: %v", natsURL, err)
 	}
 	readRateLane(t, js)
 }
