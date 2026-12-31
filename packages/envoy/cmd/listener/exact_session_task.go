@@ -299,7 +299,7 @@ func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter,
 			return
 		}
 		if prior.ExpiresAt > d.clk().Now().UnixNano() {
-			d.waitForTaskAnswer(ctx, w, store, key, taskID, request.TargetSession)
+			d.waitForTaskAnswer(ctx, w, store, key, taskID, request.TargetSession, prior.Claimed || prior.ReadOnly)
 			return
 		}
 		claim.ReadOnly = prior.Claimed || prior.ReadOnly
@@ -346,16 +346,30 @@ func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter,
 		writeTaskUnknown(w, taskID)
 		return
 	}
-	d.waitForTaskAnswer(ctx, w, store, key, taskID, request.TargetSession)
+	d.waitForTaskAnswer(ctx, w, store, key, taskID, request.TargetSession, claim.ReadOnly)
 }
 
-func (d *listenerDeps) waitForTaskAnswer(ctx context.Context, w http.ResponseWriter, store bus.KeyValue, key, taskID, recipient string) {
+// waitForTaskAnswer answers the recipient's receipt, or at the deadline says whether the recipient
+// took the task: a busy recipient takes it at once and answers once its current work ends.
+func (d *listenerDeps) waitForTaskAnswer(ctx context.Context, w http.ResponseWriter, store bus.KeyValue, key, taskID, recipient string, taken bool) {
 	for d.clk().Sleep(ctx, 100*time.Millisecond) == nil {
 		claim, _, err := readTaskClaim(ctx, store, key)
-		if err == nil && claim.Answer != "" {
+		if err != nil {
+			continue
+		}
+		if claim.Answer != "" {
 			writeTaskAnswer(w, recipient, taskID, claim.Answer)
 			return
 		}
+		taken = taken || claim.Claimed || claim.ReadOnly
+	}
+	if taken {
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+			Code: "task_outcome_unknown",
+			Error: "the recipient " + recipient + " took task " + taskID + " and has not answered yet; " +
+				"keep its recipient and call id when checking the outcome",
+		})
+		return
 	}
 	writeTaskUnknown(w, taskID)
 }
