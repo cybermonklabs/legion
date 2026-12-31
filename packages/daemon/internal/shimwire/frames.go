@@ -140,6 +140,7 @@ type LauncherHello struct {
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
+	NestedFiles        bool     `json:"nestedFiles,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
@@ -1125,8 +1126,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
-			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
+		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
+			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
 	}
 	if credential := f.GitHubCredential; credential != nil {

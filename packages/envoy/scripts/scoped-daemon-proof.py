@@ -91,7 +91,7 @@ def refused(args, env, options, subject, action, argv):
             if first:
                 return
             raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again on a new scratch hub')
-        request(args, env, options, API + 'STREAM.INFO.' + STREAM)
+        request(args, env, options, API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer)
     raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 
 
