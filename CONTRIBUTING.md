@@ -18,9 +18,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
-  `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal: that model, the two broker checks, and the others it lists.
-  The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
-  A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
@@ -32,6 +29,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Each other changed path still selects its own package.
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
+
+- `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal: the write-fence model, the two broker checks, and the others it lists.
+  The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
+  A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
 
 - Remove a label from `KNOWN_FAILURES` with its repair.
   That change's own run still omits the label, because the comparison base's list holds it, so run that test by hand, for example `bazel test <label>`, and give the result in the pull request.
