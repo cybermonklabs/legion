@@ -11,3 +11,17 @@ harness_test(
     src = "red-on-main.test.sh",
     tags = ["block-network"],
 )
+
+harness_test(
+    name = "pr_failure_test",
+    size = "small",
+    src = "pr-failure.test.sh",
+    tags = ["block-network"],
+)
+
+harness_test(
+    name = "passing_test",
+    size = "small",
+    src = "passing.test.sh",
+    tags = ["block-network"],
+)
