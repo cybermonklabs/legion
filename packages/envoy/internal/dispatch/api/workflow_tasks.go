@@ -778,7 +778,8 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 
 func retainedTaskLaunch(a *workflowstore.TaskAttempt, number int64) *workflowstore.AttemptLaunch {
 	latest := a.LatestLaunch()
-	if latest != nil && latest.Retired && latest.EndResult == report.CheckoutMismatch && number == latest.Number+1 {
+	if latest != nil && latest.Retired && number == latest.Number+1 &&
+		(latest.EndResult == report.CheckoutMismatch || workflowstore.GeneratedMerger(a.TaskKey)) {
 		return nil
 	}
 	return latest
