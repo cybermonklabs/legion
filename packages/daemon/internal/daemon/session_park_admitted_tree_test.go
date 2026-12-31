@@ -540,6 +540,9 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 	for _, tree := range p.trees {
 		if tree.outside != "" {
 			p.holdOutside(t, tree)
+			if tree.ownTask {
+				p.teamTask(t, tree)
+			}
 		}
 	}
 	return p
@@ -1774,7 +1777,7 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 	for _, tree := range p.trees {
 		var root, team api.OperatorClaim
 		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
-			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, claim.RolePlanner)
+			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, admittedParkTeamTaskRole)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
@@ -1792,4 +1795,15 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 		t.Logf("%s's task claim %s runs a process in a pod built with its role; the outside team %s's own task claim %s waits, queued at generation %d with no launch failure, for round %s of its pod, which holds its %d original task processes",
 			tree.root, root.Token, tree.outside, team.Token, team.Generation, team.UpdateRound, len(p.holds[tree.name]))
 	}
+}
+
+const admittedParkTeamTaskRole = claim.RoleImplementer
+
+func (p *admittedParkRig) teamTask(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	architect := p.currentArchitect(t, tree.outside)
+	markdown := ":::plan_task{#own role=\"" + string(admittedParkTeamTaskRole) + "\" merges=\"false\"}\nDo the outside team's own work in its own pod.\n:::\n"
+	plan := p.registerPlan(t, p.idleWakeRig, tree.outside, architect, p.currentGrant(t, tree.outside, tree.outside), markdown)
+	t.Logf("the outside team %s's architect session %s registered plan %s, which adds the team's own %s task after its pod was built and while its %d original task processes run there",
+		tree.outside, architect.Session, plan, admittedParkTeamTaskRole, len(p.holds[tree.name]))
 }
