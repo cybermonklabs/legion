@@ -99,7 +99,7 @@ const (
 	downCommittedPhases     downRunMode = "commits inside its DO block"
 )
 
-const downCommitsInItsDo = "20261228201200_issues_search_spec_trigger_off.down.sql"
+const downCommitsInItsDo = "20261231101500_issues_search_spec_trigger_off.down.sql"
 
 func downRunModeOf(name, text string) (downRunMode, error) {
 	statements, err := parsedStatements(text)

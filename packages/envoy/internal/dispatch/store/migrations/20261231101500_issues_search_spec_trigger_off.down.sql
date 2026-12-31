@@ -5,7 +5,7 @@
 -- each issue whose stored vector differs from its title and its current primary document.
 --
 -- A run that stops early keeps what it committed: from the first commit on, the function works and
--- each new version builds its issue's words. Version 20261228201200 stays in schema_migrations until
+-- each new version builds its issue's words. Version 20261231101500 stays in schema_migrations until
 -- every issue is current, so while it is there, run this file again; each run takes up what is left.
 -- To stay on the newer release after a run that stopped, finish this file, then run that release's
 -- migrations, which turn the function off again.
@@ -48,7 +48,8 @@ begin
   set local lock_timeout = '2s';
   lock table artifact_versions in share row exclusive mode;
 
-  create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $function$
+  create or replace function artifact_versions_issues_search() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $function$
 declare
   v_key text;
 begin
@@ -102,5 +103,5 @@ end $function$;
   if v_left <> '{}' then
     raise exception 'issues.search is not current for %: run this file again', array_to_string(v_left, ', ');
   end if;
-  delete from schema_migrations where version = 20261228201200;
+  delete from schema_migrations where version = 20261231101500;
 end $repair$;

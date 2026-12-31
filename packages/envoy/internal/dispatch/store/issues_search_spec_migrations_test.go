@@ -21,7 +21,7 @@ const (
 	issuesSearchSpec           = 20261105145242
 	issuesSearchLatest         = 20261124034909
 	embeddingsEnqueueLatest    = 20261128062654
-	issuesSearchSpecTriggerOff = 20261228201200
+	issuesSearchSpecTriggerOff = 20261231101500
 )
 
 func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number int, title, spec string) string {
@@ -301,6 +301,58 @@ func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testin
 	}
 	if !matchesIssue(t, ctx, store, key, "Dalmatian") || matchesIssue(t, ctx, store, key, "Tyrrhenian") {
 		t.Fatal("the repair overwrote a version committed after its first comparison")
+	}
+}
+
+func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff-1)
+	seedQueueRows(t, store)
+	rights := func() string {
+		t.Helper()
+		settings, _, _ := strings.Cut(versionTriggersFunction(t, ctx, store), "\nAS ")
+		return publicFunctionRights(t, store, `p.proname = 'artifact_versions_issues_search'`) + "\n" + settings
+	}
+	want := rights()
+	if !strings.Contains(want, "SECURITY DEFINER") {
+		t.Fatalf("the function runs with its caller's rights before the migration, so nothing is compared:\n%s", want)
+	}
+	migrateThrough(t, store, issuesSearchSpecTriggerOff)
+	if got := rights(); got != want {
+		t.Errorf("the migration leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
+	}
+	if err := runDownFile(ctx, connectForTest(t, ctx, store), downCommitsInItsDo, readMigrationText(t, downCommitsInItsDo)); err != nil {
+		t.Fatalf("run %s: %v", downCommitsInItsDo, err)
+	}
+	if got := rights(); got != want {
+		t.Errorf("the down file leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
+	}
+
+	builds := func(statements ...string) (built bool) {
+		t.Helper()
+		inQueueTx(t, store, "", func(tx pgx.Tx) {
+			for _, statement := range append([]string{"drop policy issue_viewer on issues"}, statements...) {
+				queueExec(t, tx, statement)
+			}
+			queueRequest(t, tx)
+			var seen int
+			if err := tx.QueryRow(ctx, "select count(*) from issues").Scan(&seen); err != nil || seen != 0 {
+				t.Fatalf("the writer sees %d issues: %v, want none", seen, err)
+			}
+			queueExec(t, tx, `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'The Tyrrhenian portolan.')`)
+			queueExec(t, tx, "reset role")
+			if err := tx.QueryRow(ctx, `select search @@ websearch_to_tsquery('english', 'Tyrrhenian') from issues where key = 'CORE-1'`).Scan(&built); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return built
+	}
+	if !builds() {
+		t.Error("after the down file, a version from a writer who cannot see the issue does not build the issue's words")
+	}
+	if builds("alter function artifact_versions_issues_search() security invoker") {
+		t.Error("control: the version builds the words of an issue that its writer cannot see with the writer's rights too")
 	}
 }
 

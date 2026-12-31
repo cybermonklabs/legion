@@ -1,4 +1,4 @@
--- 20261228201200_issues_search_spec_trigger_off.up.sql — a new version of an issue's primary document
+-- 20261231101500_issues_search_spec_trigger_off.up.sql — a new version of an issue's primary document
 -- no longer builds issues.search.
 --
 -- artifact_versions_issues_search built the words of the issue's whole document again inside each
@@ -14,7 +14,8 @@
 -- artifact_versions. drop trigger takes ACCESS EXCLUSIVE on it, and disable trigger SHARE ROW
 -- EXCLUSIVE: each waits for every version write in flight and holds back every later one. The
 -- migration that drops issues.search drops the trigger and the function.
-create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $$
+create or replace function artifact_versions_issues_search() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   return null;
 end $$;
