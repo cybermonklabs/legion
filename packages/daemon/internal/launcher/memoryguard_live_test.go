@@ -1123,7 +1123,7 @@ func (r *controllerLiveRun) judgeTrace(names map[int]string) (wentOn int, fail s
 		next := "it ended nothing more"
 		if end < len(t.kills) {
 			n := t.kills[end]
-			if n.readingAt.Equal(reading.at) {
+			if !n.readingAt.Before(reading.at) {
 				wentOn++
 				i = end
 				continue
