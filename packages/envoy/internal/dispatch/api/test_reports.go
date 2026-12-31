@@ -25,17 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cireport"
+	"github.com/sjawhar/envoy/internal/dispatch/cireportwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/testreport"
-	"github.com/sjawhar/envoy/internal/dispatch/testreportwire"
 )
 
-// The run kinds of a test report (testreportwire.TestReportInput.RunKind).
+// The run kinds of a test report (cireportwire.TestReportInput.RunKind).
 const (
 	testReportPullRequest = "pull_request"
 	testReportGroup       = "group"
@@ -127,8 +127,8 @@ func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 
 // readTestReportInput decodes the body strictly: a member that the report's schema does not
 // declare, at any depth, is 400 RESULT_INPUT, since a report's words are its evidence.
-func readTestReportInput(body []byte) (testreportwire.TestReportInput, error) {
-	var input testreportwire.TestReportInput
+func readTestReportInput(body []byte) (cireportwire.TestReportInput, error) {
+	var input cireportwire.TestReportInput
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
@@ -165,7 +165,7 @@ func readTestReportInput(body []byte) (testreportwire.TestReportInput, error) {
 
 // testReportClaims refuses a report whose own words differ from the claims of the token that sent
 // it: a publisher sends only its own attempt's report.
-func testReportClaims(input testreportwire.TestReportInput, run oauthwire.Run) error {
+func testReportClaims(input cireportwire.TestReportInput, run oauthwire.Run) error {
 	if !strings.EqualFold(input.Repository, run.Repository) || input.RunID != run.ID ||
 		int64(input.RunAttempt) != run.Attempt || input.Event != run.EventName {
 		return core.Errorf(apicode.ReportNotTheRuns,
@@ -185,7 +185,7 @@ func reportSourceRefused(format string, args ...any) error {
 
 // testReportSource holds the run to the project and to the repository's settings, and answers the
 // kind of run it is. It reads none of Dispatch's records of the run's commit: bindTestReport does.
-func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input testreportwire.TestReportInput) (testReportSource, error) {
+func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input cireportwire.TestReportInput) (testReportSource, error) {
 	ctx, project := r.Context(), r.PathValue("key")
 	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.Deps.Store.Pool, project, run.Repository)
 	if err != nil {
@@ -242,7 +242,7 @@ func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input test
 
 // bindTestReport holds the run to Dispatch's records of its commit and answers, in source, the
 // commit and branch the report is bound to.
-func (s *server) bindTestReport(r *http.Request, source *testReportSource, input testreportwire.TestReportInput) error {
+func (s *server) bindTestReport(r *http.Request, source *testReportSource, input cireportwire.TestReportInput) error {
 	ctx, run, pool := r.Context(), source.run, s.Deps.Store.Pool
 	switch {
 	case source.kind == testReportPullRequest:
@@ -388,11 +388,11 @@ func reportRepositoryInCheckScope(block displaymodel.CheckBlock, repository stri
 // that does not exist, that CI proves by a job (ci_check), or whose repository scope leaves out the
 // report's repository is refused; one at an older revision than the check's is kept and named
 // stale.
-func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source testReportSource, tests []testreportwire.ReportedTest,
-	receipt *testreportwire.TestReportReceipt,
-) ([]testreport.Binding, error) {
+func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source testReportSource, tests []cireportwire.ReportedTest,
+	receipt *cireportwire.TestReportReceipt,
+) ([]cireport.Binding, error) {
 	checks := map[string]testReportChecks{}
-	var bindings []testreport.Binding
+	var bindings []cireport.Binding
 	for _, test := range tests {
 		for _, declared := range test.Checks {
 			set, loaded := checks[declared.Issue]
@@ -405,13 +405,13 @@ func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source 
 			}
 			block, exists := set[declared.Block]
 			if !exists || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) || !reportRepositoryInCheckScope(block, source.run.Repository) {
-				receipt.Refused = append(receipt.Refused, testreportwire.TestReportRefusal{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID})
+				receipt.Refused = append(receipt.Refused, cireportwire.TestReportRefusal{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID})
 				continue
 			}
-			bindings = append(bindings, testreport.Binding{Issue: declared.Issue, Block: declared.Block, Revision: declared.Revision,
+			bindings = append(bindings, cireport.Binding{Issue: declared.Issue, Block: declared.Block, Revision: declared.Revision,
 				TestID: test.TestID, Outcome: test.Outcome, Branch: source.branch})
 			if declared.Revision != block.Version {
-				receipt.Stale = append(receipt.Stale, testreportwire.TestReportStale{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID,
+				receipt.Stale = append(receipt.Stale, cireportwire.TestReportStale{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID,
 					Revision: declared.Revision, CurrentRevision: block.Version})
 			}
 		}
@@ -421,22 +421,22 @@ func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source 
 
 // canonicalTestReport is the report's payload in one form for one content: its lists sorted, so the
 // same report sent again has the same digest and is not stored twice.
-func canonicalTestReport(input testreportwire.TestReportInput) ([]byte, string, error) {
+func canonicalTestReport(input cireportwire.TestReportInput) ([]byte, string, error) {
 	inventory := *input.Inventory
 	inventory.Files = slices.Clone(inventory.Files)
-	slices.SortFunc(inventory.Files, func(a, b testreportwire.DeclarationFile) int { return cmp.Compare(a.Path, b.Path) })
+	slices.SortFunc(inventory.Files, func(a, b cireportwire.DeclarationFile) int { return cmp.Compare(a.Path, b.Path) })
 	inventory.Declarations = slices.Clone(inventory.Declarations)
 	for i := range inventory.Declarations {
 		checks := slices.Clone(inventory.Declarations[i].Checks)
-		slices.SortFunc(checks, func(a, b testreportwire.TestReportCheck) int {
+		slices.SortFunc(checks, func(a, b cireportwire.TestReportCheck) int {
 			return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Block, b.Block), cmp.Compare(a.Revision, b.Revision))
 		})
 		inventory.Declarations[i].Checks = checks
 	}
-	slices.SortFunc(inventory.Declarations, func(a, b testreportwire.TestDeclaration) int { return cmp.Compare(a.TestID, b.TestID) })
+	slices.SortFunc(inventory.Declarations, func(a, b cireportwire.TestDeclaration) int { return cmp.Compare(a.TestID, b.TestID) })
 	input.Inventory = &inventory
 	input.Outcomes = slices.Clone(input.Outcomes)
-	slices.SortFunc(input.Outcomes, func(a, b testreportwire.TestOutcome) int { return cmp.Compare(a.TestID, b.TestID) })
+	slices.SortFunc(input.Outcomes, func(a, b cireportwire.TestOutcome) int { return cmp.Compare(a.TestID, b.TestID) })
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return nil, "", fmt.Errorf("encode the test report: %w", err)
@@ -447,13 +447,13 @@ func canonicalTestReport(input testreportwire.TestReportInput) ([]byte, string, 
 
 // testReportRow is the row that stores the report: its identity from the token's claims and its
 // payload in canonical form.
-func testReportRow(source testReportSource, input testreportwire.TestReportInput) (testreport.Report, error) {
+func testReportRow(source testReportSource, input cireportwire.TestReportInput) (cireport.Report, error) {
 	payload, digest, err := canonicalTestReport(input)
 	if err != nil {
-		return testreport.Report{}, err
+		return cireport.Report{}, err
 	}
 	run := source.run
-	return testreport.Report{
+	return cireport.Report{
 		Project: source.project, Repository: strings.ToLower(run.Repository), RepositoryID: run.RepositoryID, RepositoryOwnerID: run.RepositoryOwnerID,
 		Commit: source.commit, TestedCommit: input.Commit, Workflow: run.CallingWorkflow, Publisher: run.Workflow,
 		Event: run.EventName, Ref: run.Ref, CheckRunID: run.CheckRun, RunID: run.ID, RunAttempt: input.RunAttempt,
@@ -462,9 +462,9 @@ func testReportRow(source testReportSource, input testreportwire.TestReportInput
 }
 
 // replayReceipt answers the receipt of the same report stored before, if there is one.
-func replayReceipt(ctx context.Context, q store.Queryer, report testreport.Report) (testreportwire.TestReportReceipt, bool, error) {
-	receipt := testreportwire.TestReportReceipt{Refused: []testreportwire.TestReportRefusal{}}
-	replayed, stored, err := testreport.ReplayReceipt(ctx, q, report)
+func replayReceipt(ctx context.Context, q store.Queryer, report cireport.Report) (cireportwire.TestReportReceipt, bool, error) {
+	receipt := cireportwire.TestReportReceipt{Refused: []cireportwire.TestReportRefusal{}}
+	replayed, stored, err := cireport.ReplayReceipt(ctx, q, report)
 	if err != nil || replayed == 0 {
 		return receipt, false, err
 	}
@@ -477,24 +477,24 @@ func replayReceipt(ctx context.Context, q store.Queryer, report testreport.Repor
 
 // replayedTestReport answers the receipt of the same report stored before, read before the report
 // is bound, so that a replay does not depend on records of the commit that changed since.
-func (s *server) replayedTestReport(ctx context.Context, source testReportSource, input testreportwire.TestReportInput) (testreportwire.TestReportReceipt, bool, error) {
+func (s *server) replayedTestReport(ctx context.Context, source testReportSource, input cireportwire.TestReportInput) (cireportwire.TestReportReceipt, bool, error) {
 	report, err := testReportRow(source, input)
 	if err != nil {
-		return testreportwire.TestReportReceipt{}, false, err
+		return cireportwire.TestReportReceipt{}, false, err
 	}
 	return replayReceipt(ctx, s.Deps.Store.Pool, report)
 }
 
 // storeTestReport stores the report and its bindings in one transaction, under a lock of its
 // repository, or answers the receipt of the same report that a concurrent delivery stored.
-func (s *server) storeTestReport(ctx context.Context, source testReportSource, input testreportwire.TestReportInput,
-	tests []testreportwire.ReportedTest,
-) (testreportwire.TestReportReceipt, error) {
+func (s *server) storeTestReport(ctx context.Context, source testReportSource, input cireportwire.TestReportInput,
+	tests []cireportwire.ReportedTest,
+) (cireportwire.TestReportReceipt, error) {
 	report, err := testReportRow(source, input)
 	if err != nil {
-		return testreportwire.TestReportReceipt{}, err
+		return cireportwire.TestReportReceipt{}, err
 	}
-	receipt := testreportwire.TestReportReceipt{Refused: []testreportwire.TestReportRefusal{}}
+	receipt := cireportwire.TestReportReceipt{Refused: []cireportwire.TestReportRefusal{}}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return receipt, err
@@ -513,7 +513,7 @@ func (s *server) storeTestReport(ctx context.Context, source testReportSource, i
 	if report.Receipt, err = json.Marshal(receipt); err != nil {
 		return receipt, fmt.Errorf("encode the test report's receipt: %w", err)
 	}
-	id, _, err := testreport.Insert(ctx, tx, report, bindings)
+	id, _, err := cireport.Insert(ctx, tx, report, bindings)
 	if err != nil {
 		return receipt, err
 	}

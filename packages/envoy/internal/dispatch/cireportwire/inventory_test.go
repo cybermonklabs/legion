@@ -1,4 +1,4 @@
-package testreportwire
+package cireportwire
 
 import (
 	"strings"

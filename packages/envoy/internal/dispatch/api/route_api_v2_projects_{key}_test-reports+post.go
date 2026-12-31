@@ -5,7 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/testreportwire"
+	"github.com/sjawhar/envoy/internal/dispatch/cireportwire"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,9 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A body whose JSON does not fit the schema's types, such as a file list that is not a list of objects, is 400 INVALID_JSON; a report with no declaration list, or one that is not complete, is 400 REPORT_DECLARATIONS_INCOMPLETE. Every refusal stores nothing. " +
 			"The receipt names the stored report and lists each declared check it refused and each it took at a revision older than the check's. The same report sent again answers its first receipt.",
 		Handler: (&server{Server: s}).postTestReport,
-		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: testreportwire.TestReportInput{}},
+		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: cireportwire.TestReportInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: testreportwire.TestReportReceipt{},
+			Status: http.StatusCreated, Response: cireportwire.TestReportReceipt{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusBadRequest, Body: core.ErrorBody{}},
 				{Status: http.StatusForbidden, Body: core.ErrorBody{}},

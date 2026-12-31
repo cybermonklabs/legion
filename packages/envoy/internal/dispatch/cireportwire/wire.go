@@ -1,5 +1,5 @@
-// Package testreportwire defines the payload a CI publisher sends to Dispatch.
-package testreportwire
+// Package cireportwire defines the payload a CI publisher sends to Dispatch.
+package cireportwire
 
 type TestReportInput struct {
 	Repository string                `json:"repository" required:"true"`

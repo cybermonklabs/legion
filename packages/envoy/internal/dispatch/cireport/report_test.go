@@ -1,4 +1,4 @@
-package testreport
+package cireport
 
 import (
 	"fmt"
