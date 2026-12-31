@@ -623,6 +623,51 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "count_new_row_%d" % n,
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^a /new goes on '",
+            ],
+        )
+        for n in range(48)
+    ] + [
+        (
+            "count_taken_row_%d" % n,
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^where a /new comes after Codex took '",
+            ],
+        )
+        for n in range(12)
+    ] + [
+        (
+            "alone_stopped",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^where a /new stops a hand-over during '",
+            ],
+        ),
+        (
+            "alone_started",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^where a /new stops a hand-over whose '",
+            ],
+        ),
+        (
+            "alone_slow",
+            _CODEX_TAKE_TESTS,
+            [
+                "-t",
+                "'^where a hand-over.s save takes 10 seconds '",
+            ],
+        ),
     ]
 ]
 
