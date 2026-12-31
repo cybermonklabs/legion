@@ -8945,7 +8945,7 @@ function installReconcile(
     endAskedFollows();
     if (vars.shuttingDown || !later.sessionOpen(host)) return;
     appendRoleNote(
-      { asked: null, left: left.slice(left.length) },
+      { asked: null, left: [...left] },
       { sessionID: host, askedBy: registrationState.clientInstanceID }
     );
   };
@@ -8966,9 +8966,9 @@ function installReconcile(
   ): LeftRole | undefined => {
     const held = registrationState.heldRole();
     const left = held ?? recordedRole(host, branch) ?? undefined;
-    if (left === undefined || listenerRoleKey(left) === listenerRoleKey(role)) return undefined;
+    if (left === undefined) return undefined;
     if (held === undefined) {
-      return registrationState.refusalFor(host) === left
+      return registrationState.refusalFor(host) === role
         ? undefined
         : { role: left, session_id: host };
     }
@@ -9039,7 +9039,7 @@ function installReconcile(
       if (leaves !== undefined) owed = [...left, leaves];
       await followRoleTopics(handle, host, since);
       owed = await giveBackLeft(handle, context, owed, role);
-      return { released: leaves?.left_by && leaves.role, warnings: claimed.claimed ? claimed.warnings : [] };
+      return { released: leaves?.role, warnings: claimed.claimed ? claimed.warnings : [] };
     } finally {
       closeRoleNote(host, owed);
     }
@@ -9139,7 +9139,7 @@ function installReconcile(
     handle.actFor(host);
     const note = openNote(host, branchOf(context), holdsOwnRole());
     const asked = note?.asked;
-    const asksFirst = asked !== undefined && !isLaunchRole(host, asked.role);
+    const asksFirst = asked !== undefined;
     const claimAsked = async (): Promise<SettledRole | undefined> =>
       note === undefined || asked === undefined || !registered || !inbound || vars.shuttingDown
         ? undefined
@@ -9151,7 +9151,7 @@ function installReconcile(
       if (!asksFirst) settled = (await claimAsked()) ?? settled;
     } finally {
       const isOpen =
-        note !== undefined &&
+        asked !== undefined &&
         lastRoleNote(branchOrWholeJournal(context))?.client_instance_id !==
           registrationState.clientInstanceID;
       restoredRole = isOpen ? registrationState.heldRole() : undefined;

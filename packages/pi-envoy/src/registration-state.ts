@@ -482,7 +482,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
       if (isLeft(heldRole())) return true;
       const topic = ROLE_TOPIC_PREFIX + role;
-      if (leftBy === clientInstanceID) return !holds.owes(topic, sessionID);
+      if (leftBy === clientInstanceID) return true;
       guard();
       if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
       try {
@@ -490,7 +490,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           if (sessionID !== id) return true;
           const read = await listenerReads.readRoleHolder(role);
           if (!read.known) return false;
-          if (read.holder !== id) return true;
           const claimed = await sendClaim({ sessionID: id, role, soft: true });
           if (!claimed.claimed) return claimed.holder !== id;
         }
