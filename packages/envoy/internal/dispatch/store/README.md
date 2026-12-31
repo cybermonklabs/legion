@@ -509,7 +509,7 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `TakeReadSnapshot`, `ImportSnapshot`, `ImportSnapshotWithin`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `TakeReadSnapshot`, `ImportSnapshot`, `ImportSnapshotWithin`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, and a transaction's `Conn` and `LargeObjects` panic with it.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 At a cut, `asof.BeginImport` opens the one transaction that reads another transaction's snapshot, for a helper connection of a search ([How a search reads the vectors](#how-a-search-reads-the-vectors)).
 `SET TRANSACTION SNAPSHOT` takes no parameter, so keep the check of the snapshot id's form in `ImportSnapshot`, which keeps any other text out of the statement.
@@ -941,7 +941,7 @@ An unknown cursor form is a Write.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
 So a transaction of bookkeeping alone marks no key.
-The question whether the credential of the request still stands (`WithBeforeWriteCommit`) is one too, and comes before that mark.
+The question whether the credential of the request still stands (`WithBeforeWrite`) is one too, and comes before that mark.
 The check before a request's write (`WithBeforeWrite`) follows no record: it runs before the transaction takes a connection, unless the transaction begins read-only.
 The step of the Legion fence (`WithFenceStep`) does not follow the record: it runs first, in each transaction that did not begin read-only, and asks PostgreSQL whether the transaction wrote, so a transaction of bookkeeping alone is fenced too.
 The transaction stays open until `COMMIT` returns, so where a step panics the caller's deferred `Rollback` still ends it and gives its connection back.
@@ -977,7 +977,7 @@ Send such a text in `simple_protocol`: it seldom comes twice, and in the pool's 
 
 `pgx` looks each text up among the names of the connection's prepared statements, its own cache's among them.
 So a borrower that has the connection itself can leave a statement there that runs for a later transaction's text, and one that `pgconn` or a `DO` block prepared shows in nothing that `pgx` keeps.
-Therefore the pool marks each connection that `Acquire`, `AcquireFunc` or `AcquireAllIdle` lends, and closes a marked one where a transaction or a statement of the pool would take it next.
+Therefore the pool marks each connection that `Acquire` or `AcquireFunc` lends, and closes a marked one where a transaction or a statement of the pool would take it next.
 Another borrower may have it again.
 Such a loan costs the pool up to one new connection, so take none on the path of a request: `AcquireJudged` gives one connection for several statements and judges each, and the pool keeps it.
 A background step that gives its loan back with `ReleaseAsNew`, `FreeLockAsNew` or `FreeUnlockAsNew` spares the pool that: they run `DISCARD ALL`, forget `pgx`'s prepared statements, record the session's default `statement_timeout` again, and only then take the mark off.
@@ -1241,7 +1241,7 @@ That count is a statement of its own, because the check of a batch lets the batc
 An answer of the command bar about an issue that an agent held waits for good where no source names that agent, and the expected keys of its row do not know that rule.
 So the fill, which walks a table until no row differs from its expected keys, gives the row its project, then passes over it and counts it (`unnamedHolderWaits`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
-The pause, the watch and the pace also hold the worker of the session tuple marks, below, while nobody is a limited member; a direct call of `Store.FillKeys` reads none of them.
+The pause, the watch and the pace also hold the worker of the session tuple marks, below, while nobody is a limited member; a direct call of `Store.FillKeys`, which only tests make, reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
 
 The fill changes nothing but keys, and it checks that in each of its transactions before it commits (`key_fill_guard.go`).
@@ -1417,7 +1417,7 @@ A later pass goes on. Without that rule the walks would follow each other for as
 During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
 `ReadMeaningReach` answers `MeaningReachMoving` for such a project, and each search that reads it in `meaning_vectors` is marked `meaning_partial` with the cause `graph_missing`.
 The search reads the reach of its reader's projects alone, so the mark tells a reader without access nothing of the move.
-Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once no name holds the key of a private project, no later step may make one.
 A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
 A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
 Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.

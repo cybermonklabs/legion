@@ -333,14 +333,6 @@ const keyFillMarkSeen = `select not exists (
 			union all select transaction, database from pg_prepared_xacts
 		) held(id, database) where held.id = earlier.id::xid and held.database <> current_database()))`
 
-// FillKeys gives the rows stored before their table had key columns what they belong to.
-// It commits batches of blocks, or parts of a block that does not fit, and records each batch's
-// counts and completed blocks in key_fills. A later call repeats any partly filled block.
-// A table is done after a walk over all its blocks finds no row left to fill.
-func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
-	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
-}
-
 // RowSecurityOwedTables returns the sorted canonical table names whose rows are unfinished repairs of stored keys.
 func RowSecurityOwedTables() []string {
 	var tables []string
@@ -426,15 +418,6 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 		counted = append(counted, "("+table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})+") and ("+missing+")")
 	}
 	return strings.Join(counted, " or ")
-}
-
-// UnsourcedRows names each table in which the ended key fill counted rows whose source is not there, with their number.
-func (s *Store) UnsourcedRows(ctx context.Context) (counted []string, err error) {
-	if err := s.Pool.QueryRow(ctx, `select array(select unsourced || ' rows of ' || table_name from public.key_fills
-		where unsourced > 0 and done_at is not null order by table_name)`).Scan(&counted); err != nil {
-		return nil, fmt.Errorf("read which rows the key fill left without their source: %w", err)
-	}
-	return counted, nil
 }
 
 func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classes RowSecurityList, tables []string) error {

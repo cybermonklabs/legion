@@ -20,7 +20,7 @@ import (
 //
 // A request's context holds steps in four slots, which a transaction takes in this order: the Legion
 // fence's (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
-// (WithBeforeWriteCommit) and the ordinary steps (WithBeforeCommit), the mark of a request's
+// (WithBeforeWrite) and the ordinary steps (WithBeforeCommit), the mark of a request's
 // Idempotency-Key among them. The fence's and the request-write steps can wait for a lock, and the write
 // check judges what ended during those waits, so it follows them. The fence's step runs in each
 // transaction that did not begin read-only, whatever the record holds, since it asks PostgreSQL whether
@@ -99,19 +99,12 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step to every transaction a Pool opens under ctx or a context
-// derived from it, but a ReadSnapshot, before the write check's step (WithBeforeWriteCommit) and the
+// derived from it, but a ReadSnapshot, before the write check's step (WithBeforeWrite) and the
 // ordinary ones (WithBeforeCommit). Steps in this slot run in the order of their installation. A write
 // beside the request begins under AsideFromRequest, which omits the steps of all three slots.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
-}
-
-// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
-// It leaves the fence's step (WithFenceStep) too.
-func WithoutRequestWriteCommit(ctx context.Context) context.Context {
-	ctx = WithBeforeWrite(ctx, nil)
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
 // WithBeforeCommit returns ctx carrying step, which every transaction a Pool opens under ctx, or a
@@ -130,7 +123,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
-// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, and with
+// them the write check of WithBeforeWrite, so nothing asks about the request's credential, for a
 // transaction that writes none of the request's own work, and whose commit leaves the limit on the
 // request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
 // the request's write, a crash between the two must leave the key for the repeat to run rather
@@ -144,7 +138,9 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
 // The writing-check log uses a detached context without the request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
+	ctx = WithoutBeforeWrite(WithoutTurnRequest(ctx))
+	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
 type commitCheckKey struct{}
@@ -165,7 +161,7 @@ func WithCommitCheck(ctx context.Context, check func() error) context.Context {
 // between the two would answer the repeat KEY_COMMITTED for a write nobody made. Nor does it end the
 // limit on the request's waits for its turn (WithTurnRequest).
 func AsideFromRequest(ctx context.Context) context.Context {
-	ctx = context.WithValue(WithBeforeWrite(WithoutTurnRequest(ctx), nil), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	ctx = context.WithValue(WithoutBeforeWrite(WithoutTurnRequest(ctx)), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 

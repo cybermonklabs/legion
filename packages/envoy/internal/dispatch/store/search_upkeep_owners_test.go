@@ -99,7 +99,7 @@ func TestTheIssueClassesAnswerARequestTheIssuesItsViewerSees(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	execFixture(t, t.Context(), database, "seed issues of a seen and a hidden project", checkScopeSeed)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

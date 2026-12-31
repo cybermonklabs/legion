@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -1289,7 +1290,7 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 		ended, end := context.WithCancel(context.Background())
 		end()
 		testwait.Eventually(t, "the pool's close to have only the health probes' pool left", func() bool {
-			_, err := s.pool.Healthy(ended)
+			_, err := s.pool.HealthyOn(ended, nil)
 			return errors.Is(err, store.ErrPoolClosed)
 		})
 	}
@@ -2080,7 +2081,7 @@ func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
+		if sqlstatetest.InText(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}

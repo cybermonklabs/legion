@@ -62,10 +62,10 @@ type Branches struct {
 	known map[string]cachedBranch
 }
 
-// BranchWrite is what a writer's read records a repository's default branch through. The server
-// holds the pool and the broker for the process and passes them on each write; Branches, which the
-// server also holds for the process, keeps neither, so a read-only results read records nothing
-// through it.
+// BranchWrite is what a writer's read records a repository's default branch and GitHub id
+// through. The server holds the pool and the broker for the process and passes them on each write;
+// Branches, which the server also holds for the process, keeps neither, so a read-only results
+// read records nothing through it.
 type BranchWrite struct {
 	Pool   *store.Pool
 	Broker *events.Broker
@@ -183,7 +183,7 @@ func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) Br
 }
 
 // ObserveCommitOnBranch also returns what its caller can verify later without contacting GitHub.
-// A writer passes write to record a default branch it reads; nil records none.
+// A writer passes write to record a default branch and GitHub id it reads; nil records none.
 func (c *Branches) ObserveCommitOnBranch(
 	ctx context.Context, write *BranchWrite, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -308,6 +308,9 @@ func (c *Branches) branchOf(
 				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
 					slog.Warn("dispatch: save repository default branch", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 					now = now.Add(-BranchCommitStaleAfter)
+				}
+				if err := recordProjectRepositoryIDs(ctx, write.Pool, repoFull, answer.ID); err != nil {
+					slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 				}
 			}
 		case errors.Is(err, githubapp.ErrNoAppKey):

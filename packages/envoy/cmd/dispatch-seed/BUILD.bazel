@@ -57,6 +57,7 @@ go_library(
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/versions/versionstest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",

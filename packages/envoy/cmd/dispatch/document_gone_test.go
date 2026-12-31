@@ -272,7 +272,7 @@ func migrateToBaseline(t *testing.T, ctx context.Context, database *store.Store,
 	for _, covered := range migrations[at].Baseline.Covers {
 		versions = append(versions, covered.Version)
 	}
-	if _, err := database.MigrateVersions(ctx, nil, versions); err != nil {
+	if _, err := storetest.MigrateVersions(ctx, database, versions); err != nil {
 		t.Fatalf("apply the baseline %d: %v", version, err)
 	}
 }
