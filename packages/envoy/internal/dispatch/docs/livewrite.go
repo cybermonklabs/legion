@@ -684,16 +684,9 @@ func (s *Service) docTreeAndRoom(ctx context.Context, artifactID string) (*pmdoc
 	var treeErr error
 	var behind *crdt.Doc
 	stale := false
-	open := s.noteDocumentOpen(ctx, artifactID)
-	loaded := sync.OnceFunc(accesslog.EditOf(ctx).Load())
-	if open == nil {
-		defer loaded()
-	}
+	s.noteDocumentOpen(ctx, artifactID)
 	err = s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			if doc != open {
-				loaded()
-			}
 			if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
 				stale = true
 				return
