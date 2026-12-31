@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -456,6 +457,8 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 	}{
 		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil},
 		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil},
+		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil},
+		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil},
 		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}},
 		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil},
 	} {
@@ -483,6 +486,18 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 	own("v1/broker-route-too-large", "own-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)))
 	if calls := broker.Calls(); len(calls) != 0 {
 		t.Errorf("Dispatch's own refusals called the broker: %v", calls)
+	}
+	installation := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}`)
+	})
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/v1/github/app-installation/acme/widgets"
+		if version == "v2" {
+			path = "/api/v2/repositories/acme/widgets/app-installation"
+		}
+		rows.Record(t, version+"/github-app-installation-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
+			apitest.DispatchRequest(t, installation, http.MethodGet, path, nil, "alice"))
 	}
 }
 
@@ -770,7 +785,7 @@ func apiAgentStopRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentsTestOptions: testserver.AgentsTestOptions{AgentStream: agentstream.NewMemory()}, Store: database})
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
+			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
 	}
 }
 

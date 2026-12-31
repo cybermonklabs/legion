@@ -1525,12 +1525,23 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
+// movedOpener is what a move to another package leaves of an opener: its receiver's type and its own
+// name, in lower case. The process may be a release's, which names the packages of its own tree. The
+// tests that open a database in this process compare whole names (storetest).
+func movedOpener(opener string) string {
+	_, name, _ := strings.Cut(opener[strings.LastIndex(opener, "/")+1:], ".")
+	return strings.ToLower(name)
+}
+
 func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	t.Helper()
-	listed := storetest.OutsideTurn()
+	listed := map[string]bool{}
+	for _, opener := range storetest.OutsideTurn() {
+		listed[movedOpener(opener)] = true
+	}
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		if line.Message == outsideTurnLine && !listed[movedOpener(opener)] {
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
 		}
 	}
@@ -1660,31 +1671,12 @@ func (p *dispatchProcess) url(path string) string {
 
 const listeningMessage = "dispatch: listening"
 
-func listeningAddress(output string) (string, bool) {
-	end := strings.LastIndexByte(output, '\n')
-	if end < 0 {
-		return "", false
-	}
-	for raw := range strings.SplitSeq(output[:end], "\n") {
-		if !strings.Contains(raw, listeningMessage) {
-			continue
-		}
-		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.CloudLine} {
-			if line, err := read(raw); err == nil && line.Message == listeningMessage {
-				return line.Field("addr")
-			}
-		}
-	}
-	return "", false
-}
-
 func (p *dispatchProcess) address() string {
 	return "127.0.0.1:" + strconv.Itoa(p.port)
 }
 
 func (p *dispatchProcess) listening() bool {
-	address, found := listeningAddress(p.Output.String())
-	return found && address == p.address()
+	return p.listeningWant().in(p.Output.String())
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {

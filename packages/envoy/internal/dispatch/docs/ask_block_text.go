@@ -61,6 +61,7 @@ func (s *Service) SetAskBlockText(
 ) (AskBlockText, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
+	stagedLinks := 0
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -109,10 +110,12 @@ func (s *Service) SetAskBlockText(
 			if err := refuseLostOptionWords(block, edit); err != nil {
 				return err
 			}
-			children, err := askBlockChildren(block, edit, pmdoc.NewWriteBudget())
+			budget := pmdoc.NewWriteBudget()
+			children, err := askBlockChildren(block, edit, budget)
 			if err != nil {
 				return err
 			}
+			stagedLinks = budget.DroppedImageLinks()
 			if edit.QuestionMarkdown {
 				if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
 					return err
@@ -159,6 +162,7 @@ func (s *Service) SetAskBlockText(
 	if stored == nil {
 		return AskBlockText{}, fmt.Errorf("ask block %q was never read", blockID)
 	}
+	s.logStagedImageLinks(artifactID, stagedLinks)
 	if errors.Is(err, websocket.ErrNoChanges) {
 		ledger := ledgerFrom(ctx)
 		write := ledger.liveWriteFor(artifactID)
@@ -219,7 +223,9 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 			return questionBlocks(question, budget, edit.lines())
 		}
 		if edit.QuestionMarkdown {
-			build = questionMarkdownBlocks
+			build = func(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+				return questionMarkdownBlocks(question, budget, current.node)
+			}
 		}
 		rebuilt, err := build(normalizeAskQuestion(*edit.Question), budget)
 		if err != nil {
@@ -305,8 +311,8 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 	return nil
 }
 
-func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget, live *pmdoc.Node) ([]*pmdoc.Node, error) {
+	doc, err := pmdoc.ParseFragmentHolding(question, false, budget, live)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -389,14 +395,15 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 }
 
 func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
+	body := &pmdoc.Node{Type: "doc", Children: nodes}
+	markdown, err := renderTree(body)
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return nil, "", err
 	}
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := pmdoc.ParseFragmentHolding(markdown, false, budget, body)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}

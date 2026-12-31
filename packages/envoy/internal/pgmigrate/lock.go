@@ -30,8 +30,8 @@ const FirstLockTimeout = 2 * time.Second
 // it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as a ShareLock on a
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
-// Serving pods run search statements of up to 15 s all the time (searchStatementBound in
-// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
+// internal/dispatch/api/core/search.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -603,7 +603,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // holds it on a relation that readers can see, and Exec reports that as a *LockTimeoutError whose
 // RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
+// rolled back. Any other error comes back prefixed with the migration's file
 // name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
 // before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
 // (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of

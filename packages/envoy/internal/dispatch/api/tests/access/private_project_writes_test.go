@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -125,7 +127,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	notFound := map[string]string{"blocked_by": "BLOCKED_BY_INPUT", "parent": "PARENT_INPUT"}
 
 	for _, field := range []string{"blocked_by", "parent"} {
-		t.Run("foreignDependencyTargets: a close that sets "+field, func(t *testing.T) {
+		t.Run("RefuseUnseenDependencies: a close that sets "+field, func(t *testing.T) {
 			close := func(token, issue, target string, members map[string]any) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder {
 					return rig.Send(t, token, http.MethodPatch, "/api/v1/issues/"+issue,
@@ -215,7 +217,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return core.WriteBlockedByForTest(ctx, tx, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+			return core.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
 			}))
 		}},
@@ -271,7 +273,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 		{
 			name: "refuseUncoveredCheck", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
 			check: func(tx pgx.Tx, caller string) error {
-				return api.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
+				return apiMoveIssues.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
 			},
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
@@ -281,7 +283,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 		{
 			name: "refuseRetractionOfUncoveredCheck", code: apicode.ProjectScope.V1Name(), status: http.StatusForbidden,
 			check: func(tx pgx.Tx, caller string) error {
-				return api.RefuseRetractionOfUncoveredCheckForTest(ctx, tx, caller, parent)
+				return checks.RefuseRetractionOfUncoveredCheckForTest(ctx, tx, caller, parent)
 			},
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+apitest.MissingResult+"/retract",

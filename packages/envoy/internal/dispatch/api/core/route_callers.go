@@ -206,7 +206,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerExclusionRosterReader", Auth: "any", code: apicode.ServiceCallerRequired, Path: ExclusionRosterPath,
 			Message: "only the read-only broker service configured for this project reads its exclusion roster",
 			LateRefuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
-				return !readsExclusionRoster(actor, s.Deps.ExclusionRosterReaders[r.PathValue(ExclusionRosterPath)])
+				return !ReadsExclusionRoster(actor, s.Deps.ExclusionRosterReaders[r.PathValue(ExclusionRosterPath)])
 			}}
 	case CallerBoxSessionForAPI:
 		return CallerKindFacts{Name: "callerBoxSession", Auth: "any", code: apicode.NotAuthor,
