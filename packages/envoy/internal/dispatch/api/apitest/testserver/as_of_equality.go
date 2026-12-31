@@ -423,6 +423,13 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
 		}
 	}},
+	{Route: "GET /api/v2/comments/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{{Target: "/api/v2/comments/" + w.threadRoot}, {Target: "/api/v2/comments/" + w.longComment}, {Target: "/api/v2/comments/" + w.deletedComment}}
+	}},
+	{Route: "GET /api/v2/comments/{id}/corrections", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		log := "/api/v2/comments/" + w.threadRoot + "/corrections"
+		return []apitest.AsOfRead{{Target: log}, {Target: log + "?limit=1&offset=1"}}
+	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
 		return []apitest.AsOfRead{
@@ -430,6 +437,18 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: "/api/v2/issues/" + w.child + "/artifacts"}, {Target: "/api/v2/issues/" + w.child + "/artifacts?include_deleted=true"},
 		}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/issues/{key}/comments", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/comments"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=2&offset=1"}}
+	}},
+	{Route: "GET /api/v2/issues/{key}/messages", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/messages"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=2&offset=1"}}
+	}},
+	{Route: "GET /api/v2/messages/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{{Target: "/api/v2/messages/" + w.delivered}, {Target: "/api/v2/messages/" + w.editedMessage}, {Target: "/api/v2/messages/" + w.deletedMessage}}
+	}},
+	{Route: "GET /api/v2/messages/{id}/corrections", Reads: asOfOne(func(w *AsOfWorld) string { return "/api/v2/messages/" + w.editedMessage + "/corrections" })},
 	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
 		return []apitest.AsOfRead{
@@ -437,6 +456,45 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
 		}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/issues/{key}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		include := "include=blocks,comment_count,open_asks,children,progress,approval_gate"
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/issues/" + w.Parent},
+			{Target: "/api/v2/issues/" + w.Parent + "?" + include},
+			{Target: "/api/v2/issues/" + w.child + "?exclude=artifacts"},
+			{Target: "/api/v2/issues/" + w.other + "?exclude=artifacts&" + include},
+		}
+	}},
+	{Route: "GET /api/v2/issues", Reads: func(*AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/issues?project=" + apitest.AsOfProject},
+			{Target: "/api/v2/issues?advances=" + apitest.AsOfKeptPriority},
+			{Target: "/api/v2/issues?" + url.Values{"ref": {apitest.AsOfExternalRef}}.Encode()},
+			{Target: "/api/v2/issues?sort=rank&open=true&limit=1&offset=1"},
+		}
+	}},
+	{Route: "GET /api/v2/projects/{key}/issues", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/projects/" + apitest.AsOfProject + "/issues"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?status=triage&priority=none"}, {Target: list + "?parent=" + w.Parent}}
+	}},
+	{Route: "GET /api/v2/issues/{key}/events", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		log := "/api/v2/issues/" + w.Parent + "/events"
+		return []apitest.AsOfRead{{Target: log}, {Target: log + "?sort=-seq&limit=3&offset=2"}}
+	}},
+	{Route: "GET /api/v2/agents/{session_id}/answers", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/agents/" + apitest.AsOfListenerSession + "/answers?" + url.Values{"from": {w.since}}.Encode()
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "&limit=1&offset=1"}}
+	}},
+	{Route: "GET /api/v2/issues/{key}/checks", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/checks"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=1&offset=1"}}
+	}},
+	{Route: "GET /api/v2/search-results", Reads: asOfSearchReads("/api/v2/search-results")},
+	{Route: "GET /api/v2/events", Reads: func(*AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/events"}, {Target: "/api/v2/events?after=3&limit=5&offset=2"}, {Target: "/api/v2/events?sort=-id&limit=5"},
+		}
+	}},
 	{Route: "GET /api/v2/artifacts/{id}/asks", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/artifacts/" + w.handbook + "/asks"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?state=open&include=thread"}, {Target: list + "?limit=1"}}
@@ -613,12 +671,27 @@ func WithAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
+// SearchPageOf is the page of a search answer of either API version, whose hits /api/v1 names
+// results and /api/v2 items.
+func SearchPageOf(answer apitest.AsOfAnswer) (displaymodel.SearchResponse, error) {
+	var page struct {
+		displaymodel.SearchResponse
+		Items   []displaymodel.SearchResult `json:"items"`
+		Filters json.RawMessage             `json:"filters"`
+	}
+	err := json.Unmarshal(answer.Body, &page)
+	if page.Items != nil {
+		page.Results = page.Items
+	}
+	return page.SearchResponse, err
+}
+
 func (w *AsOfWorld) HiddenShown(read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
 	if !read.Hidden || (caller.Login != apitest.BrokerTestPerson && caller.Login != apitest.AsOfOtherPerson) {
 		return ""
 	}
-	var page displaymodel.SearchResponse
-	if err := json.Unmarshal(answer.Body, &page); answer.Status != http.StatusOK || err != nil {
+	page, err := SearchPageOf(answer)
+	if answer.Status != http.StatusOK || err != nil {
 		return fmt.Sprintf("the search answered %d %s (%v), want 200 with a page of hits", answer.Status, apitest.AbbreviateAnswer(answer.Body), err)
 	}
 	shown := slices.ContainsFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.Hidden })
@@ -637,8 +710,8 @@ func (w *AsOfWorld) ResolvedAnswerShown(read apitest.AsOfRead, answer apitest.As
 	if !read.Resolved || answer.Status != http.StatusOK {
 		return ""
 	}
-	var page displaymodel.SearchResponse
-	if err := json.Unmarshal(answer.Body, &page); err != nil {
+	page, err := SearchPageOf(answer)
+	if err != nil {
 		return fmt.Sprintf("the search answered %s (%v), want a page of hits", apitest.AbbreviateAnswer(answer.Body), err)
 	}
 	index := slices.IndexFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })

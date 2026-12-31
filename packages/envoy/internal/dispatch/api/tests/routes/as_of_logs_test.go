@@ -265,10 +265,14 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 
 func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	t.Parallel()
-	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASDT")
-	requireAnETagOfItsOwnAtACut(t, world, takeCut, "/api/v1/issues/"+world.Issue+"/events", func(body string) {
-		world.Comment(t, map[string]any{"body": body})
-	})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			world, takeCut := testserver.NewAsOfThreadWorld(t, "ASDT")
+			requireAnETagOfItsOwnAtACut(t, world, takeCut, "/api/"+version+"/issues/"+world.Issue+"/events", func(body string) {
+				world.Comment(t, map[string]any{"body": body})
+			})
+		})
+	}
 }
 
 func TestADocumentsCommentsETagAtACutIsNotThePresentsETag(t *testing.T) {
