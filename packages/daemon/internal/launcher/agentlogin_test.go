@@ -249,7 +249,7 @@ func TestTheEnrolmentIsWrittenWholeAndKeepsTheRenewerRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".tmp") {
+		if strings.HasPrefix(entry.Name(), agentSecretsEnrollmentFile+".") {
 			t.Errorf("the key directory holds %s, want no half-written enrolment", entry.Name())
 		}
 	}

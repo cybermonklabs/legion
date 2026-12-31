@@ -203,8 +203,14 @@ func ReadNames(path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer CloseWalked(dirfd)
+	return ReadNamesAt(dirfd, name, path)
+}
+
+// ReadNamesAt gives the names in the directory name in dirfd, sorted, and follows no symlink at
+// name. path is the path of that directory, which each error carries.
+func ReadNamesAt(dirfd int, name, path string) ([]string, error) {
 	fd, err := OpenDirectory(dirfd, name, path)
-	CloseWalked(dirfd)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +245,21 @@ func FindBelow(dir, name string) (string, error) {
 		}
 	}
 	return "", first
+}
+
+// OpenDir opens the directory path to read, and follows no symlink anywhere in path. The name of the
+// directory that it gives is path.
+func OpenDir(path string) (*os.File, error) {
+	dirfd, name, err := Walk(path)
+	if err != nil {
+		return nil, err
+	}
+	defer CloseWalked(dirfd)
+	fd, err := OpenDirectory(dirfd, name, path)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }
 
 // MakeDirectories makes the directory path and each missing directory above it with perm, as

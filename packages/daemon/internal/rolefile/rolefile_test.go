@@ -745,6 +745,17 @@ func TestACallOnAPathWorksOnPlainDirectories(t *testing.T) {
 	if names, err := ReadNames(dir); err != nil || !slices.Equal(names, []string{"a-first", "file"}) {
 		t.Errorf("ReadNames = %q, %v, want the names in order", names, err)
 	}
+	directory, err := OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	if directory.Name() != dir {
+		t.Errorf("OpenDir gave the name %s, want %s", directory.Name(), dir)
+	}
+	if names, err := ReadNamesAt(int(directory.Fd()), ".", dir); err != nil || !slices.Equal(names, []string{"a-first", "file"}) {
+		t.Errorf("ReadNamesAt = %q, %v, want the names in order", names, err)
+	}
 	if err := Remove(file); err != nil {
 		t.Fatal(err)
 	}
