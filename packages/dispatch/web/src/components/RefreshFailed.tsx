@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type Ref, useEffect, useRef } from "react";
 
 import { type PageRead, readUnansweredAgain } from "../api/page-error";
 import { QueryError } from "./QueryError";
@@ -21,11 +21,15 @@ export function RefreshFailed({
   className,
   drawn = true,
   reads,
+  ref,
+  retryName,
   what,
 }: {
   readonly className?: string;
   readonly drawn?: boolean;
   readonly reads: readonly PageRead[];
+  readonly ref?: Ref<HTMLDivElement>;
+  readonly retryName?: string;
   readonly what: string;
 }): ReactNode {
   useReadAgainOnceBack(reads);
@@ -33,7 +37,7 @@ export function RefreshFailed({
   const [first] = failed;
   if (first === undefined || !drawn) return null;
   return (
-    <div className={className}>
+    <div className={className} ref={ref}>
       <QueryError
         error={first.error}
         message={`Could not refresh ${what}. Showing what was last loaded.`}
@@ -41,6 +45,7 @@ export function RefreshFailed({
           for (const read of failed) void read.refetch();
         }}
         reads={failed}
+        {...(retryName === undefined ? {} : { retryName })}
       />
     </div>
   );

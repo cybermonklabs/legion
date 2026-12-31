@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import type { WriteBounds } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
+import type { WriteBounds, WriteRequest } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
@@ -84,6 +85,7 @@ export function RevocableList<Row>({
   onRevoked,
   query,
   queryKey,
+  request,
   revoke,
   rowKey,
   rowName,
@@ -100,6 +102,7 @@ export function RevocableList<Row>({
   onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
   queryKey: QueryKey;
+  request: (row: Row) => WriteRequest<void>;
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
   rowName: (row: Row) => string;
@@ -121,7 +124,8 @@ export function RevocableList<Row>({
         answered();
       }
     },
-    method: "POST",
+    request,
+    target: () => undefined,
     write: revoke,
   });
   const refused = useRefusalOfSubject(

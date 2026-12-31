@@ -936,7 +936,7 @@ function answerGoToPages(): void {
   api.getLegionDaemon = async () => null;
   api.getProjectAccess = () => new Promise<never>(() => {});
   api.getPushPublicKey = async () => ({ public_key: null });
-  api.getSignIns = async () => ({ signins: [] });
+  api.getSignIns = async () => [];
   api.listAgentTokens = async () => [];
   api.listProjectArchitectureSources = async () => [];
   api.listProjectArtifacts = async () => documentPage([]);

@@ -371,6 +371,7 @@ export interface FailedRead {
 const refusedAttempts = new WeakMap<Query, unknown>();
 const failedReads = new WeakMap<Query, FailedRead>();
 const refusedItself = new WeakSet<Query>();
+const actedSinceRead = new WeakSet<Query>();
 
 export function endsRead(event: QueryCacheNotifyEvent): boolean {
   if (event.type !== "updated") return false;
@@ -394,6 +395,7 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
     ) {
       failedReads.delete(query);
       refusedItself.delete(query);
+      actedSinceRead.delete(query);
       for (const read of inboxReadsBeside(cache, query)) {
         if (isInboxNumber(read)) refusedItself.delete(read);
         if (failedReads.get(read)?.refused === true && !refusedItself.has(read)) {
@@ -447,6 +449,16 @@ function failureOf(query: Query): FailedRead | undefined {
 export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().get(hashKey(queryKey));
   return query === undefined ? undefined : failureOf(query);
+}
+
+export function noteAct(client: QueryClient, queryKey: QueryKey): void {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  if (query !== undefined) actedSinceRead.add(query);
+}
+
+export function actNotReadBack(client: QueryClient, queryKey: QueryKey): boolean {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  return query !== undefined && actedSinceRead.has(query) && failureOf(query) !== undefined;
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();

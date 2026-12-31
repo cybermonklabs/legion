@@ -22,12 +22,17 @@ export interface CommentActionInput {
 
 export interface CommentActionFailure {
   id: string;
+  kind: CommentAction;
   message: string;
   retryable: boolean;
   decided?: true;
 }
 
 const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
+
+export function alreadyDecided(error: Error | null): boolean {
+  return apiErrorCodeIn(error, decidedRefusals);
+}
 
 const permanentRefusals = new Set([
   "CAP_EXCEEDED",
@@ -37,19 +42,21 @@ const permanentRefusals = new Set([
 ]);
 
 function actionFailure(
-  { id }: CommentActionInput,
+  { id, kind }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
-  if (apiErrorCodeIn(action.error, decidedRefusals)) {
+  if (alreadyDecided(action.error)) {
     return {
       decided: true,
       id,
+      kind,
       message: "This suggestion was already decided.",
       retryable: false,
     };
   }
   return {
     id,
+    kind,
     message:
       stoppedNote(action, "this action", "saved") ??
       apiErrorMessage(action.error, "Could not save this action."),
@@ -64,6 +71,22 @@ interface QueuedAction {
 
 function releasePresses(queued: ReadonlyMap<string, QueuedAction>): void {
   for (const { releasePress } of queued.values()) releasePress();
+}
+
+const NO_ACTIONS: readonly CommentAction[] = [];
+
+export function offeredActions(
+  { anchor, resolved, suggestion }: Pick<Comment, "anchor" | "resolved" | "suggestion">,
+  failure: CommentActionFailure | undefined
+): readonly CommentAction[] {
+  if (suggestion?.accepted === null) {
+    if (failure?.decided === true) return NO_ACTIONS;
+    if (!resolved && anchor?.orphaned !== true) {
+      return anchor === null ? ["reject"] : ["accept", "reject"];
+    }
+  }
+  if (!resolved) return ["resolve"];
+  return typeof suggestion?.accepted === "boolean" ? NO_ACTIONS : ["reopen"];
 }
 
 type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
@@ -169,7 +192,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   const stands = useRefusalOfSubject(action, ({ id, kind }) => {
-    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    if (alreadyDecided(action.error)) return true;
     const comment = comments?.find((one) => one.id === id);
     return comment === undefined || !SETTLED[kind](comment);
   });
@@ -178,7 +201,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const actionFailures = useMemo(() => {
     const failures = new Map<string, CommentActionFailure>();
     for (const id of lostIds)
-      failures.set(id, { id, message: LOST_ACCEPT_WORDS, retryable: false });
+      failures.set(id, { id, kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false });
     if (failedInput !== undefined && error !== null)
       failures.set(failedInput.id, actionFailure(failedInput, { error, method }));
     return failures;
