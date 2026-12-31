@@ -247,6 +247,17 @@ export async function discardWaiting(
   keep: (name: string) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
   const waiting = join(directory, "waiting")
+  let fixtureCanary: string | undefined
+  if (await isThere(join(directory, "fixture-hold-startup-cleanup"))) {
+    const published = Bun.file(join(directory, "fixture-canary-published"))
+    const end = AbortSignal.timeout(25_000)
+    while (!(await published.exists())) {
+      end.throwIfAborted()
+      await Bun.sleep(10)
+    }
+    fixtureCanary = await published.text()
+  }
+  let discardedFixtureCanary = false
   let names: string[]
   try {
     names = await readdir(waiting)
@@ -258,8 +269,15 @@ export async function discardWaiting(
     if (!name.endsWith(".json") || (await keep(name))) continue
     try {
       await rm(join(waiting, name))
+      if (name === fixtureCanary) discardedFixtureCanary = true
       removed++
     } catch {}
+  }
+  if (fixtureCanary !== undefined) {
+    await writeAtomicStateFile(
+      join(directory, "fixture-cleanup-receipt"),
+      discardedFixtureCanary ? fixtureCanary : "",
+    )
   }
   return removed
 }

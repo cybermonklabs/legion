@@ -185,7 +185,7 @@ func instrumentChannelEntrypoint(t *testing.T, pluginDir, proofDir, nonce string
 	}
 }
 
-func instrumentSessionStartMarker(t *testing.T, pluginDir string) {
+func instrumentSessionStartMarker(t *testing.T, pluginDir string, holdStartupCleanup bool) {
 	t.Helper()
 	entrypoint := filepath.Join(pluginDir, "dist", "codex-hook.js")
 	original, err := os.ReadFile(entrypoint)
@@ -207,8 +207,9 @@ func instrumentSessionStartMarker(t *testing.T, pluginDir string) {
   const waiting = join(data, "codex-inbox", thread, "waiting");
   fs.mkdirSync(waiting, { recursive: true, mode: 0o700 });
   fs.writeFileSync(join(waiting, %q), "{}", { mode: 0o600 });
+  if (%t) fs.writeFileSync(join(waiting, "..", "fixture-hold-startup-cleanup"), "");
   fs.writeFileSync(join(data, %q + "-" + thread), String(process.pid));
-}`, startupInboxProbeFile, sessionStartProofFile)
+}`, startupInboxProbeFile, holdStartupCleanup, sessionStartProofFile)
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented codex-hook.js: %v", err)
 	}
@@ -471,7 +472,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))
 
 		verifyChannelHookInstalled(t, pluginDir)
-		instrumentSessionStartMarker(t, pluginDir)
+		instrumentSessionStartMarker(t, pluginDir, name == "beta")
 		proofDir := filepath.Join(root, "channel-proof")
 		channelNonce := randomHex(8)
 		instrumentChannelEntrypoint(t, pluginDir, proofDir, channelNonce)
@@ -819,13 +820,15 @@ func TestMultiLeadDelivery(t *testing.T) {
 
 		startupProbe := filepath.Join(waitingDir, startupInboxProbeFile)
 		deadline, _ := ctx.Deadline()
-		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, name+" channel startup to discard the inbox probe", func() bool {
-			_, err := os.Stat(startupProbe)
-			if err != nil && !os.IsNotExist(err) {
-				t.Fatalf("%s: check inbox startup probe: %v", name, err)
-			}
-			return os.IsNotExist(err)
-		})
+		if name != "beta" {
+			testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, name+" channel startup to discard the inbox probe", func() bool {
+				_, err := os.Stat(startupProbe)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatalf("%s: check inbox startup probe: %v", name, err)
+				}
+				return os.IsNotExist(err)
+			})
+		}
 
 		takenDir := filepath.Join(inboxDir, "taken")
 		queuedDir := filepath.Join(inboxDir, "queued")
@@ -872,6 +875,29 @@ func TestMultiLeadDelivery(t *testing.T) {
 				t.Errorf("%s: write canary name: %v", name, err)
 			}
 			t.Logf("%s: canary injected: bytes=%d", name, len(data))
+			if name == "beta" {
+				release := filepath.Join(inboxDir, "fixture-canary-published")
+				if err := os.WriteFile(release+".tmp", []byte(canaryName), 0o600); err != nil {
+					t.Errorf("%s: write startup cleanup release: %v", name, err)
+				} else if err := os.Rename(release+".tmp", release); err != nil {
+					t.Errorf("%s: release startup cleanup: %v", name, err)
+				}
+				cleanupReceipt := filepath.Join(inboxDir, "fixture-cleanup-receipt")
+				if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+					_, err := os.Stat(cleanupReceipt)
+					return err == nil
+				}) {
+					t.Errorf("%s: startup cleanup did not finish after injection", name)
+				} else {
+					data, err := os.ReadFile(cleanupReceipt)
+					if err != nil || string(data) != canaryName {
+						t.Errorf("%s: startup cleanup did not remove the canary: %q (%v)", name, data, err)
+					} else {
+						t.Logf("%s: startup cleanup removed the canary after injection", name)
+					}
+				}
+			}
+
 			if injectedCount.Add(1) == 2 {
 				close(allInjected)
 			}
