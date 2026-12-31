@@ -353,7 +353,7 @@ describe("under Codex's shared app server", () => {
     const run = await startSharedAppServer(1, {
       dispatch: async (request) => {
         const { pathname } = new URL(request.url)
-        if (pathname !== `/api/v1/messages/${messageId}/reply`) {
+        if (pathname !== `/api/v2/messages/${messageId}/replies`) {
           return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 })
         }
         replies.push(await request.json())

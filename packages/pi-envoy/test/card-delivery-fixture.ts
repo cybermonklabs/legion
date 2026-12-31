@@ -495,7 +495,7 @@ async function startSession(
         replies: [],
       });
     }
-    if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+    if (/^\/api\/v2\/messages\/[^/]+\/replies$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
     if (url.pathname === "/v1/messages/send") {
@@ -869,12 +869,13 @@ export default function (pi) {
       return until(
         what,
         () =>
-          requests.find((request) => request.path === `/api/v1/messages/${messageID}/reply`)?.body,
+          requests.find((request) => request.path === `/api/v2/messages/${messageID}/replies`)
+            ?.body,
         closed
       );
     },
     replied(messageID) {
-      return requests.some((request) => request.path === `/api/v1/messages/${messageID}/reply`);
+      return requests.some((request) => request.path === `/api/v2/messages/${messageID}/replies`);
     },
     async lateBtw(label) {
       const body = `BTW-${label}-${randomUUID().slice(0, 8)}`;
