@@ -84,11 +84,7 @@ var markCodecs = map[string]markCodec{
 		return native.Mark{State: w.State, ID: w.ID, At: markTime(t, w.At), Host: w.Host, Title: w.Title, Reason: w.Reason}
 	}),
 	"Complete": codecOf(native.CompleteMaxBytes, native.DecodeComplete, native.EncodeComplete, func(t *testing.T, decoded json.RawMessage) native.Complete {
-		w := markValue[struct {
-			Store     string
-			OwnerGone bool `json:"owner_gone"`
-		}](t, decoded)
-		return native.Complete{Store: w.Store, IsOwnerGone: w.OwnerGone}
+		return native.Complete{Store: markValue[struct{ Store string }](t, decoded).Store}
 	}),
 	"Answer": codecOf(native.AnswerMaxBytes, native.DecodeAnswer, native.EncodeAnswer, func(t *testing.T, decoded json.RawMessage) native.Answer {
 		w := markValue[struct {
@@ -103,6 +99,13 @@ var markCodecs = map[string]markCodec{
 			a.UpTo = &native.MailCopy{Copy: w.UpTo.Copy, Stores: w.UpTo.Stores}
 		}
 		return a
+	}),
+	"Projects": codecOf(native.ProjectsMaxBytes, native.DecodeProjects, native.EncodeProjects, func(t *testing.T, decoded json.RawMessage) native.Projects {
+		w := markValue[struct {
+			ID       string
+			Projects []string
+		}](t, decoded)
+		return native.Projects{ID: w.ID, Projects: w.Projects}
 	}),
 }
 
@@ -162,11 +165,12 @@ func TestTheMarkVectorsDecodeAndEncodeAsTheContractsDo(t *testing.T) {
 func TestTheMarkKeysParseAndBuildAsTheContractsDo(t *testing.T) {
 	var vectors markVectors
 	readVectors(t, "marks", &vectors)
-	atLeast(t, "mark keys", len(vectors.Keys.Valid), 4)
+	atLeast(t, "mark keys", len(vectors.Keys.Valid), 5)
 	atLeast(t, "texts that are no mark key", len(vectors.Keys.Refused), 10)
 	build := map[string]func(owner, session string) (string, error){
 		native.MarkKindMark:     native.MarkKey,
 		native.MarkKindMail:     native.MailKey,
+		native.MarkKindProjects: native.ProjectsKey,
 		native.MarkKindRoles:    native.RolesKey,
 		native.MarkKindComplete: func(owner, _ string) (string, error) { return native.CompleteKey(owner) },
 	}

@@ -47,44 +47,24 @@ const AgentStreamWatchIntervalForTest = agentStreamWatchInterval
 
 const AgentTokenPrefixLengthForTest = agentTokenPrefixLength
 
+var AllowedStepForTest = allowedStep
+
 var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
 
-var AskEditsAndRewriteStatementForTest = askEditsAndRewriteStatement
-
-type AskFollowersReadForTest = askFollowersRead
-
-var AskListOrderForTest = askListOrder
-
-type AskListV2ForTest = askListV2
-
-type AskRewriteAnswerForTest = askRewriteAnswer
-
-type AskRewriteRunFieldsForTest struct {
-	AskID  string
-	Person model.Actor
-	Run    string
-}
-
-func AskRewriteRunRunForTest(v *askRewriteRun) string { return v.run }
-
-var AskRowStatementForTest = askRowStatement
-
-const AskSnapshotV2QueryForTest = askSnapshotV2Query
-
-var AskThreadPageQueryAllForTest = askThreadPageQueryAll
-
-var AskThreadRowsQueryForTest = askThreadRowsQuery
-
-var AskWordingReadForTest = askWordingRead
+type AskRewriteRunForTest = askRewriteRun
 
 type AttemptClaimFieldsForTest struct {
 	Attempt   int
 	ClaimedAt time.Time
 }
 
+const AuthSecondsMetricForTest = authSecondsMetric
+
 type BlockSchemaReadForTest = blockSchemaRead
+
+const BodyNoneForTest = bodyNone
 
 type BroadcastReadForTest = broadcastRead
 
@@ -95,13 +75,37 @@ type BroadcastTargetFieldsForTest struct {
 
 type BroadcastTargetForTest = broadcastTarget
 
+var BrokerDecisionCallForTest = brokerDecisionCall
+
+var BrokerDismissalCallForTest = brokerDismissalCall
+
+var BrokerGrantsCallForTest = brokerGrantsCall
+
+var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
+
+var BrokerPendingCallForTest = brokerPendingCall
+
+var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
+
+var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
+
+var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
+
+var BrokerSignInsCallForTest = brokerSignInsCall
+
 var BuildGoingCatalogueForTest = buildGoingCatalogue
+
+var CallerHeaderValueForTest = callerHeaderValue
 
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
 
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
+
 type CheckBlockRefForTest = checkBlockRef
+
+type CheckResultRecordedForTest = checkResultRecorded
 
 func CheckStateAtCheckForTest(v *checkStateAt) *string { return &v.check }
 
@@ -165,11 +169,7 @@ var CheckStatesSettlerSettleRoundForTest = (*checkStatesSettler).settleRound
 
 var ClosureBoundHitForTest = closureBoundHit
 
-const CodeNodeGoneForTest = codeNodeGone
-
-const CodeStateNotPermittedForTest = codeStateNotPermitted
-
-const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
+func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
 var CommentBodyV2EtagForTest = commentBodyV2.etag
 
@@ -191,8 +191,6 @@ type CommentThreadFollowerForTest = commentThreadFollower
 type CommentThreadFollowersForTest = commentThreadFollowers
 
 const CommentThreadRepliesQueryForTest = commentThreadRepliesQuery
-
-var CompressAnswersForTest = compressAnswers
 
 type ConstraintReadForTest = constraintRead
 
@@ -225,11 +223,11 @@ func DeliveryTargetSessionIDForTest(v *deliveryTarget) string { return v.session
 
 type DeploysResponseForTest = deploysResponse
 
+const DocumentProjectsByIDForTest = documentProjectsByID
+
 var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
-
-var DocumentSubscriberBaseForTest = documentSubscriberBase
 
 var DueMarksOfForTest = dueMarksOf
 
@@ -248,6 +246,8 @@ var EveryIssueReadPartForTest = everyIssueReadPart
 var FirstTermForTest = firstTerm
 
 var FixedRelatedViewerForTest = fixedRelatedViewer
+
+const GapInputNotDeclaredForTest = gapInputNotDeclared
 
 type GateReaderFieldsForTest struct {
 	S *server
@@ -275,6 +275,22 @@ func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 
 type GoingRunInputForTest = goingRunInput
 
+var GoingStepsForTest = goingSteps
+
+var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
+
+func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
+
+type HandlerRefusalFieldsForTest struct {
+	Code    string
+	Message string
+	Status  int
+}
+
+type HandlerRefusalForTest = handlerRefusal
+
+func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
+
 const HandoffRequestLimitForTest = handoffRequestLimit
 
 func HeadStatesChecksForTest(v *headStates) *[]string { return &v.checks }
@@ -299,6 +315,8 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldListedProjectForTest = holdListedProject
 
 var HoldsForForTest = holdsFor
@@ -314,8 +332,6 @@ const InboxDismissAgentPrefixForTest = inboxDismissAgentPrefix
 const InboxDismissReplyPrefixForTest = inboxDismissReplyPrefix
 
 const InboxReadLockThreadsForTest = inboxReadLockThreads
-
-var InboxRowsQueryForTest = inboxRowsQuery
 
 var IndexedCheckBlockForTest = indexedCheckBlock
 
@@ -339,13 +355,7 @@ type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
 
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
-
-type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
-
 type IssueRoleHoldersForTest = issueRoleHolders
-
-var IssueSubscriberBaseForTest = issueSubscriberBase
 
 type IssueWorkflowSnapshotForTest = issueWorkflowSnapshot
 
@@ -354,6 +364,12 @@ var ItemBlockRowsQueriesForTest = itemBlockRowsQueries
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type KnownSessionsForTest = knownSessions
+
+type LayerJudgementForTest = layerJudgement
+
+func LayerJudgementInputRefusalForTest(v *layerJudgement) error { return v.inputRefusal }
+
+func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
 
 var LegionRoleTokenOfForTest = legionRoleTokenOf
 
@@ -374,6 +390,8 @@ const ListenerTakeoverWindowForTest = listenerTakeoverWindow
 const LiveAgentViewForTest = liveAgentView
 
 const LiveEndedBehindForTest = liveEndedBehind
+
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
 
 var LiveEventFrameForTest = liveEventFrame
 
@@ -428,10 +446,6 @@ const MyRepliesStateUnreadForTest = myRepliesStateUnread
 
 var NewAgentTokenForTest = newAgentToken
 
-func NewAskRewriteRunForTest(f AskRewriteRunFieldsForTest) *askRewriteRun {
-	return &askRewriteRun{askID: f.AskID, person: f.Person, run: f.Run}
-}
-
 func NewAttemptClaimForTest(f AttemptClaimFieldsForTest) *attemptClaim {
 	return &attemptClaim{attempt: f.Attempt, claimedAt: f.ClaimedAt}
 }
@@ -466,6 +480,10 @@ func NewGateReaderForTest(f GateReaderFieldsForTest) *GateReader {
 	return &GateReader{s: f.S}
 }
 
+func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *handlerRefusal {
+	return &handlerRefusal{code: f.Code, message: f.Message, status: f.Status}
+}
+
 func NewHeadStatesForTest(f HeadStatesFieldsForTest) *headStates {
 	return &headStates{checks: f.Checks, head: f.Head, pullChecks: f.PullChecks, pullRequests: f.PullRequests, repo: f.Repo, states: f.States, verificationVersion: f.VerificationVersion}
 }
@@ -482,6 +500,10 @@ func NewMessageRelayForTest(f MessageRelayFieldsForTest) *messageRelay {
 
 func NewNodeStateWriteForTest(f NodeStateWriteFieldsForTest) *nodeStateWrite {
 	return &nodeStateWrite{allowed: f.Allowed, at: f.At, issue: f.Issue, state: f.State, target: f.Target, who: f.Who}
+}
+
+func NewPlannedStepForTest(f PlannedStepFieldsForTest) *plannedStep {
+	return &plannedStep{body: f.Body, path: f.Path, route: f.Route, values: f.Values}
 }
 
 func NewRelaySettleForTest(f RelaySettleFieldsForTest) *relaySettle {
@@ -533,15 +555,28 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
-type OpenAskForTest = openAsk
-
-type OpenAsksResponseForTest = openAsksResponse
-
-var OpenAsksStatementForTest = openAsksStatement
+const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
 
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
+
+func PlannedStepBodyForTest(v *plannedStep) *[]byte { return &v.body }
+
+func PlannedStepCallForTest(v *plannedStep) *commandCall { return &v.call }
+
+type PlannedStepFieldsForTest struct {
+	Body   []byte
+	Path   string
+	Route  *core.ApiRoute
+	Values core.StepPath
+}
+
+type PlannedStepForTest = plannedStep
+
+func PlannedStepPathForTest(v *plannedStep) *string { return &v.path }
+
+func PlannedStepRouteForTest(v *plannedStep) *core.ApiRoute { return v.route }
 
 type PointerWrittenForTest = pointerWritten
 
@@ -597,6 +632,8 @@ type RelayedAttemptForTest = relayedAttempt
 
 const RequestKeyAgentTokenForTest = requestKeyAgentToken
 
+var RequestKeyMalformedRefusalForTest = requestKeyMalformedRefusal
+
 type ResolvedMentionFieldsForTest struct {
 	Delivery         string
 	ResolveError     string
@@ -615,6 +652,14 @@ const RoleHolderWaitForTest = roleHolderWait
 const RoomReadIntervalForTest = roomReadInterval
 
 var RouteContextForTest = routeContext
+
+func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
+
+var RouteLayerTableForTest = routeLayerTable
+
+var RouteMountedAtForTest = routeMountedAt
+
+var RoutePolicyReportForTest = &routePolicyReport
 
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
@@ -640,6 +685,12 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 
 var ServedAtForTest = servedAt
 
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
+
+var ServerActingPersonForTest = (*server).ActingPerson
+
+var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
+
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
 	return &v.AdviceQueryHook
 }
@@ -655,6 +706,10 @@ func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key strin
 var ServerAppendEventForTest = (*server).AppendEvent
 
 var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
+
+var ServerAskReadsForTest = (*server).AskReads
+
+var ServerAskRoutesForTest = (*server).askRoutes
 
 var ServerBackgroundForTest = (*server).background
 
@@ -680,7 +735,11 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 	return v.brokerTokenStillLive
 }
 
-var ServerCallerStillResolvesForTest = (*server).callerStillResolves
+var ServerCallerOfForTest = (*server).callerOf
+
+var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
+
+func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
@@ -702,6 +761,8 @@ func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutSta
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
+func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
+
 func ServerDepsForTest(v *server) *core.Deps { return &v.Deps }
 
 func ServerDetachedForTest(v *server) *duty.Work { return &v.Detached }
@@ -714,7 +775,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
 
-func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.EventRelay }
+func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.EventRelay }
 
 type ServerForTest = server
 
@@ -744,9 +805,17 @@ var ServerGateCallerScopesForTest = (*server).gateCallerScopes
 
 var ServerGoingBodiesForTest = (*server).goingBodies
 
+func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
+
 var ServerGoingSearchForTest = (*server).goingSearch
 
+func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
+
 func ServerGraphExcerptLogsForTest(v *server) **slog.Logger { return &v.GraphExcerptLogs }
+
+var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
+
+var ServerGraphReaderForTest = (*server).GraphReader
 
 func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.HeartbeatChecks }
 
@@ -759,6 +828,10 @@ func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
 func ServerInboxStatementBoundForTest(v *server) *time.Duration { return &v.InboxStatementBound }
 
 func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimit }
+
+var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
+
+var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = (*server).keepGoingReview
 
@@ -774,7 +847,7 @@ func ServerLiveKindsForTest(v *server) map[string]core.LiveKind { return v.LiveK
 
 var ServerLiveSocketHandlerForTest = (*server).liveSocketHandler
 
-func ServerLiveSocketHandlerFuncForTest(v *server) func(serve http.HandlerFunc) http.Handler {
+func ServerLiveSocketHandlerFuncForTest(v *server) func(open http.HandlerFunc) http.Handler {
 	return v.liveSocketHandler
 }
 
@@ -785,8 +858,6 @@ func ServerLiveWriterBeforePickForTest(v *server) *func(socket *core.LiveSocket,
 }
 
 var ServerLoadArtifactForTest = (*server).LoadArtifact
-
-var ServerLoadAskForTest = (*server).loadAsk
 
 var ServerLoadCommentForTest = (*server).LoadComment
 
@@ -802,11 +873,13 @@ func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Priorit
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
 
+func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
+
 func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {
 	return &v.QuestionBlocksCache
 }
 
-func ServerQuestionMapHooksForTest(v *server) **core.QuestionMapReadHooks { return &v.QuestionMapHooks }
+func ServerQuestionMapHooksForTest(v *server) **refs.QuestionHooks { return &v.QuestionMapHooks }
 
 var ServerQueueIssueCommentForTest = (*server).QueueIssueComment
 
@@ -818,9 +891,13 @@ var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode
 
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
 
+var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
+
 var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
+
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
 
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
@@ -832,7 +909,13 @@ func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receivi
 
 var ServerRecordGoingRequestForTest = (*server).recordGoingRequest
 
+var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
+
+var ServerRecordedActorForTest = (*server).RecordedActor
+
 func ServerReferencesBoundForTest(v *server) *time.Duration { return &v.ReferencesBound }
+
+var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
 
 var ServerRelatedCheckForTest = (*server).RelatedCheck
 
@@ -845,6 +928,8 @@ func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.RepeatFound
 func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestKeyLease }
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
+
+var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
 
@@ -884,17 +969,27 @@ var ServerSettleOwedDeliveriesForTest = (*server).settleOwedDeliveries
 
 var ServerSettleRelayIntentForTest = (*server).settleRelayIntent
 
+var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
+func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return v.startEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
+}
+
+func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
+	return &v.StatusChangeAfterStep
+}
 
 var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
+
+var ServerTimeAuthForTest = (*server).timeAuth
 
 var ServerUndecidableWritesForTest = (*server).undecidableWrites
 
@@ -926,6 +1021,10 @@ type StateTargetForTest = stateTarget
 
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
+var StepAnswerOfForTest = stepAnswerOf
+
+const StoredProblemRepresentationForTest = storedProblemRepresentation
+
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
 var SuggestionOutcomeScheduleForTest = suggestionOutcomeSchedule
@@ -956,7 +1055,7 @@ var SweepGoingRequestsForTest = sweepGoingRequests
 
 var SweepRequestKeysForTest = sweepRequestKeys
 
-const TaggedAnswerCacheControlForTest = taggedAnswerCacheControl
+const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl
 
 type TaskGateResultFieldsForTest struct {
 	Basis      workflowstore.MergeEvidenceBasis
@@ -982,13 +1081,19 @@ const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
 
+type UnsubscribeRequestForTest = unsubscribeRequest
+
 var V1RouteForTest = v1Route
 
 var WithAPIVersionForTest = withAPIVersion
 
 var WithDecodedV2ForTest = withDecodedV2
 
+var WithMountForTest = withMount
+
 var WithMountedRouteForTest = withMountedRoute
+
+var WithStepActorForTest = withStepActor
 
 var WriteNodeStateForTest = writeNodeState
 

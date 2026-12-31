@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
 func normalizeIssueAdvances(ids []string) ([]string, error) {
 	if len(ids) > contracts.MaxIssueAdvances {
-		return nil, CountExceededError(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
+		return nil, apiform.CountExceeded(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), nil
@@ -54,7 +55,7 @@ func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids [
 		}
 	}
 	if acts > 1 {
-		return Errorf(apicode.AdvancesRevision,
+		return InputErrorf("advances_revision", apicode.AdvancesRevision,
 			"this write changes %d of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is %d here",
 			acts, revision)
 	}
@@ -89,17 +90,19 @@ func writeIssueAdvances(
 	return nil
 }
 
-func requireIssueForAdvances(ctx context.Context, tx pgx.Tx, issue string) error {
+const advancesIssueNotFoundText = "advances issue %s not found"
+
+func requireIssueForAdvances(ctx context.Context, q Queryer, issue string) error {
 	var exists bool
-	err := tx.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
+	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Errorf(apicode.AdvancesInput, "advances issue %s not found", issue)
+		return Errorf(apicode.AdvancesInput, advancesIssueNotFoundText, issue)
 	}
 	return err
 }
 
-func requireLivePriority(ctx context.Context, tx pgx.Tx, id string) error {
-	node, held, err := prioritystore.Read(ctx, tx, id)
+func requireLivePriority(ctx context.Context, q Queryer, id string) error {
+	node, held, err := prioritystore.Read(ctx, q, id)
 	if err != nil {
 		return err
 	}

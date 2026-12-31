@@ -37,8 +37,8 @@ func requireNoIssueEligibility(t *testing.T, what string, issue map[string]json.
 // TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees files an issue of SEEN blocked by an open
 // issue of HIDDEN, an open issue of SEEN and a closed issue of SEEN, beside the fixture's issue of
 // SEEN blocked by HIDDEN's alone. It reads both through the v2 project list, key= and
-// changed_after=, the v2 issue read, a v2 status change's dry run, a v2 title patch's reply and
-// the v2 events. eligible is the rule admission reads (store.IssueUnmetBlockersOf) over every
+// changed_after=, the v2 issue read, a v2 status change's dry run, the replies of a v2 title patch
+// and a v2 state write, and the v2 events. eligible is the rule admission reads (store.IssueUnmetBlockersOf) over every
 // blocker, whoever reads it, so HIDDEN's open issue holds both issues for every reader.
 // unmet_blockers names the unmet blockers its reader sees: a member who sees HIDDEN gets every
 // one, and a member who does not gets none of HIDDEN's, in an answer or in an event's payload.
@@ -163,6 +163,13 @@ func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 			}](t, answered(http.MethodPatch, issue, dryRun)).Issue)
 			retitle := map[string]any{"title": "Retitled by " + reader.login}
 			check("PATCH "+issue, key, apitest.DecodeBody[model.IssueEligibility](t, answered(http.MethodPatch, issue, retitle)))
+			state := map[string]any{"state": "todo", "reason": "Moved by " + reader.login}
+			if !reader.sees {
+				state["state"] = "triage"
+			}
+			check("PUT "+apitest.IssueStatePath(key), key, apitest.DecodeBody[struct {
+				Issue model.IssueEligibility `json:"issue"`
+			}](t, answered(http.MethodPut, apitest.IssueStatePath(key), state)).Issue)
 
 			issueV1 := "/api/v1/issues/" + key
 			requireNoIssueEligibility(t, "GET "+issueV1, apitest.DecodeBody[v1Row](t, answered(http.MethodGet, issueV1, nil)))

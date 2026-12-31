@@ -40,7 +40,7 @@
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$",
+          "run": "^(TestTheOneHolderModelHolds|TestEachPlantedFaultBreaksTheOneHolderModel)$",
           "tags": ["testhooks"]
         }
       ],
@@ -129,6 +129,76 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "dispatch-fence",
+      "kind": "quint",
+      "protocol": "This model covers the Legion fence of one Dispatch project: the step that refuses a daemon write's transaction below the fence before it commits, and the raise that waits for the gate before it writes the fence and returns.",
+      "owner": "INFRA-7307",
+      "dir": "packages/envoy/internal/dispatch/legion/fencemodel",
+      "code": ["packages/envoy/internal/dispatch/legion/fence.go"],
+      "quint": { "main": "fence.qnt", "module": "fence", "tests": ["fence.qnt"] },
+      "properties": [
+        { "name": "noOlderCommitAfterRaise", "kind": "hold" },
+        { "name": "fenceCodeAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/legion/fencemodel",
+          "run": "^TestTheFenceCodeAgreesWithItsModel$",
+          "postgres": true
+        }
+      ],
+      "faults": [
+        {
+          "name": "no-epoch-comparison",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/no-epoch-comparison.patch",
+          "violates": "noOlderCommitAfterRaise"
+        },
+        {
+          "name": "read-before-gate",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/read-before-gate.patch",
+          "violates": "noOlderCommitAfterRaise"
+        },
+        {
+          "name": "go-no-epoch-comparison",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch",
+          "violates": "fenceCodeAgrees"
+        },
+        {
+          "name": "go-step-reads-before-gate",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch",
+          "violates": "fenceCodeAgrees"
+        },
+        {
+          "name": "go-raise-reads-before-gate",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch",
+          "violates": "fenceCodeAgrees"
+        },
+        {
+          "name": "go-raise-at-fence-waits",
+          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-at-fence-waits.patch",
+          "violates": "fenceCodeAgrees"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "seeds": ["0x7307"],
+          "cases": 24,
+          "simulate": { "seed": "0x7307", "samples": 20000, "steps": 24 },
+          "exhaustive": { "workers": 1, "heap": "2G" }
+        },
+        "deep": {
+          "seeds": ["0x7307", "0x51a7", "0x6722", "0x7166"],
+          "cases": 100,
+          "simulate": { "samples": 500000, "steps": 30 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
     },
     {
       "id": "agentsession",
@@ -1967,6 +2037,124 @@
       "inputs": []
     },
     {
+      "id": "role-service",
+      "kind": "quint",
+      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-service",
+      "code": ["packages/envoy/rolelease"],
+      "quint": {
+        "main": "role_service_checks.qnt",
+        "module": "role_service_ci",
+        "tests": ["role_service_test.qnt"]
+      },
+      "properties": [
+        { "name": "noMessageEndsUntold", "kind": "hold" },
+        { "name": "noEffectOfAFormerHolder", "kind": "hold" },
+        { "name": "noActOfAFormerHolder", "kind": "hold" },
+        { "name": "noSuspendedRoleLost", "kind": "hold" },
+        { "name": "noAgentShutOut", "kind": "hold" },
+        { "name": "delivered", "kind": "witness" },
+        { "name": "endedByAge", "kind": "witness" },
+        { "name": "keptThroughALoss", "kind": "witness" },
+        { "name": "changedHands", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "epoch-does-not-start-at-the-clock",
+          "patch": "tests/models/role-service/faults/epoch-does-not-start-at-the-clock.patch",
+          "violates": "noEffectOfAFormerHolder"
+        },
+        {
+          "name": "destination-takes-a-lower-epoch",
+          "patch": "tests/models/role-service/faults/destination-takes-a-lower-epoch.patch",
+          "violates": "noEffectOfAFormerHolder"
+        },
+        {
+          "name": "former-holder-may-act",
+          "patch": "tests/models/role-service/faults/former-holder-may-act.patch",
+          "violates": "noActOfAFormerHolder"
+        },
+        {
+          "name": "copy-deleted-before-the-notice",
+          "patch": "tests/models/role-service/faults/copy-deleted-before-the-notice.patch",
+          "violates": "noMessageEndsUntold"
+        },
+        {
+          "name": "gap-counts-as-released",
+          "patch": "tests/models/role-service/faults/gap-counts-as-released.patch",
+          "violates": "noAgentShutOut"
+        },
+        {
+          "name": "lease-written-over-a-newer-one",
+          "patch": "tests/models/role-service/faults/lease-written-over-a-newer-one.patch",
+          "violates": "noEffectOfAFormerHolder"
+        },
+        {
+          "name": "outcome-before-the-copy",
+          "patch": "tests/models/role-service/faults/outcome-before-the-copy.patch",
+          "violates": "noMessageEndsUntold"
+        },
+        {
+          "name": "soft-claim-ignores-the-key",
+          "patch": "tests/models/role-service/faults/soft-claim-ignores-the-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["softClaimAfterALossTest"]
+        },
+        {
+          "name": "none-waits-before-the-key",
+          "patch": "tests/models/role-service/faults/none-waits-before-the-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["softClaimAfterALossTest"]
+        },
+        {
+          "name": "pass-takes-a-lost-lease-as-released",
+          "patch": "tests/models/role-service/faults/pass-takes-a-lost-lease-as-released.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["passAfterALossTest"]
+        },
+        {
+          "name": "key-deleted-before-the-lease",
+          "patch": "tests/models/role-service/faults/key-deleted-before-the-lease.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["crashOfAHardClaimTest"]
+        },
+        {
+          "name": "own-claim-deletes-its-key",
+          "patch": "tests/models/role-service/faults/own-claim-deletes-its-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["ownClaimUnderWayTest"]
+        },
+        {
+          "name": "release-leaves-the-key",
+          "patch": "tests/models/role-service/faults/release-leaves-the-key.patch",
+          "violates": "noAgentShutOut",
+          "tests": ["releaseOfAMarkedSessionTest"]
+        },
+        {
+          "name": "delete-of-a-newer-copy",
+          "patch": "tests/models/role-service/faults/delete-of-a-newer-copy.patch",
+          "violates": "noMessageEndsUntold",
+          "tests": ["slowEndOfAnOldCopyTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "50s",
+          "legs": [
+            { "name": "tests", "stages": ["typecheck", "test"] },
+            { "name": "searches", "stages": ["typecheck", "simulate", "exhaustive"] }
+          ],
+          "simulate": { "seed": "0x8632", "samples": 1500, "steps": 30 },
+          "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
+        },
+        "deep": {
+          "simulate": { "samples": 100000, "steps": 60, "module": "role_service_deep" }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "suspended-marks",
       "kind": "quint",
       "protocol": "This model covers the mark that an owner sets on a suspended agent's session, the answers of fan-out and the role service to it, and what each reader concludes from it after a pause, a stop or a loss of a store.",
@@ -2020,31 +2208,7 @@
           "kind": "hold"
         },
         {
-          "name": "wakesBeforeTheMinute",
-          "kind": "hold"
-        },
-        {
           "name": "endNotRefusedForGood",
-          "kind": "hold"
-        },
-        {
-          "name": "answerStays",
-          "kind": "hold"
-        },
-        {
-          "name": "foundEndsAfterAReport",
-          "kind": "hold"
-        },
-        {
-          "name": "othersEndStays",
-          "kind": "hold"
-        },
-        {
-          "name": "answersGo",
-          "kind": "hold"
-        },
-        {
-          "name": "wakesWithoutItsOwner",
           "kind": "hold"
         },
         {
@@ -2116,25 +2280,11 @@
           "kind": "witness"
         },
         {
-          "name": "markDamaged",
-          "kind": "witness"
-        },
-        {
           "name": "secondAgentMarked",
-          "kind": "witness"
-        },
-        {
-          "name": "asleepAgainstItsRecord",
           "kind": "witness"
         }
       ],
       "faults": [
-        {
-          "name": "store-starts-at-one",
-          "patch": "tests/models/suspended-marks/faults/store-starts-at-one.patch",
-          "violates": "lateEndHarmless",
-          "tests": ["endFromALostStoreTest"]
-        },
         {
           "name": "answer-before-the-logs-last-message",
           "patch": "tests/models/suspended-marks/faults/answer-before-the-logs-last-message.patch",
@@ -2158,18 +2308,6 @@
           "patch": "tests/models/suspended-marks/faults/answer-names-no-stores.patch",
           "violates": "startsAfterLoss",
           "tests": ["answerNamesNoStoresTest"]
-        },
-        {
-          "name": "answer-without-its-revision",
-          "patch": "tests/models/suspended-marks/faults/answer-without-its-revision.patch",
-          "violates": "wakesBeforeTheMinute",
-          "tests": ["lateAnswerAfterTheNextOwnersTest"]
-        },
-        {
-          "name": "refused-answer-is-not-looked-at-again",
-          "patch": "tests/models/suspended-marks/faults/refused-answer-is-not-looked-at-again.patch",
-          "violates": "wakesBeforeTheMinute",
-          "tests": ["lateAnswerUnderTheNextOwnersWriteTest"]
         },
         {
           "name": "slice-starts-without-comparison",
@@ -2238,12 +2376,6 @@
           "tests": ["sliceStartsWithoutTheMarksTest"]
         },
         {
-          "name": "renewal-ignores-a-damaged-mark",
-          "patch": "tests/models/suspended-marks/faults/renewal-ignores-a-damaged-mark.patch",
-          "violates": "listStays",
-          "tests": ["renewalKeepsAListBesideADamagedMarkTest"]
-        },
-        {
           "name": "renewal-ignores-an-unknown-mark",
           "patch": "tests/models/suspended-marks/faults/renewal-ignores-an-unknown-mark.patch",
           "violates": "listStays",
@@ -2260,7 +2392,7 @@
         "ci": {
           "limit": "55s",
           "simulate": {
-            "seed": "0x951f",
+            "seed": "0x9518",
             "samples": 300,
             "sharded_samples": 1500,
             "steps": 40
@@ -2287,9 +2419,7 @@
                 "lostAll",
                 "roleTakenAfterOwnerGone",
                 "listEndsInOutage",
-                "markDamaged",
-                "secondAgentMarked",
-                "asleepAgainstItsRecord"
+                "secondAgentMarked"
               ]
             },
             {
@@ -2298,7 +2428,7 @@
               "members": [
                 "answer-before-the-logs-last-message",
                 "answer-names-a-later-copy",
-                "answer-without-its-revision",
+                "answer-names-no-stores",
                 "answer-without-the-newest-number"
               ]
             },
@@ -2318,9 +2448,7 @@
               "members": [
                 "list-of-a-lost-log-counts",
                 "missing-list-is-not-noticed",
-                "renewal-ignores-a-damaged-mark",
-                "renewal-ignores-an-unknown-mark",
-                "answer-names-no-stores"
+                "renewal-ignores-an-unknown-mark"
               ]
             },
             {
@@ -2329,8 +2457,7 @@
               "members": [
                 "own-end-names-no-sign-in",
                 "own-end-of-a-lost-log",
-                "own-end-read-before-the-mark",
-                "store-starts-at-one"
+                "own-end-read-before-the-mark"
               ]
             },
             {
@@ -2339,8 +2466,7 @@
               "members": [
                 "owner-forgets-its-answers",
                 "place-names-no-mailbox",
-                "role-message-after-the-mark-was-read",
-                "refused-answer-is-not-looked-at-again"
+                "role-message-after-the-mark-was-read"
               ]
             }
           ]
@@ -2364,7 +2490,7 @@
       "quint": {
         "main": "suspended_marks_small.qnt",
         "module": "suspended_marks_small",
-        "tests": ["suspended_marks_owner_test.qnt", "suspended_marks_record_test.qnt", "suspended_marks_operator_test.qnt"]
+        "tests": ["suspended_marks_owner_test.qnt"]
       },
       "properties": [
         {
@@ -2372,429 +2498,133 @@
           "kind": "hold"
         },
         {
-          "name": "holdsInEachRun",
-          "kind": "hold",
-          "depths": ["ci"]
-        },
-        {
-          "name": "givenUpBeforeItsMark",
+          "name": "bothMarkOneSuspend",
           "kind": "witness"
         },
         {
-          "name": "bothWriteOneRepair",
-          "kind": "witness",
-          "depths": ["deep"]
-        },
-        {
-          "name": "endAboutToBeLostUnsaved",
+          "name": "frozenBesideAnOldEnd",
           "kind": "witness",
           "depths": ["deep"]
         },
         {
           "name": "frozenAfterTheLoss",
           "kind": "witness"
-        },
-        {
-          "name": "asleepAgainstItsRecord",
-          "kind": "witness"
         }
       ],
       "faults": [
         {
-          "name": "answer-is-heard-by-nobody",
-          "patch": "tests/models/suspended-marks/faults/answer-is-heard-by-nobody.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["answerThatTheOtherProcessHearsTest"]
-        },
-        {
-          "name": "save-over-a-changed-record",
-          "patch": "tests/models/suspended-marks/faults/save-over-a-changed-record.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["answerThatTheOtherProcessHearsTest"]
-        },
-        {
-          "name": "found-mark-ends-without-a-report",
-          "patch": "tests/models/suspended-marks/faults/found-mark-ends-without-a-report.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["lateFirstMarkInTheNextStoreTest"]
-        },
-        {
-          "name": "damaged-mark-ends-without-a-report",
-          "patch": "tests/models/suspended-marks/faults/damaged-mark-ends-without-a-report.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["markIsDamagedBeforeItsEndLandsTest"]
-        },
-        {
-          "name": "damaged-mark-keeps-no-role",
-          "patch": "tests/models/suspended-marks/faults/damaged-mark-keeps-no-role.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["damagedMarkKeepsItsAgentTest"]
-        },
-        {
-          "name": "damaged-mark-says-that-nothing-waits",
-          "patch": "tests/models/suspended-marks/faults/damaged-mark-says-that-nothing-waits.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["damagedMarkHearsMailWithoutItsOwnerTest"]
-        },
-        {
-          "name": "new-mark-forgets-the-end-under-it",
-          "patch": "tests/models/suspended-marks/faults/new-mark-forgets-the-end-under-it.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["newMarkOwesTheEndUnderItTest"]
-        },
-        {
-          "name": "end-by-somebody-else-is-left",
-          "patch": "tests/models/suspended-marks/faults/end-by-somebody-else-is-left.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["endBySomebodyElseIsWrittenAgainTest"]
-        },
-        {
-          "name": "complete-while-the-runtime-is-silent",
-          "patch": "tests/models/suspended-marks/faults/complete-while-the-runtime-is-silent.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["restoredWhileTheRuntimeIsSilentTest"]
-        },
-        {
-          "name": "stale-mark-starts-the-agent",
-          "patch": "tests/models/suspended-marks/faults/stale-mark-starts-the-agent.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["staleLookBringsNoMarkTest"]
-        },
-        {
-          "name": "record-alone-ends-a-mark",
-          "patch": "tests/models/suspended-marks/faults/record-alone-ends-a-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["restoredBesideItsMarkTest"]
-        },
-        {
-          "name": "sleep-against-the-record-is-left",
-          "patch": "tests/models/suspended-marks/faults/sleep-against-the-record-is-left.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["suspendFromBeforeTheRestoreTest"]
-        },
-        {
-          "name": "complete-before-the-comparison",
-          "patch": "tests/models/suspended-marks/faults/complete-before-the-comparison.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["restoredWithoutItsMarkTest"]
-        },
-        {
-          "name": "end-before-the-comparison",
-          "patch": "tests/models/suspended-marks/faults/end-before-the-comparison.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["restoredAfterAnOperatorsEndTest"]
-        },
-        {
-          "name": "answer-goes-with-a-missing-mark",
-          "patch": "tests/models/suspended-marks/faults/answer-goes-with-a-missing-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["answerStaysOverAnEmptyKeyTest"]
-        },
-        {
-          "name": "answer-goes-with-the-end-of-another-mark",
-          "patch": "tests/models/suspended-marks/faults/answer-goes-with-the-end-of-another-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["answerStaysOverAnOlderEndTest"]
-        },
-        {
-          "name": "agent-rests-beside-an-answer",
-          "patch": "tests/models/suspended-marks/faults/agent-rests-beside-an-answer.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["repairedMarkLeavesNoAnswerTest"]
-        },
-        {
-          "name": "suspend-begins-beside-an-answer",
-          "patch": "tests/models/suspended-marks/faults/suspend-begins-beside-an-answer.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["noSuspendBesideAnAnswerTest"]
-        },
-        {
-          "name": "complete-forgets-an-open-mark",
-          "patch": "tests/models/suspended-marks/faults/complete-forgets-an-open-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["completeWaitsForAFirstMarkTest"]
-        },
-        {
-          "name": "operators-end-needs-a-mark",
-          "patch": "tests/models/suspended-marks/faults/operators-end-needs-a-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorEndsBeforeTheFirstMarkTest"]
-        },
-        {
-          "name": "operators-end-has-to-name-the-mark",
-          "patch": "tests/models/suspended-marks/faults/operators-end-has-to-name-the-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorEndsWhateverStandsTest"]
-        },
-        {
-          "name": "operators-end-counts-twice",
-          "patch": "tests/models/suspended-marks/faults/operators-end-counts-twice.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorsEndCountsOnceTest"]
-        },
-        {
-          "name": "saved-end-stops-no-suspend",
-          "patch": "tests/models/suspended-marks/faults/saved-end-stops-no-suspend.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["savedEndOutlastsAMarkOnItsNumberTest"]
-        },
-        {
-          "name": "operators-end-is-not-noted",
-          "patch": "tests/models/suspended-marks/faults/operators-end-is-not-noted.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorsTimeIsKeptBeforeTheWriteTest"]
-        },
-        {
-          "name": "own-end-keeps-the-operators-reason",
-          "patch": "tests/models/suspended-marks/faults/own-end-keeps-the-operators-reason.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorsEndAtRestIsAnsweredTest"]
-        },
-        {
-          "name": "operators-end-at-rest-is-left",
-          "patch": "tests/models/suspended-marks/faults/operators-end-at-rest-is-left.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorsEndAtRestIsAnsweredTest"]
-        },
-        {
-          "name": "operator-writes-nothing-over-an-end",
-          "patch": "tests/models/suspended-marks/faults/operator-writes-nothing-over-an-end.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorEndsBesideAnEarlierEndTest"]
-        },
-        {
-          "name": "second-end-names-no-mark",
-          "patch": "tests/models/suspended-marks/faults/second-end-names-no-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorEndsTwiceTest"]
-        },
-        {
-          "name": "own-end-takes-a-new-id",
-          "patch": "tests/models/suspended-marks/faults/own-end-takes-a-new-id.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorsEndKeepsItsMarkTest"]
-        },
-        {
-          "name": "late-mark-is-left",
-          "patch": "tests/models/suspended-marks/faults/late-mark-is-left.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["lateFirstMarkInTheNextStoreTest"]
-        },
-        {
-          "name": "nothing-waits-under-an-owner-that-is-gone",
-          "patch": "tests/models/suspended-marks/faults/nothing-waits-under-an-owner-that-is-gone.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["noAgentFreezesWhileItsOwnerCountsAsGoneTest"]
-        },
-        {
-          "name": "no-role-mail-under-an-owner-that-is-gone",
-          "patch": "tests/models/suspended-marks/faults/no-role-mail-under-an-owner-that-is-gone.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["noAgentFreezesWhileItsOwnerCountsAsGoneTest"]
-        },
-        {
-          "name": "owner-that-is-back-waits-for-its-records",
-          "patch": "tests/models/suspended-marks/faults/owner-that-is-back-waits-for-its-records.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["ownerThatIsBackSaysSoAtOnceTest"]
-        },
-        {
           "name": "mark-read-before-complete",
           "patch": "tests/models/suspended-marks/faults/mark-read-before-complete.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["markReadBeforeCompleteTest"]
         },
         {
           "name": "silence-read-before-the-mark",
           "patch": "tests/models/suspended-marks/faults/silence-read-before-the-mark.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["silenceReadBeforeTheMarkTest"]
         },
         {
           "name": "old-end-hits-the-next-mark",
           "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["endAfterTwoQuietLossesTest"]
-        },
-        {
-          "name": "empty-look-proves-an-end",
-          "patch": "tests/models/suspended-marks/faults/empty-look-proves-an-end.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["emptyLookEndsNothingTest", "lateFirstMarkTest"]
-        },
-        {
-          "name": "old-connection-comes-back",
-          "patch": "tests/models/suspended-marks/faults/old-connection-comes-back.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["lateFirstMarkAfterTheEndIsGoneTest"]
+          "violates": "holdsAtEachStep",
+          "tests": ["endAfterAQuietLossTest"]
         },
         {
           "name": "answer-without-the-id",
           "patch": "tests/models/suspended-marks/faults/answer-without-the-id.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["answerWithoutTheIdTest"]
         },
         {
           "name": "end-without-its-condition",
           "patch": "tests/models/suspended-marks/faults/end-without-its-condition.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["endWithoutItsConditionTest"]
         },
         {
           "name": "end-judged-before-the-key",
           "patch": "tests/models/suspended-marks/faults/end-judged-before-the-key.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["endJudgedBeforeTheKeyTest"]
         },
         {
           "name": "end-before-the-agent-has-signed-in",
           "patch": "tests/models/suspended-marks/faults/end-before-the-agent-has-signed-in.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["endBeforeTheAgentHasSignedInTest"]
         },
         {
           "name": "freeze-by-an-old-process",
           "patch": "tests/models/suspended-marks/faults/freeze-by-an-old-process.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["freezeByAnOldProcessTest"]
         },
         {
           "name": "owner-only-hears-its-reader",
           "patch": "tests/models/suspended-marks/faults/owner-only-hears-its-reader.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["ownerOnlyHearsItsReaderTest"]
         },
         {
           "name": "owed-end-is-dropped",
           "patch": "tests/models/suspended-marks/faults/owed-end-is-dropped.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["owedEndIsDroppedTest"]
         },
         {
           "name": "suspend-forgets-an-owed-end",
           "patch": "tests/models/suspended-marks/faults/suspend-forgets-an-owed-end.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["suspendForgetsAnOwedEndTest"]
         },
         {
           "name": "older-end-is-left",
           "patch": "tests/models/suspended-marks/faults/older-end-is-left.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["olderEndIsLeftTest"]
         },
         {
           "name": "end-is-not-noted",
           "patch": "tests/models/suspended-marks/faults/end-is-not-noted.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["endSeenBeforeALossTest"]
+          "violates": "holdsAtEachStep",
+          "tests": ["endIsNotNotedTest"]
         },
         {
           "name": "complete-before-the-marks",
           "patch": "tests/models/suspended-marks/faults/complete-before-the-marks.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["completeBeforeTheMarksTest"]
         },
         {
           "name": "mark-of-a-lost-store-counts",
           "patch": "tests/models/suspended-marks/faults/mark-of-a-lost-store-counts.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["completeBeforeTheMarksTest"]
         },
         {
           "name": "record-read-before-the-store",
           "patch": "tests/models/suspended-marks/faults/record-read-before-the-store.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["recordReadBeforeTheStoreTest"]
         },
         {
           "name": "store-is-not-asked-again",
           "patch": "tests/models/suspended-marks/faults/store-is-not-asked-again.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["storeIsNotAskedAgainTest"]
         },
         {
           "name": "starting-agent-is-not-marked-again",
           "patch": "tests/models/suspended-marks/faults/starting-agent-is-not-marked-again.patch",
-          "violates": "holdsInEachRun",
+          "violates": "holdsAtEachStep",
           "tests": ["startingAgentIsNotMarkedAgainTest"]
         },
         {
-          "name": "mark-of-a-suspend-is-written-twice",
-          "patch": "tests/models/suspended-marks/faults/mark-of-a-suspend-is-written-twice.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["oldAnswersFreezeNobodyTest"]
-        },
-        {
-          "name": "repair-is-noted-after-its-write",
-          "patch": "tests/models/suspended-marks/faults/repair-is-noted-after-its-write.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["repairEndedBeforeItIsNotedTest", "repairOfAStartingAgentEndedTest"]
-        },
-        {
-          "name": "open-mark-replaces-the-one-in-force",
-          "patch": "tests/models/suspended-marks/faults/open-mark-replaces-the-one-in-force.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["endOfTheMarkInForceBesideAnOpenOneTest"]
-        },
-        {
-          "name": "end-by-somebody-else-goes-by-its-age",
-          "patch": "tests/models/suspended-marks/faults/end-by-somebody-else-goes-by-its-age.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["operatorsEndOutlastsTheOwnerTest"]
-        },
-        {
-          "name": "earlier-mark-replaces-the-owed-one",
-          "patch": "tests/models/suspended-marks/faults/earlier-mark-replaces-the-owed-one.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["earlierMarkKeepsTheOwedEndTest"]
-        },
-        {
-          "name": "another-end-replaces-the-owed-one",
-          "patch": "tests/models/suspended-marks/faults/another-end-replaces-the-owed-one.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["owedEndTakesThePlaceOfAnotherMarkTest"]
-        },
-        {
-          "name": "end-replaces-one-that-an-answer-waits-for",
-          "patch": "tests/models/suspended-marks/faults/end-replaces-one-that-an-answer-waits-for.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["endThatAnAnswerWaitsForStaysTest"]
-        },
-        {
-          "name": "unknown-answer-needs-no-report",
-          "patch": "tests/models/suspended-marks/faults/unknown-answer-needs-no-report.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["markOfAnUnknownAnswerWaitsForTheReportTest"]
-        },
-        {
-          "name": "another-start-forgets-the-answers",
-          "patch": "tests/models/suspended-marks/faults/another-start-forgets-the-answers.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["answerOutlivesAnotherStartTest"]
-        },
-        {
-          "name": "own-end-counts-as-somebody-elses",
-          "patch": "tests/models/suspended-marks/faults/own-end-counts-as-somebody-elses.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["ownEndThatNobodyHasNotedTest"]
-        },
-        {
-          "name": "given-up-mark-is-written-again",
-          "patch": "tests/models/suspended-marks/faults/given-up-mark-is-written-again.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["givenUpMarkIsNotWrittenAgainTest"]
-        },
-        {
-          "name": "start-without-effect-is-left",
-          "patch": "tests/models/suspended-marks/faults/start-without-effect-is-left.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["startWithoutEffectTest"]
-        },
-        {
-          "name": "report-from-before-the-start-counts",
-          "patch": "tests/models/suspended-marks/faults/report-from-before-the-start-counts.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["reportFromBeforeTheStartTest"]
+          "name": "mark-written-again-under-its-id",
+          "patch": "tests/models/suspended-marks/faults/mark-written-again-under-its-id.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["markWrittenAgainUnderItsIdTest"]
         }
       ],
       "depths": {
@@ -2810,88 +2640,7 @@
             {
               "name": "checks",
               "part": "witness",
-              "members": [
-                "givenUpBeforeItsMark"
-              ]
-            },
-            {
-              "name": "checks-of-losses",
-              "part": "witness",
-              "members": [
-                "frozenAfterTheLoss",
-                "asleepAgainstItsRecord"
-              ]
-            },
-            {
-              "name": "answer-stays-faults",
-              "part": "scripted",
-              "members": [
-                "answer-goes-with-a-missing-mark",
-                "answer-goes-with-the-end-of-another-mark",
-                "agent-rests-beside-an-answer",
-                "suspend-begins-beside-an-answer"
-              ]
-            },
-            {
-              "name": "operator-faults",
-              "part": "scripted",
-              "members": [
-                "operators-end-needs-a-mark",
-                "operators-end-has-to-name-the-mark",
-                "operators-end-counts-twice",
-                "operators-end-is-not-noted"
-              ]
-            },
-            {
-              "name": "operator-answer-faults",
-              "part": "scripted",
-              "members": [
-                "own-end-keeps-the-operators-reason",
-                "operators-end-at-rest-is-left",
-                "second-end-names-no-mark",
-                "own-end-takes-a-new-id",
-                "saved-end-stops-no-suspend"
-              ]
-            },
-            {
-              "name": "restore-faults",
-              "part": "scripted",
-              "members": [
-                "record-alone-ends-a-mark",
-                "sleep-against-the-record-is-left",
-                "complete-before-the-comparison",
-                "end-before-the-comparison"
-              ]
-            },
-            {
-              "name": "duty-faults",
-              "part": "scripted",
-              "members": [
-                "earlier-mark-replaces-the-owed-one",
-                "another-start-forgets-the-answers",
-                "own-end-counts-as-somebody-elses",
-                "complete-forgets-an-open-mark"
-              ]
-            },
-            {
-              "name": "restart-faults",
-              "part": "scripted",
-              "members": [
-                "given-up-mark-is-written-again",
-                "start-without-effect-is-left",
-                "report-from-before-the-start-counts",
-                "complete-while-the-runtime-is-silent"
-              ]
-            },
-            {
-              "name": "owner-gone-faults",
-              "part": "scripted",
-              "members": [
-                "nothing-waits-under-an-owner-that-is-gone",
-                "no-role-mail-under-an-owner-that-is-gone",
-                "owner-that-is-back-waits-for-its-records",
-                "operator-writes-nothing-over-an-end"
-              ]
+              "members": ["bothMarkOneSuspend", "frozenAfterTheLoss"]
             },
             {
               "name": "mark-faults",
@@ -2899,7 +2648,7 @@
               "members": [
                 "answer-without-the-id",
                 "freeze-by-an-old-process",
-                "mark-of-a-suspend-is-written-twice",
+                "mark-written-again-under-its-id",
                 "starting-agent-is-not-marked-again"
               ]
             },
@@ -2922,49 +2671,6 @@
                 "owed-end-is-dropped",
                 "suspend-forgets-an-owed-end"
               ]
-            },
-            {
-              "name": "record-faults",
-              "part": "scripted",
-              "members": [
-                "repair-is-noted-after-its-write",
-                "open-mark-replaces-the-one-in-force",
-                "end-by-somebody-else-goes-by-its-age",
-                "found-mark-ends-without-a-report"
-              ]
-            },
-            {
-              "name": "damage-faults",
-              "part": "scripted",
-              "members": [
-                "damaged-mark-ends-without-a-report",
-                "damaged-mark-keeps-no-role",
-                "damaged-mark-says-that-nothing-waits",
-                "end-by-somebody-else-is-left"
-              ]
-            },
-            {
-              "name": "save-faults",
-              "part": "scripted",
-              "members": [
-                "new-mark-forgets-the-end-under-it",
-                "save-over-a-changed-record"
-              ]
-            },
-            {
-              "name": "answered-end-faults",
-              "part": "scripted",
-              "members": [
-                "another-end-replaces-the-owed-one",
-                "end-replaces-one-that-an-answer-waits-for",
-                "unknown-answer-needs-no-report",
-                "answer-is-heard-by-nobody"
-              ]
-            },
-            {
-              "name": "late-write-faults",
-              "part": "scripted",
-              "members": ["empty-look-proves-an-end", "old-connection-comes-back", "late-mark-is-left", "stale-mark-starts-the-agent"]
             },
             {
               "name": "loss-faults",
@@ -2992,9 +2698,9 @@
             "workers": 4,
             "heap": "4G",
             "timeouts": {
-              "hold": "90m",
-              "witness": "15m",
-              "fault": "2m",
+              "hold": "170m",
+              "witness": "10m",
+              "fault": "10m",
               "transpile": "8m"
             }
           }

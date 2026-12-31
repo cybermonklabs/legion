@@ -133,48 +133,37 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		seen[file] = true
 		unique = append(unique, file)
 	}
-	passed, ran := make([]bool, len(unique)), make(chan struct{})
-	runFiles := func(s *session) error {
-		defer close(ran)
-		runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
-			file := unique[i]
-			out, seed := settings.run(ctx, s, m, tree, file, "")
-			bounds := "file=" + file + " samples=" + settings.samples
-			return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: settings.backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
-		}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(i int, row report.Row, used report.Usage) {
-			passed[i] = row.Verdict.Status == verdict.Pass
-			s.time(m.ID, "test", row.Bounds, row.Elapsed, used)
-			s.record(row)
-		})
-		return interruptErr(ctx)
-	}
-	runFaults := func(s *session) error {
-		tasks := make(faultTasks)
-		for _, f := range m.TestStageFaults(s.options.Depth) {
-			tasks[f.Name] = func(ctx context.Context) []faultCheck {
-				return oneCheck(ctx, func(ctx context.Context) []report.Row {
-					return []report.Row{s.testFault(ctx, m, f, settings, unique, passed, ran)}
-				})
-			}
-		}
-		s.runFaults(ctx, m, tasks, 1, nil)
-		return interruptErr(ctx)
-	}
-	if len(unique) == 1 {
-		return s.overlap(runFiles, runFaults)
-	}
-	if err := runFiles(s); err != nil {
+	passed := make([]bool, len(unique))
+	runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
+		file := unique[i]
+		out, seed := settings.run(ctx, s, m, tree, file, "")
+		bounds := "file=" + file + " samples=" + settings.samples
+		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: settings.backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
+	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(i int, row report.Row, used report.Usage) {
+		passed[i] = row.Verdict.Status == verdict.Pass
+		s.time(m.ID, "test", row.Bounds, row.Elapsed, used)
+		s.record(row)
+	})
+	if err := interruptErr(ctx); err != nil {
 		return err
 	}
-	return runFaults(s)
+	tasks := make(faultTasks)
+	for _, f := range m.TestStageFaults(s.options.Depth) {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
+			return oneCheck(ctx, func(ctx context.Context) []report.Row {
+				return []report.Row{s.testFault(ctx, m, f, settings, unique, passed)}
+			})
+		}
+	}
+	s.runFaults(ctx, m, tasks, 1, nil)
+	return interruptErr(ctx)
 }
 
-func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fault, settings quintTestRun, files []string, passed []bool, ran <-chan struct{}) report.Row {
+func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fault, settings quintTestRun, files []string, passed []bool) report.Row {
 	match := "^(" + strings.Join(f.Tests, "|") + ")$"
 	bounds := func(file string) string { return "file=" + file + " match=" + match + " samples=" + settings.samples }
 	row := report.Row{Model: m.ID, Property: f.Violates, Fault: f.Name, Stage: "test", Backend: settings.backend, Bounds: bounds("none")}
 	var declaring []string
-	var at []int
 	for i, file := range files {
 		if !slices.ContainsFunc(m.Quint.Tests, func(t string) bool { return filepath.Join(m.Dir, t) == file }) {
 			continue
@@ -184,14 +173,10 @@ func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fa
 			return faultError(row, err.Error())[0]
 		}
 		if runs := manifest.QuintRuns(source); slices.ContainsFunc(f.Tests, func(t string) bool { return runs[t] }) {
-			select {
-			case <-ran:
-				if !passed[i] {
-					return faultError(row, "unpatched tests did not pass: "+file)[0]
-				}
-			default:
+			if !passed[i] {
+				return faultError(row, "unpatched tests did not pass: "+file)[0]
 			}
-			declaring, at = append(declaring, file), append(at, i)
+			declaring = append(declaring, file)
 		}
 	}
 	if len(declaring) == 0 {
@@ -215,12 +200,6 @@ func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fa
 		}
 	}
 	row.Elapsed = checker.Elapsed(outs...)
-	<-ran
-	for n, i := range at {
-		if !passed[i] {
-			return faultError(row, "unpatched tests did not pass: "+declaring[n])[0]
-		}
-	}
 	return row
 }
 

@@ -1,20 +1,13 @@
+The owner writes a mark without asking for the identity of the store again.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -475,7 +475,7 @@
-       // The end of a mark that the record does not name says nothing of this suspend. A mark goes over it only once it is noted, and a
-       // suspend that has no mark yet is given up, since that end comes first.
-       else if (isNews(r, op.mark)) drop(setRecord(x, op.s, { ...owesOthers(r, op.mark), st: if (r.st == "suspending") "running" else r.st }), p)
--      else if (store == 0 or store != x.ids.get("marks")) drop(x, p)
-+      else if (store == 0) drop(x, p)
-       else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(owesFor(x, op.s, left, op.mark), p)
-       else if (r.st == "suspending" and endId(r) == 0 and r.drains and not(r.asks)) drop(setRecord(x, op.s, { ...r, asks: true }), p)
-       else if (r.open > 0 and r.openStore == store)
-@@ -485,7 +485,7 @@
-     } else if (op.verdict == "rest") drop(if (op.isStale) x else restsFor(x, op.s), p)
-     else if (op.at == 2) {
-       val isLate = op.n != x.ids.get("marks")
--      if (op.n == CLOSED or (op.verdict == "mark" and not(isLate) and store != op.n)) drop(x, p)
-+      if (op.n == CLOSED) drop(x, p)
-       else if (op.mark.rev != x.marks.get(op.s).rev)
-         drop(if (op.verdict == "mark" and op.mark.st == "missing") withoutMark(x, op, store) else x, p)
+@@ -243,8 +243,7 @@
+     } else if (op.at == 2) {
+       val isReached = op.n == x.ids.get("marks")
+       val isRefused = not(isReached) or op.mark.rev != x.marks.get(op.s).rev
+-      if (op.verdict != "end" and store != x.ids.get("marks")) drop(x, p)
+-      else if (isRefused)
++      if (isRefused)
+         drop(if (isReached and op.verdict == "again" and op.mark.st == "missing") writtenAs(x, op, store) else x, p)
        else if (op.verdict == "end") go(putEnded(x, op.s, op.mark, "resumed"), p, op)
+       else if (op.verdict == "first") drop(putStands(x, op.s, op.id, op.gen, op.isTold), p)

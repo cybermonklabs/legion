@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,67 +25,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type managementProject struct {
-	name    string
-	serving testserver.TestServerOptions
-}
-
-var (
-	listedProject = managementProject{name: "a project the parent-status rule lists, with issue-create enforcement off",
-		serving: testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject}, IssueCreateScope: false}}
-	unlistedProject = managementProject{name: "a project the parent-status rule does not list, with issue-create enforcement off",
-		serving: testserver.TestServerOptions{IssueCreateScope: false}}
-	managementProjects = []managementProject{listedProject, unlistedProject}
-)
-
-type managementWriter struct {
-	name    string
-	as      apitest.LegionCredential
-	allowed bool
-}
-
-func unprovenArchitect(rig *testserver.LegionStatusRig) managementWriter {
-	return managementWriter{name: "an unproven session naming the architect on the shared token",
-		as: apitest.LegionCredential{Send: rig.Bearer("agent-token", map[string]any{"kind": "session", "id": apitest.ChildStatusArchitect})}}
-}
-
 const (
 	controllerOfAnotherProject = "the controller of another project"
 )
 
-func managementWriters(t *testing.T, rig *testserver.LegionStatusRig) []managementWriter {
+func managementWriters(t *testing.T, rig *testserver.LegionStatusRig) []apitest.ManagementWriter {
 	t.Helper()
 	return baseWriters(t, rig, false)
 }
 
-func baseWriters(t *testing.T, rig *testserver.LegionStatusRig, managingArchitect bool) []managementWriter {
+func baseWriters(t *testing.T, rig *testserver.LegionStatusRig, managingArchitect bool) []apitest.ManagementWriter {
 	t.Helper()
-	return []managementWriter{
-		unprovenArchitect(rig),
-		{name: "the proven managing architect", as: rig.ProvenSession(t, apitest.ChildStatusArchitect), allowed: managingArchitect},
-		{name: "a person", as: rig.Credential(t, "a personal token holding person"), allowed: true},
-		{name: "the project's controller", as: rig.ProvenSession(t, childStatusController), allowed: true},
+	return []apitest.ManagementWriter{
+		testserver.UnprovenArchitect(rig),
+		{Name: "the proven managing architect", As: rig.ProvenSession(t, apitest.ChildStatusArchitect), Allowed: managingArchitect},
+		{Name: "a person", As: rig.Credential(t, "a personal token holding person"), Allowed: true},
+		{Name: "the project's controller", As: rig.ProvenSession(t, apitest.ChildStatusController), Allowed: true},
 	}
 }
 
-func treeWriters(t *testing.T, rig *testserver.LegionStatusRig, managingArchitect bool) []managementWriter {
+func treeWriters(t *testing.T, rig *testserver.LegionStatusRig, managingArchitect bool) []apitest.ManagementWriter {
 	t.Helper()
 	return append(baseWriters(t, rig, managingArchitect),
-		managementWriter{name: "the proven architect of another tree", as: rig.ProvenSession(t, apitest.ArchitectOfAnotherTree)},
-		managementWriter{name: "a proven implementer published on the root, no architect", as: rig.ProvenSession(t, apitest.ImplementerOfTheRoot)},
-		managementWriter{name: "the proven holder of the child's task, by claim and works_step alone", as: rig.ProvenSession(t, apitest.TaskHolderOfTheChild)},
-		managementWriter{name: controllerOfAnotherProject, as: rig.BrokerCredential(t, controllerOfAnotherProject, func(answer *ciphertoken.Introspection) {
-			answer.Session = childStatusController
+		apitest.ManagementWriter{Name: "the proven architect of another tree", As: rig.ProvenSession(t, apitest.ArchitectOfAnotherTree)},
+		apitest.ManagementWriter{Name: "a proven implementer published on the root, no architect", As: rig.ProvenSession(t, apitest.ImplementerOfTheRoot)},
+		apitest.ManagementWriter{Name: "the proven holder of the child's task, by claim and works_step alone", As: rig.ProvenSession(t, apitest.TaskHolderOfTheChild)},
+		apitest.ManagementWriter{Name: controllerOfAnotherProject, As: rig.BrokerCredential(t, controllerOfAnotherProject, func(answer *ciphertoken.Introspection) {
+			answer.Session = apitest.ChildStatusController
 			answer.Projects = []string{apitest.LegionOtherProject}
 		})},
 	)
 }
 
 var (
-	rootOnly               = apitest.TreeShape{}
-	workingChild           = apitest.TreeShape{Child: "in_progress"}
-	closedChild            = apitest.TreeShape{Child: "done"}
-	wholeTree              = apitest.TreeShape{Child: "in_progress", Whole: true}
 	twoTreesOfOneArchitect = apitest.TreeShape{Child: "in_progress", Whole: true, SharedArchitect: true}
 )
 
@@ -149,27 +123,27 @@ type rigCase struct {
 	run  func(t *testing.T, rig *testserver.LegionStatusRig)
 }
 
-func requireManagementWrites(t *testing.T, project managementProject, writers func(*testing.T, *testserver.LegionStatusRig) []managementWriter, writes []managementWrite, also ...rigCase) {
+func requireManagementWrites(t *testing.T, project testserver.ManagementProject, writers func(*testing.T, *testserver.LegionStatusRig) []apitest.ManagementWriter, writes []managementWrite, also ...rigCase) {
 	t.Helper()
-	t.Run(project.name, func(t *testing.T) {
+	t.Run(project.Name, func(t *testing.T) {
 		t.Parallel()
-		rig := provenSessionsRigOn(t, project.serving)
+		rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 		for _, extra := range also {
 			t.Run(extra.name, func(t *testing.T) { extra.run(t, rig) })
 		}
 		each := writers(t, rig)
 		for _, write := range writes {
 			for _, writer := range each {
-				t.Run(write.name+"/"+writer.name, func(t *testing.T) {
+				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
 					tree := rig.ManagedTree(t, write.shape)
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
-					response := write.send(t, rig, writer.as, tree)
-					if !writer.allowed {
+					response := write.send(t, rig, writer.As, tree)
+					if !writer.Allowed {
 						requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
 						requireChildStatusUnchanged(t, rig, before, tree.Keys()...)
 						return
 					}
-					apitest.RequireTaken(t, write.name+" by "+writer.name, response, http.StatusOK)
+					apitest.RequireTaken(t, write.name+" by "+writer.Name, response, http.StatusOK)
 					write.after(t, testserver.RuleRig{Database: rig.Database}, tree)
 				})
 			}
@@ -185,7 +159,7 @@ func requireManagementWrites(t *testing.T, project managementProject, writers fu
 // works_step alone) and the controller of another project are each refused 403
 // STATUS_WRITE_NOT_PERMITTED, changing no issue or event, when they clear a Legion child's parent
 // on either PATCH route, unlink the open children of a Legion root through either status-change
-// route, move the child under the root of another Legion tree, or move it under the root of
+// route or the state PUT, move the child under the root of another Legion tree, or move it under the root of
 // another tree the same architect manages; a person and the project's proven controller make each
 // write.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t *testing.T) {
@@ -216,25 +190,29 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t
 		read.RequireIssue(t, tree.Child, "in_progress", tree.Other)
 	}
 	writes := []managementWrite{
-		{name: "clear on PATCH /api/v1", shape: wholeTree, send: clearParent("v1"), after: cleared},
-		{name: "clear on PATCH /api/v2", shape: wholeTree, send: clearParent("v2"), after: cleared},
-		{name: "unlink_children on POST /api/v1 status-change", shape: wholeTree, after: unlinked,
+		{name: "clear on PATCH /api/v1", shape: apitest.WholeTree, send: clearParent("v1"), after: cleared},
+		{name: "clear on PATCH /api/v2", shape: apitest.WholeTree, send: clearParent("v2"), after: cleared},
+		{name: "unlink_children on POST /api/v1 status-change", shape: apitest.WholeTree, after: unlinked,
 			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 				return as.Send(t, http.MethodPost, apitest.LegionStatusChangePath(tree.Root), map[string]any{"status": "in_progress", "unlink_children": true})
 			}},
-		{name: "unlink_children on PATCH /api/v2", shape: wholeTree, after: unlinked,
+		{name: "unlink_children on PATCH /api/v2", shape: apitest.WholeTree, after: unlinked,
 			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 				return as.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Root, map[string]any{"status": "in_progress", "unlink_children": true})
 			}},
-		{name: "transfer away on PATCH /api/v1", shape: wholeTree, send: away("v1"), after: movedAway},
-		{name: "transfer away on PATCH /api/v2", shape: wholeTree, send: away("v2"), after: movedAway},
+		{name: "unlink_children on PUT /api/v2 state", shape: apitest.WholeTree, after: unlinked,
+			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
+				return as.Send(t, http.MethodPut, apitest.IssueStatePath(tree.Root), map[string]any{"state": "in_progress", "unlink_children": true})
+			}},
+		{name: "transfer away on PATCH /api/v1", shape: apitest.WholeTree, send: away("v1"), after: movedAway},
+		{name: "transfer away on PATCH /api/v2", shape: apitest.WholeTree, send: away("v2"), after: movedAway},
 		{name: "transfer to another tree of the same architect on PATCH /api/v2", shape: twoTreesOfOneArchitect, send: away("v2"), after: movedAway},
 	}
-	projects := append(slices.Clone(managementProjects), managementProject{
-		name: "a project the parent-status rule does not list, with issue-create enforcement on", serving: testserver.TestServerOptions{IssueCreateScope: true},
+	projects := append(slices.Clone(testserver.ManagementProjects), testserver.ManagementProject{
+		Name: "a project the parent-status rule does not list, with issue-create enforcement on", Serving: testserver.TestServerOptions{IssueCreateScope: true},
 	})
 	for _, project := range projects {
-		requireManagementWrites(t, project, func(t *testing.T, rig *testserver.LegionStatusRig) []managementWriter {
+		requireManagementWrites(t, project, func(t *testing.T, rig *testserver.LegionStatusRig) []apitest.ManagementWriter {
 			return treeWriters(t, rig, false)
 		}, writes)
 	}
@@ -255,10 +233,6 @@ func statusManagementWrites(shape apitest.TreeShape, what string, target func(ap
 	return writes
 }
 
-func managedChild(tree apitest.ManagedTree) string { return tree.Child }
-
-func managedRoot(tree apitest.ManagedTree) string { return tree.Root }
-
 func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
 	t.Helper()
 	for _, route := range childStatusRoutes {
@@ -274,7 +248,8 @@ func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
 // whose proven sessions are on, listed under the parent-status rule or not, an unproven session
 // naming the managing architect on the shared token and the proven architect of the Legion root are
 // each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, on every status route
-// (both PATCH routes, both cascades and both marked writes) when they move a working Legion child to
+// (both PATCH routes, both cascades, both marked writes and the state PUT with and without its
+// cascade) when they move a working Legion child to
 // icebox or triage, or the architect's own Legion root to triage or backlog; a person and the
 // project's proven controller make each move.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing.T) {
@@ -284,12 +259,14 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 			t.Helper()
 			read.RequireIssue(t, tree.Child, status, tree.Root)
 			read.RequireIssue(t, tree.Root, "in_progress", "")
+			read.RequireStatusRights(t, tree.Child)
 		}
 	}
 	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
 		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Root, status, "")
+			read.RequireStatusRights(t, tree.Root)
 		}
 	}
 	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute) {
@@ -301,12 +278,12 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 		}
 		read.RequireIssue(t, tree.Child, child, tree.Root)
 	}
-	for _, project := range managementProjects {
+	for _, project := range testserver.ManagementProjects {
 		var writes []managementWrite
-		writes = append(writes, statusManagementWrites(workingChild, "the working child", managedChild, "icebox", moved("icebox"))...)
-		writes = append(writes, statusManagementWrites(workingChild, "the working child", managedChild, model.IssueStatusTriage, moved(model.IssueStatusTriage))...)
-		writes = append(writes, statusManagementWrites(rootOnly, "the root", managedRoot, model.IssueStatusTriage, rootMoved(model.IssueStatusTriage))...)
-		writes = append(writes, statusManagementWrites(workingChild, "the root", managedRoot, "backlog", parked)...)
+		writes = append(writes, statusManagementWrites(apitest.WorkingChild, "the working child", apitest.ManagedChild, "icebox", moved("icebox"))...)
+		writes = append(writes, statusManagementWrites(apitest.WorkingChild, "the working child", apitest.ManagedChild, model.IssueStatusTriage, moved(model.IssueStatusTriage))...)
+		writes = append(writes, statusManagementWrites(apitest.RootOnly, "the root", apitest.ManagedRoot, model.IssueStatusTriage, rootMoved(model.IssueStatusTriage))...)
+		writes = append(writes, statusManagementWrites(apitest.WorkingChild, "the root", apitest.ManagedRoot, "backlog", parked)...)
 		requireManagementWrites(t, project, managementWriters, writes)
 	}
 }
@@ -328,11 +305,11 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerMarksUnfinishedLegionWorkDo
 		t.Helper()
 		read.RequireIssue(t, tree.Root, "done", "")
 	}
-	for _, project := range managementProjects {
-		writes := statusManagementWrites(workingChild, "the working child", managedChild, "done", closed)
-		writes = append(writes, statusManagementWrites(rootOnly, "the root", managedRoot, "done", rootClosed)...)
+	for _, project := range testserver.ManagementProjects {
+		writes := statusManagementWrites(apitest.WorkingChild, "the working child", apitest.ManagedChild, "done", closed)
+		writes = append(writes, statusManagementWrites(apitest.RootOnly, "the root", apitest.ManagedRoot, "done", rootClosed)...)
 		requireManagementWrites(t, project, managementWriters, writes, rigCase{name: "the daemon's completion", run: func(t *testing.T, rig *testserver.LegionStatusRig) {
-			tree := rig.ManagedTree(t, workingChild)
+			tree := rig.ManagedTree(t, apitest.WorkingChild)
 			marked := childStatusRouteNamed(t, "v2 marked write")
 			apitest.RequireTaken(t, "the daemon closes the working child", marked.Write(t, rig, rig.Credential(t, apitest.LegionDaemonToken), tree.Child, "done", false), http.StatusOK)
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, tree.Child, "done", tree.Root)
@@ -354,12 +331,12 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerReopensAClosedLegionChildIn
 		}
 	}
 	reopen := func(version, status string) managementWrite {
-		return managementWrite{name: status + " of a closed child on PATCH /api/" + version, shape: closedChild, after: reopened(status),
+		return managementWrite{name: status + " of a closed child on PATCH /api/" + version, shape: apitest.ClosedChild, after: reopened(status),
 			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 				return as.Send(t, http.MethodPatch, "/api/"+version+"/issues/"+tree.Child, map[string]any{"status": status})
 			}}
 	}
-	for _, project := range managementProjects {
+	for _, project := range testserver.ManagementProjects {
 		requireManagementWrites(t, project, managementWriters, []managementWrite{reopen("v1", "backlog"), reopen("v2", "icebox")})
 	}
 }
@@ -374,7 +351,7 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerReopensAClosedLegionChildIn
 // controller make it.
 func TestWithProvenSessionsTheManagingArchitectParksItsWorkingChild(t *testing.T) {
 	t.Parallel()
-	park := managementWrite{name: "backlog of the working child on PATCH /api/v2", shape: wholeTree,
+	park := managementWrite{name: "backlog of the working child on PATCH /api/v2", shape: apitest.WholeTree,
 		send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 			return as.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "backlog"})
 		},
@@ -382,7 +359,7 @@ func TestWithProvenSessionsTheManagingArchitectParksItsWorkingChild(t *testing.T
 			t.Helper()
 			read.RequireIssue(t, tree.Child, "backlog", tree.Root)
 		}}
-	requireManagementWrites(t, unlistedProject, func(t *testing.T, rig *testserver.LegionStatusRig) []managementWriter {
+	requireManagementWrites(t, testserver.UnlistedProject, func(t *testing.T, rig *testserver.LegionStatusRig) []apitest.ManagementWriter {
 		return treeWriters(t, rig, true)
 	}, []managementWrite{park})
 }
@@ -395,15 +372,15 @@ func TestWithProvenSessionsTheManagingArchitectParksItsWorkingChild(t *testing.T
 func TestWithProvenSessionsTheDaemonStillMakesTheControllersPark(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		project  managementProject
+		project  testserver.ManagementProject
 		statuses []string
-	}{{listedProject, []string{"icebox"}}, {unlistedProject, []string{"icebox", "backlog"}}} {
-		t.Run(row.project.name, func(t *testing.T) {
+	}{{testserver.ListedProject, []string{"icebox"}}, {testserver.UnlistedProject, []string{"icebox", "backlog"}}} {
+		t.Run(row.project.Name, func(t *testing.T) {
 			t.Parallel()
-			rig := provenSessionsRigOn(t, row.project.serving)
+			rig := testserver.ProvenSessionsRigOn(t, row.project.Serving)
 			for _, status := range row.statuses {
 				t.Run(status, func(t *testing.T) {
-					tree := rig.ManagedTree(t, rootOnly)
+					tree := rig.ManagedTree(t, apitest.RootOnly)
 					apitest.RequireTaken(t, "the daemon's "+status+" of the root", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPatch,
 						"/api/v1/issues/"+tree.Root, map[string]any{"status": status}), http.StatusOK)
 					(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, tree.Root, status, "")
@@ -424,7 +401,7 @@ func TestWithProvenSessionsTheDaemonStillMakesTheControllersPark(t *testing.T) {
 // work under its tree.
 func TestWithProvenSessionsAManagingArchitectMovesWorkOnlyInsideItsOwnTree(t *testing.T) {
 	t.Parallel()
-	inside := managementWrite{name: "a move under another child of the root on PATCH /api/v2", shape: wholeTree,
+	inside := managementWrite{name: "a move under another child of the root on PATCH /api/v2", shape: apitest.WholeTree,
 		send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 			return as.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"parent": tree.Sibling})
 		},
@@ -432,11 +409,11 @@ func TestWithProvenSessionsAManagingArchitectMovesWorkOnlyInsideItsOwnTree(t *te
 			t.Helper()
 			read.RequireIssue(t, tree.Child, "in_progress", tree.Sibling)
 		}}
-	for _, project := range managementProjects {
-		requireManagementWrites(t, project, func(t *testing.T, rig *testserver.LegionStatusRig) []managementWriter {
+	for _, project := range testserver.ManagementProjects {
+		requireManagementWrites(t, project, func(t *testing.T, rig *testserver.LegionStatusRig) []apitest.ManagementWriter {
 			return treeWriters(t, rig, true)
 		}, []managementWrite{inside}, rigCase{name: "the managing architect takes work that is no Legion work", run: func(t *testing.T, rig *testserver.LegionStatusRig) {
-			tree := rig.ManagedTree(t, wholeTree)
+			tree := rig.ManagedTree(t, apitest.WholeTree)
 			outside := rig.Issue(t, nil, "", "todo")
 			apitest.RequireTaken(t, "the architect's take of an issue that is no Legion work", rig.ProvenSession(t, apitest.ChildStatusArchitect).Send(t, http.MethodPatch,
 				"/api/v2/issues/"+outside, map[string]any{"parent": tree.Sibling}), http.StatusOK)
@@ -456,9 +433,9 @@ func TestWithProvenSessionsAManagingArchitectMovesWorkOnlyInsideItsOwnTree(t *te
 // bounds it.
 func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing.T) {
 	t.Parallel()
-	serving := unlistedProject.serving
+	serving := testserver.UnlistedProject.Serving
 	hold := holdIssueLoad(t, &serving)
-	rig := provenSessionsRigOn(t, serving)
+	rig := testserver.ProvenSessionsRigOn(t, serving)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	middle := rig.Issue(t, nil, root, "todo")
@@ -546,13 +523,13 @@ func TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee(t
 // which fails the row, or on its backend queueing behind the clear; no clock bounds it.
 func TestTurningOnProvenSessionsWaitsForAWriteJudgedWithProofOff(t *testing.T) {
 	t.Parallel()
-	serving := unlistedProject.serving
+	serving := testserver.UnlistedProject.Serving
 	serving.Settle = time.Hour
 	hold := holdIssueLoad(t, &serving)
 	rig := testserver.NewLegionStatusRigOn(t, serving)
-	tree := rig.ManagedTree(t, workingChild)
-	second := rig.ManagedTree(t, workingChild)
-	shared := unprovenArchitect(rig).as
+	tree := rig.ManagedTree(t, apitest.WorkingChild)
+	second := rig.ManagedTree(t, apitest.WorkingChild)
+	shared := testserver.UnprovenArchitect(rig).As
 	enabler, pid := testserver.OneConnectionHandler(t, rig.Deps)
 	var running sync.WaitGroup
 	testcleanup.Add(t, func() {
@@ -599,7 +576,7 @@ func TestTurningOnProvenSessionsWaitsForAWriteJudgedWithProofOff(t *testing.T) {
 // the row, or on its backend queueing behind the park; no clock bounds it.
 func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	t.Parallel()
-	serving := unlistedProject.serving
+	serving := testserver.UnlistedProject.Serving
 	serving.Settle = time.Hour
 	hold := holdIssueLoad(t, &serving)
 	rig := testserver.NewLegionStatusRigOn(t, serving)
@@ -652,11 +629,11 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 // behind the write, which fails the row; no clock bounds it.
 func TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree(t *testing.T) {
 	t.Parallel()
-	serving := unlistedProject.serving
+	serving := testserver.UnlistedProject.Serving
 	serving.Settle = time.Hour
 	hold := holdIssueLoad(t, &serving)
 	rig := testserver.NewLegionStatusRigOn(t, serving)
-	tree := rig.ManagedTree(t, workingChild)
+	tree := rig.ManagedTree(t, apitest.WorkingChild)
 	creator, pid := testserver.OneConnectionHandler(t, rig.Deps)
 	var running sync.WaitGroup
 	testcleanup.Add(t, func() {
@@ -778,11 +755,11 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 	)
 	for _, project := range []struct {
 		name    string
-		project managementProject
-	}{{"listed", listedProject}, {"unlisted", unlistedProject}} {
+		project testserver.ManagementProject
+	}{{"listed", testserver.ListedProject}, {"unlisted", testserver.UnlistedProject}} {
 		t.Run(project.name, func(t *testing.T) {
 			t.Parallel()
-			serving := project.project.serving
+			serving := project.project.Serving
 			serving.Settle = time.Hour
 			rig := testserver.NewLegionStatusRigOn(t, serving)
 			architect := rig.ProvenSession(t, rootArchitect)
@@ -848,12 +825,45 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 								{"worker-on-root", worker},
 								{"manager-of-another-tree", managerActor},
 								{"unrelated-architect", unrelatedActor},
-								{"project-daemon", daemon},
 								{"person", person},
 								{"shared-token-spoof", spoof},
 							} {
 								t.Run(caller.name, func(t *testing.T) {
 									requireRootDisplayRefused(t, rig, newRoot(t), route, caller.as, stage)
+								})
+							}
+							for _, plan := range []struct {
+								name  string
+								tasks []map[string]any
+								held  bool
+								taken bool
+							}{
+								{"no-plan", nil, false, true},
+								{"plan-of-steps", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, false, true},
+								{"plan-of-steps-whose-plan-task-is-held", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, true, false},
+								{"plan-of-tasks", []map[string]any{{"id": "work", "role": "implementer"}}, false, false},
+							} {
+								t.Run("project-daemon/"+plan.name, func(t *testing.T) {
+									root := newRoot(t)
+									if plan.tasks != nil {
+										apitest.RequireTaken(t, "the daemon selects the "+plan.name, daemon.Send(t, http.MethodPut,
+											"/api/"+route.version+"/issues/"+root+"/plans/"+uuid.NewString(),
+											map[string]any{"source": "default", "generation": 1, "tasks": plan.tasks}), http.StatusOK)
+									}
+									if plan.held {
+										workflow := "/api/v2/issues/" + root
+										read := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
+										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
+											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)
+									}
+									if !plan.taken {
+										requireRootDisplayRefused(t, rig, root, route, daemon, stage)
+										return
+									}
+									seq := apitest.IssueLastSeq(t, rig.Database, root)
+									apitest.RequireTaken(t, "the project's daemon sets "+stage, route.Write(t, rig, daemon, root, stage, false), http.StatusOK)
+									requireRootDisplayPatchRecord(t, rig, root, seq, stage, "status", stage, daemonEvent)
 								})
 							}
 							t.Run("root-architect", func(t *testing.T) {

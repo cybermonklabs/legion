@@ -96,7 +96,7 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	r := gateRig{handler: handler, served: served, gate: api.NewGateReader((*api.ServerDepsForTest(served)), nil), github: github, issue: issue.Key, repo: "acme/widgets"}
-	r.head(t, 70, "legion/work", apitest.HeadCommit, nil)
+	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }
 
@@ -107,6 +107,24 @@ func (r gateRig) Pass(t *testing.T, check, commit string) string {
 		t.Fatalf("record a pass of %s at %s: status=%d body=%s", check, commit, response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+}
+
+func (r gateRig) fail(t *testing.T, check, commit string) {
+	t.Helper()
+	if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(check, "fail", commit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+		t.Fatalf("record a fail of %s at %s: status=%d body=%s", check, commit, response.Code, response.Body.String())
+	}
+}
+
+func (r gateRig) push(t *testing.T, number int, branch, before, commit string) {
+	t.Helper()
+	now := time.Now()
+	head := delivery.PullRequestHead{Repo: r.repo, Number: number, HeadRef: branch, HeadSHA: commit, BaseRef: "main", Before: before, EventAt: &now,
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", r.repo, number), CheckedAt: &now}
+	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(r.served).Store.Pool, nil, head); err != nil {
+		t.Fatalf("push %s#%d from %s to %s: %v", r.repo, number, before, commit, err)
+	}
 }
 
 func (r gateRig) holdCIOKCheck(t *testing.T) {
@@ -131,7 +149,7 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	}
 }
 
-func (r gateRig) head(t *testing.T, number int, branch, commit string, mergedAt *time.Time) {
+func (r gateRig) Head(t *testing.T, number int, branch, commit string, mergedAt *time.Time) {
 	t.Helper()
 	r.headIn(t, r.repo, number, branch, commit, mergedAt)
 }
@@ -191,8 +209,11 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 // head the gate reads no run at (not_derived_at, after a push; no_head, an issue with no pull
 // request head) and a read of it there that failed still leave the pull request out, as does a fail of
 // another check beside it, and so does no result once a check of the issue names branches: at the
-// issue's own head, after the one pull request on that check's branch merged. The results route at
-// the head answers no pass of each check the gate fails.
+// issue's own head, after the one pull request on that check's branch merged. A fail at a head that
+// a push replaced, the check's newest result there, keeps the pull request out too, also beside a
+// newer pass at another pull request's head and where another pull request still holds that
+// commit; a fail at another pull request's head, current or replaced by a push, does not.
+// The results route at the head answers no pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
@@ -209,13 +230,13 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			arrange: func(t *testing.T, r gateRig) { r.Pass(t, "k1", apitest.HeadCommit) }},
 		{name: "a pass at an older head", verification: gateBranchCheck, head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
-				r.head(t, 70, gateBranch, apitest.HeadCommit, nil)
+				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				r.Pass(t, "k1", apitest.HeadCommit)
 				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
 			}},
 		{name: "a retracted pass", verification: gateBranchCheck, head: apitest.HeadCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
-				r.head(t, 70, gateBranch, apitest.HeadCommit, nil)
+				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				id := r.Pass(t, "k1", apitest.HeadCommit)
 				if response := apitest.RetractAsPerson(t, r.handler, id, "The run was against the wrong branch."); response.Code != http.StatusCreated {
 					t.Fatalf("retract %s: status=%d body=%s", id, response.Code, response.Body.String())
@@ -223,13 +244,13 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			}},
 		{name: "a pass whose check words moved", verification: gateBranchCheck, head: apitest.HeadCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
-				r.head(t, 70, gateBranch, apitest.HeadCommit, nil)
+				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				r.Pass(t, "k1", apitest.HeadCommit)
 				apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateBranchCheckReworded)
 			}},
 		{name: "a check CI proves, whose run passed at the head", verification: gateBranchCICheck, head: apitest.HeadCommit, want: ready,
 			arrange: func(t *testing.T, r gateRig) {
-				r.head(t, 70, gateBranch, apitest.HeadCommit, nil)
+				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				r.github.Deliver(t, "acme/widgets", apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 			}},
 		{name: "a check whose ci_check names ci-ok, whose ci-ok run at the head proves no check", verification: gateCIJobCheck, head: apitest.HeadCommit,
@@ -261,6 +282,40 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
 					t.Fatalf("record a fail of k1 at %s: status=%d body=%s", apitest.HeadCommit, response.Code, response.Body.String())
 				}
+			}},
+		{name: "a check that names no branch, with no result at the head, whose newest result is a fail at a head a push replaced", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose fail at a head a push replaced is older than a pass at another pull request's head", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
+				r.Pass(t, "k1", ciEachHeadH3)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose newest result is a fail at a head a push replaced that another pull request still holds", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", apitest.HeadCommit, nil)
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose only fail is at another pull request's head", verification: gateCheck,
+			head: apitest.HeadCommit, want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
+				r.fail(t, "k1", ciEachHeadH3)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose only fail is at a head a push replaced on another pull request", verification: gateCheck,
+			head: apitest.HeadCommit, want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
+				r.fail(t, "k1", ciEachHeadH3)
+				r.push(t, 71, "legion/other", ciEachHeadH3, apitest.NewHeadCommit)
 			}},
 		{name: "a check that names no branch with no result at the head, beside one whose result there is a fail", head: apitest.HeadCommit,
 			verification: gateCheck + "\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe gate fails at the pull request's head.\n:::\n",
@@ -305,8 +360,8 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			head:         apitest.NewHeadCommit, number: 71, want: resultsNotPassed, failing: []string{"w1"},
 			arrange: func(t *testing.T, r gateRig) {
 				merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-				r.head(t, 70, gateBranch, apitest.HeadCommit, &merged)
-				r.head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
+				r.Head(t, 70, gateBranch, apitest.HeadCommit, &merged)
+				r.Head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
 				r.Pass(t, "k1", apitest.HeadCommit)
 			}},
 	} {
@@ -344,7 +399,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil)
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
@@ -355,7 +410,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil)
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || !results.Read ||
@@ -395,10 +450,87 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 		for _, nonProving := range row.answers {
 			core.CiGateNoteAbsentForTest(gate, "c1", nonProving)
 		}
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, core.CiGateCiOKAbsentForTest(gate))
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, core.CiGateCiOKAbsentForTest(gate), "acme/widgets")
 		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
 			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
 		}
+	}
+}
+
+// TestTheGateWaivesNoCheckWhoseNewestResultFailed: while no check of the issue names a branch
+// (the INFRA-7964 interim), a check whose read at the head answers no result keeps no pull request
+// out (NoBranchNoResult). A merge of main can leave a manual check with no result at the new head
+// (INFRA-4843, R41). Where the read answers no result, a check whose newest result at the pull
+// request's head or at a head that a push replaced is a failure is not waived: the merge of main
+// does not clear it. Newest is by insertion time (OrderTime), then by id. A retracted failure and
+// one the read does not count are no result, and a result at another pull request's head decides
+// nothing here: a failure there does not hold this pull request, and a newer pass there does not
+// clear this pull request's failure. In each row the check stays in Failing; only the waiver
+// changes. Of two such checks, only the one whose newest result failed loses the waiver, and the
+// proposed list is left as it was. It fails where the gate waives every check with no result at
+// the head.
+func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	former, current, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	pullHeads := map[string]bool{former: true, current: true}
+	result := func(id, verdict, commit string, minutes int) displaymodel.CheckResult {
+		return displaymodel.CheckResult{ID: id, CheckBlockID: "m1", Verdict: verdict, CommitSHA: commit,
+			CreatedAt: at.Add(time.Duration(minutes) * time.Minute)}
+	}
+	retracted := func(r displaymodel.CheckResult) displaymodel.CheckResult {
+		r.Retracted = &model.CheckResultRetracted{}
+		return r
+	}
+	notCounted := func(r displaymodel.CheckResult) displaymodel.CheckResult {
+		r.NotCounted = "this read has no verified evidence for the result's repository and commit"
+		return r
+	}
+	recordedAt := func(r displaymodel.CheckResult, minutes int) displaymodel.CheckResult {
+		r.RecordedAt = at.Add(time.Duration(minutes) * time.Minute)
+		return r
+	}
+	for _, row := range []struct {
+		name    string
+		results []displaymodel.CheckResult
+		waived  bool
+	}{
+		{"no result anywhere", nil, true},
+		{"newest is a failure at a former head", []displaymodel.CheckResult{result("p", "pass", former, 1), result("f", "fail", former, 2)}, false},
+		{"newest is a failure at the head", []displaymodel.CheckResult{result("p", "pass", former, 1), result("f", "fail", current, 2)}, false},
+		{"newest is a pass", []displaymodel.CheckResult{result("f", "fail", former, 1), result("p", "pass", former, 2)}, true},
+		{"newest failure is retracted", []displaymodel.CheckResult{result("p", "pass", former, 1), retracted(result("f", "fail", former, 2))}, true},
+		{"newest failure is not counted", []displaymodel.CheckResult{result("p", "pass", former, 1), notCounted(result("f", "fail", former, 2))}, true},
+		{"newest failure is at another pull request's head", []displaymodel.CheckResult{result("p", "pass", former, 1), result("f", "fail", other, 2)}, true},
+		{"a newer pass at another pull request's head", []displaymodel.CheckResult{result("f", "fail", former, 1), result("p", "pass", other, 2)}, false},
+		{"a failure created first and recorded last", []displaymodel.CheckResult{recordedAt(result("f", "fail", former, 1), 3), result("p", "pass", former, 2)}, false},
+		{"a pass created first and recorded last", []displaymodel.CheckResult{recordedAt(result("p", "pass", former, 1), 3), result("f", "fail", former, 2)}, true},
+		{"at one time, the failure's id is larger", []displaymodel.CheckResult{result("id-2", "fail", former, 1), result("id-1", "pass", former, 1)}, false},
+		{"at one time, the pass's id is larger", []displaymodel.CheckResult{result("id-1", "fail", former, 1), result("id-2", "pass", former, 1)}, true},
+	} {
+		check := displaymodel.CheckBlock{
+			BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: row.results,
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
+		}
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil, "acme/widgets")
+		if !slices.Equal(results.Failing, []string{"m1"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1"}) {
+			t.Fatalf("%s: failing = %v and waived = %v before the results are read, want [m1] in both", row.name, results.Failing, results.NoBranchNoResult)
+		}
+		waived := api.WithoutNewestFailuresForTest([]displaymodel.CheckBlock{check}, results.NoBranchNoResult, pullHeads)
+		if got := slices.Contains(waived, "m1"); got != row.waived {
+			t.Errorf("%s: waived=%t, want %t", row.name, got, row.waived)
+		}
+	}
+	noResult := displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+	two := []displaymodel.CheckBlock{
+		{BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{result("f", "fail", former, 1)}, PassStands: noResult},
+		{BlockID: "m2", When: docs.CheckWhenBeforeMerge, PassStands: noResult},
+	}
+	results, _ := api.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil, "acme/widgets")
+	waived := api.WithoutNewestFailuresForTest(two, results.NoBranchNoResult, pullHeads)
+	if !slices.Equal(results.Failing, []string{"m1", "m2"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1", "m2"}) || !slices.Equal(waived, []string{"m2"}) {
+		t.Errorf("m1 failed at a former head and m2 holds no result: failing = %v, proposed = %v, waived = %v; want [m1 m2], [m1 m2] and [m2]",
+			results.Failing, results.NoBranchNoResult, waived)
 	}
 }
 
@@ -433,8 +565,8 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
-	r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-	r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+	r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+	r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
 	acceptancePlan(t, r, []string{"implementer"}, 1)
 	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, apitest.HeadCommit, apitest.At(15))
 	recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, apitest.NewHeadCommit, apitest.At(15))
@@ -448,7 +580,7 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 		t.Errorf("at the unnamed branch's head the gate answers %+v; want w1 passing", results)
 	}
 	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	r.head(t, 70, partBranch, apitest.HeadCommit, &merged)
+	r.Head(t, 70, partBranch, apitest.HeadCommit, &merged)
 	if results, readiness := r.readinessAt(t, apitest.NewHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the whole issue's head after the part merged the gate answers %+v and the bot reads %+v; want w1 passing and p1 not required", results, readiness)
 	}
@@ -467,9 +599,9 @@ func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
 		"The part's server builds at its head.\n:::\n")
-	r.head(t, 70, partBranch, gatePartHeads[70], nil)
-	r.head(t, 71, wholeBranch, gatePartHeads[71], nil)
-	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
+	r.Head(t, 70, partBranch, gatePartHeads[70], nil)
+	r.Head(t, 71, wholeBranch, gatePartHeads[71], nil)
+	r.Head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
 		run := apitest.CompletedRun(int64(number), "go-checks", "success")
 		if gap && number == 70 {
@@ -496,9 +628,9 @@ func requireGateFailures(t *testing.T, r gateRig, head string, number int, want 
 func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testing.T) {
 	// Not parallel: it compares successive changes to the same stored heads.
 	r := newGateRig(t, gateBranchVerification)
-	r.head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
-	r.head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
-	r.head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
+	r.Head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
+	r.Head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
+	r.Head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
 	r.Pass(t, "w1", apitest.NewHeadCommit)
 	r.Pass(t, "w1", ciEachHeadH3)
 	requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"p1"})
@@ -514,15 +646,15 @@ func TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges(t *
 	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), "delete from pull_request_heads where repo = $1 and number = $2", r.repo, 70); err != nil {
 		t.Fatalf("remove initial fixture head: %v", err)
 	}
-	r.head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
+	r.Head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
 	r.Pass(t, "w1", apitest.NewHeadCommit)
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
-	r.head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
+	r.Head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	r.head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, &merged)
+	r.Head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, &merged)
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
-	r.head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
+	r.Head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
 	requireGateFailures(t, r, ciEachHeadH3, 72, []string{"w1"})
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 }
@@ -530,8 +662,8 @@ func TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges(t *
 func TestTheGateAppliesACheckThatNamesNoBranchInFull(t *testing.T) {
 	// Not parallel: it compares successive results at the same stored head.
 	r := newGateRig(t, gateBranchVerification)
-	r.head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
-	r.head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
+	r.Head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
+	r.Head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
 	requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"p1"})
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, []string{"w1"})
 	response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody("w1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1}))
@@ -671,7 +803,7 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, PassStands: row.answer}
-			got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil)
+			got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil, "acme/widgets")
 			if got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("gate = %+v, want Read %t and failing %v", got, row.read, row.failing)
 			}
@@ -704,7 +836,7 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newGateRig(t, row.verification)
-			r.head(t, 70, partBranch, apitest.HeadCommit, nil)
+			r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
 			r.headIn(t, "acme/gadgets", 9, "legion/GATE-1", apitest.HeadCommit, nil)
 			own, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
 			if err != nil || !slices.Equal(own.Failing, []string{row.check}) {
@@ -767,7 +899,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
 			applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
-			if got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil); !slices.Equal(got.Failing, row.want) {
+			if got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})
@@ -846,8 +978,8 @@ func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	r := newGateRig(t, ":::check{#p1 when=\"after_merge\" branches=\""+partBranch+"\"}\nThe part's merge carries its commit.\n:::\n\n"+
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
-	r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-	r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+	r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+	r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
 	r.Pass(t, "w1", apitest.NewHeadCommit)
 	recordAssigneeGateAcceptance(t, r, apitest.HeadCommit)
 	if results, readiness := r.readinessAt(t, apitest.HeadCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
@@ -865,8 +997,8 @@ func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 	t.Run("after merge part shares the whole issue head", func(t *testing.T) {
 		r := newGateRig(t, ":::check{#p1 when=\"after_merge\" branches=\""+partBranch+"\"}\nThe part merges.\n:::\n\n"+
 			":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
-		r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-		r.head(t, 71, wholeBranch, apitest.HeadCommit, nil)
+		r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+		r.Head(t, 71, wholeBranch, apitest.HeadCommit, nil)
 		r.Pass(t, "w1", apitest.HeadCommit)
 		for _, row := range []struct {
 			number int
@@ -882,9 +1014,9 @@ func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 		r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 			":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
 		merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-		r.head(t, 70, partBranch, apitest.HeadCommit, &merged)
-		r.head(t, 73, partBranch, ciEachHeadH3, nil)
-		r.head(t, 71, wholeBranch, apitest.HeadCommit, nil)
+		r.Head(t, 70, partBranch, apitest.HeadCommit, &merged)
+		r.Head(t, 73, partBranch, ciEachHeadH3, nil)
+		r.Head(t, 71, wholeBranch, apitest.HeadCommit, nil)
 		r.Pass(t, "w1", apitest.HeadCommit)
 		for _, row := range []struct {
 			number int
@@ -899,8 +1031,8 @@ func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 	})
 	t.Run("branch subject belongs to the other pull request", func(t *testing.T) {
 		r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n")
-		r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-		r.head(t, 71, wholeBranch, apitest.HeadCommit, nil)
+		r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+		r.Head(t, 71, wholeBranch, apitest.HeadCommit, nil)
 		for _, row := range []struct {
 			number int
 			want   []string
@@ -927,7 +1059,7 @@ func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n")
-			r.head(t, 70, partBranch, apitest.NewHeadCommit, nil)
+			r.Head(t, 70, partBranch, apitest.NewHeadCommit, nil)
 			r.headIn(t, row.repo, row.number, wholeBranch, apitest.HeadCommit, nil)
 			r.Pass(t, "p1", apitest.HeadCommit)
 			got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
@@ -948,7 +1080,7 @@ func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 	t.Run("requested pull request is merged", func(t *testing.T) {
 		r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n")
 		merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-		r.head(t, 70, partBranch, apitest.HeadCommit, &merged)
+		r.Head(t, 70, partBranch, apitest.HeadCommit, &merged)
 		r.Pass(t, "p1", apitest.HeadCommit)
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
 		if err != nil || !slices.Equal(got.Failing, []string{"p1"}) {
@@ -958,8 +1090,8 @@ func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 	t.Run("a check that names no branch never applies to a pull request on a named branch", func(t *testing.T) {
 		r := newGateRig(t, ":::check{#p1 when=\"after_merge\" branches=\""+partBranch+"\"}\nThe part merges.\n:::\n\n"+
 			":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
-		r.head(t, 70, partBranch, apitest.NewHeadCommit, nil)
-		r.head(t, 71, wholeBranch, ciEachHeadH3, nil)
+		r.Head(t, 70, partBranch, apitest.NewHeadCommit, nil)
+		r.Head(t, 71, wholeBranch, ciEachHeadH3, nil)
 		if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.NewHeadCommit, r.repo, r.base, 70); err != nil || len(got.Failing) != 0 {
 			t.Fatalf("#70 at its current head: got %+v, error %v; want no failures", got, err)
 		}
@@ -1009,7 +1141,7 @@ func newLegacyGateRigServing(t *testing.T, verification string, routes []apitest
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	r := gateRig{handler: handler, served: served, gate: api.NewGateReader((*api.ServerDepsForTest(served)), nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
-	r.head(t, 70, "legion/work", apitest.HeadCommit, nil)
+	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }
 
@@ -1025,7 +1157,7 @@ func TestTheGateAnswerAtAHeadInLegacyMode(t *testing.T) {
 	}{
 		{name: "a check CI proves, whose run passed at the head", verification: gateBranchCICheck, head: apitest.HeadCommit, want: ready,
 			arrange: func(t *testing.T, r gateRig) {
-				r.head(t, 70, gateBranch, apitest.HeadCommit, nil)
+				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				r.legacy.Set("acme/widgets", apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 				r.legacy.Deliver(t, "acme/widgets", 70, apitest.HeadCommit)
 			}},

@@ -29,39 +29,29 @@ const marksConnectUsage = `  --servers is the hub's NATS URLs, comma-separated.
   Exit codes: 0 the store holds what the command is for; 1 a refusal or a failure; 2 usage.
 `
 
-const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] [--look-again-after <duration>] <owner> <session>...
-  ends the suspend of each session named, whose owner does not end it: the session loses the roles
-    that its mark kept, and its owner starts its agent if it still runs. For each it prints the mark
-    that it read, writes the end on the condition that the key is still the same, reads it back and
-    prints what the store holds. A session without a mark gets an end too, since the servers can have
-    lost the mark. Where the store does not take the end, it says so and what the store holds: run it
-    again. It goes on after one that fails, and exits 1 then.
-  Ten seconds after the last write it looks at each key once more. The servers can lose an end without a
-    word, and a mark that was on its way can land in its place. Where a mark stands then, it says that
-    the session is suspended again and exits 1: run it again.
-  --look-again-after is how long after the last write that is.
+const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...
+  ends the mark of each session named, whose owner does not end it: the session loses the roles that
+    the mark kept, and its owner starts its agent if it still runs. For each it prints the mark that
+    it read, writes the end on the condition that the mark is still that one, reads it back and
+    prints what the store holds. One whose mark stands again by then fails. It goes on after one that
+    fails, and exits 1 then.
 ` + marksConnectUsage
 
 const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>
-  says in complete.<owner> that this owner never comes back. Only use it then: from then on a session
-    of the owner without a mark is one that is not suspended, also where the servers have lost its
-    mark. It can lose its roles, and nothing tells any more of mail that waits for it. A mark that
-    stands goes on counting: the command prints each, for marks end. An owner that comes back all the
-    same takes that word away in its first pass, and starts each agent that it has as suspended without
-    its mark. Until then none of its agents can be suspended.
+  writes complete.<owner> for an owner that never comes back, after a loss of the store of marks.
+    Until that key names the present store, every session of the owner keeps its roles, since nobody
+    knows which of them are suspended. Afterwards a session without a mark is one that is not. A mark
+    that stands goes on counting: the command prints each, for marks end.
   --owner-is-gone is required: an owner that still runs writes the key itself, once its marks are
     right.
 ` + marksConnectUsage
 
-const lookAgainAfter = 10 * time.Second
-
 type marksCall struct {
-	program        string
-	words          []string
-	store          *markstore.Store
-	lookAgainAfter time.Duration
-	stdout         io.Writer
-	stderr         io.Writer
+	program string
+	words   []string
+	store   *markstore.Store
+	stdout  io.Writer
+	stderr  io.Writer
 }
 
 func (c marksCall) fail(err error) int {
@@ -84,12 +74,10 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 	tokenFile := flags.String("token-file", "", "the operator's token file")
 	seedFile := flags.String("seed-file", "", "the static user's nkey seed file")
 	inboxPrefix := flags.String("inbox-prefix", "", "the prefix of the reply inboxes")
-	gone, again := false, lookAgainAfter
+	gone := false
 	isComplete := len(words) == 1
 	if isComplete {
 		flags.BoolVar(&gone, "owner-is-gone", false, "the owner never comes back")
-	} else {
-		flags.DurationVar(&again, "look-again-after", again, "how long after the last write each key is looked at once more")
 	}
 	usage := func(problem string) int {
 		fmt.Fprintf(stderr, "%s: %s\n%s", program, problem, usageText)
@@ -110,7 +98,7 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 	case flags.NArg() < len(words), isComplete && flags.NArg() > len(words):
 		return usage("after its flags it takes <" + strings.Join(words, "> <") + ">")
 	}
-	call := marksCall{program: program, words: flags.Args(), lookAgainAfter: again, stdout: stdout, stderr: stderr}
+	call := marksCall{program: program, words: flags.Args(), stdout: stdout, stderr: stderr}
 	conn, err := connectMarks(*servers, *tokenFile, *seedFile, *inboxPrefix)
 	if err != nil {
 		return call.fail(fmt.Errorf("connect: %w", err))
@@ -122,8 +110,8 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 	return act(ctx, call)
 }
 
-func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn, error) {
-	options := []nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.NoReconnect(), nats.ReconnectBufSize(-1)}
+func connectMarks(servers, tokenFile, seedFile, inboxPrefix string, more ...nats.Option) (*nats.Conn, error) {
+	options := append([]nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}, more...)
 	if inboxPrefix == "" && tokenFile != "" {
 		inboxPrefix = natsgrant.OperatorInbox
 	}
@@ -146,68 +134,32 @@ func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn,
 
 func endMarks(ctx context.Context, call marksCall) int {
 	code := 0
-	var ended []string
 	for _, session := range call.words[1:] {
-		if failed := endMark(ctx, call, call.words[0], session); failed != 0 {
-			code = failed
-			continue
-		}
-		ended = append(ended, session)
-	}
-	if len(ended) == 0 {
-		return code
-	}
-	select {
-	case <-time.After(call.lookAgainAfter):
-	case <-ctx.Done():
-		return call.fail(fmt.Errorf("%w. Each end that is shown was written, and nobody has looked at it again", ctx.Err()))
-	}
-	for _, session := range ended {
-		code = max(code, looksAgain(ctx, call, call.words[0], session))
+		code = max(code, endMark(ctx, call, call.words[0], session))
 	}
 	return code
-}
-
-func looksAgain(ctx context.Context, call marksCall, owner, session string) int {
-	reading, err := call.store.Read(ctx, owner, session)
-	if err != nil {
-		return call.fail(fmt.Errorf("the end of %s was written, and its key could not be read again: %w", session, err))
-	}
-	switch standing, _ := reading.Judge(marks.Owners{owner: {}}); {
-	case standing == marks.Stands:
-		return call.fail(fmt.Errorf("%s is suspended again: %s after the end, the store holds %s. Run the command again", session, call.lookAgainAfter, describe(reading)))
-	case standing.Counts():
-		return call.fail(fmt.Errorf("whether %s is suspended again is not known: %s after the end, the store holds %s", session, call.lookAgainAfter, describe(reading)))
-	default:
-		return 0
-	}
 }
 
 func endMark(ctx context.Context, call marksCall, owner, session string) int {
 	reading, err := call.store.Read(ctx, owner, session)
 	if err != nil {
-		return call.fail(fmt.Errorf("%w. Nothing was written: if %s is suspended, it still is", err, session))
+		return call.fail(err)
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
-	if reading.Mark.Data == nil && !reading.Mark.IsUnreadable {
-		fmt.Fprintf(call.stderr, "%s: warning: %s has no mark under this owner. An end is written all the same, for a suspend that its owner's record can still hold: check both names\n", call.program, session)
+	standing, _ := reading.Judge(marks.Owners{owner: {}})
+	switch {
+	case standing == marks.Ended:
+		fmt.Fprintln(call.stdout, "nothing to end")
+		return 0
+	case standing == marks.Absent:
+		return call.fail(fmt.Errorf("%s has no mark under this owner", session))
+	case reading.Mark.Data == nil && !reading.Mark.IsUnreadable:
+		return call.fail(fmt.Errorf("%s has no mark in this store, and complete.%s does not name it: the owner writes its marks again when it starts, and marks complete is for an owner that is gone", session, owner))
 	}
 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
-		return refusedEnd(ctx, call, owner, session, err)
+		return call.fail(err)
 	}
 	return readBack(ctx, call, owner, session)
-}
-
-func refusedEnd(ctx context.Context, call marksCall, owner, session string, refusal error) int {
-	reading, err := call.store.Read(ctx, owner, session)
-	if err != nil {
-		return call.fail(fmt.Errorf("%w. Whether %s is still suspended is not known: %w", refusal, session, err))
-	}
-	state := describe(reading)
-	if standing, _ := reading.Judge(marks.Owners{owner: {}}); standing.Counts() {
-		state += ", and " + session + " is still suspended"
-	}
-	return call.fail(fmt.Errorf("%w. The store has not confirmed this end. It holds %s: run the command again", refusal, state))
 }
 
 func writeComplete(ctx context.Context, call marksCall) int {
@@ -229,11 +181,11 @@ func writeComplete(ctx context.Context, call marksCall) int {
 	if len(entries) == 0 && reading.Complete.Data == nil && !reading.Complete.IsUnreadable {
 		fmt.Fprintf(call.stderr, "%s: warning: the store holds no key of %s. After a loss it holds none of any owner, but a wrong name shows the same: it has to be one of ENVOY_MARK_OWNERS\n", call.program, owner)
 	}
-	if reading.IsOwnerGone() {
+	if reading.IsComplete() {
 		fmt.Fprintln(call.stdout, "nothing to write")
 		return 0
 	}
-	if _, err := call.store.SetOwnerGone(ctx, reading); err != nil {
+	if _, err := call.store.SetComplete(ctx, reading); err != nil {
 		return call.fail(err)
 	}
 	return readBack(ctx, call, owner, "")
@@ -245,22 +197,15 @@ func readBack(ctx context.Context, call marksCall, owner, session string) int {
 		return call.fail(fmt.Errorf("the write was taken, and could not be read back: %w", err))
 	}
 	fmt.Fprintf(call.stdout, "the store holds: %s\n", describe(reading))
-	standing, _ := reading.Judge(marks.Owners{owner: {}})
-	if session == "" && reading.IsOwnerGone() || session != "" && standing == marks.Ended {
-		return 0
+	if standing, _ := reading.Judge(marks.Owners{owner: {}}); session != "" && standing != marks.Ended || session == "" && !reading.IsComplete() {
+		return call.fail(errors.New("the write was taken, and the key does not read back as it was written: another write followed, or the server cannot read it"))
 	}
-	problem := "the write was taken, and the key does not read back as it was written: another write followed, or the server cannot read it"
-	if session != "" && standing.Counts() {
-		problem += ". " + session + " is still suspended: run the command again"
-	}
-	return call.fail(errors.New(problem))
+	return 0
 }
 
 func describe(reading markstore.Reading) string {
 	if reading.Session == "" {
 		switch {
-		case reading.IsOwnerGone():
-			return fmt.Sprintf("complete.%s names this store, %s, for an owner that is gone", reading.Owner, reading.Store)
 		case reading.IsComplete():
 			return fmt.Sprintf("complete.%s names this store, %s", reading.Owner, reading.Store)
 		case reading.Complete.IsUnreadable:

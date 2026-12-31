@@ -10,7 +10,7 @@ var ErrChanged = errors.New("the key has changed since it was read")
 // on which it rests to its answer. Where a write was sent, it can have landed: the caller reads again.
 var ErrReconnected = errors.New("the connection to NATS changed since the read")
 
-// ErrNoMark is wrapped by the error of an End whose Reading found no mark that stands.
+// ErrNoMark is wrapped by the error of an End whose Reading or Look found no mark that stands.
 var ErrNoMark = errors.New("no mark stands to be ended")
 
 // Outage is a failure of NATS or of the store, a full one included. The act can be tried again after

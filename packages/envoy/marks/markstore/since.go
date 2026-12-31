@@ -126,7 +126,7 @@ func (s *Store) walk(ctx context.Context, filter string, at, last uint64) ([]Ent
 			return nil, 0, err
 		}
 		at = stored.Seq
-		if entry, ok := entryOf(stored.Subject, valueOf(stored)); ok {
+		if entry, ok := entryOf(stored.Subject, Value{Data: stored.Data, Revision: stored.Seq}); ok {
 			s.countUndecodable(entry.Value)
 			entries = append(entries, entry)
 		}

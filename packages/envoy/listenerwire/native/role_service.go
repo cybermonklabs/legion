@@ -78,7 +78,7 @@ type RoleServiceCaller struct {
 // route's idempotency_key without that prefix and any other is the route's dedupe_key; or, from a
 // caller of kind dispatch alone, the message id of a second or later kept attempt of that key. The
 // role service holds this rule, since a decoder does not know the caller. Projects is every project
-// that the message names, sorted by their bytes, each once, at most RoleSendProjectsMax. It is no right:
+// that the message names, sorted by their bytes, each once, at most MarkProjectsMax. It is no right:
 // the caller's rights are in Authority alone. The Envelope bytes are carried unchanged; the stored
 // message keeps the envelope's event_id for a caller of kind dispatch alone, and for every other
 // caller the listener makes one, which the answer names.
@@ -479,7 +479,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	}
 	request.PublicationID = r.text("publication_id", RoleServiceTextMaxBytes, true)
 	request.Envelope = readRoleEnvelope(r)
-	request.Projects = readProjects(r, RoleSendProjectsMax)
+	request.Projects = readProjects(r, MarkProjectsMax)
 	request.DeliveryMode = r.word("delivery_mode", roleDeliveryModes)
 	if err := r.failed(); err != nil {
 		return RoleSendRequest{}, err

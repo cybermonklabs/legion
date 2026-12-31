@@ -31,13 +31,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Granted, string, func(withRow bool)) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := func(withRow bool) testnats.GrantedUser {
-		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener)
+		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		if !withRow {
 			dispatch.Subscribe = slices.DeleteFunc(slices.Clone(dispatch.Subscribe), func(entry string) bool {
 				return strings.HasPrefix(entry, natsgrant.ReplyRoot+".dispatch.")
@@ -64,7 +65,7 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectOption) *bus.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)
 	}
@@ -74,7 +75,11 @@ func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectO
 
 func sharedClientAs(t *testing.T, url, seed string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithName(t.Name()+"/dispatch"))...)
+	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's shared client: %v", err)
 	}
@@ -157,7 +162,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 	written := make([]model.Event, count)
 	for i := range written {
 		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}}
 	}
 	return written
 }
@@ -316,7 +321,7 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 		t.Parallel()
 		server, seed, _ := outboxInboxServer(t, machine, false)
 		hold := testnats.StartHandshakeHold(t, server.URL())
-		credential, _, err := natscred.FromEnvironment(testnats.SeedOnly(seed))
+		credential, _, err := natscred.EnvironmentCredential(testnats.SeedOnly(seed)).Option()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -534,7 +539,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 		t.Parallel()
 		const quoted = `outbox"refused-start`
 		server, seed, _ := outboxInboxServer(t, machine, false)
-		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), natsgrant.DispatchOutboxInbox(quoted), nil); err == nil {
+		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(quoted), nil); err == nil {
 			status := path.Status()
 			path.Close()
 			t.Fatalf("dialOutbox under the machine id %q = a reply path reading %+v, want an error refusing its inbox %q before any dial", quoted, status, natsgrant.DispatchOutboxInbox(quoted))
@@ -544,8 +549,8 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 			Env: map[string]string{machineIDSetting: quoted, bus.NkeySeedEnvVar: seed},
 		})
 		process.WaitExit(t, "its boot under a machine id holding a quote")
-		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: resolve boot config"`, machineIDSetting) ||
-			process.logged(`msg="dispatch: connect the outbox's reply path"`) || process.logged(process.listeningLine()) {
+		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: resolve boot config").holding("error", machineIDSetting)) ||
+			process.loggedLine(logLine("dispatch: connect the outbox's reply path")) || process.loggedLine(process.listeningWant()) {
 			t.Fatalf("Dispatch under the machine id %q exited %d; want 1 at its boot config, naming %s, before it dials the outbox or listens:\n%s",
 				quoted, code, machineIDSetting, process.Output.String())
 		}

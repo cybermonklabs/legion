@@ -1,6 +1,7 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { decodeEnvelope } from "./envelope";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { MARK_PROJECTS_MAX } from "./envoy-native-marks";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import { ROLE_HOLDER_STATES, type RoleHolderState } from "./envoy-native-roles";
 import {
@@ -27,7 +28,6 @@ export const ROLE_SEND_VERB = "send";
 /** The part of a reply prefix that keeps the role service's answers apart from a caller's other replies. */
 export const ROLE_REPLY_TOKEN = "roles";
 export const ROLE_LISTENER_CONTEXT_DOMAIN = "envoy-listener-context-v1";
-export const ROLE_SEND_PROJECTS_MAX = 64;
 export const ROLE_SERVICE_REQUEST_MAX_BYTES = 1048576;
 export const ROLE_SERVICE_ANSWER_MAX_BYTES = 16384;
 export const ROLE_SERVICE_TEXT_MAX_BYTES = 4096;
@@ -114,7 +114,7 @@ export interface RoleServiceCaller {
  * since a decoder does not know the caller.
  *
  * `projects` is every project that the message names, sorted by their bytes, each once, at most
- * `ROLE_SEND_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
+ * `MARK_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
  *
  * `envelope` is the message, its bytes carried unchanged. The stored message keeps its `event_id` for
  * a caller of kind `dispatch` alone; for every other caller the listener makes one, and the answer
@@ -450,7 +450,7 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
     publication_id: r.text("publication_id", ROLE_SERVICE_TEXT_MAX_BYTES, true),
     role,
     project,
-    projects: readProjectKeys(r, ROLE_SEND_PROJECTS_MAX),
+    projects: readProjectKeys(r, MARK_PROJECTS_MAX),
     envelope: envelopeValue(r),
     delivery_mode: r.oneOf("delivery_mode", ROLE_DELIVERY_MODES),
     authority: statedAuthority(r, sources),

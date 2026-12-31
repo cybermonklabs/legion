@@ -9,36 +9,17 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AgentTokenUseForTest = agentTokenUse
+var AllowedProjectLoginForTest = AllowedProjectLogin
 
 const AskReadersForTest = askReaders
 
-const AuthBrokerTokenForTest = authBrokerToken
-
-const AuthCookieForTest = authCookie
-
-type AuthCredentialForTest = authCredential
-
 const AuthHeaderForTest = authHeader
-
-const AuthIAPForTest = authIAP
-
-const AuthNoneForTest = authNone
-
-const AuthPersonalTokenForTest = authPersonalToken
-
-const AuthServiceTokenForTest = authServiceToken
-
-const AuthSharedTokenForTest = authSharedToken
 
 func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
 
@@ -46,17 +27,13 @@ type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
 
-type AuthTimeForTest = AuthTime
-
 type AuthTimeKeyForTest = AuthTimeKey
-
-func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
 var AuthTimeObserveForTest = (*AuthTime).Observe
 
-func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
+var AuthTimeSpanForTest = (*AuthTime).Span
 
 func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
@@ -72,21 +49,24 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
-func CallerKindFactsBrowserLateOfForTest(v callerKindFacts) bool { return v.BrowserLate }
+var BrokerUnconfiguredRefusalForTest = BrokerUnconfiguredRefusal
+
+func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
+
+const CredentialBrokerTokenForTest = CredentialBrokerToken
+
+const CredentialPersonalTokenForTest = credentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
 
-var CurrentSessionMoveForTest = CurrentSessionMove
-
+var DetachedFromForTest = DetachedFrom
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
 type ForeignChildOpenForTest = foreignChildOpen
-
-var HidesPathTargetForTest = HidesPathTarget
 
 var HoldLegionIssueToSightForTest = holdLegionIssueToSight
 
@@ -113,15 +93,6 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
-type LoneCRWarnerFieldsForTest struct {
-	Callers *auth.CallerLog
-	Clock   clock.Clock
-}
-
-type MountFieldsForTest struct {
-	Route *ApiRoute
-}
-
 type MountKeyForTest = MountKey
 
 func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
@@ -132,18 +103,8 @@ func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput 
 	return &IssueWaitsInput{field: f.Field, Provided: f.Provided, targets: f.Targets}
 }
 
-var NewLensForTest = NewLens
-
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewLoneCRWarnerForTest(f LoneCRWarnerFieldsForTest) *LoneCRWarner {
-	return &LoneCRWarner{Callers: f.Callers, Clock: f.Clock}
-}
-
-func NewMountForTest(f MountFieldsForTest) *Mount {
-	return &Mount{Route: f.Route}
 }
 
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {
@@ -152,6 +113,10 @@ func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *Parent
 
 func NewParentStatusConflictIssueForTest(f ParentStatusConflictIssueFieldsForTest) *parentStatusConflictIssue {
 	return &parentStatusConflictIssue{Key: f.Key, Relation: f.Relation, Status: f.Status, Title: f.Title, of: f.Of, reason: f.Reason}
+}
+
+func NewRefusedBatchForTest(f RefusedBatchFieldsForTest) *RefusedBatch {
+	return &RefusedBatch{Err: f.Err}
 }
 
 type ParentStatusConflictBodyForTest = ParentStatusConflictBody
@@ -175,21 +140,25 @@ type ParentStatusConflictIssueForTest = parentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-const ProjectPathSessionForTest = ProjectPathSessionForAPI
-
 var ReadCreateParentForTest = readCreateParent
 
 var ReadNoHistoryForTest = ReadNoHistory
 
+type RefusedBatchFieldsForTest struct {
+	Err error
+}
+
 const RelationParentForTest = relationParent
 
+var ReplayedBodyForTest = ReplayedBody
+
 type RouteAnswerForTest = RouteAnswer
+
+func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
 const SearchFallbackKeywordForTest = searchFallbackKeyword
 
 var SeenDescendantsForTest = seenDescendants
-
-var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
@@ -197,9 +166,19 @@ func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.S
 
 type SessionRecordsForTest = sessionRecords
 
+var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
+
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
+
+var SessionRecordsMissForTest = (*sessionRecords).miss
+
+const SessionUseTimeoutForTest = sessionUseTimeout
+
+var MissedRecordReasonForTest = missedRecordReason
+
+var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
 
 func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 
@@ -207,11 +186,13 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = sightClass
+type SightClassForTest = SightClassForAPI
 
 const SightDeploymentForTest = SightDeploymentForAPI
 
 const SightOwnForTest = SightOwnForAPI
+
+func SightRowNounForTest(v *sightRow) string { return v.noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
 
@@ -229,7 +210,7 @@ var ValidateIssueParentForTest = validateIssueParent
 
 var VerifyServiceTokenForTest = verifyServiceToken
 
-var WantsDisplayTreesForTest = WantsDisplayTrees
+var WithoutAuthTimeForTest = WithoutAuthTime
 
 var WriteBlockedByForTest = writeBlockedBy
 

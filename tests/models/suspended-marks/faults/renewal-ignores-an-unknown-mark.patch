@@ -1,6 +1,7 @@
+The read service keeps a list only under a mark that it can see.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -769,7 +769,7 @@
+@@ -484,7 +484,7 @@
      if (op.at == 1) go(x, "renew", { ...op, complete: x.complete.get(op.s) })
      else if (op.at == 2) go(x, "renew", { ...op, mark: x.marks.get(op.s), serial: x.serial })
      else if (op.n != entry.n) drop(x, "renew")

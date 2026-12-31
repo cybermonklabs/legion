@@ -478,11 +478,6 @@ func TestCIPartsDivideTheScriptedFaults(t *testing.T) {
 
 	second["members"] = []string{"one"}
 	f.refused("depths.ci.legs[7].members", "one is already assigned")
-	second["members"] = []string{"two"}
-	f.write(fixtureDir+"/more_test.qnt", "module more_test {\n  run moreTest = true\n}\n")
-	f.model["quint"].(fields)["tests"] = []string{"fixture_test.qnt", "more_test.qnt"}
-	f.refused("depths.ci.legs", "no scripted part runs more_test.qnt: each runs the files that declare its faults' tests")
-	f.model["quint"].(fields)["tests"] = []string{"fixture_test.qnt"}
 	f.depth("ci")["legs"] = legs
 	f.refused("depths.ci.legs", "no scripted part checks two")
 }

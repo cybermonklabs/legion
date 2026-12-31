@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var AdmitCallerForTest = AdmitCaller
 
 const DeliveryCauseExpiryForTest = deliveryCauseExpiry
 
@@ -124,11 +124,9 @@ func DeliveryViewReadingForTest(v *deliveryView) bool { return v.reading }
 
 var DeliveryViewTouchedByForTest = (*deliveryView).touchedBy
 
-var DeployRecorderRowsAllowsForTest = DeployRecorderRows.Allows
+var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
-
-var EventStreamRelayEndLockedForTest = (*EventStreamRelay).endLocked
 
 func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
 
@@ -206,6 +204,10 @@ var PipelinePopulationNarrowedToForTest = pipelinePopulation.narrowedTo
 var ProjectOwnerForTest = ProjectOwner
 
 var ProvesServiceAloneForTest = provesServiceAlone
+
+func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
+
+func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

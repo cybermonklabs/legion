@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,6 +20,7 @@ type issueFold struct {
 	target      string
 	reason      string
 	expectedSeq int64
+	unseen      bool
 }
 
 func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, error) {
@@ -28,14 +28,23 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 		return nil, nil
 	}
 	if input.Status == nil || status != "done" || input.FoldedInto == nil || input.FoldReason == nil {
-		return nil, Errorf(apicode.InvalidIssue, "a fold requires status done, folded_into and fold_reason")
+		leftOut := ""
+		switch {
+		case input.Status == nil:
+			leftOut = "status"
+		case input.FoldedInto == nil:
+			leftOut = "folded_into"
+		case input.FoldReason == nil:
+			leftOut = "fold_reason"
+		}
+		return nil, InputErrorf(leftOut, apicode.InvalidIssue, "a fold requires status done, folded_into and fold_reason")
 	}
 	target, reason := *input.FoldedInto, strings.TrimSpace(pmdoc.LineFeeds(*input.FoldReason))
 	if target == issue || !text.IsIssueKey(target) || reason == "" {
 		return nil, Errorf(apicode.InvalidIssue, "folded_into must name another issue and fold_reason must not be blank")
 	}
 	if input.ExpectedSeq == nil || *input.ExpectedSeq < 1 {
-		return nil, Errorf(apicode.InvalidIssue, "a fold requires expected_sequence from the child's read")
+		return nil, InputErrorf("expected_sequence", apicode.InvalidIssue, "a fold requires expected_sequence from the child's read")
 	}
 	if input.Title != nil || input.Rank != nil || input.Labels != nil || input.LabelsAdd != nil ||
 		input.Priority != nil || input.Route != nil || input.ExternalLinks != nil || input.Assignee != nil ||
@@ -47,15 +56,20 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 	return &issueFold{target: target, reason: reason, expectedSeq: *input.ExpectedSeq}, nil
 }
 
+const foldTargetNotFoundText = "fold target %s not found"
+
+func (fold issueFold) seesTarget(ctx context.Context, q Queryer, writer IssueWriter) (bool, error) {
+	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{fold.target})
+	return visible[fold.target], err
+}
+
 func (fold issueFold) verifyTarget(ctx context.Context, q Queryer, writer IssueWriter) error {
-	found, err := readDependencyKeys(ctx, q, []string{fold.target})
+	sees, err := fold.seesTarget(ctx, q, writer)
 	if err != nil {
 		return err
 	}
-	target := found[0]
-	if target.project == "" || !ReferenceSeen(ctx)(target.project) ||
-		(writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), target.project, target.private)) {
-		return Errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
+	if fold.unseen || !sees {
+		return Errorf(apicode.InvalidIssue, foldTargetNotFoundText, fold.target)
 	}
 	return nil
 }

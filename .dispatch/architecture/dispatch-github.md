@@ -3,8 +3,12 @@ title: Dispatch GitHub integration
 parent: dispatch-server
 depends_on:
   clock: build
+  contracts: build
+  dispatch-api: build
   dispatch-auth: build
+  dispatch-issues: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
   dispatch-store: build
   dispatch-text: build
@@ -19,7 +23,6 @@ paths:
   - packages/envoy/internal/dispatch/api/github
   - packages/envoy/internal/dispatch/api/apicode/github_codes.go
   - packages/envoy/internal/dispatch/api/apicode/github_conditions.go
-  - packages/envoy/dispatchwire/github
   - packages/envoy/dispatchwire/events/github.go
   - packages/envoy/cmd/dispatch/settings_github.go
   - packages/envoy/cmd/dispatch/settings_github_test.go

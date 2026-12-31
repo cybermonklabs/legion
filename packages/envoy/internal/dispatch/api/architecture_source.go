@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -10,13 +11,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `order by project_key, id`)
+	seen, arguments := core.ProjectRowsSeen(r.Context(), "project_key")
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where true`+seen+` order by project_key, id`, arguments...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -67,7 +69,11 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) { return architecture.ScanSource(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
+		source, err := architecture.ScanSource(row)
+		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+		return source, err
+	})
 }
 
 type putArchitectureSourceInput struct {
@@ -151,8 +157,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": false},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -169,23 +175,34 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.Deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	token, err := s.Deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	if _, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	return check.InstallationID, nil
 }
 
-func sourceAccessError(err error) error {
-	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-		return core.Errorf(apicode.SourceAccess, "%s", err.Error())
+func (s *server) sourceAccessError(ctx context.Context, err error, repo, branch string) error {
+	words := architecture.AccessWords(err)
+	if words == "" {
+		return err
 	}
-	return err
+	s.logSourceAccess(ctx, err)
+	return core.Errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
+}
+
+func (s *server) logSourceAccess(ctx context.Context, err error) {
+	s.Log().Warn("dispatch: GitHub refused a source's access check",
+		append([]any{"code", apicode.SourceAccess.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+}
+
+func sourceAccessMessage(words, repo, branch string) string {
+	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
 }
 
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +237,7 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		key, repo))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeSourceNotFound(w, r, key, repo)
+			s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -230,8 +247,8 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": true},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source, Deleted: true},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -258,11 +275,12 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case err == nil:
 		core.WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
-		writeSourceNotFound(w, r, key, repo)
+		s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 	case source.Project == "":
 		s.WriteHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		core.WriteError(w, r, apicode.SourceAccess, err.Error())
+		s.logSourceAccess(r.Context(), err)
+		core.WriteError(w, r, apicode.SourceAccess, sourceAccessMessage(architecture.AccessWords(err), repo, source.Branch))
 	default:
 		core.WriteJSON(w, http.StatusOK, source)
 	}
@@ -296,7 +314,7 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	key := r.PathValue("key")
 	results, err := s.Deps.Architecture.SyncProject(r.Context(), key)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		core.WriteError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
+		s.WriteHandlerError(w, r, projectSourceMissingError(key))
 		return nil, false
 	}
 	if err != nil {
@@ -314,12 +332,11 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	err := sourceNotFoundError(key, repo)
-	core.WriteError(w, r, err.Code, err.Message)
+func projectSourceMissingError(key string) *apicode.Refused {
+	return core.Errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
 }
 
-func sourceNotFoundError(key, repo string) *core.ApiError {
+func sourceNotFoundError(key, repo string) *apicode.Refused {
 	return core.Errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 

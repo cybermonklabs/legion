@@ -1,11 +1,12 @@
+The owner takes a mark for right although its record has it in a store that is gone.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -509,7 +509,7 @@
-   // standing in the store that the process knows, or that store refuses it. The only mark of an agent that is suspending
-   // counts from when the record names it. That store and the old value of `complete` are read first.
+@@ -264,7 +264,7 @@
+   // `complete` is written after a loss, and the record decides: its agent works, its mark is over or not begun, or it
+   // was set in the store that the process knows. That store and the old value of `complete` are read first.
    pure def allowsComplete(r: Record, store: int): bool =
--    r.st == "running" or r.isEnded or r.store == store or r.unmarked == store or (r.st == "suspending" and (endId(r) == 0 or r.openStore == store))
-+    r.st == "running" or r.isEnded or r.store > 0 or r.unmarked == store or (r.st == "suspending" and (endId(r) == 0 or r.openStore == store))
+-    r.st == "running" or r.isOver or (r.st == "suspending" and r.id == 0) or r.store == store
++    r.st == "running" or r.isOver or (r.st == "suspending" and r.id == 0) or r.store <= store
    pure def completes(x: World, p: str): World = {
      val s = sessionOf(p)
-     if (x.knows.get(p) == 0 or (x.complete.get(s).store == x.knows.get(p) and not(x.complete.get(s).gone))) x
+     if (Set(0, x.complete.get(s).store).contains(x.knows.get(p))) x

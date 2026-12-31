@@ -1,11 +1,12 @@
+The owner ends the mark once it has started the agent.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -445,7 +445,7 @@
-       else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
-       // An end by somebody else of a mark that the record does not name is written again in its place, before any other end.
-       else if (r.st == "running" and isOthers(op.mark)) go(x, p, { ...op, was: nextEnd(r), id: op.mark.id, verdict: "again" })
--      else if (r.st == "running" and isOn(op.mark))
-+      else if (Set("running", "started").contains(r.st) and isOn(op.mark))
-         go(y, p, { ...op, was: nextEnd(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
-       else if (r.st == "running" and isUnanswered(r, op.mark)) {
-         val z = named(x, op.s, op.mark)
+@@ -230,7 +230,7 @@
+     val store = x.knows.get(p)
+     val isIts = op.mark.st != "missing" and op.mark.id == r.id
+     if (op.at == 1) {
+-      if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
++      if (Set("running", "started").contains(r.st) and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
+       else if (isOwed(r)) drop(noteStray(setRecord(x, op.s, { ...r, isOver: true }), op.s), p)
+       else if (r.st == "running" or r.isOver) drop(x, p)
+       else if (isIts and op.mark.st == "ended")

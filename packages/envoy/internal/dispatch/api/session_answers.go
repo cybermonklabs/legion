@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -29,23 +30,15 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
-func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		read := latency.Begin()
-		defer read.End()
-		handler(w, r)
-	}
-}
-
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
-// conversation's read (refuseNamedConversationSession): the answers carry the direct messages
+// conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
 // its own person.
 func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) error {
 	if caller.Credential.Holds(model.ScopePerson) {
 		return nil
 	}
-	return s.refuseNamedConversationSession(ctx, caller, session)
+	return s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -76,13 +69,13 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	maxChars, limited, valid := core.ParseQueryInt(query, "max_chars", 1, sessionAnswersMaxChars)
+	maxChars, limited, valid := apiform.QueryInt(query, "max_chars", 1, sessionAnswersMaxChars)
 	if limited && !valid {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery,
 			"max_chars must be one integer from 1 to %d", sessionAnswersMaxChars))
 		return
 	}
-	commandOutcomes, declared, valid := core.ParseQueryBool(query, "command_outcomes", false, false)
+	commandOutcomes, declared, valid := apiform.QueryBool(query, "command_outcomes", false, false)
 	if declared && !valid {
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
@@ -110,7 +103,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-				core.LeaveOut(r.Context(), "/items", "/total")
+				asof.LeaveOut(r.Context(), "/items", "/total")
 				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
@@ -125,7 +118,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	response := displaymodel.SessionAnswersResponse{
 		SessionID: session, Since: since, Total: len(items), Items: displaymodel.SessionAnswersWithTrees(within), Cursor: cursor,
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -136,7 +129,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func shapeSessionAnswers(reader *core.DisplayTreeReader, items []displaymodel.SessionAnswerWithTrees) {
+func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionAnswerWithTrees) {
 	if reader == nil {
 		return
 	}
@@ -146,7 +139,7 @@ func shapeSessionAnswers(reader *core.DisplayTreeReader, items []displaymodel.Se
 		if item.Ask != nil {
 			reader.Text(&item.Ask.QuestionTree, item.Ask.Question)
 		}
-		core.RegisterSelectedLabels(reader, item.Selected, &item.SelectedTrees)
+		texttrees.RegisterSelectedLabels(reader, item.Selected, &item.SelectedTrees)
 	}
 }
 
@@ -168,7 +161,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
 		return
 	}
-	commandOutcomes, declared, valid := core.ParseQueryBool(query, "command_outcomes", false, false)
+	commandOutcomes, declared, valid := apiform.QueryBool(query, "command_outcomes", false, false)
 	if declared && !valid {
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
@@ -202,7 +195,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)

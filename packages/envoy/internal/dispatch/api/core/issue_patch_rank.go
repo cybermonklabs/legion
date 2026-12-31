@@ -19,6 +19,7 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 const closeLockRetryWindow = 2 * time.Second
+
 const closeLockRetryDelay = 100 * time.Millisecond
 
 var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
@@ -29,6 +30,8 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	ctx = MarkDependencyWrites(ctx)
+	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -42,16 +45,11 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 		written, err := s.writeIssueWithRank(ctx, call)
 		switch {
 		case errors.Is(err, errCloseLocksContended):
-			delay := s.Clock().NewTimer(closeLockRetryDelay)
-			select {
-			case <-delay.C():
-			case <-retry.ctx.Done():
-			}
-			delay.Stop()
+			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
 		case errors.Is(err, ErrStaleCloseChecks):
 			changed++
 		default:
-			return written, err
+			return written, s.RefuseWriteConflict(ctx, err)
 		}
 		call.CloseRead = nil
 	}
@@ -66,11 +64,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	if move == nil {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
-		}
-	}
+	trimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
 		viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
 		if err != nil {
@@ -101,30 +95,34 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	}
 }
 
-func (s *Server) probeEqualMove(ctx context.Context, call IssueWriteCall) error {
+func trimRankNeighbours(move *RankInput) {
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil {
+			*neighbour = strings.TrimSpace(*neighbour)
+		}
+	}
+}
+
+func probeEqualMove(ctx context.Context, q Queryer, call IssueWriteCall) error {
 	move := call.Fields.Rank
 	if move == nil {
 		return nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	plan, err := boardrank.PlanMove(ctx, pool, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err != nil || !plan.Equal {
 		return nil
 	}
-	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
+	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
-func planBoardMove(ctx context.Context, tx pgx.Tx, call IssueWriteCall) (boardrank.Plan, error) {
+func planBoardMove(ctx context.Context, q Queryer, call IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil
 	}
-	plan, err := boardrank.PlanMove(ctx, tx, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, tx)
+		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
 	return plan, refuseBoardRank(err)
 }
@@ -151,7 +149,7 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}

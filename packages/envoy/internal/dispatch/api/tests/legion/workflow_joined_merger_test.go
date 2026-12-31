@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -36,21 +37,43 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type joinedCases int
+
+const (
+	joinedReviews joinedCases = iota
+	changedJoins
+	mergesOfMain
 )
 
 func TestTaskMergeGateKeepsJoinedComponentReviews(t *testing.T) {
-	testJoinedComponentContent(t, false, false)
+	t.Parallel()
+	testJoinedComponentContent(t, joinedReviews, false, false)
+}
+
+func TestTaskMergeGateRefusesAJoinThatChanged(t *testing.T) {
+	t.Parallel()
+	testJoinedComponentContent(t, changedJoins, false, false)
+}
+
+func TestTaskMergeGateKeepsAJoinAcrossMergesOfMain(t *testing.T) {
+	t.Parallel()
+	testJoinedComponentContent(t, mergesOfMain, false, false)
 }
 
 func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
-	testJoinedComponentContent(t, true, false)
+	t.Parallel()
+	testJoinedComponentContent(t, joinedReviews, true, false)
 }
 
 func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
-	testJoinedComponentContent(t, true, true)
+	t.Parallel()
+	testJoinedComponentContent(t, joinedReviews, true, true)
 }
 
-func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTiming bool) {
+func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBot, verificationTiming bool) {
 	t.Helper()
 	cases := []struct {
 		name             string
@@ -60,7 +83,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 		pendingTester    bool
 		stalePlan        bool
 		promotedMerge    bool
-		directOnly       bool
+		group            joinedCases
 		headChange       string
 		editVerification string
 		editBeforeWrite  bool
@@ -78,16 +101,16 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
 		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
-		{name: "stale_plan_version", joinRunner: true, stalePlan: true, directOnly: true},
-		{name: "retargeted_base_ref", joinRunner: true, directOnly: true},
-		{name: "retracted_verification_result", joinRunner: true, directOnly: true, wantCarries: 5},
-		{name: "wrong_preview_parents", joinRunner: true, directOnly: true},
-		{name: "forward_merge_ours", joinRunner: true, directOnly: true, headChange: "ours", wantCarries: 5},
-		{name: "forward_merge_theirs", joinRunner: true, directOnly: true, headChange: "theirs", wantCarries: 5},
-		{name: "forward_merge_extra_edit", joinRunner: true, directOnly: true, headChange: "extra edit", wantCarries: 5},
-		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, directOnly: true, headChange: "extra edit", wantCarries: 5},
-		{name: "ordinary_commit_after_approval", joinRunner: true, directOnly: true, headChange: "ordinary commit", wantCarries: 5},
-		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, directOnly: true, wantCarries: 5},
+		{name: "stale_plan_version", joinRunner: true, stalePlan: true, group: changedJoins},
+		{name: "retargeted_base_ref", joinRunner: true, group: changedJoins},
+		{name: "retracted_verification_result", joinRunner: true, group: changedJoins, wantCarries: 5},
+		{name: "wrong_preview_parents", joinRunner: true, group: changedJoins},
+		{name: "forward_merge_ours", joinRunner: true, group: mergesOfMain, headChange: "ours", wantCarries: 5},
+		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
+		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
+		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
+		{name: "ordinary_commit_after_approval", joinRunner: true, group: changedJoins, headChange: "ordinary commit", wantCarries: 5},
+		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, wantCarries: 5},
 		{name: "changed_after_write", joinRunner: true, editVerification: "check", wantDelivered: true, wantCarries: 5},
 		{name: "unchanged_check_before_write", joinRunner: true, editVerification: "prose", editBeforeWrite: true, wantDelivered: true, wantCarries: 5},
@@ -104,10 +127,11 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 		if verificationTiming != (tc.editVerification != "") {
 			continue
 		}
-		if (tc.pendingTester || tc.promotedMerge) && !settleWithoutBot || tc.directOnly && settleWithoutBot {
+		if (tc.pendingTester || tc.promotedMerge) && !settleWithoutBot || tc.group != group {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
 			h := mergewindowtest.NewHarness(t, f.Database, mergewindowtest.CountGitHub())
 			const (
@@ -345,7 +369,8 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				return preview
 			}
 			deps := (*api.ServerDepsForTest(f.Served))
-			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
+				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
@@ -813,8 +838,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				return
 			}
 			if tc.stalePlan {
-				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-				defer cancel()
+				ctx := testwait.Context(t)
 				runnerTree := git("rev-parse", runnerHead+"^{tree}")
 				paused, resume := make(chan struct{}), make(chan struct{})
 				var pauseOnce sync.Once
@@ -1132,9 +1156,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				if err != nil || recordedHead.RepositoryID != repositoryID || recordedHead.PullRequestID != pullID {
 					t.Fatalf("protected finalization lost the original pull identity %d/%d: head=%+v err=%v", repositoryID, pullID, recordedHead, err)
 				}
-				var final delivery.PullRequestFinalizedEventPayload
+				var final model.PullRequestFinalizedEventPayload
 				var finalizedAt, storedMergeAt time.Time
-				wantFinal := delivery.PullRequestFinalizedEventPayload{
+				wantFinal := model.PullRequestFinalizedEventPayload{
 					Repository: repo, Number: joinPull, Head: joinHead, Merge: merge, State: "merged", Base: "main", Protected: true,
 				}
 				if err := pool.QueryRow(ctx, `
@@ -1650,4 +1674,16 @@ type joinedGateCIReader func(context.Context, string, string) (cievents.Head, er
 
 func (read joinedGateCIReader) Read(ctx context.Context, repo, head string) (cievents.Head, error) {
 	return read(ctx, repo, head)
+}
+
+func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
 }

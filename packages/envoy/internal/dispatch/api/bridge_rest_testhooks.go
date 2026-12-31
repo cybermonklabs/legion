@@ -3,11 +3,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -22,7 +24,11 @@ func AnswerHoldingsVersionDocumentsForTest(v *answerHoldings) []string { return 
 
 func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.versionNumbers }
 
-var AskThreadPageQueryOpenForTest = askThreadPageQueryOpen
+var AtCallStepForTest = atCallStep
+
+type AskKitFieldsForTest struct {
+	Server *server
+}
 
 var BeginSuggestionPageForTest = beginSuggestionPage
 
@@ -30,11 +36,19 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
-var BoundedTransactionForTest = boundedTransaction
+var BoundedTransactionForTest = core.BoundedTransaction
 
-type CheckResultRecordedForTest = checkResultRecorded
+type CallerWriterForTest = callerWriter
+
+var CliBindingStepsForTest = cliBindingSteps
+
+var CommandCallOfForTest = commandCallOf
+
+var CommandCallTextForTest = (*commandCall).text
 
 var CommitUnderBoundForTest = commitUnderBound
+
+var CompressAnswersForTest = compressAnswers
 
 type CompressingWriterForTest = compressingWriter
 
@@ -44,9 +58,17 @@ type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
 
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
+
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+const DefaultCredentialCheckForTest = defaultCredentialCheck
+
+var DeniedStepForTest = deniedStep
+
+var DispatchLinkForTest = dispatchLink
 
 type DrainedBodyFieldsForTest struct {
 	Ended bool
@@ -63,9 +85,25 @@ var ErrSweepCutoffForTest = errSweepCutoff
 
 const EventFeedRouteForTest = eventFeedRoute
 
-const EverySuggestionForTest = everySuggestion
+var FindEndUnderIssueForTest = findEndUnderIssue
 
-func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
+const GapRouteNotChosenForTest = gapRouteNotChosen
+
+var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
+
+type GraphExcerptTextsForTest = graphExcerptTexts
+
+func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
+
+func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
+const GoingRunCallerCheckForTest = goingRunCallerCheck
+
+const GoingRunStreamIdleForTest = goingRunStreamIdle
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -75,15 +113,41 @@ const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
 const IndexesRetiredLineForTest = indexesRetiredLine
 
+func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
+
+type InvocationRefusalWriterForTest = invocationRefusalWriter
+
+func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
+
+const InvocationStateAnsweredForTest = invocationStateAnswered
+
+const InvocationStateCommittedForTest = invocationStateCommitted
+
+const InvocationStateInFlightForTest = invocationStateInFlight
+
+const InvocationStateRecoveredForTest = invocationStateRecovered
+
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
+
+func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
+
+func LayerJudgementMarkedForTest(v *layerJudgement) context.Context { return v.marked }
+
+func LayerJudgementUnreadInHandlerForTest(v *layerJudgement) bool { return v.unreadInHandler }
+
+func LayerJudgementUnreadableForTest(v *layerJudgement) bool { return v.unreadable }
 
 var ListIssueRootMessagesQueryForTest = listIssueRootMessagesQuery
 
 const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
 
+var LiveSocketPathForTest = liveSocketPath
+
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockDeliveredMessageForTest = lockDeliveredMessage
+
+var LockRemovedDocumentForTest = lockRemovedDocument
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
@@ -100,6 +164,10 @@ var LockSessionMovesForTest = lockSessionMoves
 var LockWithdrawnMessagesForTest = lockWithdrawnMessages
 
 var MessageThreadPageQueryForTest = messageThreadPageQuery
+
+func NewAskKitForTest(f AskKitFieldsForTest) *core.AskKit {
+	return &core.AskKit{Server: f.Server.Server}
+}
 
 func NewDrainedBodyForTest(f DrainedBodyFieldsForTest) *drainedBody {
 	return &drainedBody{ended: f.Ended}
@@ -133,11 +201,19 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
 }
 
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Lifetime: f.Lifetime, Partial: f.Partial, Server: f.Server.Server, Waiting: f.Waiting}
+}
+
 var OpenAPIDocumentForForTest = openAPIDocumentFor
+
+var PathObjectOfForTest = pathObjectOf
 
 type PendingMessageDeliveryFieldsForTest struct {
 	Resolved ResolvedMention
 }
+
+func PlannedStepValuesForTest(v *plannedStep) core.StepPath { return v.values }
 
 var PreparedPullBasisConflictsWithRecordedForTest = preparedPullBasis.conflictsWithRecorded
 
@@ -173,11 +249,23 @@ func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.k
 
 var ReadPreparedOpenPullForTest = readPreparedOpenPull
 
+const ReasonInputRefusedForTest = reasonInputRefused
+
+const ReasonTargetNotReadableForTest = reasonTargetNotReadable
+
 var ReceiptErrorForTest = receiptError
 
 type RequestPartForTest = requestPart
 
+type ResolvedCheckForTest = resolvedCheck
+
 var RouteFromPolicyForTest = routeFromPolicy
+
+func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
+
+func RouteLayerWrapForTest(v *routeLayer) func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc {
+	return v.wrap
+}
 
 var RunIndexRetirementOnForTest = runIndexRetirementOn
 
@@ -189,6 +277,8 @@ type SendOutcomeFieldsForTest struct {
 var ServerAsOfGateForTest = (*server).asOfGate
 
 var ServerAskRewriteRefusalForTest = (*server).askRewriteRefusal
+
+var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 
 var ServerCallerPrincipalForTest = (*server).callerPrincipal
 
@@ -212,17 +302,23 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
-var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
+
+var ServerHoldToSightClassForTest = (*server).holdToSightClass
 
 var ServerHoldToSightForTest = (*server).holdToSight
 
 var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
+var ServerJudgeSightForTest = (*server).judgeSight
+
+var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
+
 var ServerKeyLeaseForTest = (*server).keyLease
 
-var ServerModelAidRecordForTest = (*server).ModelAidRecord
+var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
 
-var ServerPutAskSnoozeForTest = (*server).putAskSnooze
+var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
 var ServerQueueForUnknownSessionForTest = (*server).queueForUnknownSession
 
@@ -230,15 +326,23 @@ var ServerReadIssuePartsForTest = (*server).readIssueParts
 
 var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
-var ServerRefusePersonPodDecisionForTest = (*server).refusePersonPodDecision
+var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
+
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
+
+var ServerResolverOfForTest = (*server).resolverOf
+
 var ServerResumeDefinitionForTest = (*server).resumeDefinition
 
 var ServerResumeSideQuestionForTest = (*server).resumeSideQuestion
+
+var ServerSecondProjectResolverForForTest = (*server).secondProjectResolverFor
 
 var ServerSettleLapsedSideQuestionsForTest = (*server).settleLapsedSideQuestions
 
@@ -248,7 +352,13 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
+var ServerSocketCheckRefusalForTest = (*server).socketCheckRefusal
+
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
+
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
+var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
@@ -256,9 +366,9 @@ var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
 var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
 
-var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
+var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
-var ServerWriteIDPrefixErrorForTest = (*server).WriteIDPrefixError
+var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
 
 var ServerWriteRoundTripForTest = (*server).WriteRoundTrip
 
@@ -302,35 +412,49 @@ type SuccessorWriterFieldsForTest struct {
 
 const SuggestionPageStatementTimeoutForTest = suggestionPageStatementTimeout
 
-var SuggestionRulesForTest = suggestionRules
-
 var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
+
+type TestHookFanoutFieldsForTest struct {
+	Lifetime context.Context
+	Partial  map[string]*core.TestHookParts
+	Server   *server
+	Waiting  map[string]*core.TestHookWait
+}
 
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
 
+var UnreadableTargetStepForTest = unreadableTargetStep
+
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
+const VerdictAllowedForTest = verdictAllowed
+
+const VerdictAtCallForTest = verdictAtCall
+
+const VerdictDeniedForTest = verdictDenied
+
 var WithSweepCutoffForTest = withSweepCutoff
 
-var CollectMyAnswersForTest = (*server).collectMyAnswers
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
 
-var MyAnswerItemColumnsForTest = myAnswerItemColumns
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
 
-var ParseHistoryFiltersForTest = parseHistoryFilters
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
 
-type HistoryColumnsForTest struct {
-	Project, Issue, ActRecorded, TokenName, At string
-}
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
 
-func MyAnswersHistoryWhereForTest(filters historyFilters, args *[]any, columns HistoryColumnsForTest) string {
-	return filters.where(args, historyColumns{
-		project: columns.Project, issue: columns.Issue, actRecorded: columns.ActRecorded,
-		tokenName: columns.TokenName, at: columns.At,
-	})
-}
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
+
+var CollectMyReviewsForTest = collectMyReviews

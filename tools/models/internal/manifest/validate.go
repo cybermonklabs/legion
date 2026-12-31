@@ -797,25 +797,6 @@ func (v validator) faultTests(m object, f object, field, dir string, p property)
 	return tests, nil
 }
 
-// DeclaringTests names the files of the model's quint.tests that declare a test of one of its faults, which are the files
-// that one of several scripted parts runs.
-func (m Model) DeclaringTests(root string) ([]string, error) {
-	var files []string
-	for _, file := range m.Quint.Tests {
-		source, err := ReadSource(filepath.Join(root, m.Dir, file))
-		if err != nil {
-			return nil, err
-		}
-		runs := QuintRuns(source)
-		if slices.ContainsFunc(m.Faults, func(f Fault) bool {
-			return slices.ContainsFunc(f.Tests, func(test string) bool { return runs[test] })
-		}) {
-			files = append(files, file)
-		}
-	}
-	return files, nil
-}
-
 // QuintRuns names the runs that Quint source declares at the top level of its modules. Like
 // quintDefinitions, it reads declarations offline and is no substitute for Quint's parser.
 func QuintRuns(source []byte) map[string]bool {

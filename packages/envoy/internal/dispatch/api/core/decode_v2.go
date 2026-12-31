@@ -19,38 +19,42 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-type PageQuery struct {
-	Limit  int `query:"limit"`
-	Offset int `query:"offset"`
-}
+type PageQuery = routing.PageQuery
 
 const (
 	DefaultListLimit = 50
 	MaxListLimit     = 200
 )
 
-type QueryFilter[T any] struct {
-	Set   bool
-	None  bool
-	Value T
-}
+type QueryFilter[T any] = routing.QueryFilter[T]
 
 const QueryNone = "none"
 
-func (filter *QueryFilter[T]) FilterParts() (set, none *bool, value reflect.Value) {
-	return &filter.Set, &filter.None, reflect.ValueOf(&filter.Value).Elem()
+// ClosedSets holds the values of each set that a field's closedset tag names. The /api/v2 decoder
+// takes these values alone in a query key with the tag. The /api/v2 OpenAPI document lists them for
+// each tagged field, without null for a field that is required, and the /api/v1 document lists them
+// where the tag ends in ",v1".
+var ClosedSets = map[string][]string{
+	"issue_status":     model.IssueStatuses,
+	"ask_state":        pmdoc.AskStateChoices,
+	"ask_state_or_all": slices.Concat(pmdoc.AskStateChoices, []string{asks.StateAll}),
+	"all_or_ask_state": slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices),
+	"urgency":          pmdoc.AskUrgencyChoices,
+	"urgency_filter":   slices.Concat(pmdoc.AskUrgencyChoices, []string{QueryNone}),
 }
 
 type queryFilterParts interface {
 	FilterParts() (set, none *bool, value reflect.Value)
 }
 
-type QuerySort struct {
-	Field      string
-	Descending bool
-}
+type QuerySort = routing.QuerySort
 
 type UploadFile struct {
 	Name        string
@@ -134,12 +138,16 @@ func RequestSession(r *http.Request) string {
 
 func RequestSessionSent(r *http.Request) string {
 	if request, decoded := DecodedV2(r); decoded {
-		if values := request.Values["session"]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
+		return request.SessionSent()
 	}
 	return r.URL.Query().Get("session")
+}
+
+func (request *V2Request) SessionSent() string {
+	if values := request.Values["session"]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func (route ApiRoute) v2Bound() bool {
@@ -256,7 +264,7 @@ func (schema *QuerySchema) collect(typ reflect.Type, index []int) error {
 			}
 			continue
 		}
-		if !PublicWireField(field) {
+		if !apiform.OnWire(field) {
 			continue
 		}
 		if !tagged {
@@ -286,6 +294,16 @@ func compileQueryField(field reflect.StructField, tag string) (QueryField, error
 	if values, ok := field.Tag.Lookup("enum"); ok {
 		compiled.Enum = strings.Split(values, ",")
 	}
+	if name, ok := field.Tag.Lookup("closedset"); ok {
+		values, known := ClosedSets[name]
+		switch {
+		case compiled.Enum != nil:
+			return QueryField{}, errors.New("a query key lists its values in an enum tag or names their set in a closedset tag, and this one has both")
+		case !known:
+			return QueryField{}, fmt.Errorf("its closedset tag names %q, which is no set of ClosedSets", name)
+		}
+		compiled.Enum = values
+	}
 	if members, ok := field.Tag.Lookup("renders"); ok {
 		if field.Type.Kind() != reflect.Slice {
 			return QueryField{}, errors.New("renders names the include members that render each listed row, and this field is no list (a slice)")
@@ -293,7 +311,7 @@ func compileQueryField(field reflect.StructField, tag string) (QueryField, error
 		compiled.Renders = strings.Split(members, ",")
 		for _, member := range compiled.Renders {
 			if !slices.Contains(compiled.Enum, member) {
-				return QueryField{}, fmt.Errorf("renders names %q, which its enum %q does not hold", member, field.Tag.Get("enum"))
+				return QueryField{}, fmt.Errorf("renders names %q, which its enum %q does not hold", member, strings.Join(compiled.Enum, ","))
 			}
 		}
 	}
@@ -526,7 +544,7 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
 			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
-		limit.SetInt(int64(includedPageDefault(bounds)))
+		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}
 	return nil
 }
@@ -590,7 +608,7 @@ func PatternNames(pattern, name string) bool {
 	return slices.Contains(PatternWildcards(pattern), name)
 }
 
-func JsonContentTypeRefusal(r *http.Request) *ApiError {
+func JsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || (contentType != "application/json" && !strings.HasSuffix(contentType, "+json")) {
 		return Errorf(apicode.JSONContentType, "JSON mutations require Content-Type application/json")
@@ -605,7 +623,7 @@ func ReadBounded(r *http.Request, limit RouteBodyLimit) ([]byte, error) {
 	case errors.As(err, &tooLarge):
 		return nil, BodyLimitRefusal(limit)
 	case err != nil:
-		return nil, Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+		return nil, UnreadableBody(r, err)
 	}
 	return data, nil
 }

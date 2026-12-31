@@ -1,11 +1,12 @@
+Fan-out names the newest copy at the time of its write, not the one it judged by.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -632,7 +632,7 @@
+@@ -372,7 +372,7 @@
    pure def putMail(x: World, op: Op, st: str): World = {
      val rev = x.seqs.get("fanout") + 1
-     tell({ ...keepsNote(x, op, st), seqs: x.seqs.set("fanout", rev), oldMail: x.oldMail.setBy(op.s, old => old.union(Set(x.mail.get(op.s)))), mail: x.mail.set(op.s,
--      { st: st, id: if (st == "missing") 0 else about(op), upTo: op.newest, stores: op.id, rev: rev }) }, op.s, "mail")
-+      { st: st, id: if (st == "missing") 0 else about(op), upTo: x.newest.get(op.s), stores: op.id, rev: rev }) }, op.s, "mail")
+     tell({ ...x, seqs: x.seqs.set("fanout", rev), oldMail: x.oldMail.setBy(op.s, old => old.union(Set(x.mail.get(op.s)))), mail: x.mail.set(op.s,
+-      { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: op.newest, stores: op.id, rev: rev }) }, op.s, "mail")
++      { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: x.newest.get(op.s), stores: op.id, rev: rev }) }, op.s, "mail")
    }
-   // The mark that an answer is about: that of the stored answer for as long as there is one, whatever mark stands.
-   pure def about(op: Op): int = if (op.answer.st != "missing") op.answer.id else if (op.mark.st == "stands") op.mark.id else 0
+   // The mailbox, the log and the store of places under which an answer holds, as one number.
+   pure def storesOf(x: World): int = 100 * x.ids.get("mailbox") + 10 * x.ids.get("log") + x.ids.get("places")

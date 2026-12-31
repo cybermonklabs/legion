@@ -15,6 +15,10 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApplyRefusalFormsForTest = applyRefusalForms
+
+var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
+
 const AsOfCallerRowForTest = asOfCallerRow
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -25,32 +29,12 @@ const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
 const AsOfUnsetForTest = asOfUnset
 
-const BodyNoneForTest = bodyNone
-
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
 	W        io.Writer
 }
 
 var BoundaryMaskFlushForTest = (*boundaryMask).flush
-
-var BrokerDecisionCallForTest = brokerDecisionCall
-
-var BrokerDismissalCallForTest = brokerDismissalCall
-
-var BrokerGrantsCallForTest = brokerGrantsCall
-
-var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
-
-var BrokerPendingCallForTest = brokerPendingCall
-
-var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
-
-var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
-
-var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
-
-var BrokerSignInsCallForTest = brokerSignInsCall
 
 var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
 
@@ -74,9 +58,15 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
+
+type LayerJudgeForTest = layerJudge
+
+var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
 
 var LinkSuccessorForTest = linkSuccessor
 
@@ -88,13 +78,17 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
+var MeOfForTest = meOf
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
+
+func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {
+	return &routeLayer{applies: f.Applies, judge: f.Judge, wrap: f.Wrap}
+}
 
 type OpenAPIEmitterForTest = openAPIEmitter
 
@@ -104,9 +98,15 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIRoutesForTest = openAPIRoutes
+
 var OpenAPITimestampForTest = openAPITimestamp
 
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
+
 type PersonNodesV2QueryForTest = personNodesV2Query
+
+func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
 
 const PremortemConvertRouteForTest = premortemConvertRoute
 
@@ -126,6 +126,8 @@ type ReferenceRowV2ForTest = referenceRowV2
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
+
 var RequestKeyExpiredForTest = requestKeyExpired
 
 var RequestKeyLoginForTest = requestKeyLogin
@@ -144,7 +146,19 @@ type RouteIndexV2ForTest = routeIndexV2
 
 func RouteIndexV2PageForTest(v *routeIndexV2) core.Page[core.RouteIndexV2Entry] { return v.Page }
 
+type RouteLayerFieldsForTest struct {
+	Applies func(core.ApiRoute) bool
+	Judge   layerJudge
+	Wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
+}
+
+type RouteLayerForTest = routeLayer
+
+var RouteRefusalPolicyForTest = routeRefusalPolicy
+
 var ServeAtCutForTest = serveAtCut
+
+var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted
@@ -164,6 +178,14 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
 
+var ServerJudgeCallerRuleForTest = (*server).judgeCallerRule
+
+var ServerJudgeCallerRuleLateForTest = (*server).judgeCallerRuleLate
+
+var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
+
+var ServerJudgeRulesForTest = (*server).judgeRules
+
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
@@ -178,7 +200,9 @@ var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
 
-var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
+
+var ServerThroughLayersForTest = (*server).throughLayers
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -188,6 +212,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
 
+var ServerWithinGoingRunForTest = (*server).withinGoingRun
+
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
@@ -196,14 +222,24 @@ var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
 
+var SweepRequestInvocationsForTest = sweepRequestInvocations
+
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 
 var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
+type UserStateForTest = userState
+
+var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
+
+var WithinHandlerScopeForTest = withinHandlerScope
+
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

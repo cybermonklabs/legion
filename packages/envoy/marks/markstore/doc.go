@@ -5,11 +5,12 @@
 // operator. Owner is for a runtime that sets marks, and may read its own keys alone. Package markowner is the
 // loop over it.
 //
-// Every write names the reading or the look that it rests on: the store refuses it once the key has changed, and this
-// package once the connection has, which a reconnect changes too. A write can still arrive in a store that was made
-// again meanwhile. That one starts at a number of its own (topology.FirstMarkNumber), so it refuses every write that
-// names one of the store before. A write to a key that held nothing names none. An Owner writes marks there, so its
-// connections never come back (Connect).
+// Every write names the reading or the look that it rests on: the store refuses it once the key has
+// changed, and this package once the connection has, which a reconnect changes too. After a loss of the store
+// each connection from before is closed. One moment stays open: a process that stands still between this
+// check and its write, until the store is made again, writes into the new store on its next connection
+// where the key has the same number there. The owner's next pass then writes the mark again. A connection
+// that never comes back by itself (nats.NoReconnect) does not have this moment.
 //
 // # Following the marks
 //
@@ -18,8 +19,7 @@
 //
 // # A value that cannot be read
 //
-// A server that cannot read one stored value answers a request as if there were no more. A standing reader leaves that
-// value out, and stops before a block of the store that its server cannot open.
+// A server that cannot read one stored value answers as if there were no more, and a reader stops there.
 // So a key that did not come is missing only where the leader's list of keys does not hold it: Read, Since
 // and MarksOf compare with that list, and a listed key that does not come is unreadable (Value). A first
 // write of a Store needs this proof too, since a store that cannot open the file of a value takes a write at

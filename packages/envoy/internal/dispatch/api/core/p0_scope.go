@@ -178,9 +178,9 @@ func (move priorityMove) makesP0() bool {
 // the write's own read of its parent refuses it (validateIssueParent). A key that no issue holds
 // answers the zero priorityMove and reads no parent.
 //
-// It takes no lock. writeIssue reads it once, under the dependency lock that every write of a
-// priority or a parent takes and before any owner lock, so the priorities and the parents it reads
-// stand until the write commits, and a write that moves nothing under key locks no issue there;
+// It takes no lock. writeIssue reads it once, under the locks of the trees of the issue and of the
+// parent it names, which every write of a priority or a parent in them takes, and before any owner
+// lock, so the priorities and the parents it reads stand until the write commits, and a write that moves nothing under key locks no issue there;
 // refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
 func readPriorityMove(ctx context.Context, q Queryer, key string, write p0Write) (priorityMove, error) {
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
@@ -307,11 +307,11 @@ func decidePatchP0(ctx context.Context, q Queryer, writer IssueWriter, project, 
 
 // recheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
 // session after the wait, and a match holds the binding until the patch commits.
-func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
+func recheckPatchP0(ctx context.Context, q Queryer, matches func(context.Context, Queryer, string, string) (bool, error), decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	matched, err := LockProjectP0ControllerMatch(ctx, tx, project, session)
+	matched, err := matches(ctx, q, project, session)
 	if err != nil {
 		return "", err
 	}
@@ -337,26 +337,22 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
 // asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
-// credential does not hold p0, it reads what the close does to what key passes down on the pool,
-// with no lock held (readPriorityMove): key's own priority, its parent and the priority it
-// resolves to, and, for a close after which key resolves through a parent, that parent's. It
-// answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
-// under the owner lock decide each write this read lets through: a close whose priorities move
-// between the two reads can settle the documents and is then refused there. An issue that is not
-// there is left to the lock step's own answer.
-func (s *Server) refuseP0BeforeSettlement(ctx context.Context, writer IssueWriter, key string, write p0Write) error {
+// credential does not hold p0, it reads what the close does to what key passes down on q, with no
+// lock held (readPriorityMove): key's own priority, its parent and the priority it resolves to,
+// and, for a close after which key resolves through a parent, that parent's. It answers the 403
+// itself where either rule refuses, so such a close settles nothing. The checks under the owner
+// lock decide each write this read lets through: a close whose priorities move between the two
+// reads can settle the documents and is then refused there. An issue that is not there is left to
+// the lock step's own answer.
+func refuseP0BeforeSettlement(ctx context.Context, q Queryer, writer IssueWriter, key string, write p0Write) error {
 	if writer.Credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	move, err := readPriorityMove(ctx, pool, key, write)
+	move, err := readPriorityMove(ctx, q, key, write)
 	if err != nil || !move.found {
 		return err
 	}
-	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
+	_, err = decidePatchP0(ctx, q, writer, move.project, key, write, move.own, move)
 	return err
 }
 

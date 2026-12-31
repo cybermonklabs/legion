@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -33,7 +34,12 @@ type Subscriber struct {
 	requestedAt int64
 }
 
-const subscriberSubjectSuffix = ".marker"
+// EventSubject builds the subject of an event of one issue or document from the event's type.
+type EventSubject func(typ string) string
+
+func (subject EventSubject) everyEvent() string { return subject(">") }
+
+func (subject EventSubject) anyEvent() string { return subject("marker") }
 
 func mergedTopics(topics, more []string) []string {
 	for _, topic := range more {
@@ -44,19 +50,23 @@ func mergedTopics(topics, more []string) []string {
 	return topics
 }
 
-func exactTopics(topics []string, bases ...string) []string {
+func exactTopics(topics []string, subjects ...EventSubject) []string {
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(bases, strings.TrimSuffix(form, ".>")) }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+			return slices.ContainsFunc(subjects, func(subject EventSubject) bool {
+				return strings.TrimSuffix(form, ".>") == strings.TrimSuffix(subject.everyEvent(), ".>")
+			})
+		}) {
 			exact = append(exact, topic)
 		}
 	}
 	return exact
 }
 
-func topicUnder(topic string, bases []string) bool {
+func topicUnder(topic string, subjects []EventSubject) bool {
 	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
-		return slices.ContainsFunc(bases, func(base string) bool { return contracts.FilterCovers(base+".>", form) })
+		return slices.ContainsFunc(subjects, func(subject EventSubject) bool { return contracts.FilterCovers(subject.everyEvent(), form) })
 	})
 }
 
@@ -112,7 +122,7 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-		if ViewerReads(viewer, project) {
+		if viewer.Reads(project) {
 			return true
 		}
 	}
@@ -120,8 +130,8 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 	return false
 }
 
-func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), bases ...string) ([]Subscriber, bool) {
-	listed, ok := s.SubscribersOf(w, r, bases...)
+func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), subjects ...EventSubject) ([]Subscriber, bool) {
+	listed, ok := s.SubscribersOf(w, r, subjects...)
 	if !ok {
 		return nil, false
 	}
@@ -170,14 +180,14 @@ func (row *Subscriber) describe(session envoy.Session) {
 	row.LastSeen = session.LastSeen
 }
 
-func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]Subscriber, bool) {
+func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects ...EventSubject) ([]Subscriber, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false
 	}
 	interests := make(map[string]listenerwire.InterestRow)
-	for _, base := range bases {
-		rows, err := s.Deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
+	for _, subject := range subjects {
+		rows, err := s.Deps.Envoy.ListInterests(r.Context(), subject.anyEvent())
 		if err != nil {
 			s.WriteEnvoyError(w, r, err)
 			return nil, false
@@ -217,8 +227,8 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		entry.Removable = len(exactTopics(interest.Topics, bases...)) > 0
-		wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !topicUnder(topic, bases) })
+		entry.Removable = len(exactTopics(interest.Topics, subjects...)) > 0
+		wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !topicUnder(topic, subjects) })
 		switch {
 		case wider >= 0:
 			entry.Via = interest.Topics[wider]
@@ -245,13 +255,18 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	if human {
 		return s.ActingPerson(w, r)
 	}
-	asTheSession, sessionErr := s.BearerSessionActor(r, caller, named)
+	asTheSession, noted, sessionErr := s.ResolveBearerSession(r, caller, named)
 	switch {
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
+		NoteActorSession(r, noted, named)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPersonOf(w, r, caller)
-		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
+		acting, err := s.actingPersonFrom(r, caller)
+		if err == nil {
+			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
 		return s.ActSessionFromBody(w, r, acting, named)
@@ -275,14 +290,6 @@ func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (
 	return s.SubscriptionRemover(w, r, input.Actor)
 }
 
-type SubscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id"`
-	By             model.Actor `json:"by"`
-	Topics         []string    `json:"topics"`
-	RequestEventID int64       `json:"request_event_id,omitempty"`
-	Reported       bool        `json:"reported,omitempty"`
-}
-
 type UnsubscribeAnswer struct{}
 
 func SubscriptionOwnerColumn(own Owner) (column string, value any, err error) {
@@ -296,18 +303,18 @@ func SubscriptionOwnerColumn(own Owner) (column string, value any, err error) {
 	}
 }
 
-func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...string) (exact []string, err error) {
+func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {
 	if s.Deps.Envoy == nil {
 		return nil, Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
 	var matched []string
-	for _, base := range bases {
-		interest, err := s.Deps.Envoy.Interest(ctx, sessionID, base+subscriberSubjectSuffix)
+	for _, subject := range subjects {
+		interest, err := s.Deps.Envoy.Interest(ctx, sessionID, subject.anyEvent())
 		if errors.Is(err, envoy.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return exactTopics(matched, bases...), err
+			return exactTopics(matched, subjects...), err
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}
@@ -315,7 +322,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 		return nil, Errorf(apicode.SubscriberNotFound, "session is not subscribed")
 	}
 	slices.Sort(matched)
-	exact = exactTopics(matched, bases...)
+	exact = exactTopics(matched, subjects...)
 	if len(exact) == 0 {
 		return nil, Errorf(apicode.NotRemovable,
 			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
@@ -324,7 +331,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 }
 
 func namesNoTopicToRemove(err error) bool {
-	refused, ok := errors.AsType[*ApiError](err)
+	refused, ok := errors.AsType[*apicode.Refused](err)
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 
@@ -364,8 +371,8 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, own.Event("subscription.remove_requested", actor,
-		SubscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: topics}))
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -380,7 +387,7 @@ func (s *Server) UnsubscribeSession(
 	r *http.Request,
 	actor model.Actor,
 	own Owner,
-	bases ...string,
+	subjects ...EventSubject,
 ) {
 	if webcaps.RequestPredatesUnsubscribeRequests(r) {
 		WriteError(w, r, apicode.EarlierPageRefused,
@@ -389,7 +396,7 @@ func (s *Server) UnsubscribeSession(
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	listed, refusal := s.listedTopics(r.Context(), sessionID, bases...)
+	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
 	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
@@ -399,23 +406,29 @@ func (s *Server) UnsubscribeSession(
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
-			"session_id", sessionID, "event_id", request.ID, "error", refusal)
+			append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID},
+				apirefusal.LogFields(refusal)...)...)
 	}
 	if len(listed) > 0 {
-		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
+		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
+				append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+					apirefusal.LogFields(err)...)...)
 		}
 	}
 	WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
-func (s *Server) unlistUnlessReported(ctx context.Context, own Owner, requestID int64, sessionID string, topics []string) error {
+func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own Owner, requestID int64, sessionID string, topics []string) error {
 	open, err := s.unsubscribeRequestOpen(ctx, own, requestID)
 	if err != nil || !open {
 		return err
 	}
-	_, err = s.Deps.Envoy.Unsubscribe(ctx, sessionID, topics)
+	var asker envoy.Asker
+	if actor.Kind == "session" {
+		asker.SessionID = actor.ID
+	}
+	_, err = s.Deps.Envoy.Unsubscribe(ctx, sessionID, topics, asker)
 	return err
 }
 
@@ -438,6 +451,8 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own Owner, requestI
 	}), nil
 }
 
+const listenerUnansweredMessage = "the Envoy listener did not answer"
+
 func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
 	var refilling *envoy.RefillingError
 	if errors.As(err, &refilling) {
@@ -445,7 +460,9 @@ func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
+		s.Log().Warn("dispatch: the Envoy listener did not answer",
+			append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		WriteError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}
 	s.WriteHandlerError(w, r, err)

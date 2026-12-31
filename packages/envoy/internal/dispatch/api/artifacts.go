@@ -13,12 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +49,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := core.ArtifactReads(r.Context(), artifacts, reader)
 	reader.Resolve()
 	core.ApprovalsAtTheCut(r.Context(), artifacts)
@@ -80,7 +83,7 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 	}
 	apply()
 	core.ApprovalsAtTheCut(ctx, artifacts)
-	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	reads := core.ArtifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, reads)
@@ -93,7 +96,8 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
-func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseUploadToAClosedIssue(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
 			handler(w, r)
@@ -108,13 +112,14 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		if !ok {
 			return
 		}
-		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
-		refusal := err
-		switch {
-		case err == nil && !reads:
+		pool, err := s.ReadyPool()
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		readable, refusal := s.closedOwnerRefusal(r.Context(), pool, func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, actor) }, &mounted, r)
+		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
-		case err == nil:
-			refusal = s.RefuseOwnerBeforeResolving(r.Context(), core.IssueOwner(r.PathValue("key")), core.RefusedWhenClosed)
 		}
 		if refusal == nil {
 			handler(w, r)
@@ -123,9 +128,24 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		if core.RequestAPIVersion(r) == core.ApiV2 && errors.Is(refusal, pgx.ErrNoRows) {
 			refusal = core.Errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
 		}
-		var ownerRefusal *core.ApiError
-		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.StatusFor(r) < http.StatusInternalServerError {
-			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
+		var ownerRefusal *apicode.Refused
+		if keyed && errors.As(refusal, &ownerRefusal) && refusedStatus(ownerRefusal, r) < http.StatusInternalServerError {
+			invocation, err := parseInvocation(r)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			login := requestKeyLogin(actor, human)
+			storageKey, found, err := s.resolveInvocationKey(r.Context(), login, invocation, requestKey.Logical)
+			if err != nil {
+				requestKey.Echo(w)
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			answers, failed := false, false
+			if found {
+				answers, failed = s.lookUpRequestKeyAnswers(r.Context(), w, r, login, storageKey, requestKey)
+			}
 			if failed {
 				return
 			}
@@ -136,6 +156,34 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		s.WriteHandlerError(w, r, refusal)
 	}
+}
+
+func (s *server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer func(context.Context) (model.Viewer, error), route *core.ApiRoute, path core.PathValues) (readable bool, err error) {
+	if !route.RefusesClosedOwner {
+		return true, nil
+	}
+	key := path.PathValue("key")
+	project, _, err := core.IssueProject(asof.WithoutCut(ctx), q, key)
+	if err != nil {
+		return false, err
+	}
+	if project != "" {
+		reads, err := viewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !reads.Reads(project) {
+			return false, nil
+		}
+	}
+	_, open, err := core.OwnerStatus(ctx, core.IssueOwner(key), core.PooledOwnerRead(q), core.RefusesDeleted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, core.RefuseClosed(open, core.RefusedWhenClosed)
 }
 
 func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +236,7 @@ func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, numbe
 }
 
 const issueDocumentsStatement = `select ` + docs.ArtifactColumns + core.LiveIssueArtifactsWhere + ` and artifacts.kind = 'doc' order by created_at, id`
+
 const issueArtifactCountStatement = `select count(*) ` + core.LiveIssueArtifactsWhere
 
 const issueArtifactsWithDeletedStatement = `
@@ -277,8 +326,4 @@ func artifactWriteRow(ctx context.Context, q core.Queryer, id string, markWrite 
 		return locked, err
 	}
 	return locked, core.ArtifactDeletedError(locked)
-}
-
-func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
-	s.RunTestHookEverywhere(w, r, core.TestHookCall{Hook: core.HookQuiesceDocuments})
 }

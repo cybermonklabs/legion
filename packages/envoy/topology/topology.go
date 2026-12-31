@@ -27,6 +27,8 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
+	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -53,7 +55,8 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
-	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
+	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
+	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
 )
 
@@ -199,8 +202,18 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-9386",
+			Owner:  "dispatch://INFRA-6179",
 			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivacyAnswerBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-10021",
+			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -259,6 +272,11 @@ func Declared() []Store {
 			Stream: presenceStream(),
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+		},
+		{
+			Stream: waitingItemsStream(),
+			Owner:  "dispatch://INFRA-10021",
+			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of deploy/README.md, Waiting-items store",
 		},
 		{
 			Stream: &nats.StreamConfig{

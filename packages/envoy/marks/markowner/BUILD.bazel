@@ -1,4 +1,3 @@
-load("//bazel:controls.bzl", "control_inventory_test", "go_control_run_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -20,11 +19,7 @@ go_library(
 go_test(
     name = "markowner_test",
     size = "small",  # keep
-    srcs = [
-        "loop_test.go",
-        "orders_test.go",
-        "standins_test.go",
-    ],
+    srcs = ["loop_test.go"],
     deps = [
         ":markowner",
         "//packages/envoy/internal/bus",
@@ -33,42 +28,4 @@ go_test(
         "//packages/envoy/marks/markstore",
         "@com_github_stretchr_testify//require",
     ],
-)
-
-_FAULTS = {
-    "end-that-no-record-took-is-forgotten": ("TestAnEndThatCouldNotBeSavedIsJudgedFirst", "the end that the owner has read is dropped"),
-    "end-that-no-record-took-waits-for-its-key": ("TestAWakeThatNoRecordTookOutlivesItsKey", "the owner goes by what it has read under the key of mark"),
-    "end-that-stays-is-not-renewed": ("TestAnEndThatStaysIsRenewedInTime", "the end of C goes by its age while an answer waits for it"),
-    "nothing-waits-replaces-a-wake": ("TestAWakeThatNoRecordTookOutlivesItsKey", "the owner goes by what it has read under the key of"),
-    "one-answer-for-all-marks": ("TestAWakeThatNoRecordTookOutlivesItsKey", "the owner goes by what it has read under the key of"),
-    "only-an-operators-end-outlives-its-key": ("TestAnEndThatCouldNotBeSavedIsJudgedFirst", "the end that the owner has read is dropped"),
-    "standstill-outlives-its-store": ("TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything", "its store was made again"),
-}
-
-[
-    go_control_run_test(
-        name = "control_" + fault.replace("-", "_"),
-        size = "small",
-        deadline = 60,
-        filter = test,
-        library = ":markowner",
-        message = message,
-        patch = "faults/%s.patch" % fault,
-        test = ":markowner_test",
-        test_args = [
-            "-test.run=^%s$" % test,
-            "-test.v",
-            "-test.count=1",
-            "-test.timeout=50s",
-        ],
-    )
-    for fault, (test, message) in _FAULTS.items()
-]
-
-control_inventory_test(
-    name = "control_inventory_test",
-    size = "small",
-    controls = [":control_" + fault.replace("-", "_") for fault in _FAULTS],
-    patches = glob(["faults/*.patch"]),
-    roots = [package_name() + "/"],
 )

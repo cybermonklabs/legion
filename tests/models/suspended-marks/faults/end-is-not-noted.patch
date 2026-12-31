@@ -1,11 +1,12 @@
+The owner's record does not say that its mark was ended.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -466,7 +466,7 @@
-         val z = named(wake(x, op.s), op.s, op.mark)
-         val told = z.records.get(op.s)
-         drop(setRecord({ ...z, told: x.told.union(Set(op.s)) }, op.s,
--          { ...(if (isOthers(op.mark)) owesOthers(told, op.mark) else hears(told)), isEnded: true, isOver: false, id: if (r.open > 0 and op.mark.id == r.open) r.open else ownId(told), open: 0, openStore: 0,
-+          { ...(if (isOthers(op.mark)) owesOthers(told, op.mark) else hears(told)), isEnded: false, isOver: false, id: if (r.open > 0 and op.mark.id == r.open) r.open else ownId(told), open: 0, openStore: 0,
-             word: if (op.mark.word > 0) op.mark.word else r.word }), p)
-       }
-       else if (isIts and (store == 0 or itsStore == store))
+@@ -234,7 +234,7 @@
+       else if (isOwed(r)) drop(noteStray(setRecord(x, op.s, { ...r, isOver: true }), op.s), p)
+       else if (r.st == "running" or r.isOver) drop(x, p)
+       else if (isIts and op.mark.st == "ended")
+-        drop(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isOver: true }), p)
++        drop(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isOver: false }), p)
+       else if (store == 0 or (isIts and r.store == store)) drop(x, p)
+       else if (r.st == "suspending")
+         go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, id: x.nextId + 1, store: store, mail: NO_ANSWER, roles: NO_ANSWER }), p,

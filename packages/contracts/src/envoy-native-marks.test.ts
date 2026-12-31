@@ -10,14 +10,19 @@ import {
   decodeAnswer,
   decodeComplete,
   decodeMark,
+  decodeProjects,
   encodeAnswer,
   encodeComplete,
   encodeMark,
+  encodeProjects,
   MARK_MAX_BYTES,
   type Mark,
   mailKey,
   markKey,
+  PROJECTS_MAX_BYTES,
+  type Projects,
   parseMarkKey,
+  projectsKey,
   rolesKey,
 } from "./envoy-native-marks";
 import { refusalOf } from "./envoy-native-vectors.test-support";
@@ -39,6 +44,11 @@ const CODECS: Record<keyof typeof vectors.types, Codec> = {
     max: ANSWER_MAX_BYTES,
     decode: decodeAnswer,
     encode: (value: Answer) => encodeAnswer(value),
+  },
+  Projects: {
+    max: PROJECTS_MAX_BYTES,
+    decode: decodeProjects,
+    encode: (value: Projects) => encodeProjects(value),
   },
 };
 
@@ -63,7 +73,7 @@ describe.each(Object.entries(CODECS))("%s", (type, codec) => {
 });
 
 describe("the keys", () => {
-  const BUILD = { mark: markKey, mail: mailKey, roles: rolesKey };
+  const BUILD = { mark: markKey, mail: mailKey, projects: projectsKey, roles: rolesKey };
 
   test.each(vectors.keys.valid.map((row) => [row.key, row] as const))("%s", (key, row) => {
     const { key: _, ...parts } = row;

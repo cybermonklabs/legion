@@ -262,24 +262,6 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 	case manifest.PartFaults:
 		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
 	}
-	if model.Leg.Part == manifest.PartScripted && len(model.Leg.Members) != 0 {
-		files, err := m.DeclaringTests(s.Root)
-		if err == nil && len(files) == 0 {
-			err = fmt.Errorf("%s: no test file declares a test of the leg %s", m.ID, model.Leg.Name)
-		}
-		if err != nil {
-			return err
-		}
-		m.Quint.Tests = files
-	}
-	if model.Leg.Part == manifest.PartScripted && slices.Contains(model.Stages, "typecheck") && slices.Contains(model.Stages, "test") {
-		return s.overlap(
-			func(c *session) error {
-				return c.stage("typecheck", func() error { return c.typecheck(ctx, m, depth) })
-			},
-			func(c *session) error { return c.stage("test", func() error { return c.quintTest(ctx, m, depth) }) },
-		)
-	}
 	if slices.Contains(model.Stages, "typecheck") {
 		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return err

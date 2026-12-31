@@ -9,7 +9,6 @@ const (
 	RoleSendVerb               = "send"
 	RoleReplyToken             = "roles"
 	RoleListenerContextDomain  = "envoy-listener-context-v1"
-	RoleSendProjectsMax        = 64
 	RoleServiceRequestMaxBytes = 1048576
 	RoleServiceAnswerMaxBytes  = 16384
 	RoleServiceTextMaxBytes    = 4096

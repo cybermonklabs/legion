@@ -75,13 +75,13 @@ func newUnreadableRowCallers(t *testing.T, rig *testserver.PrivateProjectRig, is
 	const ownerBrokerToken = "the owner's broker token, which names no project"
 	rig.Broker.Says(ownerBrokerToken, apitest.PersonScopedTokenAnswer(rig.Caller.Jkt))
 	ownerPersonal := apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, "the owner's personal token", nil).Token
-	restrictedPersonal := mintListingToken(t, rig.Handler, apitest.UnreadableRowRestricted, "the restricted member's personal token", []string{unreadableRowRestrictedProject})
-	by.browser = apitest.UnreadableRowCaller{Name: "the unlisted person at a browser", Request: unreadableStateAtABrowser(apitest.UnlistedPerson)}
-	by.personalToken = apitest.UnreadableRowCaller{Name: "the unlisted person's personal token", NamesSession: true, Request: unreadableStateBearer(personal)}
+	restrictedPersonal := apitest.MintListingToken(t, rig.Handler, apitest.UnreadableRowRestricted, "the restricted member's personal token", []string{unreadableRowRestrictedProject})
+	by.browser = apitest.UnreadableRowCaller{Name: "the unlisted person at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.UnlistedPerson)}
+	by.personalToken = apitest.UnreadableRowCaller{Name: "the unlisted person's personal token", NamesSession: true, Request: apitest.UnreadableStateBearer(personal)}
 	by.namingPrivate = apitest.UnreadableRowCaller{Name: "the unlisted person's broker token naming the private project", Names: apitest.PrivateTestProject, Request: testserver.UnreadableStatePresenting(rig.Caller, scoped)}
-	by.ownerPersonalToken = apitest.UnreadableRowCaller{Name: "the owner's personal token, which lists no project", NamesSession: true, Request: unreadableStateBearer(ownerPersonal)}
-	by.owner = apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: unreadableStateAtABrowser(apitest.BrokerTestPerson)}
-	by.thirdPerson = apitest.UnreadableRowCaller{Name: "a third full member at a browser", Request: unreadableStateAtABrowser(apitest.ListedPerson)}
+	by.ownerPersonalToken = apitest.UnreadableRowCaller{Name: "the owner's personal token, which lists no project", NamesSession: true, Request: apitest.UnreadableStateBearer(ownerPersonal)}
+	by.owner = apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.BrokerTestPerson)}
+	by.thirdPerson = apitest.UnreadableRowCaller{Name: "a third full member at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.ListedPerson)}
 	by.every = []apitest.UnreadableRowCaller{
 		by.browser,
 		by.personalToken,
@@ -89,8 +89,8 @@ func newUnreadableRowCallers(t *testing.T, rig *testserver.PrivateProjectRig, is
 		{Name: "the unlisted person's delegated token of the private project", Names: apitest.PrivateTestProject, Delegated: true, Request: testserver.UnreadableStatePresenting(rig.Caller, delegatedToken)},
 		{Name: "the restricted member's broker token naming the public project", Names: apitest.BrokerTestProject, Public: true, Request: testserver.UnreadableStatePresenting(rig.Caller, restricted)},
 		{Name: "the restricted member's broker token naming the private project, another than its rows' public one", Names: apitest.PrivateTestProject, Public: true, Request: testserver.UnreadableStatePresenting(rig.Caller, restrictedPrivate)},
-		{Name: "the restricted member at a browser", Public: true, Restricted: true, Request: unreadableStateAtABrowser(apitest.UnreadableRowRestricted)},
-		{Name: "the restricted member's personal token", NamesSession: true, Public: true, Restricted: true, Request: unreadableStateBearer(restrictedPersonal)},
+		{Name: "the restricted member at a browser", Public: true, Restricted: true, Request: apitest.UnreadableStateAtABrowser(apitest.UnreadableRowRestricted)},
+		{Name: "the restricted member's personal token", NamesSession: true, Public: true, Restricted: true, Request: apitest.UnreadableStateBearer(restrictedPersonal)},
 		{Name: boxToken, Request: testserver.UnreadableStatePresenting(rig.Caller, boxToken)},
 		{Name: podToken, PersonPod: true, Request: testserver.UnreadableStatePresenting(rig.Caller, podToken)},
 		by.ownerPersonalToken,
@@ -106,10 +106,10 @@ func newUnreadableRowCallers(t *testing.T, rig *testserver.PrivateProjectRig, is
 	rig.Broker.Says(unlistedApproveToken, unlistedApprove)
 	by.unlistedApprove = apitest.UnreadableRowCaller{Name: unlistedApproveToken, ApproveOnly: true, Request: testserver.UnreadableStatePresenting(rig.Caller, unlistedApproveToken)}
 	personOnly := apitest.MintPersonalToken(t, rig.Handler, apitest.UnlistedPerson, "the unlisted person's token without approve", []string{model.ScopePerson}).Token
-	by.personOnly = apitest.UnreadableRowCaller{Name: "the unlisted person's personal token without approve", NamesSession: true, Request: unreadableStateBearer(personOnly)}
-	by.sharedAgent = apitest.UnreadableRowCaller{Name: "the shared agent token, naming another session", NamesSession: true, Scopeless: true, Request: unreadableStateBearer("agent-token")}
+	by.personOnly = apitest.UnreadableRowCaller{Name: "the unlisted person's personal token without approve", NamesSession: true, Request: apitest.UnreadableStateBearer(personOnly)}
+	by.sharedAgent = apitest.UnreadableRowCaller{Name: "the shared agent token, naming another session", NamesSession: true, Scopeless: true, Request: apitest.UnreadableStateBearer("agent-token")}
 	by.serviceAgent = apitest.UnreadableRowCaller{Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true,
-		Request: unreadableStateBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))}
+		Request: apitest.UnreadableStateBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))}
 	return by
 }
 
@@ -156,6 +156,7 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 				if caller.Names != "" {
 					sender.Pair(t, caller, write, "the body "+string(refused)+", which the body's decoder refuses", write.RefusedBody, row)
 				}
+				sender.CheckPair(t, caller, write, row)
 			}
 			sender.NotMissing(t, by.owner, write, rows[index].Private)
 			reader := by.fullMember
@@ -189,6 +190,7 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 			}
 			sender.Pair(t, by.fullMember, write, "a valid request", write.Body, rows[index].Private)
 			sender.Pair(t, by.fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.RefusedBody, rows[index].Private)
+			sender.CheckPair(t, by.fullMember, write, rows[index].Private)
 		})
 	}
 }
@@ -293,6 +295,7 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{browser, personalToken, namingPrivate} {
 				sender.Pair(t, caller, write, "a valid request", write.Body, storedRows[index])
+				sender.CheckPair(t, caller, write, storedRows[index])
 			}
 		})
 	}
@@ -331,10 +334,12 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 			recorded := reverseRows[index][0]
 			sender.Pair(t, recordingProject, write, "a valid request to a result whose check is public", write.Body, recorded)
 			sender.Pair(t, recordingProject, write, "a refused body to a result whose check is public", write.RefusedBody, recorded)
+			sender.CheckPair(t, recordingProject, write, recorded)
 			unretracted := sender.ScopeDenial(t, recordingProject, write, "the unretracted result "+recorded.Id, recorded.Id)
 			want := write.CodeName(apicode.ResultNotFound)
 			for at, caller := range []apitest.UnreadableRowCaller{browser, personalToken} {
 				row := reverseRows[index][at]
+				sender.CheckPair(t, caller, write, row)
 				hidden := sender.Pair(t, caller, write, "a valid request", write.Body, row)
 				if code, _ := apitest.UnreadableRowRefusal(hidden); hidden.Code != http.StatusNotFound || code != want {
 					t.Errorf("%s, of the result %s on a private issue against a public check: %d %s, want 404 %s",
@@ -342,9 +347,11 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 				}
 				sender.Taken(t, owner, write, row, status)
 				sender.Pair(t, caller, write, "a request to the result after its owner retracted it", write.Body, row)
+				sender.CheckPair(t, caller, write, row)
 			}
 			sender.Pair(t, recordingProject, write, "a valid request to the retracted result whose check is public", write.Body, recorded)
 			sender.Pair(t, recordingProject, write, "a refused body to the retracted result whose check is public", write.RefusedBody, recorded)
+			sender.CheckPair(t, recordingProject, write, recorded)
 			requireOneScopeDenial(t, recordingProject.Name+", "+write.Route, write, unretracted,
 				sender.ScopeDenial(t, recordingProject, write, "the retracted result "+recorded.Id, recorded.Id),
 				sender.ScopeDenial(t, recordingProject, write, "a full id no result holds", sender.Missing))
@@ -353,16 +360,21 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 	for index, write := range sharedWrites {
 		t.Run(write.Route, func(t *testing.T) {
 			row := sharedRows[index]
-			refused := sender.Send(t, sharedAgent, write, write.Body, row.Id, row.IfMatch)
 			want := write.CodeName(apicode.RetractionForbidden)
-			if code, _ := apitest.UnreadableRowRefusal(refused); refused.Code != http.StatusForbidden || code != want {
-				t.Errorf("%s, of the result %s it reads: %d %s, want 403 %s", sharedAgent.Name, row.Id, refused.Code, strings.TrimSpace(refused.Body.String()), want)
+			for _, caller := range []apitest.UnreadableRowCaller{sharedAgent, by.serviceAgent} {
+				refused := sender.Send(t, caller, write, write.Body, row.Id, row.IfMatch)
+				if code, _ := apitest.UnreadableRowRefusal(refused); refused.Code != http.StatusForbidden || code != want {
+					t.Errorf("%s, of the result %s it reads: %d %s, want 403 %s", caller.Name, row.Id, refused.Code, strings.TrimSpace(refused.Body.String()), want)
+				}
 			}
 		})
 	}
 	for index, write := range sharedHiddenWrites {
 		t.Run(write.Route, func(t *testing.T) {
-			sender.Pair(t, sharedAgent, write, "a valid request", write.Body, sharedHiddenRows[index])
+			for _, caller := range []apitest.UnreadableRowCaller{sharedAgent, by.serviceAgent} {
+				sender.Pair(t, caller, write, "a valid request", write.Body, sharedHiddenRows[index])
+				sender.CheckPair(t, caller, write, sharedHiddenRows[index])
+			}
 		})
 	}
 
@@ -390,6 +402,7 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 				if strings.Contains(hidden.Body.String(), apitest.BrokerTestPerson) {
 					t.Errorf("%s: the row %s's answer names its author %s: %s", caller.Name, noProjectRows[index].Id, apitest.BrokerTestPerson, strings.TrimSpace(hidden.Body.String()))
 				}
+				sender.CheckPair(t, caller, write, noProjectRows[index])
 			}
 		})
 	}
@@ -412,12 +425,45 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 						t.Errorf("%s: the row %s's answer names its party %s: %s", caller.Name, refusedPartyRows[index].Id, party, strings.TrimSpace(hidden.Body.String()))
 					}
 				}
+				sender.CheckPair(t, caller, write, refusedPartyRows[index])
 			}
 		})
 	}
 	t.Run(refusedPartyControl.Route, func(t *testing.T) {
 		sender.NotMissing(t, owner, refusedPartyControl, refusedPartyControlRow)
 	})
+}
+
+func TestAPersonWhoClosesAHiddenAskForASessionLearnsNothingOfItsAuthor(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	seed := seeds.Question("Which words may this caller not read?")
+	hidden, _ := seed(t, seeds.Place(apitest.PrivateTestProject))
+	readable, _ := seed(t, seeds.Place(apitest.BrokerTestProject))
+	rig.MakePrivate(t)
+	caller := newUnreadableRowCallers(t, rig, issuer).personalToken
+	closing := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		if name := route.Method + " " + route.Pattern; name == "POST /api/v1/asks/{id}/resolve" {
+			closing.Handle(name, rig.HandlerWithNoGate(t, route))
+		}
+	}
+	resolve := func(ask string) (code, answer string) {
+		response := httptest.NewRecorder()
+		closing.ServeHTTP(response, caller.Request(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve?session=session-of-the-request",
+			map[string]any{"kind": "resolved", "reason": apitest.UnreadableRowReason, "actor": map[string]any{"kind": "session", "id": "session-of-the-body"}}))
+		code, _ = apitest.UnreadableRowRefusal(response)
+		return code, response.Body.String()
+	}
+	if code, answer := resolve(readable); code != apicode.ActorSessionMismatch.V1Name() {
+		t.Fatalf("an ask that %s reads, closed for two sessions at once, answers %s, want %s", caller.Name, answer, apicode.ActorSessionMismatch.V1Name())
+	}
+	missing := uuid.NewString()
+	_, absent := resolve(missing)
+	if _, answer := resolve(hidden); answer != strings.ReplaceAll(absent, missing, hidden) {
+		t.Errorf("the ask that %s may not read answers %s, and an id that no ask has %s, want one answer", caller.Name, answer, absent)
+	}
 }
 
 func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *testing.T) {
@@ -441,17 +487,8 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 		if route.HidesRow == nil {
 			continue
 		}
-		route.Sight = core.SightFilteredForTest
-		if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
-			ids := *route.IDs
-			ids.Kind = ""
-			route.IDs = &ids
-		}
 		name := route.Method + " " + route.Pattern
-		if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
-			t.Fatalf("the hidden-target check still holds %s", name)
-		}
-		chains.Handle(name, api.ServerRouteHandlerForTest(rig.Served, route))
+		chains.Handle(name, rig.HandlerWithNoGate(t, route))
 		unsent[name] = true
 	}
 	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: uuid.NewString()}
@@ -479,7 +516,7 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 		name := write.Method + " " + write.Path
 		writes[name] = append(writes[name], write)
 	}
-	owner := apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: unreadableStateAtABrowser(apitest.BrokerTestPerson)}
+	owner := apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.BrokerTestPerson)}
 	sender := &testserver.UnreadableRowSender{Rig: rig}
 	guarded := 0
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
@@ -612,6 +649,12 @@ func requireOneScopeDenial(t *testing.T, who string, write testserver.Unreadable
 		}
 		if message != first {
 			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.What, message, denials[0].What, first)
+		}
+		if denial.Step == nil {
+			continue
+		}
+		if step := *denial.Step; step.Method != write.Method || step.Route != write.Path || step.Verdict != "denied" || step.Code != want || step.Message != message {
+			t.Errorf("%s, of %s: the capability route answered %+v, want %s %s denied %s with its call's message %q", who, denial.What, step, write.Method, write.Path, want, message)
 		}
 	}
 }

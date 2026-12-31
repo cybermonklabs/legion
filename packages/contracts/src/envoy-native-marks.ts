@@ -1,16 +1,21 @@
-import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+import {
+  JSON_SEQUENCE_MAX,
+  PROJECT_KEY_MAX_BYTES,
+  STREAM_ID_MAX_BYTES,
+} from "./envoy-native-frames";
 import { RecordReader } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import { isRandomId, RANDOM_ID_HEX_LENGTH } from "./envoy-native-text";
 
-/** The bucket of the marks and of each owner's `complete` key. The two answers lie in the stores of the
- *  services that write them. */
+/** The bucket of the marks and of each owner's `complete` key. The two answers and the projects
+ *  lie in the stores of the services that write them. */
 export const MARKS_BUCKET = "envoy_session_marks";
-/** Fan-out's own bucket, which holds its answers among its other keys. */
+/** Fan-out's own bucket, which holds its answers and the projects among its other keys. */
 export const FANOUT_BUCKET = "envoy_fanout";
 
 /** The keys that name an owner and a session, by their first token. `complete` names an owner alone. */
-export const MARK_SESSION_KEY_KINDS = ["mark", "mail", "roles"] as const;
+export const MARK_SESSION_KEY_KINDS = ["mark", "mail", "projects", "roles"] as const;
 export type MarkSessionKeyKind = (typeof MARK_SESSION_KEY_KINDS)[number];
 export const MARK_COMPLETE_KEY_KIND = "complete";
 
@@ -35,10 +40,8 @@ export type AnswerState = (typeof ANSWER_STATES)[number];
 export const ANSWER_REFUSAL_REASONS = ["not_owner"] as const;
 export type AnswerRefusalReason = (typeof ANSWER_REFUSAL_REASONS)[number];
 
-/** How long the owner's own end stays in the store: the `Nats-TTL` of its write. An end by an operator or by fan-out
- *  has none: it stays until the owner has seen it and has written its own over it. */
+/** How long an end stays in the store: the `Nats-TTL` of its write. */
 export const MARK_ENDED_TTL_SECONDS = 259_200;
-export const UNDECODABLE_MARK_ID = "0".repeat(RANDOM_ID_HEX_LENGTH);
 
 export const MARK_OWNER_MAX_BYTES = 64;
 export const MARK_OWNER_PATTERN = new RegExp(`^[a-z0-9-]{1,${MARK_OWNER_MAX_BYTES}}$`);
@@ -46,6 +49,7 @@ export const MARK_OWNER_PATTERN = new RegExp(`^[a-z0-9-]{1,${MARK_OWNER_MAX_BYTE
  *  empty text. */
 export const MARK_HOST_MAX_BYTES = 64;
 export const MARK_TITLE_MAX_BYTES = 256;
+export const MARK_PROJECTS_MAX = 64;
 
 const CANONICAL_TIME_MAX_BYTES = "9999-12-31T23:59:59.999999999Z".length;
 const NUMBER = String(JSON_SEQUENCE_MAX).length;
@@ -69,10 +73,7 @@ export const MARK_MAX_BYTES = object(
   member("title", textJson(MARK_TITLE_MAX_BYTES)),
   member("reason", quoted(longest(MARK_END_REASONS)))
 );
-export const COMPLETE_MAX_BYTES = object(
-  member("store", STORE),
-  member("owner_gone", "true".length)
-);
+export const COMPLETE_MAX_BYTES = object(member("store", STORE));
 export const ANSWER_MAX_BYTES = Math.max(
   object(
     member("id", ID),
@@ -86,6 +87,11 @@ export const ANSWER_MAX_BYTES = Math.max(
     member("reason", quoted(longest(ANSWER_REFUSAL_REASONS)))
   )
 );
+export const PROJECTS_MAX_BYTES = object(
+  member("id", ID),
+  member("projects", 2 + MARK_PROJECTS_MAX * quoted(PROJECT_KEY_MAX_BYTES) + MARK_PROJECTS_MAX - 1)
+);
+
 export type Mark = {
   readonly id: string;
   /** When the agent was suspended, or when its mark ended. A mark that its owner writes again after
@@ -100,7 +106,6 @@ export type Mark = {
 export interface Complete {
   /** The identity of the store of marks in which every mark of the owner is right. */
   readonly store: string;
-  readonly owner_gone?: true;
 }
 
 /** One copy: its number, and a digest of the stores under which the answer holds, in 32 lowercase
@@ -119,11 +124,16 @@ export type Answer = { readonly id: string } & (
   | { readonly state: "refused"; readonly reason: AnswerRefusalReason }
 );
 
+export interface Projects {
+  readonly id: string;
+  readonly projects: readonly string[];
+}
+
 export type MarkKeyName =
   | { readonly kind: MarkSessionKeyKind; readonly owner: string; readonly session: string }
   | { readonly kind: typeof MARK_COMPLETE_KEY_KIND; readonly owner: string };
 
-/** The parts of one of the four keys; undefined for every other text. */
+/** The parts of one of the five keys; undefined for every other text. */
 export function parseMarkKey(key: string): MarkKeyName | undefined {
   const [kind = "", owner = "", session, ...rest] = key.split(".");
   if (rest.length > 0 || !MARK_OWNER_PATTERN.test(owner)) return undefined;
@@ -144,6 +154,8 @@ function keyOf(...tokens: string[]): string {
 export const markKey = (owner: string, session: string): string => keyOf("mark", owner, session);
 export const completeKey = (owner: string): string => keyOf(MARK_COMPLETE_KEY_KIND, owner);
 export const mailKey = (owner: string, session: string): string => keyOf("mail", owner, session);
+export const projectsKey = (owner: string, session: string): string =>
+  keyOf("projects", owner, session);
 export const rolesKey = (owner: string, session: string): string => keyOf("roles", owner, session);
 
 const readId = (reader: RecordReader): string => reader.matching("id", isRandomId, "a random id");
@@ -173,14 +185,11 @@ export function encodeMark(mark: Mark): string {
 
 export function decodeComplete(body: string | Uint8Array): Complete {
   const reader = RecordReader.parse("complete", body, COMPLETE_MAX_BYTES);
-  const store = reader.keys(["store"], ["owner_gone"]).streamIdentity("store");
-  if (!reader.has("owner_gone")) return { store };
-  if (!reader.boolean("owner_gone")) reader.fail("owner_gone is false: leave it out");
-  return { store, owner_gone: true };
+  return { store: reader.keys(["store"]).streamIdentity("store") };
 }
 
-export function encodeComplete({ store, owner_gone }: Complete): string {
-  return checked(owner_gone === undefined ? { store } : { store, owner_gone }, decodeComplete);
+export function encodeComplete({ store }: Complete): string {
+  return checked({ store }, decodeComplete);
 }
 
 export function decodeAnswer(body: string | Uint8Array): Answer {
@@ -228,6 +237,33 @@ export function encodeAnswer(answer: Answer): string {
     default:
       return checked({ id, state, reason: answer.reason }, decodeAnswer);
   }
+}
+
+export function decodeProjects(body: string | Uint8Array): Projects {
+  const reader: RecordReader = RecordReader.parse("projects", body, PROJECTS_MAX_BYTES).keys([
+    "id",
+    "projects",
+  ]);
+  const id = readId(reader);
+  const projects = reader.array("projects").map((value) => {
+    if (typeof value !== "string" || !PROJECT_KEY_PATTERN.test(value)) {
+      reader.fail("projects holds what is not a project key");
+    }
+    return value;
+  });
+  if (projects.length > MARK_PROJECTS_MAX) {
+    reader.fail(`projects lists more than ${MARK_PROJECTS_MAX} keys`);
+  }
+  projects.forEach((key, i) => {
+    if (i > 0 && key <= (projects[i - 1] as string)) {
+      reader.fail("projects is not sorted, or names a project two times");
+    }
+  });
+  return { id, projects };
+}
+
+export function encodeProjects({ id, projects }: Projects): string {
+  return checked({ id, projects: [...projects].sort() }, decodeProjects);
 }
 
 function checked(wire: Record<string, unknown>, decode: (body: string) => unknown): string {

@@ -1,8 +1,9 @@
 package markstore
 
 import (
-	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -21,7 +22,7 @@ type publish = func(ctx context.Context, revision uint64) (uint64, error)
 // Set writes mark over what at found under its key, and returns the revision of the mark.
 func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, error) {
 	op := "set the mark of " + at.Session + " under " + at.Owner
-	key, write, err := markWrite(s.conn, at.Owner, at.Session, mark, 0)
+	key, write, err := markWrite(s.conn, at.Owner, at.Session, mark, s.endTTL)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -29,25 +30,21 @@ func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, 
 }
 
 // End ends the mark that at found, with one of the contract's reasons and the time of the end. A mark
-// that cannot be decoded is ended under native.UndecodableMarkID, and one that the server cannot read is refused. The
-// end stays until the owner has seen it and has written its own end over it, however long the owner is away.
-//
-// An operator means the session, whose mark the servers can have lost. So the end is written also where at found no mark,
-// and over an earlier end, under the id of that one: an answer to that mark can still wait for it. The owner takes it for
-// the end of the suspend that its record holds.
+// that cannot be decoded is ended under a new id, and one that the server cannot read is refused. The end
+// goes by itself after native.MarkEndedTTL.
 func (s *Store) End(ctx context.Context, at Reading, reason string, when time.Time) (uint64, error) {
 	standing, mark := at.Judge(nil)
-	if reason != native.MarkEndOperator && !standing.Counts() {
-		return 0, noMark("end the mark of "+at.Session+" under "+at.Owner, standing)
+	ended, err := endOf(standing, mark, reason, when)
+	if err != nil {
+		return 0, &Refused{Op: "end the mark of " + at.Session + " under " + at.Owner, Err: err}
 	}
-	return s.Set(ctx, at, endOf(mark, native.UndecodableMarkID, reason, when))
+	return s.Set(ctx, at, ended)
 }
 
-// SetOwnerGone writes the complete key of at's owner for the store that at found, as an operator's word that this owner never
-// comes back. A missing mark of its sessions keeps no role from then on, and no answer.
-func (s *Store) SetOwnerGone(ctx context.Context, at Reading) (uint64, error) {
+// SetComplete writes that every mark of at's owner is right in the store that at found.
+func (s *Store) SetComplete(ctx context.Context, at Reading) (uint64, error) {
 	op := "write the complete key of " + at.Owner
-	key, write, err := completeWrite(s.conn, at.Owner, native.Complete{Store: at.Store, IsOwnerGone: true})
+	key, write, err := completeWrite(s.conn, at.Owner, at.Store)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -72,7 +69,7 @@ func (s *Store) write(ctx context.Context, op string, at Reading, key string, fo
 	})
 }
 
-func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, goesAfter time.Duration) (key string, write publish, err error) {
+func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, endTTL time.Duration) (key string, write publish, err error) {
 	if key, err = native.MarkKey(owner, session); err != nil {
 		return "", nil, err
 	}
@@ -81,18 +78,18 @@ func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, goesAft
 		return "", nil, err
 	}
 	return key, func(ctx context.Context, revision uint64) (uint64, error) {
-		if goesAfter > 0 {
-			return kvpublish.UpdateExpiring(ctx, conn, keySubject+key, value, revision, goesAfter)
+		if mark.State == native.MarkStateEnded {
+			return kvpublish.UpdateExpiring(ctx, conn, keySubject+key, value, revision, endTTL)
 		}
 		return kvpublish.Update(ctx, conn, keySubject+key, value, revision)
 	}, nil
 }
 
-func completeWrite(conn *nats.Conn, owner string, complete native.Complete) (key string, write publish, err error) {
+func completeWrite(conn *nats.Conn, owner, store string) (key string, write publish, err error) {
 	if key, err = native.CompleteKey(owner); err != nil {
 		return "", nil, err
 	}
-	value, err := native.EncodeComplete(complete)
+	value, err := native.EncodeComplete(native.Complete{Store: store})
 	if err != nil {
 		return "", nil, err
 	}
@@ -101,17 +98,22 @@ func completeWrite(conn *nats.Conn, owner string, complete native.Complete) (key
 	}, nil
 }
 
-func endOf(mark native.Mark, unnamed, reason string, when time.Time) native.Mark {
-	mark.State, mark.ID, mark.Reason, mark.At = native.MarkStateEnded, cmp.Or(mark.ID, unnamed), reason, when
-	return mark
-}
-
-func noMark(op string, standing marks.Standing) error {
-	return &Refused{Op: op, Err: fmt.Errorf("%w: the mark is %s", ErrNoMark, standing)}
+func endOf(standing marks.Standing, mark native.Mark, reason string, when time.Time) (native.Mark, error) {
+	switch standing {
+	case marks.Stands:
+	case marks.Unknown:
+		id := make([]byte, 16)
+		rand.Read(id)
+		mark.ID = hex.EncodeToString(id)
+	default:
+		return native.Mark{}, fmt.Errorf("%w: the mark is %s", ErrNoMark, standing)
+	}
+	mark.State, mark.Reason, mark.At = native.MarkStateEnded, reason, when
+	return mark, nil
 }
 
 func written(op string, conn *nats.Conn, at connection, send func() (uint64, error)) (uint64, error) {
-	if conn == nil || connectionOf(conn) != at {
+	if connectionOf(conn) != at {
 		return 0, &Outage{Op: op, Err: ErrReconnected}
 	}
 	revision, err := send()

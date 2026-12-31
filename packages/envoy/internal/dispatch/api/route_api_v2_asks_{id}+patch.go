@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -22,17 +24,22 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted " +
 			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
-			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
-		Handler:  (&server{Server: s}).editAskV2,
+			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED. 404 ASK_NOT_FOUND for an " +
+			"id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: " +
+			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
+			"let it read.",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
+		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editAskV2Input{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.AskWriteV2{}},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskWriteV2{}},
 		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
-		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.AssigneeNotSignedInRefusal, core.ValuePastBoundRefusal,
+		Refusals: core.DocumentWriteRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.AssigneeNotSignedInRefusal, core.ValuePastBoundRefusal,
 			core.IssueClosedRefusal, core.DocumentDeletedRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal, core.AskInvalidRefusal,
 			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
@@ -40,6 +47,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
-		DecisionBlockExempt: askEditExemption,
+		RefusalForm: core.RefusalProblem,
 	}
 })

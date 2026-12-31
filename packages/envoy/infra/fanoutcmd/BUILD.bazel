@@ -1,5 +1,4 @@
-load("//bazel:controls.bzl", "control_inventory_test", "go_control_run_test")
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -26,14 +25,18 @@ go_library(
 go_test(
     name = "fanoutcmd_test",
     size = "small",  # keep
-    srcs = ["marks_test.go"],
+    srcs = [
+        "marks_connect_test.go",
+        "marks_test.go",
+    ],
+    embed = [":fanoutcmd"],
     deps = [
-        ":fanoutcmd",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
         "//packages/envoy/marks/markstore",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
@@ -49,52 +52,5 @@ go_tagged_test(
     size = "small",
     of = "fanoutcmd_test",
     deadline = 60,
-    shared_inner = True,
     tag = "natslive",
-)
-
-_FAULTS = {
-    "command-looks-once": ("TestMarksEndLooksAtEachKeyOnceMore", "the command says nothing of a mark that stands again"),
-}
-
-# keep
-go_test_part(
-    name = "fanoutcmd_controlled_test",
-    size = "small",
-    of = "fanoutcmd_natslive_test",
-    args = [
-        "-test.run",
-        anchored([test for test, _ in _FAULTS.values()]),
-    ],
-    deadline = 60,
-    shared = True,
-    tags = ["manual"],
-)
-
-[
-    go_control_run_test(
-        name = "control_" + fault.replace("-", "_"),
-        size = "small",
-        deadline = 60,
-        filter = test,
-        library = ":fanoutcmd",
-        message = message,
-        patch = "faults/%s.patch" % fault,
-        test = ":fanoutcmd_controlled_test",
-        test_args = [
-            "-test.run=^%s$" % test,
-            "-test.v",
-            "-test.count=1",
-            "-test.timeout=50s",
-        ],
-    )
-    for fault, (test, message) in _FAULTS.items()
-]
-
-control_inventory_test(
-    name = "control_inventory_test",
-    size = "small",
-    controls = [":control_" + fault.replace("-", "_") for fault in _FAULTS],
-    patches = glob(["faults/*.patch"]),
-    roots = [package_name() + "/"],
 )

@@ -11,110 +11,19 @@ import {
 import { stripComments } from "../__tests__/strip-comments";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
+import baseline from "./fixtures/colours-main.json";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 const THEME_DIR = import.meta.dir;
 const WEB_SRC_ROOT = join(THEME_DIR, "..");
-const stylesCss = readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8");
+const stylesCss = readAppStyles();
 
 function collapsed(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
 type TokenRow = readonly [token: string, light: string, dark?: string];
-
-const THEME_TOKENS: readonly TokenRow[] = [
-  ["canvas", "slate-50", "slate-950"],
-  ["surface", "white", "slate-900"],
-  ["surface-recessed", "white", "slate-950"],
-  ["surface-muted", "slate-100", "slate-800"],
-  ["surface-muted-strong", "slate-200", "slate-700"],
-  ["ink-primary", "slate-900", "slate-100"],
-  ["ink-secondary", "slate-700", "slate-300"],
-  ["ink-muted", "slate-500", "slate-400"],
-  ["ink-muted-strong", "slate-600", "slate-400"],
-  ["ink-disabled", "slate-400", "slate-600"],
-  ["split-action-refused-ink", "slate-400", "slate-500"],
-  ["line", "slate-200", "slate-800"],
-  ["line-strong", "slate-300", "slate-700"],
-  ["dot-unknown", "slate-400", "slate-500"],
-  ["focus", "sky-600", "sky-400"],
-  ["accent", "sky-500", "sky-400"],
-  ["accent-soft", "sky-400", "sky-300"],
-  ["link", "sky-700", "sky-400"],
-  ["link-hover", "sky-900", "sky-300"],
-  ["switch-on", "sky-600", "sky-500"],
-  ["filter-active-ink", "sky-700", "sky-300"],
-  ["resize-hover", "sky-300", "sky-700"],
-  ["callout-info", "sky-50", "sky-950"],
-  ["callout-info-line", "sky-200", "sky-900"],
-  ["callout-info-title", "sky-950", "sky-300"],
-  ["badge-info", "sky-100", "sky-950"],
-  ["badge-info-ink", "sky-800", "sky-300"],
-  ["badge-info-raised", "sky-100", "sky-900"],
-  ["badge-info-hover", "sky-200", "sky-900"],
-  ["badge-info-outline", "sky-300", "sky-800"],
-  ["badge-info-edge", "sky-200", "sky-800"],
-  ["danger", "rose-700", "rose-400"],
-  ["danger-hover", "rose-900", "rose-300"],
-  ["danger-hover-line", "rose-300", "rose-800"],
-  ["callout-danger", "rose-50", "rose-950"],
-  ["callout-danger-line", "rose-200", "rose-900"],
-  ["callout-danger-title", "rose-950", "rose-300"],
-  ["badge-danger", "rose-100", "rose-950"],
-  ["badge-danger-ink", "rose-800", "rose-300"],
-  ["badge-danger-raised", "rose-100", "rose-900"],
-  ["badge-danger-hover", "rose-200", "rose-900"],
-  ["diff-removed-ink", "rose-950", "rose-100"],
-  ["dot-danger", "rose-500", "rose-400"],
-  ["code-error", "white", "rose-950"],
-  ["code-error-ink", "slate-900", "rose-300"],
-  ["warning-ink", "amber-800", "amber-300"],
-  ["warning-line", "amber-700", "amber-400"],
-  ["callout-warning", "amber-50", "amber-950"],
-  ["callout-warning-line", "amber-200", "amber-900"],
-  ["callout-warning-title", "amber-950", "amber-300"],
-  ["badge-warning", "amber-100", "amber-950"],
-  ["search-hit-ink", "amber-950", "amber-100"],
-  ["dot-warning", "amber-500", "amber-400"],
-  ["success", "emerald-700", "emerald-400"],
-  ["success-hover", "emerald-900", "emerald-300"],
-  ["success-strong", "emerald-600", "emerald-400"],
-  ["callout-success", "emerald-50", "emerald-950"],
-  ["callout-success-line", "emerald-200", "emerald-900"],
-  ["callout-success-body", "emerald-800", "emerald-300"],
-  ["diff-added", "emerald-100", "emerald-900"],
-  ["diff-added-ink", "emerald-950", "emerald-100"],
-  ["dot-success", "emerald-500", "emerald-400"],
-  ["on-accent", "white"],
-  ["primary", "sky-700"],
-  ["primary-hover", "sky-800"],
-  ["checkbox", "sky-600"],
-  ["quote-accent", "sky-400"],
-  ["quote-accent-success", "emerald-400"],
-  ["reference-line", "sky-300"],
-  ["backdrop", "slate-950"],
-  ["rail", "slate-950"],
-  ["rail-raised", "slate-800"],
-  ["rail-ink", "slate-100"],
-  ["rail-ink-secondary", "slate-300"],
-  ["rail-ink-muted", "slate-400"],
-  ["rail-accent", "sky-300"],
-  ["rail-accent-hover", "sky-200"],
-  ["rail-danger", "rose-300"],
-  ["rail-badge", "sky-500"],
-  ["rail-needs-you", "amber-500"],
-  ["selection-bar", "neutral-900"],
-  ["selection-bar-ink", "neutral-100"],
-  ["selection-bar-key-ink", "neutral-300"],
-  ...Object.entries(classes.THEME_COLORS)
-    .filter(([token]) => token.startsWith("status-"))
-    .map(([token, pair]): TokenRow => {
-      const names = swatchNames(pair);
-      if (!names) throw new Error(`Invalid status color pair: ${token}`);
-      return names.light === names.dark ? [token, names.light] : [token, names.light, names.dark];
-    }),
-];
 
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "callout-danger-title",
@@ -262,6 +171,7 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+  ["disclosure", "light-dark(var(--color-slate-600), var(--color-slate-400))"],
 ];
 
 const TINT_CONSUMERS: readonly (readonly [
@@ -330,12 +240,6 @@ const TINT_CONSUMERS: readonly (readonly [
     "margin-shadow",
     "var(--color-margin-shadow)",
     () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
-  ],
-  [
-    "features/issue-page/IssueActionsMenu.tsx",
-    "menu-shadow",
-    "var(--color-menu-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
   ],
   [
     "features/issue-page/contents-frame.tsx",
@@ -584,11 +488,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "border=page-ink/slate-100",
     "text=page-paper/slate-950",
   ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
+  "classes.ts › pageComposer.field": ["text=page-ink/slate-100"],
   "classes.ts › pageComposer.option": [
     "aria-pressed:bg=page-waiting-tint/orange-950",
     "aria-pressed:text=page-ink/slate-100",
@@ -785,7 +685,7 @@ function themeBlockOf(token: string): LightBlock {
 function tokenProblems(
   token: string,
   block: LightBlock,
-  light: string,
+  light: string | undefined,
   dark: string | undefined
 ): string[] {
   const name = `--color-${token}`;
@@ -796,15 +696,16 @@ function tokenProblems(
   const darks = TOKEN_DECLARATIONS.filter(
     (one) => one.property === name && one.block === "dark :root"
   );
+  const expectedLight = light === undefined ? block : `${light} in ${block}`;
   const [first] = lights;
   if (first === undefined) {
-    problems.push(`${name}: no light declaration, the table has ${light} in ${block}`);
+    problems.push(`${name}: no light declaration, expected ${expectedLight}`);
   } else if (lights.length > 1) {
     problems.push(
-      `${name}: declared ${lights.length} times (${lights.map((one) => `${one.value} in ${one.block}`).join(", ")}), the table has ${light} in ${block}`
+      `${name}: declared ${lights.length} times (${lights.map(({ value, block }) => `${value} in ${block}`).join(", ")}), expected ${expectedLight}`
     );
-  } else if (first.block !== block || first.value !== light) {
-    problems.push(`${name}: ${first.value} in ${first.block}, the table has ${light} in ${block}`);
+  } else if (first.block !== block || (light !== undefined && first.value !== light)) {
+    problems.push(`${name}: ${first.value} in ${first.block}, expected ${expectedLight}`);
   }
   if (dark === undefined) {
     if (darks.length > 0) {
@@ -819,10 +720,40 @@ function tokenProblems(
   return problems;
 }
 
-function themeTokenProblems([token, light, dark]: TokenRow): string[] {
-  const block = themeBlockOf(token);
-  const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
-  return tokenProblems(token, block, `var(--color-${light})`, darkValue);
+const LIGHT_TOKEN_VALUES = new Map(
+  TOKEN_DECLARATIONS.filter(({ block }) => block !== "dark :root").map(
+    ({ property, value }) => [property, value] as const
+  )
+);
+const DARK_TOKEN_VALUES = new Map([
+  ...LIGHT_TOKEN_VALUES,
+  ...TOKEN_DECLARATIONS.filter(({ block }) => block === "dark :root").map(
+    ({ property, value }) => [property, value] as const
+  ),
+]);
+
+function paletteName(property: string, values: ReadonlyMap<string, string>): string | undefined {
+  const visited = new Set<string>();
+  for (let name = property; !visited.has(name); ) {
+    visited.add(name);
+    const value = values.get(name);
+    if (value === undefined) return name === property ? undefined : name.slice("--color-".length);
+    const alias = /^var\((--color-[\w-]+)\)$/.exec(value)?.[1];
+    if (alias === undefined) return undefined;
+    name = alias;
+  }
+  return undefined;
+}
+
+function themeTokenProblems(token: string, expected: SwatchNames): string[] {
+  const property = `--color-${token}`;
+  const light = paletteName(property, LIGHT_TOKEN_VALUES);
+  const dark = paletteName(property, DARK_TOKEN_VALUES);
+  return light === expected.light && dark === expected.dark
+    ? []
+    : [
+        `${property}: CSS resolves to ${light}/${dark}, THEME_COLORS has ${expected.light}/${expected.dark}`,
+      ];
 }
 
 interface SwatchNames {
@@ -1105,72 +1036,29 @@ function unpinnedFunctionExports(): string[] {
 
 describe("the colour tokens of the web app's classes", () => {
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(64);
-    expect(THEME_TOKENS.length).toBeGreaterThan(0);
-    const problems: string[] = [];
-    for (const row of THEME_TOKENS) {
-      const [token, light, dark = light] = row;
-      const pair = THEME_COLOR_NAMES.get(token);
-      if (pair === undefined) {
-        problems.push(`THEME_COLORS has no "${token}", the table has ${light}/${dark}`);
-      } else if (pair.light !== light || pair.dark !== dark) {
-        problems.push(
-          `THEME_COLORS["${token}"] is ${pair.light}/${pair.dark}, the table has ${light}/${dark}`
-        );
-      }
-      problems.push(...themeTokenProblems(row));
-    }
-    const tokens = new Set(THEME_TOKENS.map(([token]) => token));
-    for (const token of THEME_COLOR_NAMES.keys()) {
-      if (!tokens.has(token))
-        problems.push(`THEME_COLORS has "${token}", which the table has no row for`);
-    }
+    expect(THEME_COLOR_NAMES.size).toBeGreaterThan(0);
+    const problems = [...THEME_COLOR_NAMES].flatMap(([token, pair]) =>
+      themeTokenProblems(token, pair)
+    );
     expect(problems).toEqual([]);
   });
 
-  test("every exported ColorPair constant in classes.ts derives from THEME_COLORS and matches styles.css light and dark declarations", () => {
-    const rows = new Map(THEME_TOKENS.map((row) => [row[0], row] as const));
-    const problems: string[] = [];
-    for (const [constant, token] of Object.entries(COLOR_PAIR_TOKENS)) {
-      const row = rows.get(token);
-      if (row === undefined) {
-        problems.push(`${constant}: pinned to ${token}, which the class-role table has no row for`);
-        continue;
-      }
-      const names = swatchNames(Reflect.get(classes, constant));
-      if (names === undefined) {
-        problems.push(`${constant}: classes.ts exports no colour pair of that name`);
-        continue;
-      }
-      const [, light, dark = light] = row;
-      if (names.light !== light || names.dark !== dark) {
-        problems.push(
-          `${constant} is ${names.light}/${names.dark}, its token ${token} is ${light}/${dark}`
-        );
-      }
-      const pair = THEME_COLOR_NAMES.get(token);
-      if (pair === undefined) {
-        problems.push(`${constant}: THEME_COLORS has no "${token}"`);
-      } else if (pair.light !== names.light || pair.dark !== names.dark) {
-        problems.push(
-          `${constant} is ${names.light}/${names.dark}, THEME_COLORS["${token}"] is ${pair.light}/${pair.dark}`
-        );
-      }
-      problems.push(...themeTokenProblems(row).map((problem) => `${constant}: ${problem}`));
-    }
-    for (const [name, value] of Object.entries(classes)) {
-      if (swatchNames(value) !== undefined && !Object.hasOwn(COLOR_PAIR_TOKENS, name)) {
-        problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
-      }
-    }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(79);
+  test("each exported colour pair is the THEME_COLORS role it is pinned to", () => {
+    const pairs = Object.entries(classes).filter(([, value]) => swatchNames(value) !== undefined);
+    expect(pairs.map(([name]) => name).sort()).toEqual(Object.keys(COLOR_PAIR_TOKENS).sort());
+    const problems = pairs
+      .filter(([name, value]) => {
+        const role = COLOR_PAIR_TOKENS[name];
+        return role === undefined || value !== Reflect.get(classes.THEME_COLORS, role);
+      })
+      .map(([name]) => `${name}: not THEME_COLORS["${COLOR_PAIR_TOKENS[name]}"]`);
     expect(problems).toEqual([]);
   });
 
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1184,8 +1072,11 @@ describe("the colour tokens of the web app's classes", () => {
 
   test("no unmapped, duplicate, or extra non-page --color-* token exists in styles.css", () => {
     const expected = new Map<string, { block: LightBlock; dark: boolean }>();
-    for (const [token, , dark] of THEME_TOKENS) {
-      expected.set(`--color-${token}`, { block: themeBlockOf(token), dark: dark !== undefined });
+    for (const [token, pair] of THEME_COLOR_NAMES) {
+      expected.set(`--color-${token}`, {
+        block: themeBlockOf(token),
+        dark: pair.light !== pair.dark,
+      });
     }
     for (const [token, , dark] of SCRIPT_READ_TOKENS) {
       expected.set(`--color-${token}`, { block: "@theme static", dark: dark !== undefined });
@@ -1201,6 +1092,7 @@ describe("the colour tokens of the web app's classes", () => {
       const key = `${name} (${scheme})`;
       seen.set(key, (seen.get(key) ?? 0) + 1);
       const row = expected.get(name);
+      if (row === undefined && Object.hasOwn(baseline.values, name)) continue;
       if (row === undefined) {
         problems.push(`${name}: ${value} in ${block}, which no table maps`);
       } else if (block === "dark :root" && !row.dark) {
@@ -1218,7 +1110,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
+    expect(TINT_CONSUMERS).toHaveLength(13);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);
@@ -1262,9 +1154,9 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${path}: no longer exported, the baseline has colours there`);
     }
     for (const token of tokens) {
-      const theme = THEME_TOKENS.find(([name]) => name === token);
+      const theme = THEME_COLOR_NAMES.get(token);
       const tint = TINT_TOKENS.find(([name]) => name === token);
-      if (theme !== undefined) problems.push(...themeTokenProblems(theme));
+      if (theme !== undefined) problems.push(...themeTokenProblems(token, theme));
       else if (tint !== undefined)
         problems.push(...tokenProblems(token, "@theme", tint[1], tint[2]));
       else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);

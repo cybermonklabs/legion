@@ -5,8 +5,8 @@ package native
 
 import "regexp"
 
-// The bucket of the marks, and fan-out's own, which holds its answers among its other keys. Generated
-// from MARKS_BUCKET and FANOUT_BUCKET.
+// The bucket of the marks, and fan-out's own, which holds its answers and the projects among its
+// other keys. Generated from MARKS_BUCKET and FANOUT_BUCKET.
 const (
 	MarksBucket  = "envoy_session_marks"
 	FanoutBucket = "envoy_fanout"
@@ -14,13 +14,14 @@ const (
 
 // The kinds of a key that names an owner and a session. Generated from MARK_SESSION_KEY_KINDS.
 const (
-	MarkKindMark  = "mark"
-	MarkKindMail  = "mail"
-	MarkKindRoles = "roles"
+	MarkKindMark     = "mark"
+	MarkKindMail     = "mail"
+	MarkKindProjects = "projects"
+	MarkKindRoles    = "roles"
 )
 
 // markSessionKeyKinds is every kind, in MARK_SESSION_KEY_KINDS's order.
-var markSessionKeyKinds = []string{MarkKindMark, MarkKindMail, MarkKindRoles}
+var markSessionKeyKinds = []string{MarkKindMark, MarkKindMail, MarkKindProjects, MarkKindRoles}
 
 // MarkKindComplete is the kind of the key that names an owner alone. Generated from
 // MARK_COMPLETE_KEY_KIND.
@@ -66,27 +67,26 @@ const (
 // answerRefusalReasons is every reason, in ANSWER_REFUSAL_REASONS's order.
 var answerRefusalReasons = []string{AnswerRefusalNotOwner}
 
-// MarkEndedTTLSeconds is how long the owner's own end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
+// MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = 259200
 
-// UndecodableMarkID is the id of an operator's end where no mark can be named. Generated from
-// UNDECODABLE_MARK_ID.
-const UndecodableMarkID = "00000000000000000000000000000000"
-
-// The bounds of the fields: an owner token's bytes, and the UTF-8 bytes of a machine's label and of a
-// title. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES and MARK_TITLE_MAX_BYTES.
+// The bounds of the fields: an owner token's bytes, the UTF-8 bytes of a machine's label and of a
+// title, and the most project keys. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES,
+// MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
 const (
 	MarkOwnerMaxBytes = 64
 	MarkHostMaxBytes  = 64
 	MarkTitleMaxBytes = 256
+	MarkProjectsMax   = 64
 )
 
 // The encoded size of each value with every field at its bound. Generated from MARK_MAX_BYTES,
-// COMPLETE_MAX_BYTES and ANSWER_MAX_BYTES.
+// COMPLETE_MAX_BYTES, ANSWER_MAX_BYTES and PROJECTS_MAX_BYTES.
 const (
 	MarkMaxBytes     = 776
-	CompleteMaxBytes = 94
+	CompleteMaxBytes = 76
 	AnswerMaxBytes   = 134
+	ProjectsMaxBytes = 886
 )
 
 // markOwnerPattern is an owner token. Generated from MARK_OWNER_PATTERN.

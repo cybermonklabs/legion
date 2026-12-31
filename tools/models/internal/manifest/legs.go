@@ -192,10 +192,9 @@ func (v validator) legs(m object, facts modelFacts) error {
 				}
 				continue
 			}
-			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
-			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
-				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
-					j, f.name, field, in["test"], field, in[deciding[0]], deciding[0], p.name))
+			if p.stage == "inductive" && in["test"] != in["inductive"] {
+				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs inductive, which decides its property %s; put test in the leg that decides the property",
+					j, f.name, field, in["test"], field, in["inductive"], p.name))
 			}
 		}
 		for _, stage := range []string{"simulate", "exhaustive"} {
@@ -235,25 +234,6 @@ func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok boo
 		samples++
 	}
 	return base + index*stride, samples, true
-}
-
-func (v validator) scriptedFiles(facts modelFacts, faults set, field string) error {
-	m := Model{Dir: facts.dir, Quint: Quint{Tests: texts(facts.config, "tests")}}
-	for _, f := range facts.faults {
-		if faults[f.name] {
-			m.Faults = append(m.Faults, f.routing())
-		}
-	}
-	declaring, err := m.DeclaringTests("")
-	if err != nil {
-		return v.error("quint.tests", err.Error())
-	}
-	for _, file := range m.Quint.Tests {
-		if !slices.Contains(declaring, file) {
-			return v.error(field, "no scripted part runs "+file+": each runs the files that declare its faults' tests")
-		}
-	}
-	return nil
 }
 
 func (v validator) ciParts(facts modelFacts, d object, items []any, field string) error {
@@ -395,11 +375,6 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		}
 		if !isScriptedWhole && want[PartScripted][f.name] && !assigned[PartScripted][f.name] {
 			return v.error(field, "no scripted part checks "+f.name)
-		}
-	}
-	if !isScriptedWhole {
-		if err := v.scriptedFiles(facts, want[PartScripted], field); err != nil {
-			return err
 		}
 	}
 	sim := d.obj("simulate")

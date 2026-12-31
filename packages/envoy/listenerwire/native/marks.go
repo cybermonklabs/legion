@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -8,8 +9,7 @@ import (
 	"time"
 )
 
-// MarkEndedTTL is how long the owner's own end stays in the store of marks: the Nats-TTL of its write. An end by an
-// operator or by fan-out has none, and stays until the owner has written its own over it.
+// MarkEndedTTL is how long an end stays in the store of marks: the Nats-TTL of its write.
 const MarkEndedTTL = MarkEndedTTLSeconds * time.Second
 
 // Mark is the value of mark.<owner>.<session>: whether the agent is suspended, under an id that no
@@ -27,11 +27,9 @@ type Mark struct {
 }
 
 // Complete is the value of complete.<owner>: the identity of the store of marks in which every
-// mark of the owner is right. IsOwnerGone says that an operator wrote it for an owner that never comes back: the answers
-// to its marks go too, unless a mark stands or cannot be read. An owner that comes back writes the key without it.
+// mark of the owner is right.
 type Complete struct {
-	Store       string
-	IsOwnerGone bool
+	Store string
 }
 
 // MailCopy names one copy: its number, and a digest of the stores under which the answer holds, in 32
@@ -53,15 +51,22 @@ type Answer struct {
 	Reason string
 }
 
-// MarkKeyName is the parts of a mark's key. Kind is MarkKindMark, MarkKindMail, MarkKindRoles or
-// MarkKindComplete, and Session is empty for the last alone.
+// Projects is the value of projects.<owner>.<session>: the project keys of the session's list,
+// each once and in bytewise order, beside the mark with ID.
+type Projects struct {
+	ID       string
+	Projects []string
+}
+
+// MarkKeyName is the parts of a mark's key. Kind is MarkKindMark, MarkKindMail, MarkKindProjects,
+// MarkKindRoles or MarkKindComplete, and Session is empty for the last alone.
 type MarkKeyName struct {
 	Kind    string
 	Owner   string
 	Session string
 }
 
-// ParseMarkKey reads one of the four keys, and answers false for every other text.
+// ParseMarkKey reads one of the five keys, and answers false for every other text.
 func ParseMarkKey(key string) (MarkKeyName, bool) {
 	kind, rest, _ := strings.Cut(key, ".")
 	owner, session, hasSession := strings.Cut(rest, ".")
@@ -94,15 +99,13 @@ func CompleteKey(owner string) (string, error) { return markKeyOf(MarkKindComple
 // MailKey is the key of fan-out's Answer, in FanoutBucket.
 func MailKey(owner, session string) (string, error) { return markKeyOf(MarkKindMail, owner, session) }
 
+// ProjectsKey is the key of the session's Projects, in FanoutBucket.
+func ProjectsKey(owner, session string) (string, error) {
+	return markKeyOf(MarkKindProjects, owner, session)
+}
+
 // RolesKey is the key of the role service's Answer, in that service's store.
 func RolesKey(owner, session string) (string, error) { return markKeyOf(MarkKindRoles, owner, session) }
-
-func checked[T any](out []byte, decode func([]byte) (T, error)) ([]byte, error) {
-	if _, err := decode(out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
 
 func (r *recordReader) randomID() string { return r.matching("id", isRandomID, "a random id") }
 
@@ -145,13 +148,8 @@ func EncodeMark(m Mark) ([]byte, error) {
 // DecodeComplete decodes the value of complete.<owner>.
 func DecodeComplete(raw []byte) (Complete, error) {
 	r := readRecord("complete", raw, CompleteMaxBytes)
-	r.keys([]string{"store"}, "owner_gone")
+	r.keys([]string{"store"})
 	c := Complete{Store: r.streamIdentity("store")}
-	if r.has("owner_gone") {
-		if c.IsOwnerGone = r.boolean("owner_gone"); !c.IsOwnerGone {
-			r.fail("owner_gone is false: leave it out")
-		}
-	}
 	if err := r.failed(); err != nil {
 		return Complete{}, err
 	}
@@ -160,11 +158,7 @@ func DecodeComplete(raw []byte) (Complete, error) {
 
 // EncodeComplete encodes the value of complete.<owner>.
 func EncodeComplete(c Complete) ([]byte, error) {
-	out := appendJSONString([]byte(`{"store":`), c.Store)
-	if c.IsOwnerGone {
-		out = append(out, `,"owner_gone":true`...)
-	}
-	return checked(append(out, '}'), DecodeComplete)
+	return checked(append(appendJSONString([]byte(`{"store":`), c.Store), '}'), DecodeComplete)
 }
 
 // DecodeAnswer decodes the answer of fan-out or of the role service to a mark.
@@ -215,4 +209,42 @@ func EncodeAnswer(a Answer) ([]byte, error) {
 		out = appendJSONString(append(out, `,"reason":`...), a.Reason)
 	}
 	return checked(append(out, '}'), DecodeAnswer)
+}
+
+// DecodeProjects decodes the value of projects.<owner>.<session>.
+func DecodeProjects(raw []byte) (Projects, error) {
+	r := readRecord("projects", raw, ProjectsMaxBytes)
+	r.keys([]string{"id", "projects"})
+	p := Projects{ID: r.randomID()}
+	keys := r.array("projects")
+	if len(keys) > MarkProjectsMax {
+		r.fail("projects lists more than %d keys", MarkProjectsMax)
+	}
+	p.Projects = make([]string, 0, len(keys))
+	for i, raw := range keys {
+		var key string
+		switch {
+		case json.Unmarshal(raw, &key) != nil || !projectKeyPattern.MatchString(key):
+			r.fail("projects holds what is not a project key")
+		case i > 0 && key <= p.Projects[i-1]:
+			r.fail("projects is not sorted, or names a project two times")
+		}
+		p.Projects = append(p.Projects, key)
+	}
+	if err := r.failed(); err != nil {
+		return Projects{}, err
+	}
+	return p, nil
+}
+
+// EncodeProjects encodes the projects of a session's list, in bytewise order.
+func EncodeProjects(p Projects) ([]byte, error) {
+	out := append(appendJSONString([]byte(`{"id":`), p.ID), `,"projects":[`...)
+	for i, key := range slices.Sorted(slices.Values(p.Projects)) {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = appendJSONString(out, key)
+	}
+	return checked(append(out, "]}"...), DecodeProjects)
 }

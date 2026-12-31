@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  `native.ProjectsKey`, `native.Projects` with its codec, and `marks.Viewers`. No service has written the
-  key, and a stored copy of a session's projects could stay behind its list.
-time: 2026-12-29T07:25:00Z
-custom:
-  Issue: INFRA-9512

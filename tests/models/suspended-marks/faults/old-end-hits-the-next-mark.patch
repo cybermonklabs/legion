@@ -1,11 +1,12 @@
+The model takes no notice of an end that lands on a later mark, since the servers gave the lost mark's number out again.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -209,7 +209,7 @@
-     val closes = (r.st != "running" or frozen(x, s)) and (reason == "operator" or (reason != "resumed" and names(r, mark.id)))
+@@ -147,7 +147,7 @@
+     val now = x.marks.get(s)
+     val hitsAnother = now.rev == mark.rev and now.id != mark.id
      putMark({ ...x, freed: x.freed.set(s, reason != "resumed"), ended: x.ended.union(Set((x.ids.get("marks"), s, mark.id))),
-       replaced: if (reason == "resumed") x.replaced.setBy(s, old => old.exclude(Set(mark.id))) else x.replaced,
--      quiet: if (hitsAnother) x.quiet.union(Set(s)) else x.quiet, strays: x.strays.exclude(Set(s)), lostEnds: x.lostEnds.exclude(Set(s)),
-+      quiet: x.quiet, strays: x.strays.exclude(Set(s)), lostEnds: x.lostEnds.exclude(Set(s)),
-       closed: if (closes) x.closed.union(Set(s)) else x.closed },
-       s, { ...mark, st: "ended", stays: reason != "resumed", word: if (reason == "operator") x.serial + 1 else 0 })
+-      quiet: if (hitsAnother) x.quiet.union(Set(s)) else x.quiet, strays: x.strays.exclude(Set(s)) }, s, { ...mark, st: "ended" })
++      quiet: x.quiet, strays: x.strays.exclude(Set(s)) }, s, { ...mark, st: "ended" })
    }
+ 
+   // ---- The owner. Its record is durable, and each change of it is one conditional write.

@@ -1,13 +1,11 @@
 kind: Added
 body: |-
   `marks` holds the rules on a suspended session's mark: what one reading of the store says (`Judge`),
-  what ends the mark that an answer names (`Ends`), which mark a stored answer is about (`AnswerID`), what an answer of
-  fan-out needs to freeze an agent (`DecodeAnswer`), when both answers are gone for sure (`Left`), when mail waits
-  (`Waits`), and which owners set marks (`ParseOwners`, for `ENVOY_MARK_OWNERS`). `marks/markstore` reads and writes the store `envoy_session_marks`
-  for a program that may read it at its leader (`Read`, `Since`, `MarksOf`, `Set`, `End`, `SetOwnerGone`).
-  `topology.SessionMarks` declares the store with a limit of 240 MiB, under an identity and from a first
-  number that its maker draws (`topology.FirstMarkNumber`), and `topology.OwnerReaders` the three readers of
-  an owner. Nothing sets a mark yet.
+  when mail waits (`Waits`), which owners set marks (`ParseOwners`, for `ENVOY_MARK_OWNERS`) and under
+  which projects a suspended session is shown (`Viewers`). `marks/markstore` reads and writes the
+  store `envoy_session_marks` for a program that may read it at its leader (`Read`, `Since`, `MarksOf`,
+  `Set`, `End`, `SetComplete`). `topology.SessionMarks` declares the store with a limit of 240 MiB, and
+  `topology.OwnerReaders` the three readers of an owner. Nothing sets a mark yet.
 time: 2026-12-28T01:30:00Z
 custom:
   Issue: INFRA-9512

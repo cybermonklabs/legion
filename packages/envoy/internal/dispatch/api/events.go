@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
@@ -48,7 +48,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
@@ -189,7 +189,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, events)
@@ -199,12 +199,13 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
 // eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
-// /api/v2/events) adds to its statement for caller: prefix before the statement and condition
-// after its where. A workflow record follows the project of its issue (workflowRecordVisibleSQL),
-// and an event of a direct conversation the person rule of the conversation's read
-// (directConversationEventVisibleSQL). A caller neither judges adds nothing.
+// /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
+// record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
+// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
+// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
+// caller neither judges adds no condition.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	args = arguments
+	prefix, args = core.NoRecordVisibility, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
 		credential, err := access.CredentialArgument(caller)
 		if err != nil {
@@ -220,11 +221,17 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 }
 
 // directConversationEventSQL is true of an event of a direct conversation: a message event
-// (message.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue.
-// Each names the conversation's session (directConversationSessionSQL); message.created,
-// .answered and .edited carry its words (a body, and a reply the first line of what it answers),
-// and the others what became of a message: its deletion, delivery, acceptance or withdrawal.
-const directConversationEventSQL = `(e.issue_key is null and e.type like 'message.%')`
+// (message.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue, or
+// a comment event of no issue and no document, which a later build that keeps a direct message as a
+// comment writes to the same log. Each names the conversation's session
+// (directConversationSessionSQL); .created, .answered and .edited carry its words (a body, and a
+// reply the first line of what it answers), and the others what became of a message: its deletion,
+// delivery, acceptance or withdrawal.
+const directConversationEventSQL = `(e.issue_key is null and (e.type like 'message.%' or e.artifact_id is null and e.type like 'comment.%'))`
+
+func directConversationEvent(event model.Event) bool {
+	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
+}
 
 // directConversationEventsText is what the event log's routes say of the person rule they hold a
 // reader to (directConversationEventVisibleSQL).
@@ -236,12 +243,14 @@ const directConversationEventsText = "A credential that names a person and lacks
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
 
 // directConversationSessionSQL is the session a direct conversation's event names as the one the
-// conversation is with: its root's target, which a reply's event carries as thread_target and every
-// other event as target, `session:<id>`; null for an event that names none.
-const directConversationSessionSQL = `substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$')`
+// conversation is with: a comment event's direct_session_id, and of a message event its root's
+// target, which a reply's event carries as thread_target and every other event as target,
+// `session:<id>`; null for an event that names none.
+const directConversationSessionSQL = `coalesce(nullif(e.payload->>'direct_session_id', ''),
+	substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$'))`
 
 // directConversationReader is the person rule of a direct conversation's read
-// (refuseNamedConversationSession) for a reader of the event log or the live socket's events: a
+// (RefuseNamedConversationSession) for a reader of the event log or the live socket's events: a
 // credential that names a person and lacks the person scope - a personal token without it, or a
 // broker-issued token that names a person and holds no person scope - is judged, as login, the
 // canonical login of its person. own is the session the credential proved, a broker-issued
@@ -285,7 +294,9 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 			` or (e.actor->>'kind' = 'session' and e.actor->>'id' = ` + session + `)` +
 			` or (e.actor->'act'->>'session' = ` + session + ` and e.actor->'act'->'session_proven' = 'true'::jsonb)` +
 			` or exists (select 1 from message_deliveries d where d.session_id = ` + session +
-			` and d.message_id::text = coalesce(e.payload->>'message_id', e.payload->>'id'))`
+			` and d.message_id::text = coalesce(e.payload->>'message_id', e.payload->>'id'))` +
+			` or exists (select 1 from comment_deliveries d where d.session_id = ` + session +
+			` and d.comment_id::text = coalesce(e.payload->>'comment_id', e.payload->>'id'))`
 	}
 	// The case keeps the rule's subqueries off every event but a direct conversation's. An event
 	// whose target names no session (a role's or a broadcast's) names no person's session, so the
@@ -299,7 +310,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	if err != nil {
 		return nil, err
 	}
-	return s.ReadEventRows(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...)
+	return core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
@@ -324,7 +335,7 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
 var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event insert has been open since before every mark")
 
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
-	floor, ok, _, err := s.WriterFloor(ctx)
+	floor, ok, _, err := s.EventMarks.WriterFloor(ctx, s.Horizon())
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
@@ -334,7 +345,7 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 		if err := polls.Sleep(ctx, wait); err != nil {
 			return 0, err
 		}
-		if floor, ok, _, err = s.WriterFloor(ctx); err != nil || ok || floor > 0 {
+		if floor, ok, _, err = s.EventMarks.WriterFloor(ctx, s.Horizon()); err != nil || ok || floor > 0 {
 			return floor, err
 		}
 	}

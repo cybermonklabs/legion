@@ -1,0 +1,27 @@
+# nats-session-list-second-login-refused: while a list is held the hub refuses each second login, the one with the same list too.
+# package: ./cmd/cipherd/
+# must fail: TestASessionHasOneListOfProjectsAtATime/a_second_connection_with_the_same_list
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -75,7 +75,7 @@
+ 			id = case when ` + same + ` then held.id else excluded.id end,
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+-		where ` + same + ` or held.ends_at <= clock_timestamp()
++		where held.ends_at <= clock_timestamp()
+ 		returning id`
+ }
+ 
+@@ -106,9 +106,10 @@
+ 			return id, nil, err
+ 		}
+ 		differs, err := s.Differs(ctx, session, l)
+-		if err != nil || differs != nil {
+-			return "", differs, err
++		if err == nil && differs == nil {
++			differs = []string{DiffersInProjects}
+ 		}
++		return "", differs, err
+ 	}
+ }
+ 

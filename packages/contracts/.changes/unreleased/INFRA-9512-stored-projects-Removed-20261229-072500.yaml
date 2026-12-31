@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The key `projects.<owner>.<session>` of fan-out's bucket, its value and `MARK_PROJECTS_MAX`. Nobody has
-  written the key. Whoever shows a suspended session asks fan-out for the projects of its list as they are
-  now. The bound of a role send is `ROLE_SEND_PROJECTS_MAX`, 64 as before.
-time: 2026-12-29T07:25:00Z
-custom:
-  Issue: INFRA-9512

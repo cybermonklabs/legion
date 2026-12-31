@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -30,6 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
 
@@ -102,7 +104,7 @@ func (request deliveryRankOrderRequest) validate() error {
 		return core.Errorf(apicode.InvalidBody, "issues must be an array")
 	}
 	if count := len(request.Issues); count > deliveryrank.MaxCandidates {
-		return core.CountExceededError(apicode.CapExceeded, "issues", count, deliveryrank.MaxCandidates)
+		return apiform.CountExceeded(apicode.CapExceeded, "issues", count, deliveryrank.MaxCandidates)
 	}
 	seen := make(map[string]struct{}, len(request.Issues))
 	for _, key := range request.Issues {

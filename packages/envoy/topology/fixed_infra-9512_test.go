@@ -1,7 +1,6 @@
 package topology_test
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -17,27 +16,8 @@ func storedRecordBytes(subject, header, data int) int {
 	return 22 + subject + 4 + header + data + 8
 }
 
-func TestTheMarkStoreStartsAtADrawnNumber(t *testing.T) {
-	for drawn, want := range map[string]uint64{
-		"\x00\x00\x00\x00\x00\x00\x00\x00": 1, "\x00\x10\x00\x00\x00\x00\x00\x06": 7, "\xff\xff\xff\xff\xff\xff\xff\xff": topology.FirstMarkNumberMax,
-	} {
-		number, err := topology.FirstMarkNumber(strings.NewReader(drawn))
-		require.NoError(t, err)
-		require.Equal(t, want, number)
-		store, err := topology.SessionMarks("identity", number)
-		require.NoError(t, err)
-		require.Equal(t, number, store.Stream.FirstSeq)
-	}
-	_, err := topology.FirstMarkNumber(strings.NewReader("short"))
-	require.Error(t, err)
-	for _, number := range []uint64{0, topology.FirstMarkNumberMax + 1} {
-		_, err := topology.SessionMarks("identity", number)
-		require.Error(t, err)
-	}
-}
-
 func TestTenTimesTodaysMarksFillAtMostHalfOfTheStore(t *testing.T) {
-	store, err := topology.SessionMarks("identity", 1)
+	store, err := topology.SessionMarks("identity")
 	require.NoError(t, err)
 	const header = "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\nNats-TTL: 259200s\r\n\r\n"
 	subject := func(kind string, session int) int {
@@ -50,7 +30,7 @@ func TestTenTimesTodaysMarksFillAtMostHalfOfTheStore(t *testing.T) {
 }
 
 func TestTheMarkStoreRefusesWhatCouldRemoveAnotherKey(t *testing.T) {
-	store, err := topology.SessionMarks("identity", 1)
+	store, err := topology.SessionMarks("identity")
 	require.NoError(t, err)
 	settings := store.Stream
 	require.Equal(t, "KV_"+topology.SessionMarksBucket, settings.Name)
@@ -64,7 +44,7 @@ func TestTheMarkStoreRefusesWhatCouldRemoveAnotherKey(t *testing.T) {
 }
 
 func TestEachOwnerReadsItsOwnKeysAlone(t *testing.T) {
-	store, err := topology.SessionMarks("identity", 1, "alpha", "beta")
+	store, err := topology.SessionMarks("identity", "alpha", "beta")
 	require.NoError(t, err)
 	require.Len(t, store.Consumers, 2)
 	readers, err := topology.OwnerReaders("identity", "beta")
@@ -87,8 +67,8 @@ func TestEachOwnerReadsItsOwnKeysAlone(t *testing.T) {
 
 	_, err = topology.OwnerReaders("identity", "no.owner")
 	require.Error(t, err)
-	_, err = topology.SessionMarks("identity", 1, "alpha", "*")
+	_, err = topology.SessionMarks("identity", "alpha", "*")
 	require.Error(t, err)
-	_, err = topology.SessionMarks("no\nidentity", 1)
+	_, err = topology.SessionMarks("no\nidentity")
 	require.Error(t, err, "no owner could name this store in its complete key")
 }

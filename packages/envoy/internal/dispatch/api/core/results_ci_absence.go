@@ -17,6 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func (d Deps) StoredCIEvidence() bool {
+	switch d.CIEvidence.(type) {
+	case nil, cievents.StoreReader, *cievents.StoreReader:
+		return true
+	}
+	return false
+}
+
 func HasOrdinaryResult(results []displaymodel.CheckResult) bool {
 	for i := range results {
 		if !results[i].CIAbsent {
@@ -127,13 +135,13 @@ func EventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 func BridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket HeadCIRecords, check displaymodel.CheckBlock,
 	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words LineWords, unreadCase string,
 ) (CheckStateCI, error) {
-	if bucket.readFailed {
+	if bucket.ReadErr != nil {
 		unreadCase = CiCaseReadFailed
 	}
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.Problem != "" {
 			answer := bridgeUnreadCase(check, name, at, bucket.Problem, words, unreadCase)
-			if !bucket.readFailed {
+			if bucket.ReadErr == nil {
 				answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: bucket.Problem}
 			}
 			return answer, nil
@@ -144,7 +152,7 @@ func BridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket HeadCIRecords,
 	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
 		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
-		if !bucket.readFailed {
+		if bucket.ReadErr == nil {
 			answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: problem, Missing: selected.Missing}
 		}
 		return answer, nil
@@ -232,22 +240,30 @@ func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*
 }
 
 type HeadCIRecords struct {
-	reads      []ciRecordRead
-	Problem    string `json:"-" dispatch:"private"`
-	settled    bool
-	readFailed bool
+	reads   []ciRecordRead
+	Problem string `json:"-" dispatch:"private"`
+	settled bool
+	ReadErr error `json:"-" dispatch:"private"`
 }
 
-func ReadHeadCIRecords(ctx context.Context, records delivery.CIRecords, head CheckStateHead) HeadCIRecords {
+func CiRecordReadInput(records delivery.CIRecords, head CheckStateHead) (owner, repo, problem string) {
 	if records == nil {
-		return HeadCIRecords{Problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
+		return "", "", "Dispatch runs with no CI bucket, so it holds no verified listener record."
 	}
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
-		return HeadCIRecords{Problem: err.Error()}
+		return "", "", err.Error()
 	}
 	if len(head.PullRequests) == 0 {
-		return HeadCIRecords{Problem: "Dispatch knows no pull request at this head."}
+		return "", "", "Dispatch knows no pull request at this head."
+	}
+	return owner, repo, ""
+}
+
+func ReadHeadCIRecords(ctx context.Context, records delivery.CIRecords, head CheckStateHead) HeadCIRecords {
+	owner, repo, problem := CiRecordReadInput(records, head)
+	if problem != "" {
+		return HeadCIRecords{Problem: problem}
 	}
 	var numbers []int
 	for _, pr := range head.PullRequests {
@@ -261,7 +277,7 @@ func ReadHeadCIRecords(ctx context.Context, records delivery.CIRecords, head Che
 
 func HeadCIRecordsOf(reads []ciRecordRead, err error) HeadCIRecords {
 	if err != nil {
-		return HeadCIRecords{Problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), readFailed: true}
+		return HeadCIRecords{Problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), ReadErr: err}
 	}
 	bucket := HeadCIRecords{reads: reads, settled: listenerAbsenceVerified(reads)}
 	var held bool

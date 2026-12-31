@@ -3,10 +3,7 @@ package marks_test
 import (
 	"maps"
 	"slices"
-	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -66,15 +63,6 @@ func TestJudgeConcludesFromOneReadingOfTheStore(t *testing.T) {
 	}
 }
 
-func TestAnOwnerIsGoneInTheStoreThatTheOperatorNamedAlone(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]bool{"identity-a": true, "identity-b": false} {
-		complete, err := native.EncodeComplete(native.Complete{Store: name, IsOwnerGone: true})
-		require.NoError(t, err)
-		require.Equal(t, want, marks.IsOwnerGoneIn("identity-a", complete), name)
-	}
-}
-
 func TestMailWaitsWhereTheMailboxHoldsACopyAboveThePlace(t *testing.T) {
 	at := func(number uint64) marks.Copy { return marks.Copy{Number: number, Mailbox: "now"} }
 	lost := func(number uint64) marks.Copy { return marks.Copy{Number: number, Mailbox: "before"} }
@@ -102,16 +90,6 @@ func TestMailWaitsWhereTheMailboxHoldsACopyAboveThePlace(t *testing.T) {
 	}
 }
 
-func TestTheOwnersComeInOneOrder(t *testing.T) {
-	t.Parallel()
-	owners, err := marks.ParseOwners("theorem-session,legion,alpha")
-	require.NoError(t, err)
-	require.Equal(t, []string{"alpha", "legion", "theorem-session"}, owners.Sorted())
-	none, err := marks.ParseOwners("")
-	require.NoError(t, err)
-	require.Empty(t, none.Sorted())
-}
-
 func TestParseOwnersReadsTheStacksSetting(t *testing.T) {
 	for value, want := range map[string][]string{
 		"":                       nil,
@@ -130,83 +108,23 @@ func TestParseOwnersReadsTheStacksSetting(t *testing.T) {
 	}
 }
 
-func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
-	const id = "0123456789abcdef0123456789abcdef"
-	for stored, row := range map[string]struct {
-		id     string
-		isLeft bool
+func TestViewersAreThoseOfTheMarksOwnProjects(t *testing.T) {
+	mark := native.Mark{ID: "1"}
+	for _, row := range []struct {
+		name     string
+		projects *native.Projects
+		want     []string
+		known    bool
 	}{
-		`{"id":"` + id + `","state":"none"}`:                          {id, true},
-		`{"id":"` + id + `","state":{"later":1},"id_of_more":[true]}`: {id, true},
-		`{"id":"` + native.UndecodableMarkID + `","state":"none"}`:    {native.UndecodableMarkID, false},
-		`{"ID":"` + id + `","state":"none"}`:                          {"", true},
-		`{"id":"` + strings.ToUpper(id) + `"}`:                        {"", true},
-		`{"id":"` + id[1:] + `"}`:                                     {"", true},
-		`{"id":7}`:                                                    {"", true},
-		`{"id":"` + id + `","state":"` + "\xff" + `"}`:                {id, true},
-		`{"id":"` + id + `","state":"\ud800"}`:                        {id, true},
-		`{"state":"none"}`:                                            {"", true},
-		`["` + id + `"]`:                                              {"", true},
-		`null`:                                                        {"", true},
-		"":                                                            {"", true},
+		{"the mark's projects", &native.Projects{ID: "1", Projects: []string{"DSP"}}, []string{"DSP"}, true},
+		{"a session of no project", &native.Projects{ID: "1", Projects: []string{}}, nil, true},
+		{"no value", nil, nil, false},
+		{"another mark's projects", &native.Projects{ID: "0", Projects: []string{"DSP"}}, nil, false},
 	} {
-		require.Equal(t, row.id, marks.AnswerID([]byte(stored)), stored)
-		of, isLeft := marks.AnsweredMark(native.MarkKindRoles, []byte(stored))
-		require.Equal(t, row.isLeft, isLeft, stored)
-		if isLeft {
-			require.Equal(t, row.id, of, stored)
-		} else {
-			require.Empty(t, of, stored)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			if got, known := marks.Viewers(mark, row.projects); known != row.known || !slices.Equal(got, row.want) {
+				t.Errorf("Viewers = %v, %t; want %v, %t", got, known, row.want, row.known)
+			}
+		})
 	}
-	of, isLeft := marks.AnsweredMark(native.MarkKindRoles, nil)
-	require.False(t, isLeft || of != "" || marks.AnswerID(nil) != "")
-	twice := []byte(`{"id":"` + native.UndecodableMarkID + `","id":"` + id + `","state":"none"}`)
-	answer, err := native.DecodeAnswer(twice)
-	require.NoError(t, err)
-	require.Equal(t, answer.ID, marks.AnswerID(twice), "a decoder and AnswerID name the same mark")
-}
-
-func TestBothAnswersAreGoneOnceTwoLooksShowTheSame(t *testing.T) {
-	t.Parallel()
-	const one, two = "11111111111111111111111111111111", "22222222222222222222222222222222"
-	never, removed := marks.Found{}, marks.Found{Revision: 8}
-	is := func(id string) marks.Found {
-		return marks.Found{Data: []byte(`{"id":"` + id + `","state":"later"}`), Revision: 9}
-	}
-	garbage := marks.Found{Data: []byte(`{}`), Revision: 9}
-	held := marks.Found{Data: []byte(`{"id":"` + native.UndecodableMarkID + `","state":"none"}`), Revision: 9}
-	heldUpTo := marks.Found{Data: []byte(`{"id":"` + native.UndecodableMarkID + `","state":"none","up_to":{"copy":7,"stores":"0123456789abcdef0123456789abcdef"}}`), Revision: 9}
-	for name, row := range map[string]struct {
-		left           marks.Left
-		second         marks.Drain
-		id, idOfTheTwo string
-	}{
-		"both were removed":          {marks.Left{Mail: removed, Roles: removed}, marks.DrainDone, "", ""},
-		"neither held an answer":     {marks.Left{Mail: never, Roles: never}, marks.DrainDone, "", ""},
-		"one is left":                {marks.Left{Mail: never, Roles: is(two)}, marks.DrainLeft, two, two},
-		"two are left":               {marks.Left{Mail: is(one), Roles: is(two)}, marks.DrainLeft, one, two},
-		"one names no mark":          {marks.Left{Mail: garbage, Roles: removed}, marks.DrainLeft, "", ""},
-		"the role service holds one": {marks.Left{Mail: removed, Roles: held}, marks.DrainDone, "", ""},
-		"the same under fan-out's":   {marks.Left{Mail: held, Roles: removed}, marks.DrainLeft, "", ""},
-		"another form of that":       {marks.Left{Mail: removed, Roles: is(native.UndecodableMarkID)}, marks.DrainLeft, "", ""},
-		"fan-out's form of that":     {marks.Left{Mail: removed, Roles: heldUpTo}, marks.DrainLeft, "", ""},
-	} {
-		require.Equal(t, marks.DrainAgain, row.left.Judge(nil, ""), "%s: one look can have missed an answer to the mark whose end is there", name)
-		require.Equal(t, row.second, row.left.Judge(&row.left, ""), name)
-		require.Equal(t, row.id, row.left.MarkID(), name)
-		require.Equal(t, row.idOfTheTwo, row.left.MarkID("", two, one), name)
-	}
-	now := marks.Left{Mail: removed, Roles: removed}
-	for name, before := range map[string]marks.Left{
-		"a server that is behind has shown an earlier removal": {Mail: marks.Found{Revision: 5}, Roles: removed},
-		"one that cannot read the answer has shown none":       {Mail: removed, Roles: never},
-	} {
-		require.Equal(t, marks.DrainAgain, now.Judge(&before, ""), name)
-	}
-	other := marks.Left{Mail: never, Roles: is(two)}
-	require.Equal(t, marks.DrainLeft, other.Judge(nil, two))
-	require.Equal(t, marks.DrainAgain, other.Judge(nil, one), "one look can have missed the answer to the mark that has ended")
-	require.Equal(t, marks.DrainAgain, other.Judge(&marks.Left{Mail: removed, Roles: is(two)}, one))
-	require.Equal(t, marks.DrainLeft, other.Judge(&other, one))
 }

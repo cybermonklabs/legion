@@ -50,7 +50,7 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 	}, model.ReferenceChanges{}, "")
 	for _, event := range []model.Event{
 		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{Kind: "session", ID: "planner"}, Payload: opened},
-		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issueKey, "status": "done"}},
+		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issueKey, Status: "done"}}},
 	} {
 		if _, err := broker.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append %s: %v", event.Type, err)
@@ -95,8 +95,8 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	cancel()
 	testwait.Receive(t, "the repair loop to stop", stopped)
 
-	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 swept=0") {
-		t.Errorf("logged, want the counts withdrawn=1 restored=0 swept=0:\n%s", out)
+	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 left_resolved=0") {
+		t.Errorf("logged, want the counts withdrawn=1 restored=0 left_resolved=0:\n%s", out)
 	}
 	var state, kind, actor string
 	if err := database.Pool.QueryRow(ctx, `
@@ -143,6 +143,8 @@ func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
 	}
 }
 
+var askRepairLine = logLine("dispatch: repaired the asks of closed and reopened issues")
+
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -166,11 +168,11 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	}
 	second := startDispatchProcessWith(t, databaseURL, options)
 	second.waitHealthy(t)
-	second.WaitForOutput(t, "repaired the asks of closed and reopened issues")
+	second.awaitLoggedLine(t, askRepairLine)
+	second.awaitLinesQueuedSoFar(t)
 
-	if lines := second.logLines("repaired the asks of closed and reopened issues"); len(lines) != 1 ||
-		!holdsAll(lines[0], "restored=1", "left_resolved=1") {
-		t.Errorf("the first repair logged %q, want one line with restored=1 and left_resolved=1", lines)
+	if lines := second.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
 		"- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\n" +
@@ -219,11 +221,11 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	}
 	restarted := startDispatchProcessWith(t, databaseURL, options)
 	restarted.waitHealthy(t)
-	restarted.WaitForOutput(t, "repaired the asks of closed and reopened issues")
+	restarted.awaitLoggedLine(t, askRepairLine)
+	restarted.awaitLinesQueuedSoFar(t)
 
-	if lines := restarted.logLines("repaired the asks of closed and reopened issues"); len(lines) != 1 ||
-		!holdsAll(lines[0], "restored=1", "left_resolved=1") {
-		t.Errorf("the first repair logged %q, want one line with restored=1 and left_resolved=1", lines)
+	if lines := restarted.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
 		"- definition session in spec.md version 1: terms.md version 1 of ACME-1 already defines this term. " +
@@ -276,7 +278,7 @@ func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, a
 	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null, updated_at = now() where key = $1`, issue); err != nil {
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
-	event := model.Event{IssueKey: &issue, Type: "issue.updated", Actor: actor, Payload: map[string]any{"key": issue, "status": "todo"}}
+	event := model.Event{IssueKey: &issue, Type: "issue.updated", Actor: actor, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "todo"}}}
 	if _, err := events.NewBroker().Append(ctx, tx, event); err != nil {
 		t.Fatalf("append the issue.updated event of %s: %v", issue, err)
 	}

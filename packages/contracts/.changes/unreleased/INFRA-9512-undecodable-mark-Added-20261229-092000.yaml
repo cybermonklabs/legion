@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `UNDECODABLE_MARK_ID`, 32 zeros, is the id of an operator's end where no mark can be named: the key is empty, or
-  holds a mark that nobody can decode. `Complete` gains `owner_gone`, which an operator writes for an owner that never
-  comes back, and `COMPLETE_MAX_BYTES` is 94 for it. `MARK_ENDED_TTL_SECONDS` is the lifetime of the owner's own
-  end alone.
-time: 2026-12-29T09:20:00Z
-custom:
-  Issue: INFRA-9512

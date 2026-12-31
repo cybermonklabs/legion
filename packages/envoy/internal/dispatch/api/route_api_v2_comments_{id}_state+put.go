@@ -2,9 +2,11 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -28,17 +30,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"accept's answer with lost null), and {state: resolved} from the writer who accepted or rejected a suggestion " +
 			"is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever " +
 			"sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue " +
-			"for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
+			"for every body but one that writes nothing and a resolve of a decided suggestion. 404 COMMENT_NOT_FOUND " +
+			"for an id no comment has and, before every rule over what the comment holds, for a comment the caller may " +
+			"not read, which changes nothing: one of a project it does not read, or of an agent's conversation that " +
+			"the conversation's rule does not let it read.",
 		Handler:  (&server{Server: s}).putCommentStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"open":     commentStateInput{},
-			"resolved": resolveCommentStateInput{},
-			"accepted": commentStateInput{},
-			"rejected": commentStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"open":     reflect.TypeFor[commentStateInput](),
+			"resolved": reflect.TypeFor[resolveCommentStateInput](),
+			"accepted": reflect.TypeFor[commentStateInput](),
+			"rejected": reflect.TypeFor[commentStateInput](),
 		}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.ShapedComment{},
+			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
 			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: core.AcceptedComment{}}},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
@@ -47,13 +52,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 		},
-		Refusals: core.DocumentContentRefusals(
-			core.UndeclaredKeyRefusal, commentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
+		Refusals: core.DocumentContentRefusals(core.PlanDocumentWriteRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
 			core.EditLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
-		),
+			core.RetiredDecisionsWrittenRefusal,
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

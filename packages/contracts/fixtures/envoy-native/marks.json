@@ -215,21 +215,12 @@
           }
         },
         {
-          "name": "a complete for an owner that is gone",
-          "encoded": "{\"store\":\"4vJ9KF4x\",\"owner_gone\":true}",
-          "decoded": {
-            "store": "4vJ9KF4x",
-            "owner_gone": true
-          }
-        },
-        {
           "name": "the largest complete",
-          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"owner_gone\":true}",
+          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
           "decoded": {
-            "store": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
-            "owner_gone": true
+            "store": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
           },
-          "bytes": 94
+          "bytes": 76
         }
       ],
       "refused": [
@@ -241,7 +232,7 @@
         {
           "name": "an identity of 65 characters",
           "encoded": "{\"store\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
-          "names": "store"
+          "names": "76"
         },
         {
           "name": "no identity",
@@ -252,21 +243,6 @@
           "name": "an unknown field",
           "encoded": "{\"store\":\"a\",\"at\":\"2026-12-27T22:00:00Z\"}",
           "names": "at"
-        },
-        {
-          "name": "an owner that is not gone",
-          "encoded": "{\"store\":\"4vJ9KF4x\",\"owner_gone\":false}",
-          "names": "owner_gone"
-        },
-        {
-          "name": "an owner that is gone as a text",
-          "encoded": "{\"store\":\"4vJ9KF4x\",\"owner_gone\":\"true\"}",
-          "names": "owner_gone"
-        },
-        {
-          "name": "a value above the bound",
-          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
-          "names": "94"
         }
       ]
     },
@@ -403,6 +379,142 @@
           "names": "copy"
         }
       ]
+    },
+    "Projects": {
+      "valid": [
+        {
+          "name": "two projects",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"DSP\",\"INFRA\"]}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "projects": ["DSP", "INFRA"]
+          }
+        },
+        {
+          "name": "a list without a project",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[]}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "projects": []
+          }
+        },
+        {
+          "name": "the largest list",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P000000010\",\"P000000011\",\"P000000012\",\"P000000013\",\"P000000014\",\"P000000015\",\"P000000016\",\"P000000017\",\"P000000018\",\"P000000019\",\"P000000020\",\"P000000021\",\"P000000022\",\"P000000023\",\"P000000024\",\"P000000025\",\"P000000026\",\"P000000027\",\"P000000028\",\"P000000029\",\"P000000030\",\"P000000031\",\"P000000032\",\"P000000033\",\"P000000034\",\"P000000035\",\"P000000036\",\"P000000037\",\"P000000038\",\"P000000039\",\"P000000040\",\"P000000041\",\"P000000042\",\"P000000043\",\"P000000044\",\"P000000045\",\"P000000046\",\"P000000047\",\"P000000048\",\"P000000049\",\"P000000050\",\"P000000051\",\"P000000052\",\"P000000053\",\"P000000054\",\"P000000055\",\"P000000056\",\"P000000057\",\"P000000058\",\"P000000059\",\"P000000060\",\"P000000061\",\"P000000062\",\"P000000063\"]}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "projects": [
+              "P000000000",
+              "P000000001",
+              "P000000002",
+              "P000000003",
+              "P000000004",
+              "P000000005",
+              "P000000006",
+              "P000000007",
+              "P000000008",
+              "P000000009",
+              "P000000010",
+              "P000000011",
+              "P000000012",
+              "P000000013",
+              "P000000014",
+              "P000000015",
+              "P000000016",
+              "P000000017",
+              "P000000018",
+              "P000000019",
+              "P000000020",
+              "P000000021",
+              "P000000022",
+              "P000000023",
+              "P000000024",
+              "P000000025",
+              "P000000026",
+              "P000000027",
+              "P000000028",
+              "P000000029",
+              "P000000030",
+              "P000000031",
+              "P000000032",
+              "P000000033",
+              "P000000034",
+              "P000000035",
+              "P000000036",
+              "P000000037",
+              "P000000038",
+              "P000000039",
+              "P000000040",
+              "P000000041",
+              "P000000042",
+              "P000000043",
+              "P000000044",
+              "P000000045",
+              "P000000046",
+              "P000000047",
+              "P000000048",
+              "P000000049",
+              "P000000050",
+              "P000000051",
+              "P000000052",
+              "P000000053",
+              "P000000054",
+              "P000000055",
+              "P000000056",
+              "P000000057",
+              "P000000058",
+              "P000000059",
+              "P000000060",
+              "P000000061",
+              "P000000062",
+              "P000000063"
+            ]
+          },
+          "bytes": 886
+        }
+      ],
+      "refused": [
+        {
+          "name": "no id",
+          "encoded": "{\"projects\":[]}",
+          "names": "id"
+        },
+        {
+          "name": "no list",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\"}",
+          "names": "projects"
+        },
+        {
+          "name": "a list that is null",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":null}",
+          "names": "projects"
+        },
+        {
+          "name": "projects out of order",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"INFRA\",\"DSP\"]}",
+          "names": "sorted"
+        },
+        {
+          "name": "a project two times",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"DSP\",\"DSP\"]}",
+          "names": "sorted"
+        },
+        {
+          "name": "a key in lower case",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"dsp\"]}",
+          "names": "project key"
+        },
+        {
+          "name": "a key that is null",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[null]}",
+          "names": "project key"
+        },
+        {
+          "name": "65 projects",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"A10\",\"A11\",\"A12\",\"A13\",\"A14\",\"A15\",\"A16\",\"A17\",\"A18\",\"A19\",\"A20\",\"A21\",\"A22\",\"A23\",\"A24\",\"A25\",\"A26\",\"A27\",\"A28\",\"A29\",\"A30\",\"A31\",\"A32\",\"A33\",\"A34\",\"A35\",\"A36\",\"A37\",\"A38\",\"A39\",\"A40\",\"A41\",\"A42\",\"A43\",\"A44\",\"A45\",\"A46\",\"A47\",\"A48\",\"A49\",\"A50\",\"A51\",\"A52\",\"A53\",\"A54\",\"A55\",\"A56\",\"A57\",\"A58\",\"A59\",\"A60\",\"A61\",\"A62\",\"A63\",\"A64\",\"A65\",\"A66\",\"A67\",\"A68\",\"A69\",\"A70\",\"A71\",\"A72\",\"A73\",\"A74\"]}",
+          "names": "64"
+        }
+      ]
     }
   },
   "keys": {
@@ -416,6 +528,12 @@
       {
         "key": "mail.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
         "kind": "mail",
+        "owner": "theorem-session",
+        "session": "ses_aaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "key": "projects.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+        "kind": "projects",
         "owner": "theorem-session",
         "session": "ses_aaaaaaaaaaaaaaaaaaaa"
       },
@@ -439,7 +557,6 @@
     ],
     "refused": [
       "",
-      "projects.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
       "mark",
       "mark.",
       "mark.theorem-session",

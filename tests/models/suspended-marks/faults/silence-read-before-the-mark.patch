@@ -1,6 +1,7 @@
+A soft claim reads the silence of the holder first and the mark last.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -743,9 +743,9 @@
+@@ -458,9 +458,9 @@
      if (not(x.lease.get(s).held)) x
      else begin(x, "claim", { ...IDLE, kind: "claim", s: s, n: x.lease.get(s).rev })
    pure def claimStep(x: World, op: Op): World = {

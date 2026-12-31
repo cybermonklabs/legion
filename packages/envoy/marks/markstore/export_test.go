@@ -2,4 +2,4 @@ package markstore
 
 import "time"
 
-func (o *Owner) SetEndTTL(ttl time.Duration) { o.endTTL = ttl }
+func (s *Store) SetEndTTL(ttl time.Duration) { s.endTTL = ttl }

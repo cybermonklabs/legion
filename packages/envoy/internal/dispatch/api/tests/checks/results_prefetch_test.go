@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,7 +28,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 				verification, check = apitest.ParityDefaultBranchCheck, "d1"
 			}
 			issue := pair.Issue(t, "PFP", verification)
-			for _, sha := range []string{behindHeadCommit, strayCommit, apitest.IntegrationCommit} {
+			for _, sha := range []string{behindHeadCommit, apitest.StrayCommit, apitest.IntegrationCommit} {
 				pair.Record(t, issue, check, sha)
 				if !branch {
 					pair.Record(t, issue, "k3", sha)
@@ -96,6 +97,31 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	rows := parityRows(t, pair.writer.rig.Database)
 	if len(rows) != 1 || !rows[fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, apitest.HeadCommit, issue)] {
 		t.Errorf("ordered applications left %v, want only pull request 61", rows)
+	}
+}
+
+// A pull request that nobody holds waits for a repository id recorded after its read, so a read of
+// GitHub that took long is stored under the time at which it began, not the time of its write.
+func TestAFetchedCommitAnswerIsStoredUnderTheTimeOfItsRead(t *testing.T) {
+	t.Parallel()
+	pair := newParityPair(t, apitest.FixtureAppPEM(t))
+	issue := pair.Issue(t, "PFT", siblingChecks)
+	pair.Record(t, issue, "k1", apitest.HeadCommit)
+	began := pair.clock.Now()
+	pair.each(func(stack *parityStack) {
+		stack.github.answersPulls(func(string) string {
+			pair.clock.advance(20 * time.Second)
+			return parityOpenPull(61, apitest.HeadCommit, issue)
+		})
+	})
+	pair.writersRead(t, issue, "a read that GitHub answers twenty seconds later").Calls(t, parityPulls, 1)
+	var checkedAt time.Time
+	if err := pair.writer.rig.Database.Pool.QueryRow(t.Context(),
+		`select checked_at from pull_request_heads where repo = $1 and number = 61`, parityRepo).Scan(&checkedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedAt.Equal(began) {
+		t.Errorf("the pull request is stored as read at %s, want %s, when its read began", checkedAt, began)
 	}
 }
 

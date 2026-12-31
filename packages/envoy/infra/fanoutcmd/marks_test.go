@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +32,6 @@ type hub struct {
 	url, seedFile string
 	conn          *nats.Conn
 	store         *markstore.Store
-	again         time.Duration
 }
 
 func startHub(t *testing.T) hub {
@@ -58,7 +56,7 @@ func makeStore(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	require.NoError(t, err)
-	row, err := topology.SessionMarks("the-store", 1)
+	row, err := topology.SessionMarks("the-store")
 	require.NoError(t, err)
 	row.Stream.Replicas = 1
 	_, err = js.AddStream(row.Stream)
@@ -68,11 +66,7 @@ func makeStore(t *testing.T, conn *nats.Conn) {
 func (h hub) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	flags := []string{"marks", args[0], "--servers", h.url, "--seed-file", h.seedFile}
-	if args[0] == "end" {
-		flags = append(flags, "--look-again-after", h.again.String())
-	}
-	args = append(flags, args[1:]...)
+	args = append([]string{"marks", args[0], "--servers", h.url, "--seed-file", h.seedFile}, args[1:]...)
 	code = fanoutcmd.Command(testwait.Context(t), args, &out, &errs)
 	return code, out.String(), errs.String()
 }
@@ -105,12 +99,9 @@ func TestMarksEndEndsTheMarkThatItShows(t *testing.T) {
 	require.Equal(t, marks.Ended, standing)
 	require.Equal(t, native.MarkEndOperator, mark.Reason)
 
-	code, stdout, stderr = h.run(t, "end", "alpha", "ses_a")
-	require.Equal(t, 0, code, stderr)
-	require.Contains(t, stdout, "read: mark.alpha.ses_a, ended at ")
-	_, again := h.standing(t, "alpha", "ses_a")
-	require.Equal(t, mark.ID, again.ID, "an answer to the mark can still wait for its end")
-	require.True(t, again.At.After(mark.At), "the end that shows can be the one before a mark that is lost")
+	code, stdout, _ = h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 0, code)
+	require.Contains(t, stdout, "nothing to end")
 }
 
 func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
@@ -119,9 +110,9 @@ func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
 	h.mark(t, "alpha", "ses_c", "22222222222222222222222222222222")
 	h.mark(t, "alpha", "ses_d", "33333333333333333333333333333333")
 
-	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "no.session", "ses_c")
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "ses_b", "ses_c")
 	require.Equal(t, 1, code)
-	require.Contains(t, stderr, "no.session")
+	require.Contains(t, stderr, "ses_b")
 	for _, session := range []string{"ses_a", "ses_c"} {
 		require.Contains(t, stdout, "the store holds: mark.alpha."+session+", ended at ")
 		standing, _ := h.standing(t, "alpha", session)
@@ -129,30 +120,6 @@ func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
 	}
 	standing, _ := h.standing(t, "alpha", "ses_d")
 	require.Equal(t, marks.Stands, standing, "a session that the call does not name")
-}
-
-// The end of ses_a is gone some time after the command has read it back, and a mark stands in its place.
-func TestMarksEndLooksAtEachKeyOnceMore(t *testing.T) {
-	h := startHub(t)
-	h.again = 2 * time.Second
-	for _, session := range []string{"ses_a", "ses_b"} {
-		h.mark(t, "alpha", session, "11111111111111111111111111111111")
-	}
-	overwritten := make(chan struct{})
-	go func() {
-		defer close(overwritten)
-		testwait.Eventually(t, "both ends are there", func() bool {
-			standing, _ := h.standing(t, "alpha", "ses_b")
-			return standing == marks.Ended
-		})
-		h.mark(t, "alpha", "ses_a", "22222222222222222222222222222222")
-	}()
-	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "ses_b")
-	<-overwritten
-	require.Equal(t, 1, code, "the command says nothing of a mark that stands again")
-	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
-	require.Contains(t, stderr, "ses_a is suspended again: 2s after the end, the store holds mark.alpha.ses_a, stands since ")
-	require.NotContains(t, stderr, "ses_b")
 }
 
 // The agent is suspended again right after the command has written the end.
@@ -172,7 +139,6 @@ func TestMarksEndFailsWhereItReadsAnotherMarkBack(t *testing.T) {
 	require.Equal(t, 1, code, stdout)
 	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, stands since")
 	require.Contains(t, stderr, "does not read back as it was written")
-	require.Contains(t, stderr, "ses_a is still suspended")
 }
 
 func TestMarksEndWritesNothingWhereItCannotReadTheMark(t *testing.T) {
@@ -187,7 +153,6 @@ func TestMarksEndWritesNothingWhereItCannotReadTheMark(t *testing.T) {
 	require.Equal(t, 1, code, stdout)
 	require.Positive(t, relay.Sent())
 	require.Contains(t, stderr, "read the mark of ses_a under alpha")
-	require.Contains(t, stderr, "if ses_a is suspended, it still is")
 	require.Empty(t, stdout)
 	standing, _ := h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
@@ -207,54 +172,9 @@ func TestMarksEndSaysThatAFullStoreRefusesTheEnd(t *testing.T) {
 	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a")
 	require.Equal(t, 1, code, stdout)
 	require.Contains(t, stderr, "maximum bytes exceeded")
-	require.Contains(t, stderr, "ses_a is still suspended")
 	require.NotContains(t, stdout, "the store holds")
 	standing, _ := h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
-}
-
-func TestMarksEndWritesNothingOverAMarkThatHasChanged(t *testing.T) {
-	const id = "22222222222222222222222222222222"
-	for name, row := range map[string]struct {
-		changes func(t *testing.T, h hub)
-		stands  marks.Standing
-	}{
-		"the agent is suspended anew": {func(t *testing.T, h hub) { h.mark(t, "alpha", "ses_a", id) }, marks.Stands},
-		"the owner has ended it": {func(t *testing.T, h hub) {
-			reading, err := h.store.Read(testwait.Context(t), "alpha", "ses_a")
-			require.NoError(t, err)
-			_, err = h.store.End(testwait.Context(t), reading, native.MarkEndResumed, time.Now())
-			require.NoError(t, err)
-		}, marks.Ended},
-		"the mark has gone": {func(t *testing.T, h hub) {
-			js, err := h.conn.JetStream()
-			require.NoError(t, err)
-			_, err = js.PublishMsg(&nats.Msg{Subject: "$KV." + native.MarksBucket + ".mark.alpha.ses_a", Header: nats.Header{"KV-Operation": {"DEL"}}})
-			require.NoError(t, err)
-			reading, err := h.store.Read(testwait.Context(t), "alpha", "")
-			require.NoError(t, err)
-			_, err = h.store.SetOwnerGone(testwait.Context(t), reading)
-			require.NoError(t, err)
-		}, marks.Absent},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := startHub(t)
-			h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
-			relay := testnats.StartPublishRewriteRelayOn(t, h.url, "$KV."+native.MarksBucket+".mark.alpha.ses_a", func(request []byte) ([]byte, error) {
-				row.changes(t, h)
-				return request, nil
-			})
-			command := h
-			command.url = relay.URL()
-
-			code, stdout, stderr := command.run(t, "end", "alpha", "ses_a")
-			require.Equal(t, 1, code, stdout)
-			require.Equal(t, row.stands == marks.Stands, strings.Contains(stderr, "ses_a is still suspended"), stderr)
-			standing, mark := h.standing(t, "alpha", "ses_a")
-			require.Equal(t, row.stands, standing)
-			require.NotEqual(t, native.MarkEndOperator, mark.Reason)
-		})
-	}
 }
 
 // An operator's user takes its replies on its own prefix alone.
@@ -310,15 +230,17 @@ func TestMarksCompleteWarnsOfAnOwnerThatTheStoreDoesNotKnow(t *testing.T) {
 	require.Contains(t, stderr, "holds no key of alhpa")
 }
 
-func TestMarksEndEndsTheSuspendOfASessionWhoseMarkIsLost(t *testing.T) {
+func TestMarksEndRefusesASessionWithoutAMark(t *testing.T) {
 	h := startHub(t)
-	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a")
+	code, _, stderr := h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "marks complete is for an owner that is gone")
+
+	code, _, stderr = h.run(t, "complete", "--owner-is-gone", "alpha")
 	require.Equal(t, 0, code, stderr)
+	code, _, stderr = h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "ses_a has no mark under this owner")
-	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
-	standing, mark := h.standing(t, "alpha", "ses_a")
-	require.Equal(t, marks.Ended, standing)
-	require.Equal(t, []string{native.UndecodableMarkID, native.MarkEndOperator}, []string{mark.ID, mark.Reason})
 }
 
 func TestMarksCompleteFreesTheSessionsOfAnOwnerThatIsGone(t *testing.T) {
@@ -341,9 +263,6 @@ func TestMarksCompleteFreesTheSessionsOfAnOwnerThatIsGone(t *testing.T) {
 	require.Contains(t, stdout, "the store holds: complete.alpha names this store, the-store")
 	standing, _ = h.standing(t, "alpha", "ses_crashed")
 	require.Equal(t, marks.Absent, standing)
-	reading, err := h.store.Read(testwait.Context(t), "alpha", "ses_crashed")
-	require.NoError(t, err)
-	require.True(t, reading.Ends("33333333333333333333333333333333"), "its answer goes too")
 	standing, _ = h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
 

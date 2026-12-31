@@ -3,17 +3,23 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const parentStatusRepairRoute = "parent-status-repair"
+const (
+	parentStatusRepairRoute    = "parent-status-repair"
+	parentStatusRepairAttempts = 10
+)
 
 func RunParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) error {
 	_, err := runParentStatusRepairAtBoot(ctx, deps)
@@ -77,7 +83,7 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	}
 	reopened, failed := 0, 0
 	for _, repair := range repairs {
-		written, err := s.WriteIssue(ctx, repair.call(ctx))
+		written, err := s.repairParentStatus(ctx, repair)
 		if err != nil {
 			failed++
 			s.Log().Error("dispatch: the parent status repair could not reopen an issue; the next run tries it again",
@@ -96,6 +102,23 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	return nil
 }
 
+func (s *server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (core.IssueWriteResult, error) {
+	for attempt := 1; ; attempt++ {
+		written, err := s.WriteIssue(ctx, repair.call(ctx))
+		refusal, refused := errors.AsType[*apicode.Refused](err)
+		if !refused || refusal.Code != apicode.WriteConflict || attempt == parentStatusRepairAttempts {
+			return written, err
+		}
+		delay := s.Clock().NewTimer(time.Duration(refusal.RetryAfter) * time.Second)
+		select {
+		case <-delay.C():
+		case <-ctx.Done():
+			delay.Stop()
+			return written, ctx.Err()
+		}
+	}
+}
+
 func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 	inProgress := "in_progress"
 	open := repair.open
@@ -108,11 +131,11 @@ func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
 				before.Status, core.IssueBelowForComment(before.Project, open), core.StatusChangeRuleSentence)
 		}},
-		Step: &core.IssueWriteCallStep{Leaves: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
+		Step: &core.IssueWriteCallStep{Leaves: func(ctx context.Context, q core.Queryer, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {
 				return true, nil
 			}
-			below, err := core.ReadRuleSubtrees(ctx, tx, []string{before.Key})
+			below, err := core.ReadRuleSubtrees(ctx, q, []string{before.Key})
 			if err != nil {
 				return false, err
 			}

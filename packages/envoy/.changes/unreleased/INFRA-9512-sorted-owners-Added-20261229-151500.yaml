@@ -1,5 +1,0 @@
-kind: Added
-body: '`marks.Owners.Sorted` returns the owners of `ENVOY_MARK_OWNERS` in the order of their names, for a caller that keeps the list or compares two of them.'
-time: 2026-12-29T15:15:00Z
-custom:
-  Issue: INFRA-9512

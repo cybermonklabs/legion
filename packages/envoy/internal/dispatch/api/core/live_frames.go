@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -87,11 +88,6 @@ type LiveAgentFrame struct {
 	Timing AgentFrameTiming `json:"-" dispatch:"private"`
 }
 
-// LiveError is live.LiveError: move 20261207223504-dispatch-live-frames put the declaration there.
-//
-//go:fix inline
-type LiveError = live.LiveError
-
 // LiveHeartbeat is live.LiveHeartbeat: move 20261207223504-dispatch-live-frames put the declaration there.
 //
 //go:fix inline
@@ -106,17 +102,17 @@ const (
 	viewReadsLegion
 )
 
-func (r viewReads) refusal(err error) (code, message string, refused bool) {
-	var answered *ApiError
+func (r viewReads) refusal(err error) (code apicode.Code, message string, refused bool) {
+	var answered *apicode.Refused
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
-		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(ApiV2), true
+		return apicode.DeliveryNotConfigured, deliveryNotConfigured(ApiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return apicode.LegionNotConfigured.V1Name(), LegionNotConfigured(ApiV2), true
+		return apicode.LegionNotConfigured, LegionNotConfigured(ApiV2), true
 	case errors.As(err, &answered):
-		return answered.Code.V1Name(), answered.Message, true
+		return answered.Code, answered.Message, true
 	}
-	return "", "", false
+	return code, "", false
 }
 
 type deliveryLiveClasses struct {
@@ -130,7 +126,7 @@ type deliveryLiveClasses struct {
 
 	reads     viewReads
 	unownedP0 bool
-	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
+	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError
 	read      func(h *DeliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
@@ -189,6 +185,10 @@ var DeliveryLiveKinds = map[string]deliveryLiveClasses{
 		read:  (*DeliveryHub).readLegionIssueView,
 	},
 }
+
+// LegionLiveView reports whether kind is a live view of what Dispatch recorded of Legion, which is
+// served only to a subscriber who sees the project of the board or the issue that it names.
+func LegionLiveView(kind string) bool { return DeliveryLiveKinds[kind].reads == viewReadsLegion }
 
 func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return DeliveryLiveKinds[spec.kind]
