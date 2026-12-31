@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -152,7 +155,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	if lens.Code != http.StatusCreated {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
 	}
-	f.issueDoc.lens = apitest.DecodeBody[api.LensInvokedForTest](t, lens).Address
+	f.issueDoc.lens = apitest.DecodeBody[issues.LensInvokedForTest](t, lens).Address
 	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/comments",
 		map[string]any{"body": "The notes read well."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("comment on notes.md: status=%d body=%s", comment.Code, comment.Body.String())
@@ -206,7 +209,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 	}
 	for _, tt := range subjects {
 		t.Run(tt.name, func(t *testing.T) {
-			const definitions = "/api/v1/definitions"
+			const definitions = "/api/v2/definitions"
 			id := rig.Define("alice", tt.input).ID
 			path := definitions + "/" + id + "/stream"
 			writeDraft := func(meaning string) {
@@ -453,17 +456,18 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v2/nodes":                 sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
-	"GET /api/v1/people/{login}/nodes":  sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
-	"GET /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
-	"GET /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
-	"GET /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
-	"GET /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), nil),
-	"GET /api/v1/issues/{key}/results":  sentAt(issueDocument, issueTarget("v1", "/results"), nil),
-	"GET /api/v2/issues/{key}/checks":   sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
-	"GET /api/v1/search":                sentAt(bothDocuments, nil, nil),
-	"GET /api/v1/search/results":        sentAt(bothDocuments, nil, nil),
-	"GET /api/v2/search-results":        sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/nodes":                    sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
+	"GET /api/v1/people/{login}/nodes":     sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
+	"GET /api/v1/issues/{key}/comments":    sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
+	"GET /api/v2/issues/{key}/comments":    sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
+	"GET /api/v1/issues/{key}/asks":        sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
+	"GET /api/v2/issues/{key}/asks":        sentAt(issueDocument, issueTarget("v2", "/asks"), nil),
+	"GET /api/v2/issues/{key}/ask-threads": sentAt(issueDocument, issueTarget("v2", "/ask-threads"), nil),
+	"GET /api/v1/issues/{key}/results":     sentAt(issueDocument, issueTarget("v1", "/results"), nil),
+	"GET /api/v2/issues/{key}/checks":      sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
+	"GET /api/v1/search":                   sentAt(bothDocuments, nil, nil),
+	"GET /api/v1/search/results":           sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/search-results":           sentAt(bothDocuments, nil, nil),
 	"GET /api/v1/projects/{key}/related": sentAt(bothDocuments,
 		projectTarget("v1", "/related?title=The+marbled+"+apitest.DeletedSearchWord+"&text=The+marbled+"+apitest.DeletedSearchWord+"+counts."), nil),
 	"POST /api/v1/projects/{key}/related":          sentAt(bothDocuments, projectTarget("v1", "/related"), fixed(relatedText)),
@@ -483,9 +487,6 @@ var deletedRoutes = map[string]deletedRoute{
 		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
 	},
 		fixed(map[string]any{"instructions": "Make it shorter."})),
-	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
-	}),
 	"POST /api/v2/definitions": sentAt(bothDocuments, fixedTarget("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"ask_id": s.ask, "words": []string{"store"}}
 	}),
@@ -664,7 +665,7 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 				response := walk.Send(t, route, f, subject)
 				before[route+" "+subject.name] = deletedAnswerOf(response)
 				if route == "GET /api/v2/lenses" {
-					answer := apitest.DecodeBody[api.NodeLensesForTest](t, response)
+					answer := apitest.DecodeBody[graph.NodeLensesForTest](t, response)
 					if response.Code != http.StatusOK || answer.On.Address != subject.ref ||
 						len(answer.Lenses) != 1 || answer.Lenses[0].Address != subject.lens {
 						t.Fatalf("%s before the delete: status=%d body=%s, want 200 listing the pre-delete lens %s on %s",
@@ -736,6 +737,36 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 					apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"))
 			}
 		}
+	}
+}
+
+func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
+	t.Parallel()
+	f := newDeletedFixture(t, "DELH")
+	f.deleteSubjects(t)
+	contracts := map[core.ApiVersionForTest]*testserver.TourContract{}
+	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
+		contracts[version] = testserver.NewTourContractOf(t, version)
+	}
+	held := map[core.ApiVersionForTest]int{}
+	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
+		if deletedDocumentAnswers[route] != answer410 {
+			continue
+		}
+		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
+		for _, subject := range f.subjects(walk.kinds) {
+			response := walk.Send(t, route, f, subject)
+			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
+			if row.Version == core.ApiV2ForTest {
+				contracts[row.Version].Hold(t, row, response)
+			} else {
+				contracts[row.Version].HoldStatusOrDefault(t, row, response)
+			}
+			held[row.Version]++
+		}
+	}
+	if held[core.ApiV1ForTest] == 0 || held[core.ApiV2ForTest] == 0 {
+		t.Fatalf("the walk held %v 410 answers by API version, want some of each", held)
 	}
 }
 
@@ -1152,7 +1183,7 @@ func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 	apitest.UploadAs(t, handler, issue.Key, "copy.md", deletedCopiedAsk, "alice")
 	copied := apitest.ReadDecisionDocument(t, database, issue.Key, "copy-md")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, copied, "dispatch://"+issue.Key+"/artifact/copy-md", func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry api.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
 			t.Errorf("while copy.md is deleted the Decisions read holds no entry of the ask %s, whose own document stands: %#v", ask, view.Entries)
 		}
 	}, "v1 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask)
@@ -1172,7 +1203,7 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 	decision, shaped := refs.BlockAddress(deciding.RefKey, "d1"), refs.BlockAddress(targeted.RefKey, "t1")
 	address := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+choices.Slug, "d1")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, targeted, targetRef, func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry api.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)

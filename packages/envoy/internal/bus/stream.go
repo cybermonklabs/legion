@@ -948,7 +948,8 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 // StreamSubjects reports the notification subjects the stream carries (streamSubjects) and the two
 // envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept, resume and
 // takeover lanes are not in it. The listener's durable takes every subject instead (cmd/listener
-// consumerFilterAll). The stream's own list is StreamCarriedSubjects.
+// consumerFilterAll). The GitHub rate lane is not in it either, and a session can follow that lane
+// explicitly. The stream's own list is StreamCarriedSubjects.
 func StreamSubjects() []string {
 	return slices.Concat(streamSubjects, streamFilterLanes)
 }

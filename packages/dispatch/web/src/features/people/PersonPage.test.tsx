@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
@@ -323,6 +325,47 @@ test("Show more is busy and takes no second press while the next page is out, an
     );
   } finally {
     next.resolve(first);
+    view.unmount();
+    listPersonNodes.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("Show more pressed without a connection leaves its focus on the page once the last page is in", async () => {
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation(
+    async (_login, page) => ({
+      limit: 1,
+      offset: page?.offset ?? 0,
+      person: "alice",
+      rows: [page?.offset === 0 ? node : { ...node, id: "comment-2" }],
+      total: 2,
+    })
+  );
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
+  const view = render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <main>
+          <ReferenceNamesProvider>
+            <Routes>
+              <Route element={<PersonPage />} path="/people/:login" />
+            </Routes>
+          </ReferenceNamesProvider>
+        </main>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const more = await view.findByRole("button", { name: "Show more" });
+    await pressWithoutConnection(userEvent.setup(), more, "Show more");
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(view.getByRole("list", { name: "Person nodes" })).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
     view.unmount();
     listPersonNodes.mockRestore();
     getIssueSummary.mockRestore();

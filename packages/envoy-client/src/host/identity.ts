@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DELIVERY_DUPLICATE_WINDOW_MS, dedupeKeyNamesItsEvent } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type {
   CommandPayload,
@@ -16,33 +17,37 @@ type NamedFields<Value> = Value extends object
   ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
   : Value;
 
-export const PersonIdentitySchema = z
-  .object({
-    resource: z.enum(["message", "comment"]),
-    id: z.string().min(1),
-    target: z.string().min(1),
-    mode: z.enum(["aside", "btw", "steer"]),
-    attempt: z.number().int().positive(),
-    edited_at: z.iso.datetime({ offset: true }).optional(),
-    direct: z.literal(true).optional(),
-  })
-  .passthrough();
+export const PersonIdentitySchema = /* @__PURE__ */ lazySchema("PersonIdentitySchema", () =>
+  z
+    .object({
+      resource: z.enum(["message", "comment"]),
+      id: z.string().min(1),
+      target: z.string().min(1),
+      mode: z.enum(["aside", "btw", "steer"]),
+      attempt: z.number().int().positive(),
+      edited_at: z.iso.datetime({ offset: true }).optional(),
+      direct: z.literal(true).optional(),
+    })
+    .passthrough()
+);
 export type PersonIdentity = NamedFields<z.infer<typeof PersonIdentitySchema>>;
-export const HandledIdentitySchema = z
-  .object({
-    sessionId: z.string().min(1),
-    source: z.string().min(1),
-    sessionMail: z.boolean().optional(),
-    eventId: z.string().min(1).optional(),
-    sourceEventId: z.string().min(1).optional(),
-    dedupeKey: z.string().min(1).optional(),
-    publicationDigest: z.string().min(1).optional(),
-    sender: z.string().optional(),
-    wordsDigest: z.string().min(1).optional(),
-    silent: z.literal(true).optional(),
-    person: PersonIdentitySchema.optional(),
-  })
-  .passthrough();
+export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentitySchema", () =>
+  z
+    .object({
+      sessionId: z.string().min(1),
+      source: z.string().min(1),
+      sessionMail: z.boolean().optional(),
+      eventId: z.string().min(1).optional(),
+      sourceEventId: z.string().min(1).optional(),
+      dedupeKey: z.string().min(1).optional(),
+      publicationDigest: z.string().min(1).optional(),
+      sender: z.string().optional(),
+      wordsDigest: z.string().min(1).optional(),
+      silent: z.literal(true).optional(),
+      person: PersonIdentitySchema.optional(),
+    })
+    .passthrough()
+);
 export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
 
 export function digestOfWords(words: string): string {
@@ -222,6 +227,10 @@ export function completionEffectTime(completion: ProjectedCompletion): number | 
   }
 }
 
+export function isHeldElsewhere(outcome: RecordedOutcome): boolean {
+  return outcome.kind === "passed-over" && outcome.heldElsewhere === true;
+}
+
 export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
@@ -230,7 +239,7 @@ export function heldOf(completion: ProjectedCompletion): Held {
   return {
     ...held,
     mode: identity.person?.mode,
-    silent: outcome.heldElsewhere ?? held.silent,
+    silent: isHeldElsewhere(outcome) || held.silent,
   };
 }
 
@@ -251,6 +260,9 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
 
 export const MAY_BE_A_REPEAT =
   "This may be a repeat: the session ended before it could tell whether you had this message.";
+
+export const sayingRepeat = (text: string): string =>
+  text.endsWith(`\n${MAY_BE_A_REPEAT}`) ? text : `${text}\n${MAY_BE_A_REPEAT}`;
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

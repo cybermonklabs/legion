@@ -8,7 +8,8 @@ import {
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { type HeldSession, heldSession } from "../../__tests__/held-session";
-import { reloadAfterSave } from "./save-before-reload";
+import { reloadAfterSave, reloadUnlessUnsaved } from "./save-before-reload";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
 const opened: HeldSession[] = [];
 afterEach(() => {
@@ -84,3 +85,32 @@ test("reloadAfterSave reloads at the bound when the store never answers, and the
     reload.mockRestore();
   }
 });
+
+for (const [name, reloads] of [
+  ["reloadAfterSave", reloadAfterSave],
+  ["reloadUnlessUnsaved", reloadUnlessUnsaved],
+] as const) {
+  test(`${name} keeps the hold of a person who has the cursor in a document`, async () => {
+    const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+    const stop = holdKeysOfALostText();
+    const place = document.body.appendChild(document.createElement("section"));
+    place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+    const text = place.appendChild(document.createElement("div"));
+    text.className = "ProseMirror";
+    text.contentEditable = "true";
+    text.tabIndex = 0;
+    try {
+      text.focus();
+      await reloads();
+      expect(reload).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(window.sessionStorage.getItem("dispatch.typing-hold")).toContain("artifact-1");
+    } finally {
+      window.dispatchEvent(new Event("pageshow"));
+      stop();
+      place.remove();
+      window.sessionStorage.clear();
+      reload.mockRestore();
+    }
+  });
+}
