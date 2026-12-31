@@ -242,8 +242,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 // Parent selection skips a generation that any index it read withdraws, also
 // when the other bucket lists the generation as usable (ruling 196), and also
 // when the rest of that index read failed (ruling 196b): a withdrawal can only
-// remove a choice. ReadParentCandidates returns only the entries and
-// withdrawals that parsed, so an index read that failed outright adds none.
+// remove a choice.
 func addWithdrawals(withdrawn map[string]bool, index codegraphbases.Index) {
 	for _, generation := range index.Withdrawn {
 		withdrawn[generation] = true
