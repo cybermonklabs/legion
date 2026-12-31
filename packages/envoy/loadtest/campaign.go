@@ -167,6 +167,7 @@ type campaignConfig struct {
 	Repo                string            `json:"repo"`
 	PublicProjects      string            `json:"public_projects,omitempty"`
 	Floors              string            `json:"floors"`
+	NoRecallCheck       bool              `json:"no_recall_check,omitempty"`
 	RecallCommand       string            `json:"recall_command,omitempty"`
 	RecallLauncher      bool              `json:"recall_launcher,omitempty"`
 	RecallEvidenceGiB   int64             `json:"recall_evidence_gib,omitempty"`
@@ -4580,6 +4581,9 @@ func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyReca
 		if c.st.Config.RecallCommand == "" {
 			cp.Recall.NotRun = "no recall check given: the check did not run"
 		}
+		if c.st.Config.NoRecallCheck {
+			cp.Recall.NotRun = noRecallCheckRan
+		}
 		if checked := c.checkedCopy(d, cp); checked != cp && cp.Recall.NotRun == "" {
 			cp.Recall.NotRun = "a clone of the copy " + checked.Key + ", whose check decides its runs"
 			if c.st.Config.DryRun {
@@ -6075,6 +6079,9 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 		}
 		if r := c.st.Config.Rehearsal; r != "" {
 			args = append(args, "-rehearsal", r)
+		}
+		if c.st.Config.NoRecallCheck {
+			args = append(args, "-no-recall-check")
 		}
 		if file := c.st.Config.Schedule; file != "" {
 			args = append(args, "-schedule", file, "-schedule-start-minute", strconv.Itoa(c.st.Config.ScheduleStart))
@@ -8189,6 +8196,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	schedule := fs.String("schedule", "", "loadgen mix-fetch -schedule-hours's schedule of the replayed hour, schedule-<day>T<HH>.json, whose minutes every run's measured step replays from the window's first minute: the busiest minute its eighth, or its last in a shorter window, the window inside the hour (required but with -rehearsal)")
 	scheduleFullCount := fs.String("schedule-full-count", "", "where the hour's full count of request lines is posted, which the result names beside the schedule's counts (with -schedule)")
 	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
+	noRecallCheck := fs.Bool("no-recall-check", false, "with -rehearsal and -floors none, run no recall check: the state, the result and the shapes reports say so, and none of the check's own flags is taken; refused for a table that holds seed-shared (default: without -recall-command no dry run starts)")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
 	recallHost := fs.String("recall-host", "", `with -one-recall-check, the ordered table shapes whose first runs may host the prepared copy's shared check, separated by commas.
@@ -8762,7 +8770,7 @@ A common defect stays held until -first-passed.`)
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
-				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
+				NoRecallCheck: *noRecallCheck, RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				DryRunAlone: *dryRunAlone, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
 				RecallGOARCH: *recallGOARCH, RecallBuildLock: *recallBuildLock, RecallDryRun: *recallDryRun,
@@ -9060,6 +9068,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
 	}
+	if _, shared := table.shape("seed-shared"); shared && cfg.NoRecallCheck {
+		return errors.New("-no-recall-check is refused for a table that holds seed-shared: its run is the shared half of the dry run, which a campaign at ten times needs, and starts with the recall check")
+	}
 	if err := checkPreparedRecallConfig(cfg, dir); err != nil {
 		return err
 	}
@@ -9305,6 +9316,14 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 func checkRecallInputs(cfg campaignConfig) error {
 	check := cfg.RecallCommand != ""
 	switch {
+	case cfg.NoRecallCheck && cfg.Rehearsal == "":
+		return errors.New("-no-recall-check goes with -rehearsal: a counted run, and the dry run whose records it needs, start with the recall check")
+	case cfg.NoRecallCheck && check:
+		return errors.New("-no-recall-check and -recall-command are refused together: the rehearsal runs its recall check, or none")
+	case cfg.NoRecallCheck && cfg.RecallOnly:
+		return errors.New("-no-recall-check is refused with -recall-only, which is the recall check alone")
+	case cfg.NoRecallCheck && cfg.Floors != "none":
+		return fmt.Errorf("-no-recall-check needs -floors none, not %s: a run at ten times starts with the recall check", cfg.Floors)
 	case check && !cfg.RecallLauncher:
 		return errors.New("-recall-command requires -recall-launcher")
 	case check && (len(cfg.RecallInputs) == 0 || cfg.RecallSource == "" || !campaignFullCommit(cfg.RecallCommit)):
@@ -9317,7 +9336,7 @@ func checkRecallInputs(cfg campaignConfig) error {
 		return errors.New("-recall-dry-run is required: a campaign starts only with a check version a dry run ran with every input the campaign passes, its dry-run-check.json")
 	case !cfg.RecallLauncher && (cfg.RecallGOARCH != "" || cfg.RecallBuildLock != ""):
 		return errors.New("-recall-goarch and -recall-build-lock go with -recall-launcher")
-	case !check && cfg.DryRun:
+	case !check && cfg.DryRun && !cfg.NoRecallCheck:
 		return errors.New("-dry-run runs the recall check through its route: give -recall-command")
 	case !check && (cfg.RecallTime != 0 || len(cfg.DepthConstants) > 0 || cfg.RecallDryRun != ""):
 		return errors.New("-recall-time, -depth-constant and -recall-dry-run go with a recall check, -recall-command")
@@ -9741,11 +9760,15 @@ var kubectlRetryWait = 10 * time.Second
 
 // kubectl asks again where kubectlTransient matches: every request of a campaign can be made twice.
 func (k kubeCampaignCluster) kubectl(ctx context.Context, args ...string) (string, error) {
+	return k.kubectlWith(ctx, nil, args...)
+}
+
+func (k kubeCampaignCluster) kubectlWith(ctx context.Context, stdin []byte, args ...string) (string, error) {
 	for try := 1; ; try++ {
 		bound, stop := context.WithTimeout(ctx, kubectlMost)
 		cmd := exec.CommandContext(bound, "kubectl", append([]string{"-n", k.cfg.Namespace}, args...)...)
 		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
+		cmd.Stdin, cmd.Stderr = bytes.NewReader(stdin), &stderr
 		out, err := cmd.Output()
 		stop()
 		if err == nil {
@@ -9834,92 +9857,6 @@ func campaignClaimRun(claim string, runs []string) string {
 		}
 	}
 	return owner
-}
-
-var errCampaignNoRunner = errors.New("the run has no runner pod")
-
-func (k kubeCampaignCluster) runner(ctx context.Context, name string) (string, error) {
-	pods, err := k.kubectl(ctx, "get", "pods", "-l", "job-name="+name+"-runner", "--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}")
-	if err != nil {
-		return "", err
-	}
-	pod, _, _ := strings.Cut(pods, " ")
-	if pod == "" {
-		return "", fmt.Errorf("%w: %s", errCampaignNoRunner, name)
-	}
-	return pod, nil
-}
-
-// Yield touches the yield file of the prewarm step run name's runner is in, as /work/steps/current
-// names it.
-func (k kubeCampaignCluster) Yield(ctx context.Context, name string) (string, error) {
-	return k.touchStep(ctx, name, "yield")
-}
-
-// FixRoom touches the fix-room file of the prewarm step run name's runner is in.
-func (k kubeCampaignCluster) FixRoom(ctx context.Context, name string) (string, error) {
-	return k.touchStep(ctx, name, "fix-room")
-}
-
-func (k kubeCampaignCluster) touchStep(ctx context.Context, name, file string) (string, error) {
-	pod, err := k.runner(ctx, name)
-	if errors.Is(err, errCampaignNoRunner) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	current, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", "cat /work/steps/current 2>/dev/null; true")
-	if err != nil || (current != campaignSwapStep && !strings.HasPrefix(current, "prewarm-")) {
-		return "", err
-	}
-	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "touch", "/work/steps/"+current+"/"+file)
-	return current, err
-}
-
-func (k kubeCampaignCluster) Paused(ctx context.Context, name string) (bool, error) {
-	pod, err := k.runner(ctx, name)
-	if errors.Is(err, errCampaignNoRunner) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	out, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", "cat /work/steps/paused 2>/dev/null; true")
-	return out != "", err
-}
-
-func (k kubeCampaignCluster) Resume(ctx context.Context, name string) error {
-	pod, err := k.runner(ctx, name)
-	if err != nil {
-		return err
-	}
-	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "touch", "/work/steps/resume")
-	return err
-}
-
-// SwapAsked reads whether run name's runner asked for the index swap after its last step and holds
-// no answer yet.
-func (k kubeCampaignCluster) SwapAsked(ctx context.Context, name string) (bool, error) {
-	pod, err := k.runner(ctx, name)
-	if errors.Is(err, errCampaignNoRunner) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	out, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c",
-		"test -e /work/steps/"+campaignSwapStep+"/asked && ! test -e /work/steps/"+campaignSwapStep+"/answer && echo asked; true")
-	return strings.TrimSpace(out) == "asked", err
-}
-
-func (k kubeCampaignCluster) SwapAnswer(ctx context.Context, name, answer string) error {
-	pod, err := k.runner(ctx, name)
-	if err != nil {
-		return err
-	}
-	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", `printf '%s\n' "$1" >/work/steps/`+campaignSwapStep+`/answer`, "sh", answer)
-	return err
 }
 
 type podCampaignTools struct{}

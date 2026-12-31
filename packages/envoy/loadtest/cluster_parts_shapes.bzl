@@ -40,6 +40,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "calibrate-flags-admitted",
     "embed-query-delays",
     "run-job-shape",
+    "run-state",
     "own-names",
     "named-prepare",
     "named-derive",
