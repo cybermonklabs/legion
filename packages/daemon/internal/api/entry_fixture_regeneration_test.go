@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-// TestEveryEntryRegeneratesItsCommittedFixture runs, for each entry, what
-// `go test ./internal/api -update-entry=<id>` runs, with no -entry-requests, into a directory of
-// the subtest's own, and checks that it writes the entry's committed fixture byte for byte and no
-// other file into that directory.
 func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 	t.Parallel()
 	if rewritingFixtures() {
@@ -57,7 +54,7 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 			}
 			t.Parallel()
 			into := t.TempDir()
-			writes := func(candidate NumberedEntry, _ bool) bool { return candidate.ID == entry.ID }
+			writes := entryFixtureWrites(false, strconv.Itoa(entry.ID))
 			if err := writeEntryFixtures(t, packageEntryFixtures, into, entries, registeredEntries, base, served, walked, nil, writes); err != nil {
 				t.Fatalf("-update-entry=%d fails: %v", entry.ID, err)
 			}
@@ -204,6 +201,16 @@ func TestHistoricalFixtureKeepsChangesBeforeAnAnswerIsRetired(t *testing.T) {
 			want: []answerChange{},
 		},
 		{
+			name:   "A key that later entries add and then remove does not appear in the earlier entry",
+			before: old,
+			served: []contractShape{{Contract: number, Answer: answer, KeyPaths: []string{"old"}}},
+			ahead: []entryFixture{
+				{Answers: []answerChange{{Answer: answer, AddKeyPaths: []string{"future"}}}},
+				removePath("future"),
+			},
+			want: []answerChange{},
+		},
+		{
 			name:   "A key removed twice is held until its first removal",
 			before: old,
 			served: []contractShape{{Contract: number, Answer: answer}},
@@ -251,16 +258,10 @@ func TestHistoricalFixtureKeepsChangesBeforeAnAnswerIsRetired(t *testing.T) {
 			{id: first, slug: "example-earlier", answers: []Answer{{ID: retired, Routes: []string{route}, Since: first}}},
 			{id: later, slug: "example-retirement", removedRoutes: map[string]int{route: later}},
 		}
-		base := contractRecords{Contract: LastNumberedContract, Answers: cloneAnswers(frozenAnswers), EnumeratedFields: enumeratedFields()}
-		served := map[shapeKey]answerShape{}
-		for _, entry := range entries {
-			for _, row := range frozenAnswers {
-				served[shapeKey{contract: entry.Number, answer: row.ID}] = answerShape{noBody: row.NoBody}
-			}
-		}
+		base, served := frozenBuildOf(entries)
 		into := t.TempDir()
 		requests := map[int][]routeChange{first: nil, later: nil}
-		writes := func(_ NumberedEntry, present bool) bool { return !present }
+		writes := entryFixtureWrites(true, "")
 		if err := writeEntryFixtures(t, t.TempDir(), into, entries, registered, base, served, nil, requests, writes); err != nil {
 			t.Fatalf("writing both fixtures with no shape served: %v", err)
 		}
@@ -320,6 +321,16 @@ func TestHistoricalFixtureKeepsChangesBeforeAnAnswerIsRetired(t *testing.T) {
 	})
 }
 
+func frozenBuildOf(entries []NumberedEntry) (contractRecords, map[shapeKey]answerShape) {
+	served := map[shapeKey]answerShape{}
+	for _, entry := range entries {
+		for _, row := range frozenAnswers {
+			served[shapeKey{contract: entry.Number, answer: row.ID}] = answerShape{noBody: row.NoBody}
+		}
+	}
+	return contractRecords{Contract: LastNumberedContract, Answers: cloneAnswers(frozenAnswers), EnumeratedFields: enumeratedFields()}, served
+}
+
 func TestUpdateWritesTheFixturesOfNewEntriesWhoseAnswersAreServed(t *testing.T) {
 	t.Parallel()
 	const first, later = 20990101000101, 20990101000102
@@ -344,12 +355,8 @@ func TestUpdateWritesTheFixturesOfNewEntriesWhoseAnswersAreServed(t *testing.T) 
 				{id: first, slug: "example-first", answers: []Answer{{ID: answer, Routes: []string{route}, Since: first}}},
 				{id: later, slug: "example-later"},
 			}[:tt.count]
-			base := contractRecords{Contract: LastNumberedContract, Answers: cloneAnswers(frozenAnswers), EnumeratedFields: enumeratedFields()}
-			served := map[shapeKey]answerShape{}
+			base, served := frozenBuildOf(entries)
 			for _, entry := range entries {
-				for _, row := range frozenAnswers {
-					served[shapeKey{contract: entry.Number, answer: row.ID}] = answerShape{noBody: row.NoBody}
-				}
 				paths := []string{"first"}
 				if entry.ID == later {
 					paths = append(paths, "second")
@@ -361,7 +368,7 @@ func TestUpdateWritesTheFixturesOfNewEntriesWhoseAnswersAreServed(t *testing.T) 
 				requests[entry.ID] = nil
 			}
 			into := t.TempDir()
-			writes := func(_ NumberedEntry, present bool) bool { return !present }
+			writes := entryFixtureWrites(true, "")
 			if err := writeEntryFixtures(t, t.TempDir(), into, entries, registered, base, served, nil, requests, writes); err != nil {
 				t.Fatalf("writing the fixtures of %d new entries: %v", tt.count, err)
 			}
@@ -399,15 +406,11 @@ func TestUpdateWritesAnEntryBeforeACommittedFixtureOnlyWhenEveryLaterFixtureIsCo
 		{id: third, slug: "example-third"},
 	}
 	removal := entryFixture{Answers: []answerChange{{Answer: answer, RemoveKeyPaths: []string{"gone"}}}}
-	base := contractRecords{Contract: LastNumberedContract, Answers: cloneAnswers(frozenAnswers), EnumeratedFields: enumeratedFields()}
-	served := map[shapeKey]answerShape{}
+	base, served := frozenBuildOf(entries)
 	for _, entry := range entries {
-		for _, row := range frozenAnswers {
-			served[shapeKey{contract: entry.Number, answer: row.ID}] = answerShape{noBody: row.NoBody}
-		}
 		served[shapeKey{contract: entry.Number, answer: answer}] = answerShape{paths: []string{"first"}}
 	}
-	writes := func(_ NumberedEntry, present bool) bool { return !present }
+	writes := entryFixtureWrites(true, "")
 	for _, tt := range []struct {
 		name      string
 		committed map[int]entryFixture
@@ -471,17 +474,13 @@ func TestUpdateEntryRefusesACommittedEntryWhileALaterFixtureIsMissing(t *testing
 		{id: first, slug: "example-first", answers: []Answer{{ID: answer, Routes: []string{route}, Since: first}}},
 		{id: second, slug: "example-second"},
 	}
-	base := contractRecords{Contract: LastNumberedContract, Answers: cloneAnswers(frozenAnswers), EnumeratedFields: enumeratedFields()}
-	served := map[shapeKey]answerShape{}
+	base, served := frozenBuildOf(entries)
 	for _, entry := range entries {
-		for _, row := range frozenAnswers {
-			served[shapeKey{contract: entry.Number, answer: row.ID}] = answerShape{noBody: row.NoBody}
-		}
 		served[shapeKey{contract: entry.Number, answer: answer}] = answerShape{paths: []string{"first"}}
 	}
 	requests := map[int][]routeChange{first: nil}
 	written := t.TempDir()
-	if err := writeEntryFixtures(t, t.TempDir(), written, entries, registered, base, served, nil, requests, func(_ NumberedEntry, present bool) bool { return !present }); err != nil {
+	if err := writeEntryFixtures(t, t.TempDir(), written, entries, registered, base, served, nil, requests, entryFixtureWrites(true, "")); err != nil {
 		t.Fatalf("writing both new fixtures: %v", err)
 	}
 	committedFixture, err := os.ReadFile(entryFixturePath(written, entries[0]))
@@ -492,7 +491,7 @@ func TestUpdateEntryRefusesACommittedEntryWhileALaterFixtureIsMissing(t *testing
 	if err := os.WriteFile(entryFixturePath(from, entries[0]), committedFixture, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	writes := func(entry NumberedEntry, present bool) bool { return !present || entry.ID == first }
+	writes := entryFixtureWrites(true, strconv.Itoa(first))
 	err = writeEntryFixtures(t, from, into, entries, registered, base, served, nil, requests, writes)
 	if err == nil || !strings.Contains(err.Error(), filepath.Base(entryFixturePath(from, entries[1]))) || !strings.Contains(err.Error(), fmt.Sprintf("-update-entry=%d", first)) {
 		t.Fatalf("-update with -update-entry=%d while %s is missing = %v, want an error naming the missing fixture", first, filepath.Base(entryFixturePath(from, entries[1])), err)

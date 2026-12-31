@@ -834,9 +834,7 @@ func TestEntryFixtures(t *testing.T) {
 		}
 		return
 	}
-	writes := func(entry NumberedEntry, present bool) bool {
-		return (*updateGolden && !present) || strconv.Itoa(entry.ID) == *updateEntry
-	}
+	writes := entryFixtureWrites(*updateGolden, *updateEntry)
 	if *updateEntry != "" && !slices.ContainsFunc(entries, func(entry NumberedEntry) bool { return strconv.Itoa(entry.ID) == *updateEntry }) {
 		t.Fatalf("-update-entry=%s names no entry this package registers", *updateEntry)
 	}
@@ -854,12 +852,16 @@ func TestEntryFixtures(t *testing.T) {
 	}
 }
 
-func historicalCloseWaitChanges(t *testing.T, name string, changes []answerChange, later []NumberedEntry) []answerChange {
-	t.Helper()
+func entryFixtureWrites(all bool, id string) func(NumberedEntry, bool) bool {
+	return func(entry NumberedEntry, present bool) bool {
+		return (all && !present) || strconv.Itoa(entry.ID) == id
+	}
+}
+
+func historicalCloseWaitChanges(name string, changes []answerChange, later []entryFixture) []answerChange {
 	retired := map[AnswerID]bool{}
 	removed := map[answerKeyPath]bool{}
-	for _, entry := range later {
-		fixture, _, _ := readEntryFixture(t, entryFixturePath(packageEntryFixtures, entry))
+	for _, fixture := range later {
 		for _, change := range fixture.Answers {
 			if change.Change == changeRemove {
 				retired[change.Answer] = true
@@ -963,7 +965,7 @@ func writeEntryFixtures(t *testing.T, from, into string, entries []NumberedEntry
 				return fmt.Errorf("entry %s: %v", name, err)
 			}
 			if name == closeWaitInFlightEntry || name == closeWaitLegacyRemovalEntry {
-				fixture.Answers = historicalCloseWaitChanges(t, name, fixture.Answers, entries[i+1:])
+				fixture.Answers = historicalCloseWaitChanges(name, fixture.Answers, fixtures[i+1:])
 			}
 			pending = append(pending, struct {
 				path string
