@@ -38,11 +38,12 @@ const releaseBeforeEntry = 20261130235917
 const releaseTitle = "Task left mid-walk at the upgrade"
 
 type leftIssue struct {
-	source string
-	task   string
-	steps  []string
-	place  int
-	held   bool
+	source            string
+	task              string
+	steps             []string
+	place             int
+	held              bool
+	finishedUncounted bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -230,6 +231,9 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 			summary, last_handoff, completed_at, step_task, step_place)
 			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', $7, $8)`,
 			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1)
+		if left.finishedUncounted {
+			continue
+		}
 		exec(fmt.Sprintf("the %s's run of %s", role, key), `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
 			values ($1, $2, 'step', $3, 1, $4, now() - interval '3 hours', 'ended', jsonb_build_object('id', $5::text, 'task', $2::text,
 				'step', $3::integer, 'kind', 'step', 'role', $6::text, 'type', $7::text, 'agent', $4::text, 'generation', 1,
