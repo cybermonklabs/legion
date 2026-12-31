@@ -78,7 +78,7 @@ try {
   const { ApiError, baseUrl, quiesceDocuments, userHeaders } = await import(${JSON.stringify(join(import.meta.dir, "api.ts"))});
   const { resetDatabase } = await import(${JSON.stringify(join(import.meta.dir, "reset.ts"))});
   const { sql } = await import(${JSON.stringify(join(import.meta.dir, "psql.ts"))});
-  await assert.rejects(quiesceDocuments(), (error) => error instanceof ApiError && error.status === 404);
+  await assert.rejects(quiesceDocuments(), (error) => error instanceof ApiError && error.status === 410);
   const headers = await userHeaders("alice");
   const signedIn = await fetch(baseUrl + "/auth/whoami", { headers, redirect: "manual" });
   assert.equal(signedIn.status, 200, await signedIn.clone().text());
