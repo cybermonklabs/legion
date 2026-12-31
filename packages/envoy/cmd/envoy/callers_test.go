@@ -575,6 +575,42 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	}
 }
 
+// TestAValuedFlagTakesTheNextWord holds the flag walk to pflag's rules on a small tree: a flag that
+// takes a value takes the next word as its value, before the command path is complete and after
+// it, in long and short form, and a Boolean flag takes no word.
+func TestAValuedFlagTakesTheNextWord(t *testing.T) {
+	root := &cobra.Command{Use: "envoy"}
+	root.PersistentFlags().StringP("profile", "p", "", "a valued flag of the root")
+	group := &cobra.Command{Use: "session"}
+	leaf := &cobra.Command{Use: "list", Run: func(*cobra.Command, []string) {}}
+	leaf.Flags().BoolP("json", "j", false, "a Boolean flag")
+	leaf.Flags().StringP("message", "m", "", "a valued flag")
+	group.AddCommand(leaf)
+	root.AddCommand(group)
+	check := formCheck{root: root}
+	for _, tc := range []struct{ text, want string }{
+		{"--profile list session list", ""},
+		{"-p list session list", ""},
+		{"session --profile list list", ""},
+		{"session list --message --bogus", ""},
+		{"session list -m --bogus", ""},
+		{"session list -jm --bogus", ""},
+		{"session list -mj --bogus", "envoy session list has no flag --bogus"},
+		{"session list --json --bogus", "envoy session list has no flag --bogus"},
+		{"session list -j --bogus", "envoy session list has no flag --bogus"},
+		{"session list --message=--x --bogus", "envoy session list has no flag --bogus"},
+		{"session list --message x --bogus", "envoy session list has no flag --bogus"},
+	} {
+		var words []word
+		for _, w := range strings.Fields(tc.text) {
+			words = append(words, word{text: w})
+		}
+		if got := check.problem(words, shellCommand).problem; got != tc.want {
+			t.Errorf("envoy %s: the check said %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
 // TestTheFormCheckReadsTheMigrationTable shows that the old forms come from the table: without its
 // ps row, the check reads envoy ps in a code span as no command of envoy.
 func TestTheFormCheckReadsTheMigrationTable(t *testing.T) {

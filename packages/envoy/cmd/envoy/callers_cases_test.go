@@ -21,7 +21,7 @@ const (
 	byProse    = "prose, comments, Markdown emphasis and links, HTML in Markdown"
 	byEvasion  = "a spelling built to evade"
 	byArgument = "envoy as an argument of a program outside the wrapper list"
-	byLeniency = "an unknown first word in a string literal or argument list"
+	byWordData = "data that starts with the word envoy: an unknown first word in a string literal or argument list with no flag word, no -- after envoy and no command/args keys"
 	byData     = "data that no program runs: a heredoc body, a JSON or YAML string value"
 	byFileType = "a file type outside the four places"
 )
@@ -98,7 +98,7 @@ var callerCases = []callerCase{
 	find("r2-A29", "docs/a.md", "See [`envoy ps`](x.md).\n", 1, envoyPs),
 	find("r2-A31", "scripts/a.sh", "#!/bin/sh\r\nenvoy ps\r\n", 2, envoyPs),
 	limited(byProse, "r2-A33", "docs/a.md", "To list sessions, run envoy\nps --json.\n"),
-	limited(byLeniency, "r2-A34", "src/a.ts", "spawn(\"envoy\", [\"--\", \"ps\"])\n"),
+	find("r2-A34", "src/a.ts", "spawn(\"envoy\", [\"--\", \"ps\"])\n", 1, "envoy runs no command after --"),
 	find("r2-A35", "docs/a.md", "Run `bazel run //packages/envoy/cmd/envoy -- ps --json`.\n", 1, envoyPs),
 	find("r2-A35b", "docs/a.md", "Run `bazel run //packages/envoy/cmd/envoy -- session lsit`.\n", 1, "envoy session has no command lsit"),
 	find("r2-A36", "docs/a.md", "Run `go run ./cmd/envoy ps --json` in packages/envoy.\n", 1, envoyPs),
@@ -120,10 +120,10 @@ var callerCases = []callerCase{
 	find("r2-A52", "scripts/a.py", "os.system(f\"envoy notify {topic} hi\")\n", 1, "envoy notify "),
 	find("r2-A53", "cmd/a/main.go", "exec.Command(\"sh\", \"-c\", `envoy ps --json`)\n", 1, envoyPs),
 	limited(byEvasion, "r2-A54", "docs/a.md", "Run `envoy\u00a0ps`.\n"),
-	limited(byLeniency, "r2-A55", "src/a.ts", "spawn(\"envoy\", [\"whoami\", \"--json\"])\n"),
-	limited(byLeniency, "r2-A56", "cmd/a/main.go", "exec.Command(\"envoy\", \"sesion\", \"list\")\n"),
+	find("r2-A55", "src/a.ts", "spawn(\"envoy\", [\"whoami\", \"--json\"])\n", 1, noWhoami),
+	limited(byWordData, "r2-A56", "cmd/a/main.go", "exec.Command(\"envoy\", \"sesion\", \"list\")\n"),
 	find("r2-A57", "src/a.ts", "spawn(\"envoy\", [\"session\", \"lsit\"])\n", 1, "envoy session has no command lsit"),
-	limited(byLeniency, "r2-A58", "plugins/a/.mcp.json", "{\"mcpServers\": {\"envoy\": {\"command\": \"envoy\", \"args\": [\"mcp\", \"serv\"]}}}\n"),
+	find("r2-A58", "plugins/a/.mcp.json", "{\"mcpServers\": {\"envoy\": {\"command\": \"envoy\", \"args\": [\"mcp\", \"serv\"]}}}\n", 1, "envoy has no command mcp"),
 	find("r2-A59", "deploy/a.yaml", "        command: [\"envoy\"]\n        args: [\"ps\", \"--json\"]\n", 1, envoyPs),
 	find("r2-A60", "packages/x/.changes/unreleased/a.yaml", "body: Run `envoy ps --json` to list sessions.\n", 1, envoyPs),
 	find("r2-A61", "docs/a.md", "```bash\nenvoy \\\n  ps\n```\n", 2, envoyPs),
@@ -443,6 +443,49 @@ var callerCases = []callerCase{
 	find("t2-typescript", "scripts/a.ts", "const text = \"envoy bearer-check /tmp/example/envoy.json\";\n", 1, "envoy bearer-check "),
 	limited(byEvasion, "t3-spliced-name", "scripts/e2e/a.sh", "#!/bin/bash\nexec en''voy ps --json\n"),
 	find("t3-spliced-word", "scripts/e2e/a.sh", "#!/bin/bash\nexec envoy p''s --json\n", 2, envoyPs),
+
+	limited(byEvasion, "t4-F1-go", "cmd/a/main.go", "package main\n\nconst invocation = \"\\x65nvoy ps --json\"\n"),
+	limited(byEvasion, "t4-F1-ts", "scripts/a.ts", "const invocation = \"\\x65nvoy ps --json\";\n"),
+	limited(byEvasion, "t4-F1-js", "scripts/a.js", "const invocation = \"\\u0065nvoy ps --json\";\n"),
+	limited(byEvasion, "t4-F1-py", "scripts/a.py", "invocation = \"\\145nvoy ps --json\"\n"),
+	find("t4-F2-string", "scripts/a.ts", "const invocation = \"envoy whoami --json\";\n", 1, noWhoami),
+	find("t4-F2-list", "scripts/a.py", "subprocess.run([\"envoy\", \"whoami\", \"--json\"])\n", 1, noWhoami),
+	find("t4-F2-keyed", "deploy/a.json", "{\"args\": [\"whoami\", \"--json\"], \"command\": \"envoy\"}\n", 1, noWhoami),
+	pass("t4-F3", "scripts/a.sh", "#!/bin/sh\nenvoy topic publish example --message --bogus\n"),
+	find("t4-F3-control", "scripts/a.sh", "#!/bin/sh\nenvoy topic publish example --bogus\n", 2, noBogus),
+
+	find("r4-M11", "deploy/Dockerfile", "HEALTHCHECK CMD envoy ps\n", 1, envoyPs),
+	find("r4-M12", "deploy/Dockerfile", "HEALTHCHECK --interval=30s CMD [\"envoy\",\"ps\"]\n", 1, envoyPs),
+	find("r4-M13", "deploy/Dockerfile", "ONBUILD RUN envoy ps\n", 1, envoyPs),
+	find("r4-M22", "scripts/a.sh", "#!/bin/sh\nxargs -I{} envoy send {} hi\n", 2, "envoy send "),
+	find("r4-M58", "Makefile", "X := $(shell envoy ps)\n", 1, envoyPs),
+	find("r4-M59", "Makefile", "list: ; envoy ps\n", 1, envoyPs),
+	pass("r4-F11", "docs/a.md", "Run `envoy topic publish t --message \"-v\"`.\n"),
+	pass("r4-F34", "src/a.ts", "spawn(\"envoy\", [\"topic\", \"publish\", t, \"--message\", \"-x\"])\n"),
+	pass("r4-F35", "scripts/a.sh", "#!/bin/sh\nenvoy topic publish t --message '-x'\n"),
+
+	find("c5-flag-string", "cmd/a/main.go", "s := \"envoy sesion list --json\"\n", 1, noSesion),
+	find("c5-flag-list", "cmd/a/main.go", "args := []string{\"envoy\", \"sesion\", \"list\", \"--json\"}\n", 1, noSesion),
+	find("c5-keyed-compose", "deploy/compose.yaml", "services:\n  x:\n    entrypoint: envoy\n    command: whoami\n", 3, noWhoami),
+	pass("c5-nats-log", "cmd/a/main.go", "log.Printf(\"envoy nats disconnected\")\n"),
+	pass("c5-listener-text", "src/a.ts", "throw new Error(\"envoy listener unreachable\");\n"),
+	pass("c5-name-list", "cmd/a/main.go", "names := []string{\"envoy\", \"dispatch\", \"slack\"}\n"),
+	pass("c5-build-tag", "cmd/a/main_test.go", "tags := \"envoy testhooks\"\n"),
+	limited(byWordData, "c5-sesion-data", "cmd/a/main.go", "s := \"envoy sesion list\"\n"),
+	pass("c5-bool-then-value", "scripts/a.sh", "#!/bin/sh\nenvoy topic publish example --keep --message-file -\n"),
+	find("c5-bool-then-flag", "scripts/a.sh", "#!/bin/sh\nenvoy session list --json --bogus\n", 2, "envoy session list has no flag --bogus"),
+	find("c5-value-then-flag", "scripts/a.sh", "#!/bin/sh\nenvoy topic publish example --message -x --bogus\n", 2, noBogus),
+	find("c5-make-dollars", "Makefile", "who:\n\tid=$$(envoy whoami); echo $$id\n", 2, noWhoami),
+	find("c5-make-variable", "Makefile", "who:\n\tenvoy whoami --dir $(if $(DIR),$(DIR),.)\n", 2, noWhoami),
+	find("c5-workflow-expression", ".github/workflows/a.yaml", "jobs:\n  a:\n    steps:\n      - run: ENVOY_URL=${{ vars.url }} envoy whoami\n", 4, noWhoami),
+	find("c5-fence-output", "docs/a.md", "```sh\n$ envoy session list\nID (TITLE)\n$ envoy ps\n```\n", 4, envoyPs),
+	pass("c5-usage-span", "docs/a.md", "Run `envoy session view (SESSION | --self)`.\n"),
+	find("c5-resume", "docs/a.md", "Run `envoy session view (SESSION) && envoy ps`.\n", 1, envoyPs),
+	find("c5-heredoc-substitution", "scripts/a.sh", "#!/bin/sh\ncat <<EOF\n$(envoy ps)\nEOF\n", 3, envoyPs),
+	limited(byData, "c5-quoted-heredoc", "scripts/a.sh", "#!/bin/sh\ncat <<'EOF'\n$(envoy ps)\nEOF\n"),
+	find("c5-case-body", "scripts/a.sh", "#!/bin/sh\ncase \"$1\" in\n  list) envoy ps ;;\nesac\n", 3, envoyPs),
+	pass("c5-case-pattern", "scripts/a.sh", "#!/bin/sh\ncase \"$1\" in\n  envoy) echo ps ;;\nesac\n"),
+	find("c5-unclosed-quote", "docs/a.md", "Run `envoy nats keeper's grant --json`.\n", 1, "envoy has no command nats"),
 
 	find("c-ts-literal", "packages/example/src/send.ts", "spawn(\"sh\", [\"-c\", \"envoy send \" + target + \" ready\"])\n", 1, "envoy send "),
 	find("c-shell", "scripts/example.sh", "#!/bin/sh\nholder=$(envoy role --json ops-lead | jq -r .holder)\n", 2, "envoy role "),
