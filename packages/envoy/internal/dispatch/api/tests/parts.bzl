@@ -314,6 +314,11 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
