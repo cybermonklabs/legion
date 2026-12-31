@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon clears the displayed blockers for an admitted native issue after its last blocking link clears, so its waiting work can resume in the same slot.
+time: 2026-12-31T11:03:29Z
+custom:
+  Issue: INFRA-3570
