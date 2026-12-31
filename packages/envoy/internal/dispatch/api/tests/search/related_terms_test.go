@@ -569,6 +569,56 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 	require("once the worker took the retitle", source, others)
 }
 
+// TestABoundedReadSaysThatItsTransactionIsLost: a read under a limit of its own answers whether the
+// limit cut it, and leaves the transaction as it found it. Where the session ends after a read that
+// succeeded, only the end of its savepoint can say so: without that error the caller would go on
+// with a transaction that is gone.
+func TestABoundedReadSaysThatItsTransactionIsLost(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, row := range []struct {
+		name      string
+		read      func(ctx context.Context, tx pgx.Tx) error
+		cut, lost bool
+	}{
+		{name: "read to its end", read: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select 1`)
+			return err
+		}},
+		{name: "cut at its limit", cut: true, read: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select pg_sleep(600)`)
+			return err
+		}},
+		{name: "its session ended", lost: true, read: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := database.Pool.Exec(ctx, `select pg_terminate_backend($1, 5000)`, tx.Conn().PgConn().PID())
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Minute)); err != nil {
+				t.Fatalf("set the transaction's own limit: %v", err)
+			}
+			cut, err := core.ReadWithinForTest(ctx, tx, 50*time.Millisecond, func(tx pgx.Tx) error { return row.read(ctx, tx) })
+			if cut != row.cut || (err != nil) != row.lost {
+				t.Fatalf("the read answers cut %t and the error %v, want cut %t and an error %t", cut, err, row.cut, row.lost)
+			}
+			if row.lost {
+				return
+			}
+			var limit string
+			if err := tx.QueryRow(ctx, `select current_setting('statement_timeout')`).Scan(&limit); err != nil || limit != "1min" {
+				t.Errorf("after the read the transaction's limit is %q (%v), want its own 1min", limit, err)
+			}
+		})
+	}
+}
+
 // TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead: a reader who may not read the project
 // reads no count of it. bob reads OPEN and not VAULT, alice's private project: his picks of
 // VAULT's own words, the related-item check's and the near-copy gate's, count no item and no word,

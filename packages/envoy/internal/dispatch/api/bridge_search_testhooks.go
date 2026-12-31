@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
@@ -64,7 +65,17 @@ var ServerMeaningSlotWaitBoundForTest = (*server).MeaningSlotWaitBound
 
 func ServerNearCopyRowIDForTest(v *server) *func() string { return &v.NearCopyRowID }
 
-var ServerPickRelatedTermsForTest = (*server).PickRelatedTerms
+func ServerPickRelatedTermsForTest(
+	v *server, ctx context.Context, database core.BeginnerForTest, project, text, title string,
+	exclude core.RelatedExclusionForTest, viewer model.Viewer, drop bool,
+) (core.RelatedTermsForTest, error) {
+	tx, err := database.Begin(ctx)
+	if err != nil {
+		return core.RelatedTermsForTest{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return v.PickRelatedTerms(ctx, tx, project, text, title, exclude, viewer, drop)
+}
 
 var ServerRelatedCheckOfForTest = (*server).RelatedCheckOf
 

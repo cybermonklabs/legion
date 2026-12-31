@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -728,6 +730,247 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 	for name, description := range described {
 		if strings.Contains(description, stale) || !strings.Contains(description, arms) {
 			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s that find them by meaning: %q", name, stale, arms, description)
+		}
+	}
+}
+
+func requireLookedUpByKey(tb testing.TB, relation, what string, plan json.RawMessage) {
+	tb.Helper()
+	lookups := 0
+	for _, scan := range explaintest.IndexScans(tb, plan) {
+		if scan.Relation != relation {
+			continue
+		}
+		lookups++
+		if scan.Index != relation+"_pkey" || !strings.Contains(scan.Cond, "id = ") {
+			tb.Errorf("%s reads %s by %s on %s, want by %s_pkey on an id", what, relation, scan, scan.Cond, relation)
+		}
+	}
+	if lookups == 0 {
+		tb.Fatalf("%s looks up no row by an index of %s:\n%s", what, relation, explaintest.Outline(tb, plan))
+	}
+}
+
+// TestAMeaningItemLooksItsSourcesUpByTheirKeyWithoutStatistics reads the plans of the items of
+// each arm over an embeddings table that nothing has analyzed. The planner then takes any one model
+// for rare, and the index of the models looks as cheap to it as the primary key, though a lookup by
+// that index reads every row of the model. The control is the message arm's exact item with its
+// model test in the open, which must take that index.
+func TestAMeaningItemLooksItsSourcesUpByTheirKeyWithoutStatistics(t *testing.T) {
+	t.Parallel()
+	const project, hidden, open = "VKEY", "(nullif(e.model = $11, false) is not null)", "e.model = $11"
+	w := newVectorArmWorld(t, project)
+	graphs(t, w.database)
+	apitest.SeedExec(t, w.database, "keep autovacuum from analyzing embeddings", `alter table embeddings set (autovacuum_enabled = false)`)
+	apitest.SeedExec(t, w.database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
+	setEmbeddingsTriggers(t, t.Context(), w.database, "disable", "meaning_vectors_insert")
+	apitest.SeedExec(t, w.database, "many rows of the search's model", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'message_block', 'message/other-' || n || '#w1', 'Another message', md5(n::text), md5(n::text), $1, $2::vector, now()
+		from generate_series(1, 3000) n`, w.embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 5)))
+	var columns int
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stats where schemaname = 'public' and tablename = 'embeddings'`).Scan(&columns); err != nil || columns != 0 {
+		t.Fatalf("control: embeddings has statistics of %d columns (error %v), want none", columns, err)
+	}
+	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	for _, arm := range *core.MeaningVectorArmKindsForTest() {
+		for name, kind := range map[string]core.MeaningItemKindForTest{"walk": core.MeaningWalkItemForTest, "exact": core.MeaningExactItemForTest} {
+			item, settings := w.meaningItemOf(t, parameters, arm, kind, project)
+			key := core.MeaningVectorArmKindGraphForTest(arm).Key
+			requireLookedUpByKey(t, "embeddings", "the "+key+" arm's "+name+" item", explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
+			if key != "message" || kind != core.MeaningExactItemForTest {
+				continue
+			}
+			control := strings.ReplaceAll(item.SQL, hidden, open)
+			if control == item.SQL {
+				t.Fatalf("the item holds no %q to put in the open:\n%s", hidden, item.SQL)
+			}
+			plan := explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, control, settings, item.Args...)
+			explaintest.RequireControlFails(t, "the item with its model test in the open", "the control", "a lookup by the key from one by the model", plan,
+				func(tb testing.TB) { requireLookedUpByKey(tb, "embeddings", "the control", plan) })
+		}
+	}
+}
+
+// TestAMeaningItemLooksAWaitingTextUpByItsKey reads the plans of the items of each arm, and of an
+// arm at a past time, over an embedding_queue of 1,000 waiting texts, before anything has analyzed
+// it and after. Each copy an item reads takes one lookup there, so a plan that reads the queue by
+// its kind alone, or whole, would read it once for each copy.
+func TestAMeaningItemLooksAWaitingTextUpByItsKey(t *testing.T) {
+	t.Parallel()
+	const project = "VQUE"
+	w := newVectorArmWorld(t, project)
+	graphs(t, w.database)
+	apitest.SeedExec(t, w.database, "keep autovacuum from analyzing the queue", `alter table embedding_queue set (autovacuum_enabled = false)`)
+	apitest.SeedExec(t, w.database, "1,000 waiting texts", `insert into embedding_queue (kind, id, text_snapshot, content_hash)
+		select (array['issue', 'document_block', 'comment_block', 'ask_part', 'message_block'])[1 + n % 5], 'waiting/' || n || '#w1', repeat('waiting ', 40), md5(n::text)
+		from generate_series(1, 1000) n`)
+	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	settings := core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI)
+	kinds := map[string]core.MeaningItemKindForTest{"walk": core.MeaningWalkItemForTest, "exact": core.MeaningExactItemForTest}
+	require := func(statistics string) {
+		t.Helper()
+		for name, kind := range kinds {
+			for _, arm := range *core.MeaningVectorArmKindsForTest() {
+				item, settings := w.meaningItemOf(t, parameters, arm, kind, project)
+				requireLookedUpByKey(t, "embedding_queue", "the "+core.MeaningVectorArmKindGraphForTest(arm).Key+" arm's "+name+" item "+statistics,
+					explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
+			}
+		}
+		past := map[string]explaintest.Statement{
+			"walk":  vectorPartsItem(t, vectorPartsProbeArm("probe"), core.MeaningWalkItemForTest, vectorPartsCut, w.embedder.Identity(), vectorPartsWalk(project, 10)...),
+			"exact": vectorPartsItem(t, vectorPartsProbeArm("probe"), core.MeaningExactItemForTest, vectorPartsCut, w.embedder.Identity(), []string{project}),
+		}
+		for name, item := range past {
+			requireLookedUpByKey(t, "embedding_queue", "the "+name+" item at a past time "+statistics,
+				explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
+		}
+	}
+	require("without statistics")
+	apitest.SeedExec(t, w.database, "the queue's statistics", `analyze embedding_queue`)
+	require("with statistics")
+}
+
+// waitingTextWorld is a world of one item of each kind, found by its vector alone. Its texts were
+// edited after their vectors were stored, and with the kept triggers dropped each new text went into
+// embedding_queue alone.
+type waitingTextWorld struct {
+	*vectorArmWorld
+	items map[string][]string
+}
+
+func newWaitingTextWorld(t *testing.T, project string, walked bool) waitingTextWorld {
+	t.Helper()
+	w := waitingTextWorld{vectorArmWorld: newVectorArmWorldWith(t, project, testserver.TestServerOptions{ForceMeaningVectorWalk: walked})}
+	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.9, 5))
+	message := w.Message(t, "The mast needs new rope.")
+	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 6))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	apitest.SeedExec(t, w.database, "drop the triggers that write a changed text into embeddings", kepttriggers.DropSQL)
+	w.items = map[string][]string{"issue": {w.issue}, "comment": {w.comment}, "document": {w.document}, "ask": {ask}, "message": {message}}
+	graphs(t, w.database)
+	if walked {
+		w.prewarm(t, project)
+	}
+
+	patch := func(path string, fields map[string]any) {
+		t.Helper()
+		apitest.AsOfWrite(t, w.handler, http.MethodPatch, path, fields, "alice")
+	}
+	patch("/api/v1/issues/"+w.issue, map[string]any{"title": "Rig the sloop"})
+	patch("/api/v1/asks/"+ask, map[string]any{"question": "Which compass do we keep?"})
+	w.Edit(t, "/api/v1/comments/"+w.comment, "The hull needs fresh tar.")
+	w.Edit(t, "/api/v1/messages/"+message, "The mast needs a new stay.")
+	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the stars.\n")
+	w.Settle(t)
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+	apitest.WindowOwedItems(t, w.database)
+	apitest.ApplySearchUpkeep(t, w.database)
+	var waiting int
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from embeddings e join embedding_queue q using (kind, id)
+		where e.embedding is not null and e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != len(w.items) {
+		t.Fatalf("after the edits %d vectors stand as before with a new text waiting (error %v), want %d", waiting, err, len(w.items))
+	}
+	return w
+}
+
+func requireWaitingTextsLeftOut(t *testing.T, project string, walked, past bool, kinds ...string) {
+	t.Helper()
+	w := newWaitingTextWorld(t, project, walked)
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
+	if past {
+		cut := w.Cut(t)
+		w.Fill(t, cut)
+		target = testserver.WithAsOf(t, target, cut)
+	}
+	every := map[string][]string{}
+	for _, kind := range kinds {
+		every[kind] = w.items[kind]
+	}
+	require := func(queue string, want map[string][]string) {
+		t.Helper()
+		answer := searchUnindexedKinds(t, w.handler, target)
+		if shape := w.recordedShape(t, answer); !maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) || answer.degraded != "" || !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+			t.Errorf("with %s the search finds %v by the old texts' vectors, marked %q, with the shape %q; want %v, unmarked, by the arms",
+				queue, answer.hits, answer.degraded, shape, want)
+		}
+	}
+	require("the edits' texts waiting", map[string][]string{})
+	apitest.SeedExec(t, w.database, "empty the queue", `delete from embedding_queue`)
+	require("an empty queue", every)
+	apitest.SeedExec(t, w.database, "each vector's own text waiting", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+		select kind, id, text_snapshot, embedded_hash, covers, project_key from embeddings where embedding is not null`)
+	require("each vector's own text waiting", every)
+}
+
+// TestASearchFindsNoTextByAVectorItsEditOutdated edits an item of each kind while its new text
+// waits in embedding_queue alone: embeddings still holds the old text's vector with
+// embedded_hash = content_hash. A search near that vector must find none of the items, by a walk
+// and by an exact read. Its controls are the same search with an empty queue, and with a waiting
+// text of the vector's own hash, as a change of model queues it: both find every item.
+func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
+	t.Parallel()
+	for name, walked := range map[string]bool{"walked": true, "read exactly": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireWaitingTextsLeftOut(t, "VWAI", walked, false, "issue", "comment", "document", "ask", "message")
+		})
+	}
+}
+
+// TestAPastTimeSearchFindsNoTextByAVectorItsEditOutdated holds what
+// TestASearchFindsNoTextByAVectorItsEditOutdated does, for a search at a time after the edits and
+// the kinds that such a search finds by meaning.
+func TestAPastTimeSearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
+	t.Parallel()
+	for name, walked := range map[string]bool{"walked": true, "read exactly": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireWaitingTextsLeftOut(t, "VWAP", walked, true, "issue", "ask", "message")
+		})
+	}
+}
+
+// TestAnOutdatedWindowShowsNoRemovedPassage edits the middle paragraph out of a comment and of a
+// document whose new texts then wait, so the stored window still covers it. A search for a word that
+// the removed paragraph held most often finds both by their present words, ranked with the outdated
+// vector too, and must point at the paragraph that holds the word now.
+func TestAnOutdatedWindowShowsNoRemovedPassage(t *testing.T) {
+	t.Parallel()
+	const project, before, after = "VPAS", "The keel is oak.\n\nRope, rope, rope and more rope.\n\nThe mast has a rope.\n", "The keel is oak.\n\nThe mast has a rope.\n"
+	w := newVectorArmWorld(t, project)
+	w.embedder.Vectors["rope"] = apitest.QueryVector()
+	comment := w.Comment(t, before)
+	w.embedPost(t, "comment", comment, apitest.AngledVector(0.95, 5))
+	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", before).ID
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", document, apitest.AngledVector(0.95, 6))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	graphs(t, w.database)
+	w.prewarm(t, project)
+	apitest.SeedExec(t, w.database, "drop the triggers that write a changed text into embeddings", kepttriggers.DropSQL)
+	w.Edit(t, "/api/v1/comments/"+comment, after)
+	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", after)
+	w.Settle(t)
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+	apitest.WindowOwedItems(t, w.database)
+	apitest.ApplySearchUpkeep(t, w.database)
+	const lastBlock = `select block_id from (select block_id, position from comment_blocks where comment_id::text = $1
+		union all select block_id, position from document_blocks where artifact_id::text = $1) b where position is not null order by position desc limit 1`
+	answer := searchAnswer{SearchResponse: w.searchNow(t, url.Values{"q": {"rope"}, "project": {project}})}
+	for kind, id := range map[string]string{"comment": comment, "document": document} {
+		var want string
+		var stale int
+		if err := w.database.Pool.QueryRow(t.Context(), lastBlock, id).Scan(&want); err != nil {
+			t.Fatalf("read the %s's paragraph with the word: %v", kind, err)
+		}
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from embeddings e join embedding_queue q using (kind, id)
+			where e.id like '%' || $1 || '%' and cardinality(e.covers) = cardinality(q.covers) + 1`, id).Scan(&stale); err != nil || stale != 1 {
+			t.Fatalf("control: %d stored windows of the %s cover its removed paragraph (error %v), want 1", stale, kind, err)
+		}
+		hit := answer.hit(kind, id)
+		if hit == nil || hit.BlockID == nil || *hit.BlockID != want || strings.Contains(hit.Snippet, "more") {
+			t.Errorf("the %s's hit is %+v, want it at its block %s, with a snippet of its present text", kind, hit, want)
 		}
 	}
 }
