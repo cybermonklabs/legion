@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "A person's own Define draft, as server-sent events. A draft frame carries the meanings so far " +
@@ -24,8 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:         &core.IdRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		IDs:      &core.IdRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
 	}
 })

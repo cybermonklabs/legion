@@ -5,12 +5,14 @@
 # must fail: TestNoAdmittedKindPublishesACatchupSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -725,7 +725,7 @@
- 	grant := session(sessionID, bus.SessionReplies(sessionID))
- 	// Not in session: Host has the rights of SessionPattern, and a machine's login must not read or
- 	// answer the viewers of every session.
--	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
-+	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"), "envoy.catchup.v1."+sessionID+".session.>")
- 	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
- 	return grant, nil
+@@ -759,7 +759,9 @@
+ 	if !SessionToken(sessionID) {
+ 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
+ 	}
+-	return session(sessionID, viewers(sessionID)), nil
++	grant := session(sessionID, viewers(sessionID))
++	grant.Publish = append(grant.Publish, "envoy.catchup.v1."+sessionID+".session.>")
++	return grant, nil
  }
+ 
+ func SessionToken(id string) bool {

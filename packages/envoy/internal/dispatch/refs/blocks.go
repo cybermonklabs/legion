@@ -112,10 +112,10 @@ type indexedLink struct {
 	named     bool
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
-// the predicate the reconciling delete visits them by, each with the block types it points at, so
-// a plan can tell a link whose attribute now names other types, and the version its blocks stand
-// at, all in the read phase of the write that plans the indexing (PlanBlocks).
+// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links,
+// each with the block types it points at, so a plan can tell a link whose attribute now names other
+// types, and the version its blocks stand at, all in the read phase of the write that plans the
+// indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -383,7 +383,8 @@ type BlockIndexing struct {
 	rehomed []indexedLink
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
-	copied []indexedLink
+	copied  []indexedLink
+	dropped []blockPair
 	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
 	// created_at and source_seq queueBlockRefs writes for each row it inserts.
 	planned []indexedLink
@@ -1183,9 +1184,8 @@ const blockEmbeddingStatesStatement = `
 				select id, covers, content_hash, embedded_hash from embeddings
 				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
 			) e full join (
-				select id, covers, content_hash from embedding_queue
-				where kind = $1 and split_part(id, '#', 1) = $2
-				  and not public.search_upkeep_kept_triggers_stand()
+				select id, covers, content_hash from public.embedding_queue_windows($1, $2)
+				where not public.search_upkeep_kept_triggers_stand()
 			) q using (id)
 		) w cross join unnest(w.covers) as covered(block_id)
 		group by covered.block_id
@@ -1292,7 +1292,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 // nothing else: no window row, no stamp of embedding_window_states, and nothing of the row but
 // the marker, which it clears only where the marker stands. The window arm calls it under the
 // document owner's lock, which every pass that indexes the document, and so writes its version
-// and its block rows, takes, and for a retired document alone (docs.windowDocument): a retired
+// and its block rows, takes, and for a retired document alone (docs.lockWindowOwner): a retired
 // document takes no new text, so one with neither owes no windows, and no pass indexes it (docs'
 // owedDocuments and indexOwedDocument).
 func SettleUnindexedDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
@@ -1427,9 +1427,8 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	restore()
-	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
-		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
-	`, kind, ownerKey, ids)
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey),
+		`select embedding_windows_dequeue($1, $2, $3::text[])`, kind, ownerKey, ids)
 	return nil
 }
 
@@ -1545,7 +1544,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //   - a retired document (artifact_retirements) that holds neither an indexed version nor a
 //     block. A retired document takes no new text, so it owes no windows: the arm settles its
 //     marker under the owner's lock and writes nothing else for it
-//     (SettleUnindexedDocumentWindows, docs.windowDocument). The owed-document arm lists no
+//     (SettleUnindexedDocumentWindows, docs.lockWindowOwner). The owed-document arm lists no
 //     retired document and writes nothing for it (docs' owedDocuments and indexOwedDocument),
 //     so no other pass settles that marker, and a listing that rejected such a row before its
 //     limit would read it again on every pass, since a listing that is not full starts the
@@ -1766,8 +1765,8 @@ func (p blockPair) key() blockPairKey {
 	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
 }
 
-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs,
-// queueBlockRefs): those of the tuple kinds kinds held by the blocks blocks, which are sorted.
+// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs):
+// those of the tuple kinds kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }
