@@ -324,9 +324,7 @@ func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(
 func TestAListenerProcessTakesHandOversWithWebhooksAndWithout(t *testing.T) {
 	t.Parallel()
 	hub := startPassHub(t, "listener/pass-plain/*", "webhook-listener/pass-webhooks/*", passRoleService)
-	if err := bustest.Provision(hub.Admin(t), 1); err != nil {
-		t.Fatalf("provision the hub's buckets: %v", err)
-	}
+	provisionPassHubSynced(t, hub.Admin(t))
 	binary, service := cmdtest.Build(t, "envoy-listener"), hub.roleService(t)
 	for _, row := range []struct {
 		kind, machine, role string
@@ -391,9 +389,7 @@ func TestAListenerProcessWithoutTheHandOversGrantServesItsOtherRoutes(t *testing
 	t.Parallel()
 	const machine, role = "pass-refused", "legion-infra-infra-23-reviewer"
 	hub := startPassHubDeciding(t, testnatscallout.WithoutSubscription(native.RolePassSubject), "listener/"+machine+"/*", passRoleService)
-	if err := bustest.Provision(hub.Admin(t), 1); err != nil {
-		t.Fatalf("provision the hub's buckets: %v", err)
-	}
+	provisionPassHubSynced(t, hub.Admin(t))
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), hub.URL(), machine,
 		bus.ServiceTokenFileEnvVar+"="+hub.credential(t, "listener/"+machine+"/*"), bus.AllowRemoteEnvVar+"=1")
 	listener.waitHealthy(t)
@@ -412,5 +408,19 @@ func TestAListenerProcessWithoutTheHandOversGrantServesItsOtherRoutes(t *testing
 	}
 	if status, text := callListener(t, listener.port, http.MethodGet, "/metrics", ""); status != http.StatusOK || !strings.Contains(text, passNotSubscribed+"\n") {
 		t.Fatalf("/metrics answered %d without %q:\n%s", status, passNotSubscribed, text)
+	}
+}
+
+func provisionPassHubSynced(t *testing.T, admin *natsgo.Conn) {
+	t.Helper()
+	if err := bustest.Provision(admin, 1); err != nil {
+		t.Fatalf("provision the hub's buckets: %v", err)
+	}
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionSyncedPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision the hub's private-projects bucket: %v", err)
 	}
 }

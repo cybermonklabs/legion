@@ -300,6 +300,7 @@ func (p *privateProjects) unknown() int64 {
 func (p *privateProjects) present() bool {
 	return p.fresh() != nil
 }
+
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
