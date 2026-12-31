@@ -1018,7 +1018,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 				var afterMint, finalRead atomic.Int32
 				held := make(chan pgx.Tx, 1)
 				endAtFinalRead := func(ctx context.Context) {
-					if minted.Load() == 0 || afterMint.Add(1) != 2 {
+					if minted.Load() == 0 || afterMint.Add(1) != 1 {
 						return
 					}
 					finalRead.Store(reads.Load())
@@ -1088,7 +1088,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 				}
 				m.WaitGiveBacks()
 				if !ended.Load() {
-					t.Fatalf("the second recipient read after the mint never came: %v", got.err)
+					t.Fatalf("the recipient read after the mint never came: %v", got.err)
 				}
 				if tc.lock != "" && !waited {
 					t.Fatalf("release after the %s answered %v before it waited behind the open writer; want it to wait until the writer ends", tc.name, got.err)
@@ -1469,7 +1469,7 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 			if c.pool {
 				var afterMint atomic.Int32
 				takeThePool := func() {
-					if !minted.Load() || afterMint.Add(1) != 2 {
+					if !minted.Load() || afterMint.Add(1) != 1 {
 						return
 					}
 					pool := s.m.Store.Pool

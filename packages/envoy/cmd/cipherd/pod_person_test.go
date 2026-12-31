@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
@@ -534,6 +535,7 @@ type managedFixture struct {
 	placementWorkload string
 	recorded          string
 	deleting          bool
+	admission         func()
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -616,6 +618,9 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 				t.Errorf("the broker called an unexpected worker path %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if snapshot.admission != nil {
+				snapshot.admission()
 			}
 			meta := map[string]any{"name": name, "uid": name + "-uid", "generation": 2}
 			switch group {
@@ -2497,5 +2502,149 @@ func TestManagedPersonPodStopsBeforeProviderMint(t *testing.T) {
 	db := connectToBroker(t, b.databaseURL)
 	if err := db.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *granted.GrantID).Scan(&used); err != nil || used != 0 {
 		t.Errorf("refused release recorded %d grant.used rows, query error %v, want zero", used, err)
+	}
+}
+
+// TestManagedPersonPodReleaseRefusesASignInRevokedAfterItsLastCheck: a managed Pod's release whose
+// owner's verified sign-in the owner revokes, and commits, while the release's last check of its
+// recipient reads the worker's admission objects, after it read the owner's sign-ins. The release's
+// fence must read the owner's sign-ins again and refuse with MANAGED_POD_UNVERIFIED, handing no
+// value over and writing no grant.used row. A first release, before the revoke, hands the value
+// over and counts the admission objects a release reads.
+func TestManagedPersonPodReleaseRefusesASignInRevokedAfterItsLastCheck(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, []memory.Secret{requesterRow(personPodSecret, personPodPerson, policy.TierAgent, personPodSecretValue, nil)})
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	granted := b.askWithPodProof(pod, personPodSecret, b.oldToken)
+	if granted.State != "granted" || granted.GrantID == nil {
+		t.Fatal("the verified owner did not get an immediate grant")
+	}
+	var reads atomic.Int32
+	counted := b.live
+	counted.admission = func() { reads.Add(1) }
+	b.state.Store(&counted)
+	if status, body := b.release(pod.key, pod.enrollmentID, *granted.GrantID, b.oldToken); status != http.StatusOK || !strings.Contains(string(body), personPodSecretValue) {
+		t.Fatalf("the release before the revoke got %d %s; want the value", status, body)
+	}
+	last := reads.Load() - 5
+	if last < 1 {
+		t.Fatalf("the release read %d admission objects; want six for each check of its recipient", reads.Load())
+	}
+	st, err := store.Open(t.Context(), b.databaseURL)
+	if err != nil {
+		t.Fatalf("open the broker's database: %v", err)
+	}
+	t.Cleanup(st.Close)
+	var signIn string
+	if err := st.Pool.QueryRow(t.Context(), `select id::text from person_signins where person=$1 and revoked_at is null`, personPodPerson).Scan(&signIn); err != nil {
+		t.Fatalf("read the owner's sign-in: %v", err)
+	}
+	var at atomic.Int32
+	revoked := make(chan error, 1)
+	revoking := b.live
+	revoking.admission = func() {
+		if at.Add(1) != last {
+			return
+		}
+		_, err := (&enroll.Service{Store: st}).RevokePersonSignIn(context.Background(), signIn, personPodPerson, "human:"+personPodPerson)
+		revoked <- err
+	}
+	b.state.Store(&revoking)
+	status, body := b.release(pod.key, pod.enrollmentID, *granted.GrantID, b.oldToken)
+	select {
+	case err := <-revoked:
+		if err != nil {
+			t.Fatalf("revoke the owner's sign-in: %v", err)
+		}
+	default:
+		t.Fatalf("the release got %d %s before its last check read the admission objects; want the revoke during that check", status, body)
+	}
+	if status != http.StatusForbidden || !strings.Contains(string(body), "MANAGED_POD_UNVERIFIED") || strings.Contains(string(body), personPodSecretValue) {
+		t.Fatalf("the release after the revoke got %d %s; want 403 MANAGED_POD_UNVERIFIED and no value", status, body)
+	}
+	var used int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *granted.GrantID).Scan(&used); err != nil || used != 1 {
+		t.Fatalf("the grant has %d grant.used rows, read error %v; want the first release's alone", used, err)
+	}
+}
+
+// TestManagedPersonPodReleaseWaitsForASignInRevokeInFlight: a managed Pod's release while the
+// owner's revoke of their verified sign-in is in flight, holding the owner's sign-in key and
+// waiting for the sign-in's row, which another transaction holds. The release must not hand the
+// value over while that revoke holds the key: it waits for the key holding nothing, and once the
+// revoke commits it refuses with MANAGED_POD_UNVERIFIED and writes no grant.used row.
+func TestManagedPersonPodReleaseWaitsForASignInRevokeInFlight(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, []memory.Secret{requesterRow(personPodSecret, personPodPerson, policy.TierAgent, personPodSecretValue, nil)})
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	granted := b.askWithPodProof(pod, personPodSecret, b.oldToken)
+	if granted.State != "granted" || granted.GrantID == nil {
+		t.Fatal("the verified owner did not get an immediate grant")
+	}
+	st, err := store.Open(t.Context(), b.databaseURL)
+	if err != nil {
+		t.Fatalf("open the broker's database: %v", err)
+	}
+	t.Cleanup(st.Close)
+	var signIn string
+	if err := st.Pool.QueryRow(t.Context(), `select id::text from person_signins where person=$1 and revoked_at is null`, personPodPerson).Scan(&signIn); err != nil {
+		t.Fatalf("read the owner's sign-in: %v", err)
+	}
+	holder, err := st.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the sign-in's holder: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select 1 from person_signins where id=$1 for update`, signIn); err != nil {
+		t.Fatalf("hold the sign-in's row: %v", err)
+	}
+	revoked := make(chan error, 1)
+	go func() {
+		_, err := (&enroll.Service{Store: st}).RevokePersonSignIn(context.Background(), signIn, personPodPerson, "human:"+personPodPerson)
+		revoked <- err
+	}()
+	holderPID := holder.Conn().PgConn().PID()
+	testwait.Until(t, "the revoke to wait for the sign-in's row", func() (int, bool) {
+		waiters := len(storetest.LockWaitersBehind(t, st.Pool, holderPID))
+		return waiters, waiters > 0
+	})
+	type answer struct {
+		status int
+		body   []byte
+	}
+	released := make(chan answer, 1)
+	go func() {
+		status, body := b.release(pod.key, pod.enrollmentID, *granted.GrantID, b.oldToken)
+		released <- answer{status, body}
+	}()
+	var early answer
+	if waiting := testwait.Until(t, "the release to wait for the owner's sign-in key, or answer", func() (bool, bool) {
+		select {
+		case early = <-released:
+			return false, true
+		default:
+		}
+		var waits bool
+		if err := st.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype = 'advisory' and not granted
+			and ((classid::bigint << 32) | objid::bigint) = hashtextextended('person-subject:' || $1, 0))`, personPodPerson).Scan(&waits); err != nil {
+			t.Fatalf("read the waits for the owner's sign-in key: %v", err)
+		}
+		return true, waits
+	}); !waiting {
+		t.Fatalf("the release got %d %s while the revoke held the owner's sign-in key; want it to wait for that revoke", early.status, early.body)
+	}
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatalf("free the sign-in's row: %v", err)
+	}
+	if err := testwait.Receive(t, "the revoke of the owner's sign-in", revoked); err != nil {
+		t.Fatalf("revoke the owner's sign-in: %v", err)
+	}
+	got := testwait.Receive(t, "the release after the revoke", released)
+	if got.status != http.StatusForbidden || !strings.Contains(string(got.body), "MANAGED_POD_UNVERIFIED") || strings.Contains(string(got.body), personPodSecretValue) {
+		t.Fatalf("the release after the revoke got %d %s; want 403 MANAGED_POD_UNVERIFIED and no value", got.status, got.body)
+	}
+	var used int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *granted.GrantID).Scan(&used); err != nil || used != 0 {
+		t.Fatalf("the grant has %d grant.used rows, read error %v; want none", used, err)
 	}
 }

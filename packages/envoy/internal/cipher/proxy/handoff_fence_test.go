@@ -99,6 +99,10 @@ func TestAHandoffChecksAgainAfterItWaitsForABenignWriter(t *testing.T) {
 			}
 			outcome := b.pastAWriter(t, client, held, false, func() (uint32, func()) { return b.benignWriter(t, ids[1], end) })
 			b.requireHandoff(t, outcome, 0, "h2", fencedOtherValue, row.status, row.code)
+			again := <-b.callInBackground(client, http.MethodGet, handoffTarget, "", "Authorization", "Bearer "+held)
+			if calls, _ := b.sent(fencedOtherValue); again.err != nil || again.answer.StatusCode == http.StatusOK || len(calls) != 0 {
+				t.Fatalf("a second call after the call's authority ended answered %s and the origin was sent %d request(s); want it refused with nothing sent", outcomeOf(again), len(calls))
+			}
 		})
 	}
 }
