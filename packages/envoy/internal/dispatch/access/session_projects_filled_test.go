@@ -27,7 +27,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 			('self', 'PRIV'), ('public', 'PUB'), ('private', 'PRIV'),
 			('mixed-private', 'PUB'), ('mixed-private', 'PRIV'),
 			('mixed-public', 'PUB'), ('mixed-public', 'OUTPUB'),
-			('written-used-private', 'PUB'), ('written-reached-private', 'PUB'), ('written-listed-unseen', 'PUB'),
+			('written-used-private', 'PUB'), ('written-reached-private', 'PUB'), ('written-listed-unseen', 'PUB'), ('written-listed-empty', 'PUB'),
 			('gone', 'GONE'), ('mixed-gone', 'PUB'), ('mixed-gone', 'GONE'),
 			(repeat('s', 1024), 'PUB'), (repeat('s', 1025), 'PUB');
 		insert into session_owners (session_id, login) values
@@ -44,6 +44,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 			{"session_id":"listed-mixed","projects":["PUB","PRIV"]},
 			{"session_id":"listed-empty","projects":[]},
 			{"session_id":"listed-unknown"},
+			{"session_id":"written-listed-empty","projects":[]},
 			{"session_id":"written-listed-unseen","projects":["OUTPUB"]},
 			{"session_id":"tied-listed-unseen","projects":["PUB","OUTPUB"]},
 			{"session_id":"private","projects":["PUB"]}
@@ -53,7 +54,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 	ids := []string{"self", "public", "public", "private", "mixed-private", "mixed-public",
 		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed",
-		"written-used-private", "written-reached-private", "written-listed-unseen", longest, tooLong,
+		"written-used-private", "written-reached-private", "written-listed-unseen", "written-listed-empty", longest, tooLong,
 		"tied", "tied-reached-private", "tied-listed-unseen", "tied-used-private",
 		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone", "reached-public"}
 	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
@@ -102,10 +103,10 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 	for _, full := range []struct{ sees, want []string }{
 		{nil, []string{"self", "tied", "used-nowhere"}},
-		{[]string{"PUB"}, []string{"public", "public", "self", longest, "tied", "used-nowhere", "used-public"}},
+		{[]string{"PUB"}, []string{"public", "public", "self", longest, "tied", "used-nowhere", "used-public", "written-listed-empty"}},
 		{[]string{"PUB", "PRIV"}, []string{
 			"mixed-private", "placed-private", "private", "public", "public", "self", longest, "tied", "tied-reached-private",
-			"tied-used-private", "used-nowhere", "used-private", "used-public", "written-reached-private", "written-used-private",
+			"tied-used-private", "used-nowhere", "used-private", "used-public", "written-listed-empty", "written-reached-private", "written-used-private",
 		}},
 	} {
 		viewer := model.Viewer{Open: true, AnyPrivate: true, Session: "self", Sees: full.sees}
