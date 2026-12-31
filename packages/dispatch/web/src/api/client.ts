@@ -22,6 +22,7 @@ import {
   KNOWN_SESSIONS_MAX,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  putOrDeleteReadsKey,
   REFERENCE_TARGETS_MAX,
   readAgentInterruptNoAnswerCause,
   retryNoRoute,
@@ -58,6 +59,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { everyComment } from "./comment-pages";
+import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
 import { everyRow, type PagedList, pageSlots } from "./every-row";
@@ -292,8 +294,12 @@ export const WRITE_METHODS = ["DELETE", "PATCH", "POST", "PUT"] as const;
 
 export type WriteMethod = (typeof WRITE_METHODS)[number];
 
-export function goesUnderKey({ method, underKey }: SentRequest): boolean {
-  return underKey === true || method === "POST" || method === "PATCH";
+export function alwaysUnderKey(method: WriteMethod): boolean {
+  return method === "POST" || method === "PATCH";
+}
+
+export function goesUnderKey({ method, path }: SentRequest): boolean {
+  return alwaysUnderKey(method) || putOrDeleteReadsKey(path);
 }
 
 declare const answeredWith: unique symbol;
@@ -306,11 +312,10 @@ export interface WriteRequest<T = unknown> {
   readonly body?: unknown;
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
-  readonly underKey?: true;
   readonly [answeredWith]?: T;
 }
 
-export type SentRequest = Pick<WriteRequest, "method" | "underKey">;
+export type SentRequest = Pick<WriteRequest, "method" | "path">;
 
 export interface WriteBounds extends RequestBounds {
   readonly key: string;
@@ -557,7 +562,9 @@ export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
 
 type WriteVerb = Lowercase<WriteMethod>;
 
-export function writeRequest<M extends WriteVerb, P extends PathsOf<M>>(
+type WriteRoute<M extends WriteVerb> = PathsOf<M> & ("delete" extends M ? DeleteRoute : unknown);
+
+export function writeRequest<M extends WriteVerb, P extends WriteRoute<M>>(
   verb: M,
   pattern: P,
   params: PathParams<Op<P, M>>,
@@ -652,14 +659,12 @@ export function projectAccessRequest(
   key: string,
   input: Body<"/api/v2/projects/{key}/access", "put">
 ) {
-  const request = writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
-  return { ...request, underKey: true } as const;
+  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
 }
 
 export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
   const path = "/api/v2/projects/{key}/access/persons/{email}";
-  const request = writeRequest(listed ? "put" : "delete", path, { key, email });
-  return { ...request, underKey: true } as const;
+  return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
 const marksPrefix = "/api/v2/me/marks/";
@@ -678,41 +683,29 @@ export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/a
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/issues/{key}/subscribers/{session_id}", {
-      key,
-      session_id: sessionId,
-    }),
-    underKey: true,
-  };
+  return writeRequest("delete", "/api/v2/issues/{key}/subscribers/{session_id}", {
+    key,
+    session_id: sessionId,
+  });
 }
 
 export function unsubscribeArtifactRequest(id: string, sessionId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/artifacts/{id}/subscribers/{session_id}", {
-      id,
-      session_id: sessionId,
-    }),
-    underKey: true,
-  };
+  return writeRequest("delete", "/api/v2/artifacts/{id}/subscribers/{session_id}", {
+    id,
+    session_id: sessionId,
+  });
 }
 
 export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/machine-logins/{id}", { id: credentialId }),
-    underKey: true,
-  };
+  return writeRequest("delete", "/api/v2/machine-logins/{id}", {
+    id: credentialId,
+  }) as WriteRequest<void>;
 }
 
 export function revokeSignInRequest(signInId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/me/signins/{id}", { id: signInId }),
-    underKey: true,
-  };
+  return writeRequest("delete", "/api/v2/me/signins/{id}", {
+    id: signInId,
+  }) as WriteRequest<void>;
 }
 
 export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
@@ -723,10 +716,14 @@ export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v1/asks/{id}/followers/{session_id}", { id, session_id: sessionId }),
-  };
+  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+    id,
+    session_id: sessionId,
+  }) as WriteRequest<void>;
+}
+
+export function deleteCommentRequest(id: string) {
+  return writeRequest("delete", "/api/v2/comments/{id}", { id }, {});
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
@@ -1471,7 +1468,7 @@ export class DispatchApiClient {
     return this.send<Answer<Op<P, "patch">>>(writeRequest("patch", pattern, params, body), bounds);
   }
 
-  private async remove<P extends PathsOf<"delete">>(
+  private async remove<P extends DeleteRoute>(
     pattern: P,
     params: PathParams<Op<P, "delete">>,
     bounds: WriteBounds
@@ -1586,14 +1583,7 @@ export class DispatchApiClient {
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
-    await this.send(
-      {
-        method: "DELETE",
-        path: routeUrl("/api/v2/me/agent-tokens/{id}", { id }),
-        underKey: true,
-      },
-      bounds
-    );
+    await this.remove("/api/v2/me/agent-tokens/{id}", { id }, bounds);
   }
 
   listUsers(): Promise<DispatchUser[]> {
