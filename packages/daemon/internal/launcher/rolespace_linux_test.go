@@ -53,6 +53,50 @@ func (r *spaceRig) stop(generation uint64) shimwire.LauncherStopResult {
 	return r.m.stop(shimwire.LauncherStop{ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation, GraceMs: 200, ProveScope: true})
 }
 
+func (r *spaceRig) blind(t *testing.T) func() {
+	t.Helper()
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	if r.m.child == nil {
+		t.Fatal("the launcher lost the agent before lowering the file limit")
+	}
+	var held []*roleSpace
+	for space := range r.m.spaces {
+		if space.user != nil {
+			held = append(held, space)
+		}
+	}
+	if len(held) != 2 || len(r.m.spaces) != 2 {
+		t.Fatalf("the launcher holds %d of %d namespaces before lowering the file limit, want two held", len(held), len(r.m.spaces))
+	}
+	var files syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	restore := func() {
+		t.Helper()
+		if restored {
+			return
+		}
+		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+			t.Fatalf("restore the file limit: %v", err)
+		}
+		restored = true
+	}
+	t.Cleanup(restore)
+	_, lookErr := r.m.guard.within(held)
+	var pathErr *os.PathError
+	if !errors.Is(lookErr, syscall.EMFILE) || !errors.As(lookErr, &pathErr) || pathErr.Path != "/proc" {
+		restore()
+		t.Fatalf("look for the role's processes returned %v, want EMFILE from /proc", lookErr)
+	}
+	return restore
+}
+
 // leaves is a program that starts a process in the background, says its number in file and goes on.
 func leaves(file string) []string {
 	return []string{"/bin/sh", "-c", `sleep 600 </dev/null >/dev/null 2>&1 3>&- &
@@ -178,7 +222,14 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	if started := r.start(1, "/bin/sleep", "600"); !started.OK {
 		t.Fatalf("start = %+v; the log:\n%s", started, r.log.String())
 	}
-	agent, err := watchProcesses(map[string]int{"agent": r.m.child.pid})
+	t.Cleanup(func() { r.stop(1) })
+	r.m.mu.Lock()
+	child := r.m.child
+	r.m.mu.Unlock()
+	if child == nil {
+		t.Fatal("the launcher lost the agent after starting it")
+	}
+	agent, err := watchProcesses(map[string]int{"agent": child.pid})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,52 +240,20 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() { ended <- r.m.Run(ctx, roleCommand{Generation: 1, Argv: leaves(file)}) }()
 	job := left(t, file)
-	t.Cleanup(func() {
-		stopped := r.stop(1)
-		if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
-			t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
-		}
-	})
-	r.m.mu.Lock()
-	agentSpace := r.m.child.space
-	agentHeld := agentSpace != nil && r.m.spaces[agentSpace] && agentSpace.user != nil
-	var commandSpace *roleSpace
-	for space := range r.m.spaces {
-		if space != agentSpace && space.user != nil {
-			commandSpace = space
-		}
-	}
-	held := len(r.m.spaces)
-	r.m.mu.Unlock()
-	if held != 2 || !agentHeld || commandSpace == nil {
-		t.Fatalf("before lowering the file limit: %d namespaces, agent held %t, command held %t, want both held", held, agentHeld, commandSpace != nil)
-	}
-	var files syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files) }()
-	r.m.mu.Lock()
-	_, lookErr := r.m.guard.within([]*roleSpace{commandSpace})
-	r.m.mu.Unlock()
+	restore := r.blind(t)
 	cancel()
 	err = testwait.Receive(t, "the end of the command", ended)
 	alive, agentAlive := job.alive(), agent.alive()
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
-		t.Fatal(err)
-	}
-	var pathErr *os.PathError
-	if !errors.Is(lookErr, syscall.EMFILE) || !errors.As(lookErr, &pathErr) || pathErr.Path != "/proc" {
-		t.Fatalf("look for the command's processes returned %v, want EMFILE from /proc", lookErr)
-	}
+	restore()
 	if err == nil || alive != "yes" {
 		t.Fatalf("the command ended with %v and what it left is alive: %s, want an error and yes: the case needs both", err, alive)
 	}
 	if agentAlive != "yes" {
 		t.Errorf("the agent is alive after the end of the command: %s, want yes", agentAlive)
+	}
+	stopped := r.stop(1)
+	if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
+		t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
 	}
 }
 
@@ -249,6 +268,7 @@ func TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails(t *testing.T) {
 	if started := r.start(1, "/bin/sleep", "600"); !started.OK {
 		t.Fatalf("start = %+v; the log:\n%s", started, r.log.String())
 	}
+	t.Cleanup(func() { r.stop(1) })
 	goes := filepath.Join(t.TempDir(), "goes")
 	ended := make(chan error, 1)
 	go func() {
@@ -258,35 +278,15 @@ func TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails(t *testing.T) {
 	if !awaitPath(goes, nil, time.Now().Add(waitBound(t))) {
 		t.Fatal("the command does not run, so this test shows nothing")
 	}
-	r.m.mu.Lock()
-	heldBefore := 0
-	for space := range r.m.spaces {
-		if space.user != nil {
-			heldBefore++
-		}
-	}
-	r.m.mu.Unlock()
-	if heldBefore != 2 {
-		t.Fatalf("the launcher holds %d namespaces before lowering the file limit, want the agent's and the command's", heldBefore)
-	}
-	var files syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
-		t.Fatal(err)
-	}
+	restore := r.blind(t)
 	removed := os.Remove(goes)
 	err := testwait.Receive(t, "the end of the command", ended)
-	_, blind := procPIDs("/proc")
 	r.m.mu.Lock()
 	held := len(r.m.spaces)
 	r.m.mu.Unlock()
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
-		t.Fatal(err)
-	}
-	if removed != nil || blind == nil {
-		t.Fatalf("the command was told to end: %v, and the launcher cannot look: %v, want nil and an error: the case needs both", removed, blind)
+	restore()
+	if removed != nil {
+		t.Fatalf("tell the command to end: %v", removed)
 	}
 	if err != nil || held != 1 {
 		t.Errorf("the command ended with %v, and the launcher holds %d namespaces, want no error and that of the agent alone", err, held)
