@@ -107,6 +107,38 @@ func TestOnlyAListInForceMakesAFollower(t *testing.T) {
 	}
 }
 
+func TestAClosedLaneHasNoFollowers(t *testing.T) {
+	t.Parallel()
+	m := newMemory(3)
+	r := newRig(t, m)
+	wide := sessionOf(3, "wide")
+	m.with(func() {
+		m.wide = []Follower{{Session: wide, Projects: []string{"OPEN"}}}
+		m.slices[3].unknown[sessionOf(3, "unknown")] = true
+		m.private.Synced = false
+	})
+	for _, row := range []struct {
+		topic      string
+		followers  []string
+		incomplete int
+	}{
+		{"notifications.role.reviewer", nil, 0},
+		{"notifications.legion.wake", nil, 0},
+		{"notifications.envoy.github_rate.open._", []string{wide}, 1},
+	} {
+		answers := r.ask(Question{Requester: everything, Topic: row.topic})
+		if len(answers) != 1 {
+			t.Fatalf("%s: %d answers, want one", row.topic, len(answers))
+		}
+		if got := followersOf(answers); !slices.Equal(got, row.followers) {
+			t.Fatalf("%s: the followers are %v, want %v", row.topic, got, row.followers)
+		}
+		if got := answers[0].Incomplete; len(got) != row.incomplete {
+			t.Fatalf("%s: the answer is incomplete for %v, want %d reasons", row.topic, got, row.incomplete)
+		}
+	}
+}
+
 func sorted(sessions ...string) []string { return slices.Sorted(slices.Values(sessions)) }
 
 func TestTheRequesterSeesNoHiddenSession(t *testing.T) {

@@ -21,6 +21,7 @@ All reads that decide something go to the log's leader.
 - A failed read for a lane message's header block leaves that message pending, and the next call reads it again before any later message. The stored block is needed because a delivered header map leaves out what follows an empty line.
 - A lane message that the leader no longer has by then is a `Hole` of that one number. Where the leader has another subject, time or body under the number, the reading starts again there: the log was put back between the two reads.
 - Delivered headers and bodies stay in the client's buffers, and the stored time comes from the server's own data.
+- Each message says under which name it first came and whether it is a role's copy, as `internal/bus` reads both from its headers. The first name is empty where nobody can tell it.
 
 ## Errors that the reader waits out
 

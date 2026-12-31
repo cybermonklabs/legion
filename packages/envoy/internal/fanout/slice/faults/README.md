@@ -254,3 +254,12 @@ Each must fail in the case named below; the release source contains no fault swi
 
 `mark-before-place.patch` reads the mark before the place.
 `TestAMarkThatComesBetweenTheTwoReadsLeavesTheSessionUnfinished` must fail.
+
+`no-project-removed.patch` writes no word for a project that a newer list takes away.
+`TestARemovedProjectIsToldOnceBeforeLaterCopies` must fail.
+
+`removal-number-before-word.patch` puts the removing list's number into the row before the mailbox holds the word.
+`TestAStopBeforeTheWordOfARemovedProjectLeavesItOwed` must fail: a row that tells of a word outlives the word.
+
+`mailbox-name-from-newest.patch` sends a copy to the mailbox name of the newest list, and `list-seq-from-newest.patch` names that list in it.
+`TestACopyThatWaitsKeepsTheListThatJudgedIt` must fail for each: the copy waited while a list with fewer projects came.
