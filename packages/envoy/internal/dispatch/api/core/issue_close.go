@@ -315,7 +315,8 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	}
 	var open, intermediate, unprotected []string
 	var waitingForJoin []closeDeliveryJoin
-	var mergeRepositories []string
+	var mergeRepositories, deliveredRepositories []string
+	var deliveredNumbers []int
 	protected := false
 	for _, pull := range workflow.PullRequestsForClose() {
 		name := fmt.Sprintf("%s#%d", pull.Repository, pull.Number)
@@ -324,6 +325,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 			open = append(open, name)
 		case workflow.DeliveryMerge(&pull) != "":
 			protected = true
+			deliveredRepositories, deliveredNumbers = append(deliveredRepositories, pull.Repository), append(deliveredNumbers, pull.Number)
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
 			if joiner := workflow.PendingJoiner(&pull); joiner != "" {
@@ -339,6 +341,10 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
+	unread, err := delivery.MergesAwaitingBranchRead(ctx, q, deliveredRepositories, deliveredNumbers)
+	if err != nil {
+		return nil, fmt.Errorf("read the default branch reads of the merges of %s: %w", before.Key, err)
+	}
 	var deliveryBlock *closeBlock
 	switch {
 	case len(missing) > 0:
@@ -356,6 +362,17 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
+	}
+	if len(unread) > 0 {
+		wait := fmt.Sprintf(" Dispatch counts the merges of %s once it reads their repositories' default branches again: "+
+			"the last read began more than an hour before the merge.", strings.Join(unread, ", "))
+		if deliveryBlock == nil {
+			deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, reason: before.Key + " stays open:" + wait}
+		} else {
+			deliveryBlock.reason += wait
+		}
+		deliveryBlock.keys = append(deliveryBlock.keys, unread...)
+		deliveryBlock.count += len(unread)
 	}
 	if deliveryBlock != nil {
 		delivery := closeDeliveryReason{Base: deliveryBlock.reason, Joins: waitingForJoin}

@@ -29,6 +29,12 @@ const (
 	repositoryBranchDelayLimit       = 5 * time.Second
 )
 
+type repositoryBranchSchedule struct {
+	staleAfter, owedAfter time.Duration
+}
+
+var repositoryBranchReads = repositoryBranchSchedule{staleAfter: repositoryBranchStaleAfter, owedAfter: repositoryBranchOwedAfter}
+
 const repositoryBranchCorrectionBatch = 500
 
 const repositoryBranchesQuery = `
@@ -41,7 +47,7 @@ const repositoryBranchesQuery = `
 		union
 		select lower(repo) from delivery_pull_requests where issue_key is not null
 	)
-	select repositories.repo, read.due, read.owed from repositories
+	select repositories.repo, read.due from repositories
 	cross join lateral (
 		select exists (
 			select from (select key, default_repo from projects union select project_key, repo from issues) n(project, repo)
@@ -52,30 +58,36 @@ const repositoryBranchesQuery = `
 	left join repository_default_branch_read_retries retry using (repo)
 	cross join lateral (
 		select (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing
-				or b.read_owed_at is not null and b.read_at <= statement_timestamp() - $3::interval)
-			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due,
-		coalesce(b.read_at > statement_timestamp() - $1::interval, false) and not id.missing as owed
+				or b.read_owed_at is not null and greatest(b.read_at, retry.retry_at) <= statement_timestamp() - $3::interval)
+			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due
 	) read
 	where (read.due or b.corrections_after is not null)
 		and ($2::text = '' or repositories.repo = $2)
 	order by read.due desc, coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
 
 func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
-	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
-	defer cancel()
-	return refreshRepositoryBranchesIn(ctx, pass, pool, broker, client, repository)
+	return refreshRepositoryBranchesOn(ctx, pool, broker, client, repository, repositoryBranchReads)
 }
 
-func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
+func refreshRepositoryBranchesOn(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string,
+	schedule repositoryBranchSchedule,
+) error {
+	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
+	defer cancel()
+	return refreshRepositoryBranchesIn(ctx, pass, pool, broker, client, repository, schedule)
+}
+
+func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string,
+	schedule repositoryBranchSchedule,
+) error {
 	pass = githubrate.WithCaller(pass, "repository_branches")
-	rows, err := pool.Query(pass, repositoryBranchesQuery, repositoryBranchStaleAfter, repository, repositoryBranchOwedAfter)
+	rows, err := pool.Query(pass, repositoryBranchesQuery, schedule.staleAfter, repository, schedule.owedAfter)
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
 	}
 	repositories, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
 		Repo    string
 		ReadDue bool
-		Owed    bool
 	}])
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
@@ -86,11 +98,7 @@ func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, br
 			return errors.Join(append(failures, err)...)
 		}
 		if due.ReadDue {
-			retryAfter := repositoryBranchRetryAfter
-			if due.Owed {
-				retryAfter = repositoryBranchOwedAfter
-			}
-			retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, due.Repo, retryAfter)
+			retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, due.Repo)
 			if err != nil && !cannotSeeRepository(err) {
 				failures = append(failures, err)
 			}
@@ -112,10 +120,9 @@ type repositoryRetry struct {
 	writeFailed bool
 }
 
-func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string,
-	retryAfter time.Duration) (repositoryRetry, error) {
+func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) (repositoryRetry, error) {
 	readAt := time.Now()
-	retry := repositoryRetry{at: readAt.Add(retryAfter)}
+	retry := repositoryRetry{at: readAt.Add(repositoryBranchRetryAfter)}
 	readCtx, cancelRead := context.WithTimeout(ctx, repositoryBranchReadLimit)
 	answer, err := readRepository(readCtx, client, repo)
 	cancelRead()
@@ -179,6 +186,49 @@ func oweRepositoryRead(ctx context.Context, pool *store.Pool, repo, branch strin
 	return nil
 }
 
+const mergeTime = `coalesce(h.merged_at, h.closed_at, h.event_at)`
+
+const oweMergedReadQuery = `
+	update repository_default_branches owing set read_owed_at = merged.read_after
+	from (
+		select b.repo, greatest(b.read_at, r.read_at) as read_at, ` + mergeTime + ` - $3::interval as read_after
+		from pull_request_heads h ` + store.PullRequestDefaultBranchJoins + `
+		where h.repo = $1 and h.number = $2 and h.state = 'merged' and h.merge_commit_sha <> ''
+			and h.base_ref = ` + store.RepositoryDefaultBranch + `
+	) merged
+	where owing.repo = merged.repo and merged.read_at < merged.read_after
+		and (owing.read_owed_at is null or owing.read_owed_at < merged.read_after)`
+
+func oweMergedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	if _, err := tx.Exec(ctx, oweMergedReadQuery, repo, number, repositoryBranchOwedAfter); err != nil {
+		return fmt.Errorf("owe %s a read of its default branch for the merge of #%d: %w", repo, number, err)
+	}
+	return nil
+}
+
+// MergesAwaitingBranchRead names, as repository#number, each of the given pull requests merged into
+// its repository's recorded default branch more than an hour after the branch's last read, by its
+// own merge or that of the pull request it merged through. Such a merge was judged against a branch
+// that may have changed since; the read that the merge owes the repository (oweMergedRead) settles it.
+func MergesAwaitingBranchRead(ctx context.Context, q store.Queryer, repos []string, numbers []int) ([]string, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select n.repo || '#' || n.number
+		from unnest($1::text[], $2::int[]) n(repo, number)
+		join pull_request_heads h on h.number = n.number and lower(h.repo) = lower(n.repo)
+		`+store.PullRequestDefaultBranchJoins+`
+		`+store.PullRequestMergeTargetJoin+`
+		where b.repo is not null and h.base_ref = `+store.RepositoryDefaultBranch+`
+			and greatest(b.read_at, r.read_at) < greatest(`+mergeTime+`, j.merged_at) - $3::interval
+		order by h.repo collate "C", h.number`, repos, numbers, repositoryBranchOwedAfter)
+	if err != nil {
+		return nil, fmt.Errorf("read the merges whose default branch Dispatch has not read since: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // recordProjectRepositoryIDs records GitHub's id of repo, from its repository read, for each project
 // that names repo as its default repository or as an issue's own. A recorded id never changes, so
 // a rename keeps it and a repository that later reuses the name is not the project's.
@@ -207,7 +257,7 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 // project that names repo, GitHub's id of it, so a project's id is recorded at its setup. Where it
 // fails, it stores no wait, so the next branch pass tries the repository again.
 func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) error {
-	_, err := recordRepositoryFromGitHub(githubrate.WithCaller(ctx, "repository_branches"), pool, broker, client, repo, repositoryBranchRetryAfter)
+	_, err := recordRepositoryFromGitHub(githubrate.WithCaller(ctx, "repository_branches"), pool, broker, client, repo)
 	return err
 }
 

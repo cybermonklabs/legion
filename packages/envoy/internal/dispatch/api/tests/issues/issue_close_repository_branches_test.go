@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -204,6 +205,76 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "no default branch is recorded for "+tc.mergeRepo)
 			}
 			t.Logf("%s verified close answered HTTP %d", tc.mergeRepo, response.Code)
+		})
+	}
+}
+
+// The sequence of a default branch that changes while Dispatch's record of it is hours old, in a
+// repository without a merge window and without a workflow run on its new branch: Dispatch reads
+// main, the repository's default branch becomes trunk, and three hours later the issue's pull request
+// merges into main. The merge owes the repository a read, and the close waits until the branch is
+// read. Where the read learns trunk, the merge did not reach the default branch and the close stays
+// refused; where it answers main again, the close goes through.
+func TestACloseWaitsForTheBranchReadThatAMergeIntoTheRecordedBranchOwes(t *testing.T) {
+	t.Parallel()
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+	for _, tc := range []struct {
+		name, branch string
+		closes       bool
+	}{
+		{name: "the default branch changed", branch: "trunk"},
+		{name: "the default branch stayed", branch: "main", closes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const repo, project = "acme/project", "REPO"
+			var reads atomic.Int32
+			var answered atomic.Value
+			answered.Store("main")
+			repositoryID, pullID := apitest.TestPullIDs(repo, 71)
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "behind" },
+				apitest.GitHubRoute{Pattern: "GET /repos/" + repo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+					reads.Add(1)
+					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, repo, answered.Load())
+				}})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, project, repo, "Verify a merge into a repository's default branch").Key
+			rig := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: handler, Database: database, Served: served}, Project: project, Issue: issue}
+			if reads.Load() == 0 {
+				t.Fatal("setting the project's default repository did not read it from GitHub")
+			}
+			requestClose := func() *httptest.ResponseRecorder {
+				t.Helper()
+				response := rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t))
+				contract.HoldStatusOrDefault(t, route, response)
+				return response
+			}
+			apitest.SeedExec(t, database, "the default branch read three hours before the merge",
+				`update repository_default_branches set read_at = now() - interval '3 hours' where repo = $1`, repo)
+			answered.Store(tc.branch)
+			merged := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, api.ServerDepsForTest(served).Events, delivery.PullRequestHead{
+				Repo: repo, Number: 71, HeadSHA: apitest.HeadCommit, HeadRef: "legion/work", BaseRef: "main",
+				PullRepositoryID: repositoryID, PullRequestID: pullID, State: "merged", MergeCommitSHA: apitest.MergeCommit, MergedAt: &merged,
+				IssueKey: &rig.Issue, AttributionComplete: true, AttributionSource: "title", URL: "https://github.com/" + repo + "/pull/71",
+			}); err != nil {
+				t.Fatalf("record the attributed merge into main: %v", err)
+			}
+			before := reads.Load()
+			testserver.WantCloseRefused(t, requestClose(), apicode.CloseDeliveryMissing, repo+"#71", "reads their repositories' default branches again")
+			if err := delivery.RefreshRepositoryBranches(t.Context(), database.Pool, api.ServerDepsForTest(served).Events, api.ServerDepsForTest(served).GitHub); err != nil {
+				t.Fatalf("refresh repository default branches: %v", err)
+			}
+			if got := reads.Load() - before; got != 1 {
+				t.Fatalf("the pass after the merge read %s %d times, want once", repo, got)
+			}
+			response := requestClose()
+			if tc.closes {
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+			} else {
+				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, repo+"#71", "have no recorded merge commit into their repositories' default branches")
+			}
 		})
 	}
 }

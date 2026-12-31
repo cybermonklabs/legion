@@ -789,10 +789,12 @@ The four share one module, which pins their dependency versions, and one image; 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
-  The refresh rereads a repository once its last successful answer is a day old, or an hour old where a workflow run on the repository's default branch has since named another branch than the recorded one.
-  The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, and a read that starts after it clears it.
+  The refresh rereads a repository once its last successful answer is a day old.
+  A repository owes a read sooner where a workflow run on its default branch has named another branch than the recorded one, or where a pull request merged into the recorded branch more than an hour after its last read.
+  The refresh reads an owed repository once its last read and its last failed read are both an hour old.
+  The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, the write of a merged pull request's head records such a merge there, and a read that starts after it clears it.
+  A verified close waits while a merge that it counts as delivered came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
   The refresh records a retry time when GitHub refuses a read, an hour later, or when the write of its answer fails.
-  A failed read that only such a run made due waits an hour, so such a repository is read at most once an hour through a GitHub outage.
   A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
   Where the time of a pass is over, only its first repository gets a retry time, so failing repositories cannot keep the others out.
   Another process's record of the branch ends the wait of a refused read, because the App then sees the repository, and leaves the wait of a failed write.

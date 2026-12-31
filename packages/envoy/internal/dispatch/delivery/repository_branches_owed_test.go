@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,12 +168,12 @@ func TestAnOwedReadKeepsItsNewestRunAndOutlivesAReadThatBeganBeforeIt(t *testing
 	want("the first read", -1)
 	owe("Acme/Widgets", "trunk", 120)
 	want("a run on another branch, its repository named in another case", 120)
-	owe(repo, "trunk", 60)
-	want("an older run delivered late", 120)
+	owe(repo, "trunk", 130)
+	want("a later run on another branch", 130)
 	owe(repo, "main", 150)
-	want("a run on the recorded branch", 120)
-	read(90)
-	want("a read that began before the run", 120)
+	want("a run on the recorded branch", 130)
+	read(125)
+	want("a read that began before the newest run", 130)
 	read(150)
 	want("a read that began after the run", -1)
 	owe("acme/absent", "trunk", 160)
@@ -179,6 +181,157 @@ func TestAnOwedReadKeepsItsNewestRunAndOutlivesAReadThatBeganBeforeIt(t *testing
 	if err := pool.QueryRow(ctx, `select count(*) from repository_default_branches where repo = 'acme/absent'`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("a run on a repository with no recorded branch left %d rows (%v), want none", rows, err)
 	}
+}
+
+// An owed read that fails waits ten minutes, as every failed read does, and the next owed read waits
+// until that failure is an hour old. A read that something else makes due, here a project that names
+// the repository without its GitHub id, comes at the end of the ten minutes.
+func TestAFailedOwedReadWaitsTenMinutesAndTheNextOwedReadAnHour(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	seedProjectRepository(t, ctx, pool, "BRANCH", "Branch metadata", repo)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	var failing atomic.Bool
+	var answered atomic.Value
+	answered.Store("main")
+	fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		if failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Internal Server Error"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"id":%d}`, repo, answered.Load(), testRepositoryID(repo))
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	elapse := func(minutes int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `with branches as (
+				update repository_default_branches set read_at = read_at - $1::interval, read_owed_at = read_owed_at - $1::interval)
+			update repository_default_branch_read_retries set retry_at = retry_at - $1::interval`, time.Duration(minutes)*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass := func(what string, want int32) {
+		t.Helper()
+		if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil && !failing.Load() {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != want {
+			t.Fatalf("%s: %d reads, want %d", what, got, want)
+		}
+	}
+	wantWait := func(what string) {
+		t.Helper()
+		var minutes float64
+		if err := pool.QueryRow(ctx, `select extract(epoch from retry_at - statement_timestamp()) / 60
+			from repository_default_branch_read_retries where repo = $1`, repo).Scan(&minutes); err != nil {
+			t.Fatal(err)
+		}
+		if minutes < 9 || minutes > 10.5 {
+			t.Fatalf("%s: the next read waits %.1f minutes, want ten", what, minutes)
+		}
+	}
+
+	pass("the first read", 1)
+	elapse(61)
+	routeDefaultBranchRun(t, ctx, in, repo, "trunk")
+	failing.Store(true)
+	pass("the owed read", 2)
+	wantWait("after the owed read failed")
+	elapse(11)
+	pass("eleven minutes after the failed owed read", 2)
+	elapse(58)
+	pass("69 minutes after the failed owed read", 2)
+	elapse(2)
+	pass("71 minutes after the failed owed read", 3)
+	wantWait("after the second owed read failed")
+	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee, default_repo) values ('OTHER', 'Another project', 'alice', $1)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	elapse(11)
+	failing.Store(false)
+	answered.Store("trunk")
+	pass("a project that names the repository without its id, eleven minutes after a failed owed read", 4)
+	if stored := storedDefaultBranch(t, ctx, pool, repo); stored != "trunk" {
+		t.Fatalf("the read recorded the branch %q, want trunk", stored)
+	}
+}
+
+// A pull request that merges into the recorded default branch more than an hour after its last read
+// owes the repository a read, and the merge waits for it (MergesAwaitingBranchRead): the next pass
+// reads the branch, which settles both. A merge within the hour, or into another branch, owes none.
+func TestAMergeIntoTheRecordedBranchOwesARead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	seedProjectRepository(t, ctx, pool, "BRANCH", "Branch metadata", repo)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":%d}`, repo, testRepositoryID(repo))
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	pass := func(what string, want int32) {
+		t.Helper()
+		if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != want {
+			t.Fatalf("%s: %d reads, want %d", what, got, want)
+		}
+	}
+	merge := func(number int, base string) {
+		t.Helper()
+		at := time.Now()
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: fmt.Sprintf("work-%d", number), BaseRef: base,
+			State: "merged", MergeCommitSHA: fmt.Sprintf("%040x", 0xa000+number), MergedAt: &at, EventAt: &at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age := func(minutes int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `with heads as (
+				update pull_request_heads set merged_at = merged_at - $2::interval, closed_at = closed_at - $2::interval,
+					event_at = event_at - $2::interval where repo = $1)
+			update repository_default_branches set read_at = read_at - $2::interval where repo = $1`, repo, time.Duration(minutes)*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what string, owed bool, waiting ...string) {
+		t.Helper()
+		var got bool
+		if err := pool.QueryRow(ctx, `select read_owed_at is not null from repository_default_branches where repo = $1`, repo).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		merges, err := MergesAwaitingBranchRead(ctx, pool, []string{repo, repo, repo, repo}, []int{1, 2, 3, 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != owed || !slices.Equal(merges, waiting) {
+			t.Fatalf("%s: a read owed %t and the merges %v waiting, want %t and %v", what, got, merges, owed, waiting)
+		}
+	}
+
+	pass("the first read", 1)
+	merge(1, "main")
+	want("a merge within the hour of the read", false)
+	age(61)
+	merge(2, "feature")
+	want("a merge into another branch", false)
+	merge(3, "main")
+	want("a merge into the recorded branch over an hour after the read", true, repo+"#3")
+	pass("the pass after the merge", 2)
+	want("after the owed read", false)
+	merge(4, "main")
+	pass("a pass after a merge within the hour of the owed read", 2)
+	want("after a merge within the hour of the owed read", false)
 }
 
 type branchRequests struct {
@@ -195,10 +348,14 @@ type branchPath struct {
 	answer  func(step int) (status int, branch string)
 	busy    bool
 	run     func(step int) string
-	main    branchRequests
+	merge   func(step int) bool
+	learned int
+	quieter bool
 }
 
 const branchPathSteps = 24 * 60 / 5
+
+var mainsBranchReads = repositoryBranchSchedule{staleAfter: time.Hour, owedAfter: time.Duration(math.MaxInt64)}
 
 func answering(branch string) func(int) (int, string) {
 	return func(int) (int, string) { return http.StatusOK, branch }
@@ -226,49 +383,78 @@ func runsFrom(step int, branch string) func(int) string {
 	}
 }
 
-func TestRepositoryBranchReadsStayWithinMainsOnEveryPath(t *testing.T) {
+func mergesFrom(step int) func(int) bool {
+	return func(at int) bool { return at >= step }
+}
+
+// Each path walks one day in steps of five minutes, once on this schedule and once on main's, against
+// the same GitHub answers, runs and merges. Main's schedule (mainsBranchReads) reads every recorded
+// branch an hour after its last read, and nothing makes a read owed sooner. A path sends no more
+// requests than main's schedule, and a quieter one fewer, so a pass that reads every hour again fails
+// it. learned is the step at which the walk on this schedule records trunk, and -1 where it never does.
+func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 	t.Parallel()
 	for _, path := range []branchPath{
-		{name: "an answer that stays the same", answer: answering("main"), main: branchRequests{24, 23, 26}},
-		{name: "a busy repository whose every answer differs", answer: answering("main"), busy: true, main: branchRequests{24, 0, 26}},
+		{name: "an answer that stays the same", answer: answering("main"), learned: -1, quieter: true},
+		{name: "a busy repository whose every answer differs", answer: answering("main"), busy: true, learned: -1, quieter: true},
 		{
 			name: "a run on another branch before each pass while GitHub answers the old one", answer: answering("main"),
-			run: runsFrom(0, "trunk"), main: branchRequests{24, 23, 26},
+			run: runsFrom(0, "trunk"), learned: -1,
 		},
 		{
 			name: "a new default branch at step 50 and runs on it", answer: answeringAfter(50, answering("main"), answering("trunk")),
-			run: runsFrom(50, "trunk"), main: branchRequests{24, 22, 26},
+			run: runsFrom(50, "trunk"), learned: 50, quieter: true,
 		},
-		{name: "a new default branch at step 50 and no run on it", answer: answeringAfter(50, answering("main"), answering("trunk")), main: branchRequests{24, 22, 26}},
-		{name: "a repository that the App cannot see", answer: refusing(http.StatusNotFound), main: branchRequests{24, 0, 26}},
-		{name: "reads that fail", answer: refusing(http.StatusInternalServerError), main: branchRequests{144, 0, 146}},
-		{name: "reads that fail after the first answer", answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)), main: branchRequests{139, 0, 141}},
+		{
+			name: "a new default branch at step 50 and no run on it", answer: answeringAfter(50, answering("main"), answering("trunk")),
+			learned: -1, quieter: true,
+		},
+		{
+			name:   "a new default branch at step 50 and a merge into the old one before each pass from then",
+			answer: answeringAfter(50, answering("main"), answering("trunk")), merge: mergesFrom(50), learned: 50, quieter: true,
+		},
+		{name: "a merge into the recorded branch before each pass", answer: answering("main"), merge: mergesFrom(0), learned: -1},
+		{name: "a repository that the App cannot see", answer: refusing(http.StatusNotFound), learned: -1},
+		{name: "reads that fail", answer: refusing(http.StatusInternalServerError), learned: -1},
+		{
+			name: "reads that fail after the first answer", answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)),
+			learned: -1, quieter: true,
+		},
 		{
 			name: "reads that fail after the first answer and a run on another branch before each pass", run: runsFrom(0, "trunk"),
-			answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)), main: branchRequests{139, 0, 141},
+			answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)), learned: -1, quieter: true,
 		},
 		{
 			name: "reads that fail from step 13, just after main's hourly read, and a run on another branch before each pass from then",
-			run:  runsFrom(13, "trunk"), answer: answeringAfter(13, answering("main"), refusing(http.StatusInternalServerError)), main: branchRequests{134, 1, 136},
+			run:  runsFrom(13, "trunk"), answer: answeringAfter(13, answering("main"), refusing(http.StatusInternalServerError)), learned: -1, quieter: true,
 		},
-		{name: "a repository first named at step 100", namedAt: 100, answer: answering("main"), main: branchRequests{16, 15, 18}},
+		{name: "a repository first named at step 100", namedAt: 100, answer: answering("main"), learned: -1, quieter: true},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
-			got, learned := walkBranchPath(t, path)
-			t.Logf("%s: %d repository reads (%d answered 304), %d requests in all, %d charged; GitHub's trunk recorded at step %d (-1: never); main sent %d, %d charged",
-				path.name, got.reads, got.notModified, got.all, got.charged(), learned, path.main.all, path.main.charged())
-			if got.reads == 0 {
-				t.Fatalf("%s: UNKNOWN, the walk never read the repository from GitHub", path.name)
+			got, learned := walkBranchPath(t, path, repositoryBranchReads)
+			mains, mainsLearned := walkBranchPath(t, path, mainsBranchReads)
+			t.Logf("%s: %d repository reads (%d answered 304), %d requests in all, %d charged, trunk recorded at step %d; "+
+				"main's schedule: %d reads (%d answered 304), %d requests, %d charged, trunk recorded at step %d (-1: never)",
+				path.name, got.reads, got.notModified, got.all, got.charged(), learned,
+				mains.reads, mains.notModified, mains.all, mains.charged(), mainsLearned)
+			if got.reads == 0 || mains.reads == 0 {
+				t.Fatalf("%s: UNKNOWN, a walk never read the repository from GitHub", path.name)
 			}
-			if got.all > path.main.all || got.charged() > path.main.charged() {
-				t.Errorf("%s: %d requests, %d charged, over main's %d and %d", path.name, got.all, got.charged(), path.main.all, path.main.charged())
+			if got.all > mains.all || got.charged() > mains.charged() {
+				t.Errorf("%s: %d requests, %d charged, over main's %d and %d", path.name, got.all, got.charged(), mains.all, mains.charged())
+			}
+			if path.quieter && got.all >= mains.all {
+				t.Errorf("%s: %d requests, want fewer than main's %d", path.name, got.all, mains.all)
+			}
+			if learned != path.learned {
+				t.Errorf("%s: trunk recorded at step %d, want %d", path.name, learned, path.learned)
 			}
 		})
 	}
 }
 
-func walkBranchPath(t *testing.T, path branchPath) (got branchRequests, learned int) {
+func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSchedule) (got branchRequests, learned int) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	const repo = "acme/widgets"
@@ -327,7 +513,16 @@ func walkBranchPath(t *testing.T, path branchPath) (got branchRequests, learned 
 				routeDefaultBranchRun(t, ctx, in, repo, branch)
 			}
 		}
-		if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+		if path.merge != nil && path.merge(at) {
+			mergedAt := time.Now()
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: repo, Number: 1000 + at, HeadSHA: fmt.Sprintf("%040x", 1000+at), HeadRef: fmt.Sprintf("work-%d", at), BaseRef: "main",
+				State: "merged", MergeCommitSHA: fmt.Sprintf("%040x", 0x100000+at), MergedAt: &mergedAt, EventAt: &mergedAt,
+			}); err != nil {
+				t.Fatalf("step %d: %v", at, err)
+			}
+		}
+		if err := refreshRepositoryBranchesOn(ctx, pool, broker, client, "", schedule); err != nil {
 			if status, _ := path.answer(at); status == http.StatusOK || !strings.Contains(err.Error(), "read the default branch of "+repo) {
 				t.Fatalf("step %d: %v", at, err)
 			}

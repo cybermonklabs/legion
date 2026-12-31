@@ -350,7 +350,7 @@ func TestFailingRepositoriesLeaveATurnToTheRepositoriesAfterThem(t *testing.T) {
 				var pass context.Context
 				pass, endPass = context.WithCancel(refused)
 				read = nil
-				_ = refreshRepositoryBranchesIn(refused, pass, pool, broker, client, "")
+				_ = refreshRepositoryBranchesIn(refused, pass, pool, broker, client, "", repositoryBranchReads)
 				endPass()
 				passes = append(passes, read)
 				if slices.Contains(read, good) {
@@ -400,7 +400,7 @@ func TestARepositoryCutByTheEndOfAPassKeepsItsPlace(t *testing.T) {
 		var pass context.Context
 		pass, endPass = context.WithCancel(writes)
 		read = nil
-		_ = refreshRepositoryBranchesIn(writes, pass, pool, broker, client, "")
+		_ = refreshRepositoryBranchesIn(writes, pass, pool, broker, client, "", repositoryBranchReads)
 		endPass()
 		passes = append(passes, read)
 		var recorded bool

@@ -131,13 +131,15 @@ func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
 // due a read, or whose finished pull requests are still owed the answer of a changed default branch.
-// A recorded branch is due a read a day after its last read, or an hour after it where a run on the
-// repository's default branch has named another branch since (oweRepositoryRead).
+// A recorded branch is due a read a day after its last read. It is owed one sooner where a run on the
+// repository's default branch has named another branch (oweRepositoryRead), or where a pull request
+// merged into the recorded branch more than an hour after its last read (oweMergedRead): an owed read
+// is due once the last read and the last failed read are both an hour old.
 // It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
 // last wait that it stores. A repository with no recorded id goes first until it fails, and then the
 // one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read: an hour where only a run made the read due, so such a repository is read at
-// most once an hour through a GitHub outage. A newer record of the branch by another process ends
+// before its next read: repositoryBranchHiddenRetryAfter where the App cannot see it, and
+// repositoryBranchRetryAfter otherwise. A newer record of the branch by another process ends
 // the wait of a failed read, since the App then sees the repository, and leaves that of a failed
 // write. Where the time of the pass is over, only its first repository stores that wait: the end of
 // the pass says nothing about a later one, which keeps its place, so no repository can be the first
