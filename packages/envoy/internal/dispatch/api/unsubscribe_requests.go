@@ -141,7 +141,7 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if !requests[at].Open {
 		return nil, nil
 	}
-	report, err := s.AppendEvent(ctx, tx, own.Event("subscription.removed", session, core.SubscriptionRemovedPayload{
+	report, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoved.New(own.Event("", session, nil), session, model.SubscriptionRemovedEventPayload{
 		SessionID: session.ID, By: session, Topics: requests[at].Topics, RequestEventID: requestID, Reported: true,
 	}))
 	if err != nil {

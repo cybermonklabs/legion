@@ -177,7 +177,6 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 // and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
-	waits []string
 }
 
 // Queue queues sql with args on b, as pgx.Batch.Queue does.
@@ -196,9 +195,6 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // names the statement in its failure, which an empty what leaves as Postgres answered it. It
 // answers the lock's queued query, whose callback the caller can replace.
 func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery {
-	if watchedTurns.Load() != nil {
-		b.waits = append(b.waits, sql)
-	}
 	restore := queueLiftDefaultStatementTimeout(&b.batch)
 	lock := b.Queue(sql, args...)
 	if what != "" {
@@ -217,12 +213,10 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // the next part's prepares. An error between a lift and its restore can leave tx usable with no
 // statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
-	if watch := watchedTurns.Load(); watch != nil {
-		for _, sql := range b.waits {
-			watch.waits(tx, sql)
-		}
-	}
 	queued := b.batch.QueuedQueries
+	for _, query := range queued {
+		watchWait(tx, query.SQL)
+	}
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
 		if index != measured {

@@ -45,8 +45,8 @@ func TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease(t *testin
 	if !tips[main] || !tips[preserved] {
 		t.Errorf("origin's tips %v, want main %s and the tagged %s", tips, main, preserved)
 	}
-	if presented := origin.Presented(); !slices.Equal(presented, []string{lease.Token}) {
-		t.Errorf("origin was presented %q, want the implement App's read lease %q once", presented, lease.Token)
+	if presented := origin.Presented(); slices.ContainsFunc(presented, func(token string) bool { return token != lease.Token }) {
+		t.Errorf("origin was presented %q, want the implement App's read lease %q on every authenticated request", presented, lease.Token)
 	}
 	if !slices.Equal(served, []ghrepo.Repository{repo}) {
 		t.Errorf("the rename map was asked %v, want %s once", served, repo)

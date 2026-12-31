@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy_privacy_answer` gains the reserved `session_use_floor` key (`bus.SessionUseFloorKey`), with Dispatch-only exact-key write and `_INBOX_envoy._session_use_floor.>` reply-prefix grants. Edge waiting-item handoff adds machine-scoped `envoy.waiting.edge.<machine id>.v1` publish and `_INBOX_envoy._waiting_edge.<machine id>.>` reply subscribe grants for edge listeners, and `envoy.waiting.edge.*.v1 envoy-waiting-edge` queue-subscribe and `_INBOX_envoy._waiting_edge.*.>` reply-publish grants for cluster listeners, all `CLIENTS`-local with no new account import or export and no waiting-store grant on edge, host, session or Dispatch users. No server reads or writes the floor key or edge handoff subjects yet.
+time: 2026-12-29T10:30:00Z
+custom:
+  Issue: INFRA-10021

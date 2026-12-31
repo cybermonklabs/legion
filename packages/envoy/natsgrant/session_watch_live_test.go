@@ -266,7 +266,7 @@ func sessionWatchTakeovers(t *testing.T, conn *nats.Conn, errs <-chan error, pen
 func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a"})
 	require.NoError(t, err)
-	listener, daemon := natsgrant.Listener("hub-a"), natsgrant.Daemon()
+	listener, daemon := natsgrant.Listener("hub-a", storeWords), natsgrant.Daemon()
 	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
 	require.NoError(t, err)
 	watchSeed, watchPublic := testnats.User(t)
@@ -447,7 +447,7 @@ func TestSessionWatchReadsThePrivateProjectsBucketByLookupsAlone(t *testing.T) {
 	const lookups = "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket
 	const messageGet = "$JS.API.STREAM.MSG.GET.KV_" + bus.PrivateProjectsBucket
 	dispatchSeed, dispatchKey := testnats.User(t)
-	dispatchGrant := natsgrant.Dispatch("hub-a")
+	dispatchGrant := natsgrant.Dispatch("hub-a", storeWords)
 	dispatchGrant.Publish = append(dispatchGrant.Publish, natsgrant.PrivateProjectsWrite()...)
 	watchSeed, watchKey := testnats.User(t)
 	unreadSeed, unreadKey := testnats.User(t)
@@ -531,6 +531,8 @@ func TestSessionWatchOnAClusteredHub(t *testing.T) {
 	require.NoError(t, err)
 	consumer, err := js.CreateOrUpdateConsumer(ctx, bus.Stream, sessionWatchConsumerConfig())
 	require.NoError(t, err, "the watch creates its durable on the cluster")
+	// A pull sent before the new durable has a leader finds no responder, so wait, as the admin, for its 3 copies.
+	testnats.AwaitConsumerCopies(t, adminJS, bus.Stream, natsgrant.SessionWatchDurable, 3)
 	batch, err := consumer.Fetch(1, jetstream.FetchContext(ctx))
 	require.NoError(t, err)
 	var read []jetstream.Msg

@@ -1529,6 +1529,9 @@ func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
 			if reason := runtime.RefusalReason(err); reason != tc.reason {
 				t.Fatalf("runtime.RefusalReason(%v) = %q, want the far side's words %q", err, reason, tc.reason)
 			}
+			if frame, want := refusalFrame(err), tc.answer("", "").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 			for _, sentinel := range []error{runtime.ErrPromptRefused, runtime.ErrTokenRefused} {
 				if errors.Is(err, sentinel) {
 					t.Fatalf("a refused read is %v", sentinel)
@@ -1560,8 +1563,9 @@ func TestAgentSecretsEnrollmentRefusalIsARefusedError(t *testing.T) {
 	p.send(shimwire.AgentSecretsEnrollmentResult{ID: request.ID, OK: false, Error: "key dir is read-only"})
 	err := awaitResult(t, result)
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsEnrollment || refused.Reason != "key dir is read-only" {
-		t.Fatalf("err = %v, want a RefusedError with the shim's reason", err)
+	if !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsEnrollment || refused.Reason != "key dir is read-only" ||
+		refusalFrame(err) != shimwire.TypeAgentSecretsEnrollmentResult {
+		t.Fatalf("err = %v, want a RefusedError with the shim's reason, from its result frame", err)
 	}
 }
 
@@ -1617,11 +1621,22 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 			if !errors.Is(err, runtime.ErrTokenRefused) || !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsToken {
 				t.Fatalf("err = %v, want a RefusedError that is runtime.ErrTokenRefused", err)
 			}
+			if frame, want := refusalFrame(err), answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 			if errors.Is(err, runtime.ErrPromptRefused) {
 				t.Fatal("a refused token request reads as a refused prompt")
 			}
 		})
 	}
+}
+
+func refusalFrame(err error) string {
+	var refusal interface{ RefusalFrame() string }
+	if errors.As(err, &refusal) {
+		return refusal.RefusalFrame()
+	}
+	return ""
 }
 
 func readWorkspace(ctx context.Context, conn *Conn, timeout time.Duration) (<-chan error, *runtime.WorkspaceWork) {
@@ -1842,6 +1857,10 @@ func TestARefusalInsideAWorkspaceWorkResultIsAskedAgain(t *testing.T) {
 		{"a malformed answer", shimwire.WorkspaceWorkResult{OK: true, Head: "not-a-commit"}, func(err error) bool {
 			return errors.Is(err, shimwire.ErrMalformedFrame)
 		}},
+		{"a refusal that reports work", shimwire.WorkspaceWorkResult{OK: false, Error: "jj: the working copy is stale", Changed: true}, func(err error) bool {
+			var refused *RefusedError
+			return errors.Is(err, shimwire.ErrMalformedFrame) && !errors.As(err, &refused)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startListener(t, harnessOptions{})
@@ -1968,6 +1987,9 @@ func TestTheFrameDecidesNotTheText(t *testing.T) {
 			err := awaitResult(t, result)
 			if err == nil || errors.Is(err, runtime.ErrShimCannotReadWorkspace) != tc.cannotRead {
 				t.Fatalf("err = %v, want a failed read that is runtime.ErrShimCannotReadWorkspace: %t", err, tc.cannotRead)
+			}
+			if frame, want := refusalFrame(err), tc.answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
 			}
 
 			again, _ := readWorkspace(context.Background(), conn, time.Minute)
@@ -2147,6 +2169,9 @@ func TestARefusalOfTheReadIsARefusedError(t *testing.T) {
 			}
 			if reason := runtime.RefusalReason(err); reason != test.reason {
 				t.Fatalf("the refusal carries %q, want %q", reason, test.reason)
+			}
+			if frame, want := refusalFrame(err), test.answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
 			}
 			if errors.Is(err, runtime.ErrPromptRefused) {
 				t.Fatal("a refused read of the totals reads as a refused prompt")

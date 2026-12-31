@@ -881,6 +881,39 @@ test("a needs chip of a block the read sent no words for is named by its kind's 
   ]);
 });
 
+test.each(["", "\u0085"])(
+  "a role's task of the blank steps %j has a chip for each need, a whole issue and a default task among them",
+  (steps) => {
+    const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+    const plan = artifact("artifact-plan", "plan-md", "plan.md");
+    const needs = [
+      "dispatch://HIDE-1",
+      `dispatch://${KEY}/artifact/plan-md#b-t0`,
+      "dispatch://HIDE-1/tasks/default/change",
+    ];
+    const typed = block("t1", "plan_task", { needs: needs.join(" ") });
+    const task: ArtifactBlock = {
+      ...typed,
+      attributes: [
+        ...(typed.attributes ?? []),
+        { kind: "string", name: "role", value: "implementer" },
+        { kind: "string", name: "steps", value: steps },
+      ],
+    };
+    const root = buildIssueTree({
+      documents: [{ artifactId: plan.id, blocks: [block("t0", "plan_task"), task] }],
+      issue: issueDetails([spec, plan]),
+    });
+
+    const chips = nodeOf(root, blockNodeId("plan-md", "t1"))?.chips ?? [];
+    expect(chips.map(({ localNeedId, ref }) => ({ localNeedId, ref }))).toEqual([
+      { localNeedId: undefined, ref: needs[0] ?? "" },
+      { localNeedId: "plan-md#b-t0", ref: needs[1] ?? "" },
+      { localNeedId: undefined, ref: needs[2] ?? "" },
+    ]);
+  }
+);
+
 test("a task needed by a pinned and an unpinned pointer is one needs chip", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");

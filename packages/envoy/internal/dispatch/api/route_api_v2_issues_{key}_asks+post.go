@@ -33,6 +33,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: core.AskOpenRefusals(core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal),
+		Refusals: core.AskOpenRefusals(
+			core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.RetiredDecisionsWrittenRefusal,
+			core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal,
+		),
+		RefusalForm: core.RefusalProblem,
 	}
 })

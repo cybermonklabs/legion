@@ -695,11 +695,12 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
 		return read, nil
 	}
+	var projection *IssueStateVerification
 	var checks []displaymodel.CheckBlock
 	if inputs.approvedVersion != 0 {
 		checks, err = ApprovedCheckBlocks(ctx, pool, artifact.ID, inputs.approvedVersion, "", nil)
-	} else {
-		checks, err = LiveCheckBlocks(ctx, pool, s.Deps.Docs, artifact.ID, nil)
+	} else if projection, err = liveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
+		checks, err = projectedCheckBlocks(ctx, pool, projection, nil)
 	}
 	if err != nil || len(checks) == 0 {
 		return read, err
@@ -737,6 +738,9 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
+	if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+		return nil, err
+	}
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.DeriveCIResults(ctx, reader, issueKey, checks, nil)
 	if err != nil {
@@ -779,18 +783,18 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 }
 
 type closeDeployRead struct {
-	before   []displaymodel.Deploy
+	before   []model.Deploy
 	programs []string
 	implicit bool
 }
 
 type closeDeployReads map[string]closeDeployRead
 
-func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
+func (read closeDeployRead) selectPrograms(rows []model.Deploy) []model.Deploy {
 	if read.implicit {
 		return rows
 	}
-	return slices.DeleteFunc(rows, func(deploy displaymodel.Deploy) bool {
+	return slices.DeleteFunc(rows, func(deploy model.Deploy) bool {
 		return !slices.Contains(read.programs, deploy.Program)
 	})
 }
@@ -880,7 +884,7 @@ func (reads closeDeployReads) confirm(ctx context.Context, q Queryer) error {
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
+		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b model.Deploy) bool {
 			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
 		}) {
 			return ErrStaleCloseChecks

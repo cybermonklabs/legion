@@ -33,7 +33,7 @@ func TestAPassOverALiveRowTheLeaderCannotReadPurgesNothing(t *testing.T) {
 	})))
 	watches.End(0)
 	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.InterestBucket, oldest), -1)
-	if purged, err := collector.pass(js, nil); err != nil || purged != 0 {
+	if purged, err := collector.pass(js); err != nil || purged != 0 {
 		t.Errorf("a pass over a live row the leader does not read purged %d messages (%v), want none", purged, err)
 	}
 	refused := jsonRecord(t, records(), "interest marker collection refused")
@@ -46,7 +46,7 @@ func TestAPassOverALiveRowTheLeaderCannotReadPurgesNothing(t *testing.T) {
 
 	unread.Heal()
 	watches.End(0)
-	if purged, err := collector.pass(js, nil); err != nil || purged != markers {
+	if purged, err := collector.pass(js); err != nil || purged != markers {
 		t.Errorf("a pass over rows the leader reads purged %d messages (%v), want the %d delete markers", purged, err, markers)
 	}
 }

@@ -22,7 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers 400 KEY_INVALID.",
 		Handler:  (&server{Server: s}).getRequestKeyReceived,
 		Resource: "received", Kind: core.KindReportForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: requestKeyReceived{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: requestKeyReceived{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })
