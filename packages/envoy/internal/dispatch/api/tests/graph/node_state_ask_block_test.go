@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +64,7 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("write proposed on the ask %s: status=%d body=%s", ask, response.Code, response.Body.String())
 	}
-	if written := apitest.DecodeBody[api.NodeStateWrittenForTest](t, response); written.Node.State != graphstore.StateProposed ||
+	if written := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, response); written.Node.State != graphstore.StateProposed ||
 		written.Node.Kind != graphstore.KindAsk || written.Previous != askBefore.State {
 		t.Fatalf("the write of proposed on the ask answers %+v, want the ask at proposed from %s", written, askBefore.State)
 	}
