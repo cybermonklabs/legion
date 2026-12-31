@@ -273,8 +273,6 @@ pub struct Engine<'a> {
     told_old: BTreeSet<String>,
     /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
     later: BTreeMap<String, Later>,
-    /// How the results of this project are named, where they come before those of others ([`Engine::own_first`]).
-    own: OwnNames,
     /// The most earlier runs that a unit of this run rests on ([`Unit::carry_runs`]).
     most_runs: usize,
     /// What the units changed that run at the same time ([`Ran::own`]).
@@ -410,9 +408,6 @@ fn has_known(record: &Record, before: &[NoteNo]) -> bool {
         is_next || list[at..].contains(note)
     })
 }
-
-/// The names of a project by the key under which its results have them ([`Engine::own_first`]), each with its end.
-pub type OwnNames = BTreeMap<String, BTreeMap<String, Option<u64>>>;
 
 /// How many results of a unit are picked, one after the other, before all count at once ([`Engine::pick`]). One serves a unit
 /// that holds, also by an older result where a file was set back. The second one serves it where an answer of the plug-in was.
@@ -772,7 +767,6 @@ impl<'a> Engine<'a> {
             stay: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
-            own: OwnNames::new(),
             most_runs: 0,
             races: Races::default(),
             struck: BTreeSet::new(),
@@ -2494,14 +2488,8 @@ impl<'a> Engine<'a> {
     /// The results of this unit in the order in which a decision looks at them: the newest first, and before those of others
     /// each of this project ([`Engine::own_first`]).
     fn results(&self, unit: &str) -> impl Iterator<Item = &Rc<Record>> {
-        let is_ours = |record: &Record| {
-            self.own.iter().all(|(key, names)| {
-                let end = record.maker.by.get(key).and_then(|name| names.get(name));
-                end.is_some_and(|end| end.is_none_or(|end| record.at_ms <= end))
-            })
-        };
         let all = self.store.all(unit).iter();
-        all.clone().filter(move |record| is_ours(record)).chain(all.filter(move |record| !is_ours(record)))
+        all.clone().filter(|record| self.is_ours(record)).chain(all.filter(|record| !self.is_ours(record)))
     }
 
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
@@ -5156,12 +5144,7 @@ impl<'a> Engine<'a> {
         Ok(went)
     }
 
-    /// The names of this project.
-    pub fn own_first(&mut self, own: OwnNames) {
-        self.own = own;
-    }
-
-    /// Whether this result has a name of this project under each of these keys.
+    /// Whether this result has a name of this project under each of its keys ([`Engine::own_first`]), and was made while it had it.
     fn is_ours(&self, record: &Record) -> bool {
         self.own.iter().all(|(key, names)| {
             let end = record.maker.by.get(key).and_then(|name| names.get(name));
