@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,8 +94,9 @@ func (c *campaign) copyExpired(cp *campaignCopy) (time.Time, bool) {
 	if cp.Ready == nil || made == nil {
 		return time.Time{}, false
 	}
-	life, err := time.Parse(time.RFC3339, argAfterFlag(made.Args, "--delete-after"))
-	return life, err == nil && c.now().Add(time.Duration(c.st.Config.Clone)).After(life)
+	ends, err := c.copyDeleted(cp)
+	released, _ := c.deletion(made)
+	return ends, err == nil && (released != nil || made.NoInstance || c.now().Add(time.Duration(c.st.Config.Clone)).After(ends))
 }
 
 func (c *campaign) copyGone(cp *campaignCopy) bool {
@@ -136,7 +138,7 @@ func (c *campaign) firstLatest(ctx context.Context, d *campaignDump) (map[string
 	if len(runs) == 0 {
 		return latest, nil
 	}
-	now, copyLife := c.now(), c.st.Config.copyLife()
+	now := c.now()
 	recallTime := c.st.Config.RecallTime
 	if v := c.version(); v != nil {
 		recallTime = v.Time
@@ -180,7 +182,11 @@ func (c *campaign) firstLatest(ctx context.Context, d *campaignDump) (map[string
 			slack = min(slack, left)
 		}
 		if c.job(serving.Job) == nil {
-			if over := now.Add(copyLife).Sub(end); over < 0 {
+			life := c.st.Config.copyLife()
+			if serving.Role == campaignRoleDerive {
+				life = c.st.Config.deriveLife()
+			}
+			if over := now.Add(life).Sub(end); over < 0 {
 				slack = min(slack, over)
 			}
 			if source != serving {
@@ -204,10 +210,59 @@ func (c *campaign) firstLatest(ctx context.Context, d *campaignDump) (map[string
 	return latest, nil
 }
 
+var campaignKeepCopyShape = regexp.MustCompile(`^d[1-9][0-9]*-c[1-9][0-9]*$`)
+
+// keepCopy takes -keep-copy, which can name a copy of a dump that comes later.
+func (c *campaign) keepCopy(name string) error {
+	if !campaignKeepCopyShape.MatchString(name) {
+		return fmt.Errorf("-keep-copy %q is not d<dump>-c<copy>, the end of the name of a copy's Job", name)
+	}
+	c.st.KeepCopy = name
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			if !c.keptCopy(cp) {
+				continue
+			}
+			if err := c.refuseKeptClone(cp); err != nil {
+				return err
+			}
+			if cp.Instance == "" {
+				continue
+			}
+			if _, expired := c.copyExpired(cp); expired {
+				return fmt.Errorf("-keep-copy %s names the copy %s, which is deleted or due to be", name, cp.Key)
+			}
+			if err := c.sayCopyEnds(d, cp); err != nil {
+				return err
+			}
+		}
+	}
+	return c.save()
+}
+
+func (c *campaign) refuseKeptClone(cp *campaignCopy) error {
+	if !c.keptCopy(cp) || cp.Role == campaignRolePrepare {
+		return nil
+	}
+	return fmt.Errorf("-keep-copy %s names the copy %s, which is made from the prepared one and lives no longer than a clone", c.st.KeepCopy, cp.Key)
+}
+
+// copyDeleted is when a copy is deleted: by the campaign that prepared it, counted from when it was ready,
+// or by the sweeper at its instance's delete time, whichever comes first.
 func (c *campaign) copyDeleted(cp *campaignCopy) (time.Time, error) {
 	at, err := time.Parse(time.RFC3339, argAfterFlag(c.job(cp.Job).Args, "--delete-after"))
 	if err != nil {
 		return at, fmt.Errorf("the copy %s's --delete-after: %w", cp.Key, err)
+	}
+	if cp.Role != campaignRolePrepare || cp.Ready == nil {
+		return at, nil
+	}
+	stands := campaignCopyStands
+	if c.keptCopy(cp) {
+		at, stands = at.Add(-campaignLifeMargin), campaignKeptCopyStands
+	}
+	if own := cp.Ready.Add(stands); own.Before(at) {
+		return own, nil
 	}
 	return at, nil
 }
