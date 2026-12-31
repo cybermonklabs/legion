@@ -20,7 +20,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const lifecycleFixtureEvent = `{"event":"turn-started"}` + "\n"
@@ -83,16 +82,13 @@ while IFS= read -r event; do :; done
 	if !ok {
 		t.Fatalf("the lifecycle input is a %T, want the Codex role input", input)
 	}
-	if role.receiptTimeout != 30*time.Second {
-		t.Fatalf("the lifecycle waits %s for a receipt, want 30s", role.receiptTimeout)
-	}
 	want, _ := ctx.Deadline()
 	if got, set := role.ctx.Deadline(); !set || !got.Equal(want) {
 		t.Fatalf("the lifecycle gives its child a context that ends at %s (deadline set: %t), want the deadline of the context it was given, %s",
 			got.Format(time.RFC3339Nano), set, want.Format(time.RFC3339Nano))
 	}
 	pipe, output := &pipeCalls{deadlinePipe: role.pipe}, &receiptDeadlines{deadlinePipe: role.output}
-	role.pipe, role.output, role.receiptTimeout = pipe, output, 3*time.Second
+	role.pipe, role.output = pipe, output
 	start := time.Now()
 	if n, err := io.WriteString(input, lifecycleFixtureEvent); n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
@@ -105,15 +101,11 @@ while IFS= read -r event; do :; done
 		t.Fatalf("the lifecycle write set its pipe write deadline %s after the test began the write and %s after Write first used the pipe, want %s after Write began",
 			pipe.writeDue.Sub(start), pipe.writeDue.Sub(pipe.first), codexLifecycleWriteTimeout)
 	}
-	if due := output.set[0]; !due.Equal(began.Add(role.receiptTimeout)) {
-		t.Fatalf("the lifecycle write set its receipt read deadline %s after Write began, want receiptTimeout, %s", due.Sub(began), role.receiptTimeout)
+	if due := output.set[0]; !due.Equal(began.Add(30 * time.Second)) {
+		t.Fatalf("the lifecycle write set its receipt read deadline %s after Write began, want 30s", due.Sub(began))
 	}
-	var consumed []byte
-	if !testwait.Holds(time.Until(start.Add(codexLifecycleReceiptTimeout)), testwait.Poll, func() bool {
-		consumed, err = os.ReadFile(seen)
-		return string(consumed) == lifecycleFixtureEvent && err == nil
-	}) {
-		t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", consumed, err)
+	if got, err := os.ReadFile(seen); string(got) != lifecycleFixtureEvent || err != nil {
+		t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)
 	}
 }
 

@@ -23,12 +23,11 @@ type deadlinePipe interface {
 }
 
 type codexRoleInput struct {
-	ctx            context.Context
-	pipe           deadlinePipe
-	output         deadlinePipe
-	done           chan struct{}
-	cancel         context.CancelFunc
-	receiptTimeout time.Duration
+	ctx    context.Context
+	pipe   deadlinePipe
+	output deadlinePipe
+	done   chan struct{}
+	cancel context.CancelFunc
 }
 
 func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, codex string, stderr io.Writer) (io.WriteCloser, error) {
@@ -66,8 +65,8 @@ func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, cod
 		_ = cmd.Wait()
 		close(done)
 	}()
-	input := &codexRoleInput{ctx: ctx, pipe: pipe, output: output, done: done, cancel: cancel, receiptTimeout: codexLifecycleReceiptTimeout}
-	if err := input.awaitReceipt("ready", time.Now().Add(input.receiptTimeout)); err != nil {
+	input := &codexRoleInput{ctx: ctx, pipe: pipe, output: output, done: done, cancel: cancel}
+	if err := input.awaitReceipt("ready", time.Now().Add(codexLifecycleReceiptTimeout)); err != nil {
 		_ = input.Close()
 		return nil, err
 	}
@@ -83,7 +82,7 @@ func (input *codexRoleInput) Write(data []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
-	return n, input.awaitReceipt("handled", start.Add(input.receiptTimeout))
+	return n, input.awaitReceipt("handled", start.Add(codexLifecycleReceiptTimeout))
 }
 
 func (input *codexRoleInput) awaitReceipt(want string, due time.Time) error {
