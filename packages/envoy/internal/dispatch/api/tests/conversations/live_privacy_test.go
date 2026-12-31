@@ -454,6 +454,63 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	})
 }
 
+// TestAPageAsksOnceForAllTheAgentsThatItsEventsName writes a hundred deliveries to an agent of a hidden project and a comment that this
+// agent wrote. A page that reads them all at once asks one question about agents, as many as for the comment alone, and shows the
+// deliveries without the agent's title. Controls: while every project is public it asks nothing about agents, and shows the title.
+func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
+	t.Parallel()
+	const title = "quarry survey"
+	comment := func(rig *privacyRig) model.Event {
+		payload := commentPayload("The quay is dry.")
+		payload.Comment.Author = model.Actor{Kind: "session", ID: vaultAgent}
+		return model.Event{IssueKey: &rig.public, Type: "comment.created", Payload: payload}
+	}
+	delivery := map[string]any{"target": "session:" + vaultAgent, "session_id": vaultAgent, "title": title, "state": "delivered"}
+	for name, row := range map[string]struct {
+		open       func(*testing.T, pgx.QueryTracer, bool) *privacyRig
+		deliveries int
+		questions  int
+	}{
+		"a hundred deliveries and a comment": {newPrivacyRig, 100, 1},
+		"the comment alone":                  {newPrivacyRig, 0, 1},
+		"everything is public":               {newPublicRig, 100, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			statements := &apitest.PoolStatements{}
+			rig := row.open(t, statements, false)
+			page := rig.open(t, carol)
+			since := apitest.EventHead(t, rig.Database)
+			rig.write(t, "a delivery to each of many agents", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+				for range row.deliveries {
+					if _, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &rig.public, Type: "message.delivery", Actor: by, Payload: delivery}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			last := rig.append(t, comment(rig))
+			from := statements.Count()
+			page.subscribe(t, &since)
+			if got := page.through(t, last); len(got) != row.deliveries+1 {
+				t.Fatalf("carol got %d events, want %d", len(got), row.deliveries+1)
+			}
+			asked := 0
+			for _, statement := range statements.Since(from) {
+				if strings.Contains(statement.Sql, "as roster(id)") {
+					asked++
+				}
+			}
+			if asked != row.questions {
+				t.Errorf("the page asked %d questions about agents, want %d", asked, row.questions)
+			}
+			if public := row.questions == 0; row.deliveries > 0 && page.names(title) != public {
+				t.Errorf("carol got the title of the agent of VAULT: %t, want %t", page.names(title), public)
+			}
+		})
+	}
+}
+
 func TestAPageGetsAPublicProjectMadeAfterItsSocketOpened(t *testing.T) {
 	t.Parallel()
 	rig := newLostProjectRig(t, true)

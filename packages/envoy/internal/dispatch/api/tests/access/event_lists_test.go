@@ -305,16 +305,32 @@ func TestTheEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
 	requireSeen(personReader(t, apitest.SightOutsider))
 }
 
-// TestEventListsNameNothingOfAHiddenProject plants events of a visible issue and a visible document, each of which holds something of
-// a hidden project. An outsider gets each event without it in every list, and so does an agent whose token names only another project,
-// though its person is on the list, whether the token was issued for that person or for one project. A limited member does in the
-// lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
-// authors, whatever project they are of. Controls: the member on the list and an agent of theirs with either token on the project get
-// each event whole, and so do the others once the project is public.
-func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
-	t.Parallel()
+type namingEvent struct {
+	plantedEvent
+	hidden, kept []string
+	instead      string
+}
+
+func (event namingEvent) check(t *testing.T, where, row string, sees bool) {
+	t.Helper()
+	for _, text := range event.hidden {
+		if strings.Contains(row, text) != sees {
+			t.Errorf("%s: %s holds %q: %t, want %t: %s", where, event.name, text, !sees, sees, row)
+		}
+	}
+	if text := event.instead; text != "" && strings.Contains(row, text) == sees {
+		t.Errorf("%s: %s holds %q: %t, want %t: %s", where, event.name, text, sees, !sees, row)
+	}
+	for _, text := range event.kept {
+		if !strings.Contains(row, text) {
+			t.Errorf("%s: %s does not hold %q: %s", where, event.name, text, row)
+		}
+	}
+}
+
+func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingEvent, after int64) {
+	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
-	f := testserver.NewSightFixture(t)
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
 	agent, placed := map[string]any{"kind": "session", "id": f.HiddenSession}, map[string]any{"kind": "session", "id": f.HiddenSession, "project": f.Hidden.Key}
 	cited := map[string]any{"references_changed": []map[string]any{{"kind": "issue", "id": f.Hidden.Issue}}}
@@ -327,11 +343,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 		return map[string]any{"role": "tester", "session": session, "recorded_at": "2026-12-01T00:00:00Z"}
 	}
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
-	rows := []struct {
-		plantedEvent
-		hidden, kept []string
-		instead      string
-	}{
+	rows = []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "an issue that a document names", document: f.Seen.Document, kind: "artifact.version", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "a result of a hidden issue", kind: model.CheckStateChangedEventType,
@@ -382,8 +394,24 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 			planted[index].payload = map[string]any{}
 		}
 	}
-	after := apitest.EventHead(t, f.Rig.Database)
+	after = apitest.EventHead(t, f.Rig.Database)
 	plantEvents(t, f, planted)
+	for index := range rows {
+		rows[index].plantedEvent = planted[index]
+	}
+	return rows, after
+}
+
+// TestEventListsNameNothingOfAHiddenProject plants events of a visible issue and a visible document, each of which holds something of
+// a hidden project. An outsider gets each event without it in every list, and so does an agent whose token names only another project,
+// though its person is on the list, whether the token was issued for that person or for one project. A limited member does in the
+// lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
+// authors, whatever project they are of. Controls: the member on the list and an agent of theirs with either token on the project get
+// each event whole, and so do the others once the project is public.
+func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	planted, after := plantNamingEvents(t, f)
 	lists := map[string]func(plantedEvent) bool{
 		fmt.Sprintf("/api/v2/events?after=%d", after):                func(plantedEvent) bool { return true },
 		fmt.Sprintf("/api/v1/events/log?after=%d", after):            func(plantedEvent) bool { return true },
@@ -401,27 +429,15 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 				continue
 			}
 			_, got := eventRows(t, f, path, reader)
-			for index, event := range planted {
+			for _, event := range planted {
 				row, held := got[event.id]
-				if held != lists(event) {
-					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, lists(event))
+				if held != lists(event.plantedEvent) {
+					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, lists(event.plantedEvent))
 				}
 				if !held {
 					continue
 				}
-				for _, text := range rows[index].hidden {
-					if strings.Contains(row, text) != sees {
-						t.Errorf("%s as %s: %s holds %q: %t, want %t: %s", path, reader.name, event.name, text, !sees, sees, row)
-					}
-				}
-				if text := rows[index].instead; text != "" && strings.Contains(row, text) == sees {
-					t.Errorf("%s as %s: %s holds %q: %t, want %t: %s", path, reader.name, event.name, text, sees, !sees, row)
-				}
-				for _, text := range rows[index].kept {
-					if !strings.Contains(row, text) {
-						t.Errorf("%s as %s: %s does not hold %q: %s", path, reader.name, event.name, text, row)
-					}
-				}
+				event.check(t, path+" as "+reader.name, row, sees)
 			}
 		}
 	}

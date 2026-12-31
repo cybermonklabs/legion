@@ -1402,6 +1402,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So an issue's list keeps the event of a check result that a hidden issue recorded, with the results' ids and without the rest of it, and gives the row `event.withheld` in place of an event of a hidden child.
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
 
+- A page's live socket cuts its events by the same function (`namesOf` and `cut`, `internal/dispatch/api/live_events.go`).
+  It asks one question about agents for all the events that it sends together, since an open page gets an event for each delivery.
+  It leaves out an event of a hidden child whole, where a list gives `event.withheld`: a page takes an event as a sign to read again, and counts no numbers.
+
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
   Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.

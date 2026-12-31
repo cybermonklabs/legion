@@ -193,11 +193,8 @@ type socketEventDelivery struct {
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []events.RelayedEvent) bool {
 	var hidden []int64
-	var viewer model.Viewer
-	var seesUnknownReplySource func() bool
-	var hides func(contracts.DispatchWorkflowActor) bool
+	var names pageNames
 	var judgedEpoch <-chan struct{}
-	var resolved bool
 	for index, event := range events {
 		if !d.refresh(ctx) {
 			return false
@@ -212,43 +209,19 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the reader sees", err: err})
 				return false
 			}
-			if hides, err = d.hiddenAgentsOf(events[index:], hidden); err != nil {
-				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which agents the events name", err: err})
+			if names, err = d.namesOf(events[index:], hidden); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read what the events name", err: err})
 				return false
 			}
-			judgedEpoch, resolved = d.epoch, false
+			judgedEpoch = d.epoch
 		}
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
 			continue
 		}
-		if contracts.ProjectableDispatchRelationships(event.Event.Type).Needed() {
-			if !resolved {
-				var err error
-				viewer, seesUnknownReplySource, err = d.eventProjection()
-				if err != nil {
-					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
-					return false
-				}
-				resolved = true
-			}
-			if seesUnknownReplySource != nil {
-				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
-				if err == nil && changed {
-					event.Encoded, err = core.EncodeLiveEvent(event.Event)
-				}
-				if err != nil {
-					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
-					return false
-				}
-			}
-		}
-		if hides != nil {
-			var err error
-			if event.Encoded, err = withoutHiddenOrigins(event.Encoded, hides); err != nil {
-				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not take the origins of hidden agents out of an event", err: err})
-				return false
-			}
+		if err := d.cut(&event, &names); err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
+			return false
 		}
 		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
 			return false
@@ -258,28 +231,71 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	return true
 }
 
-// hiddenAgentsOf tells which agents that page names the reader does not see, by one question for
-// the events that are not hidden. It is nil for a reader who sees every row.
-func (d *socketEventDelivery) hiddenAgentsOf(page []events.RelayedEvent, hidden []int64) (func(contracts.DispatchWorkflowActor) bool, error) {
+type pageNames struct {
+	core.EventNames
+	hides                  func(contracts.DispatchWorkflowActor) bool
+	viewer                 model.Viewer
+	seesUnknownReplySource func() bool
+	resolved               bool
+}
+
+func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64) (pageNames, error) {
+	names := pageNames{viewer: d.viewer}
 	if access.SeesEveryRow(d.viewer) {
-		return nil, nil
+		return names, nil
 	}
 	var placed []contracts.DispatchWorkflowActor
+	shown := make([]model.Event, 0, len(page))
 	for _, event := range page {
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			continue
 		}
 		agents, err := contracts.FindDispatchAgents(event.Encoded)
 		if err != nil {
-			return nil, fmt.Errorf("event %d: %w", event.Event.ID, err)
+			return pageNames{}, fmt.Errorf("event %d: %w", event.Event.ID, err)
 		}
-		placed = append(placed, agents.Placed()...)
+		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
+	}
+	sessions, results, err := d.server.ReadEventNames(d.ctx, d.viewer, shown)
+	if err != nil {
+		return pageNames{}, err
+	}
+	for _, session := range sessions {
+		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
 	hides, err := d.server.hiddenAgents(d.ctx, d.viewer, placed)
 	if err != nil {
 		d.server.warnOriginsUnread(d.ctx, err)
 	}
-	return hides, nil
+	names.hides, names.Results, names.seesUnknownReplySource = hides, results, d.server.EventSeesUnknownReplySource(d.ctx, d.viewer)
+	names.SeesSession = func(session string) bool {
+		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
+	return names, nil
+}
+
+func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) (err error) {
+	if !names.resolved && contracts.ProjectableDispatchRelationships(event.Event.Type).Needed() {
+		if names.viewer, names.seesUnknownReplySource, err = d.eventProjection(); err != nil {
+			return fmt.Errorf("read the event viewer: %w", err)
+		}
+		names.resolved = true
+	}
+	if names.seesUnknownReplySource != nil {
+		changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, names.viewer, names.seesUnknownReplySource, names.EventNames)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if event.Encoded, err = core.EncodeLiveEvent(event.Event); err != nil {
+				return err
+			}
+		}
+	}
+	if names.hides != nil {
+		event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
+	}
+	return err
 }
 
 func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
@@ -512,49 +528,27 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			return errSocketEventLogChanged
 		}
 		page[i].Event = event
+		if page[i].Encoded, err = core.EncodeLiveEvent(event); err != nil {
+			return err
+		}
 	}
 	hidden, err := d.hiddenEvents(page)
 	if err != nil {
 		return err
 	}
-	var viewer model.Viewer
-	var seesUnknownReplySource func() bool
-	var resolved bool
-	for i, event := range rows {
-		if _, skip := slices.BinarySearch(hidden, event.ID); skip {
+	names, err := d.namesOf(page, hidden)
+	if err != nil {
+		return err
+	}
+	for i := range page {
+		if _, skip := slices.BinarySearch(hidden, page[i].Event.ID); skip {
 			frames[i].Wire.Event = nil
 			continue
 		}
-		if contracts.ProjectableDispatchRelationships(event.Type).Needed() {
-			if !resolved {
-				viewer, seesUnknownReplySource, err = d.eventProjection()
-				if err != nil {
-					return err
-				}
-				resolved = true
-			}
-			if seesUnknownReplySource != nil {
-				if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
-					return err
-				}
-			}
-		}
-		if page[i].Encoded, err = core.EncodeLiveEvent(event); err != nil {
+		if err := d.cut(&page[i], &names); err != nil {
 			return err
 		}
 		frames[i].Wire.Event = page[i].Encoded
-	}
-	hides, err := d.hiddenAgentsOf(page, hidden)
-	if err != nil || hides == nil {
-		return err
-	}
-	for i := range frames {
-		if frames[i].Wire.Event == nil {
-			continue
-		}
-		if frames[i].Wire.Event, err = withoutHiddenOrigins(frames[i].Wire.Event, hides); err != nil {
-			return err
-		}
 	}
 	return nil
 }

@@ -44,27 +44,62 @@ func (cut eventCut) text(field string) (value string) {
 	return value
 }
 
+// EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, and of the check
+// results. The zero value shows none.
+type EventNames struct {
+	SeesSession func(session string) bool
+	Results     map[string]string
+}
+
+func (names EventNames) seesSession(session string) bool {
+	return names.SeesSession != nil && names.SeesSession(session)
+}
+
+// ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, and reads which of
+// the check results that they name viewer may read.
+func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, results map[string]string, err error) {
+	cuts := make([]eventCut, 0, len(events))
+	for index := range events {
+		cut, cuttable, err := eventCutOf(&events[index])
+		if err != nil {
+			return nil, nil, err
+		}
+		if cuttable {
+			cuts = append(cuts, cut)
+		}
+	}
+	if sessions, err = sessionsBesideAuthors(cuts); err != nil {
+		return nil, nil, err
+	}
+	results, err = s.readableResultRoles(ctx, viewer, cuts)
+	return sessions, results, err
+}
+
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []eventCut) error {
 	results, err := s.readableResultRoles(ctx, viewer, cuts)
 	if err != nil {
 		return err
 	}
-	sessions, err := s.sessionsBesideAuthors(ctx, viewer, cuts)
+	named, err := sessionsBesideAuthors(cuts)
 	if err != nil {
 		return err
 	}
-	seesSession := func(session string) bool { return sessions[session] }
+	sessions, err := s.ProjectVisibleSessions(ctx, s.Database(), named, viewer)
+	if err != nil {
+		return err
+	}
+	names := EventNames{SeesSession: func(session string) bool { return sessions[session] }, Results: results}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
-		if err := cut.apply(sees, seesSession, seesEveryProject, results); err != nil {
+		if err := cut.apply(sees, seesEveryProject, names); err != nil {
 			return fmt.Errorf("cut what event %d names: %w", cut.event.ID, err)
 		}
 	}
 	return nil
 }
 
-func (s *Server) sessionsBesideAuthors(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
+func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
 		if _, err := frameprojects.HideSessions(cut.event.Type, cut.payload, func(string) bool { return true }, func(session string) bool {
@@ -74,20 +109,20 @@ func (s *Server) sessionsBesideAuthors(ctx context.Context, viewer model.Viewer,
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
 		}
 	}
-	return s.ProjectVisibleSessions(ctx, s.Database(), slices.Collect(maps.Keys(named)), viewer)
+	return slices.Collect(maps.Keys(named)), nil
 }
 
-func (cut eventCut) apply(sees, seesSession func(string) bool, seesEveryProject func() bool, results map[string]string) error {
+func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
 	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesEveryProject)
 	if err != nil {
 		return err
 	}
-	resultsHidden, err := cut.hideResults(sees, results)
+	resultsHidden, err := cut.hideResults(sees, names.Results)
 	if err != nil {
 		return err
 	}
-	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, seesSession)
+	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession)
 	if err != nil {
 		return err
 	}
