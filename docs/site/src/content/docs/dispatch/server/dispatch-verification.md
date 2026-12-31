@@ -41,7 +41,8 @@ Under a plan of steps, each task that the pull request carries must hold a passi
 Under a task plan, the decision reads the task evidence that the merge gate reads, with no carry, so a task's report counts only at the head.
 A testing or review task's report counts as an attestation, and an acceptance task's report as the acceptance.
 A report counts only where its attempt was made for the role and type that its task has now.
-A testing or review report whose launch names another pull request counts nothing, and an acceptance task's report counts only where its launch names this pull request.
+A testing or review report counts only where its attempt had as attested inputs the work that its task attests now, and only where neither the report nor its launch names another pull request.
+An acceptance task's report counts where it or its launch names this pull request, or, where neither names one, where its task is one of the checks of the work that binds this pull request, as the merge gate reads it.
 A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head, even where the plan has no acceptance task.
 On any other pull request, the assignee's acceptance step record must accept the head.
 

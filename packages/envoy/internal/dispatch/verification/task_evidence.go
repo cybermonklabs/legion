@@ -28,6 +28,10 @@ func (d *decider) taskEvidence() error {
 	if err != nil {
 		return err
 	}
+	var planned []workflowstore.PlanTask
+	if decided.Producer != nil {
+		planned = w.MergePlanChecks(workflowstore.PlanTask(decided.Producer.Definition))
+	}
 	var acceptances []Record
 	for _, deciding := range decided.Basis.Reports {
 		task := w.Plan.TaskByKey(deciding.Task)
@@ -36,22 +40,28 @@ func (d *decider) taskEvidence() error {
 		}
 		role := cmp.Or(task.Role, task.Type)
 		a := w.Attempt(deciding.Attempt)
-		made := a != nil && a.Definition.Role == task.Role && a.Definition.Type == task.Type
-		place := launchPlacement(a, deciding.Launch)
+		made := a.Definition.Role == task.Role && a.Definition.Type == task.Type
+		named := workflowstore.ResultPullRequest(a)
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		if task.Role == workflowstore.RoleAcceptance {
-			if made && d.placedOn(place) {
+			if made && (d.namedHere(named) || named == nil && slices.ContainsFunc(planned, func(check workflowstore.PlanTask) bool {
+				return check.TaskKey() == task.TaskKey()
+			})) {
 				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 				acceptances = append(acceptances, record)
 			}
 			continue
 		}
+		unattested := d.unattestedWhenMade(a, *task)
 		switch {
 		case !made:
 			d.miss(KindAttestation, "task %s (%s): report %s was made for %s", task.ID, role, deciding.Receipt, madeFor(a))
-		case place != nil && place.PullRequest != 0 && !d.placedOn(place):
-			d.miss(KindAttestation, "task %s (%s): report %s was launched on %s#%d, not on #%d", task.ID, role, deciding.Receipt,
-				place.Repository, place.PullRequest, d.pr.Number)
+		case len(unattested) > 0:
+			d.miss(KindAttestation, "task %s (%s): report %s was made by a task that did not attest %s", task.ID, role, deciding.Receipt,
+				strings.Join(unattested, ", "))
+		case named != nil && !d.namedHere(named):
+			d.miss(KindAttestation, "task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
+				named.Repository, named.Number, d.pr.Number)
 		default:
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
@@ -73,26 +83,28 @@ func (d *decider) taskEvidence() error {
 	return nil
 }
 
-func (d *decider) placedOn(place *report.Placement) bool {
-	return place != nil && place.PullRequest == d.pr.Number && strings.EqualFold(place.Repository, d.pr.Repo)
+func (d *decider) namedHere(pull *report.ResultPullRequest) bool {
+	return pull != nil && pull.Number == d.pr.Number && strings.EqualFold(pull.Repository, d.pr.Repo)
 }
 
-func launchPlacement(a *workflowstore.TaskAttempt, launch uint64) *report.Placement {
-	if a == nil {
-		return nil
-	}
-	for _, made := range a.Launches {
-		if uint64(made.Number) == launch {
-			return made.Placement
+func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflowstore.PlanTask) []string {
+	var unattested []string
+	for _, name := range task.Attests {
+		work := d.workflow.PlanTask(name)
+		if work == nil {
+			continue
+		}
+		if !slices.ContainsFunc(a.Inputs, func(edge workflowstore.AttemptInput) bool {
+			input := d.workflow.Attempt(edge.Attempt)
+			return edge.Attests && input != nil && input.TaskKey == work.TaskKey()
+		}) {
+			unattested = append(unattested, name)
 		}
 	}
-	return nil
+	return unattested
 }
 
 func madeFor(a *workflowstore.TaskAttempt) string {
-	if a == nil {
-		return "no attempt of the workflow"
-	}
 	return "role " + orNone(a.Definition.Role) + ", type " + orNone(a.Definition.Type)
 }
 
@@ -104,7 +116,7 @@ func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workfl
 			continue
 		}
 		if !slices.ContainsFunc(w.Plan.Tasks, func(check workflowstore.PlanTask) bool {
-			return (check.Testing() || check.ReviewsWork()) && slices.Contains(check.Attests, task.ID)
+			return check.Role != workflowstore.RoleAcceptance && (check.Testing() || check.ReviewsWork()) && slices.Contains(check.Attests, task.ID)
 		}) {
 			d.miss(KindAttestation, "the plan records no attesters for task %s", task.ID)
 		}
@@ -113,7 +125,7 @@ func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workfl
 
 func reportSource(a *workflowstore.TaskAttempt, deciding workflowstore.DecidingReport) string {
 	source := "attempt " + deciding.Attempt + ", report " + deciding.Receipt
-	if a != nil && a.Report != nil && a.Report.Session != "" {
+	if a.Report != nil && a.Report.Session != "" {
 		return "session " + a.Report.Session + " (" + source + ")"
 	}
 	return source

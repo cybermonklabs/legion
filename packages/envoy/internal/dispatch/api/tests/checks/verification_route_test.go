@@ -84,17 +84,26 @@ func newVerificationRig(t *testing.T, verification string, more ...string) gateR
 	return r
 }
 
+// TestTheVerificationRouteIsOffUntilTheSettingIsOn asks for #70, whose head Dispatch stores, and for
+// #73, whose head it does not. While DISPATCH_VERIFICATION is off both answer 404 FEATURE_OFF, so
+// the route answers before it reads the stored head; once it is on, #70 is decided and #73 answers
+// 404 NOT_FOUND from that read.
 func TestTheVerificationRouteIsOffUntilTheSettingIsOn(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, gateCheck)
 	r.Pass(t, "k1", apitest.HeadCommit)
-	off := verificationRequest(t, r.handler, "alice", r.repo, 70)
-	if off.Code != http.StatusNotFound || apitest.ResponseCode(t, off) != "FEATURE_OFF" {
-		t.Fatalf("with DISPATCH_VERIFICATION off: HTTP %d %s; want 404 FEATURE_OFF", off.Code, off.Body.String())
+	for _, number := range []int{70, 73} {
+		off := verificationRequest(t, r.handler, "alice", r.repo, number)
+		if off.Code != http.StatusNotFound || apitest.ResponseCode(t, off) != "FEATURE_OFF" {
+			t.Fatalf("#%d with DISPATCH_VERIFICATION off: HTTP %d %s; want 404 FEATURE_OFF", number, off.Code, off.Body.String())
+		}
 	}
 	api.ServerDepsForTest(r.served).Verification = true
 	if on := verificationRequest(t, r.handler, "alice", r.repo, 70); on.Code != http.StatusOK {
-		t.Fatalf("with DISPATCH_VERIFICATION on: HTTP %d %s; want 200", on.Code, on.Body.String())
+		t.Fatalf("#70 with DISPATCH_VERIFICATION on: HTTP %d %s; want 200", on.Code, on.Body.String())
+	}
+	if unknown := verificationRequest(t, r.handler, "alice", r.repo, 73); unknown.Code != http.StatusNotFound || apitest.ResponseCode(t, unknown) != "NOT_FOUND" {
+		t.Fatalf("#73 with DISPATCH_VERIFICATION on: HTTP %d %s; want 404 NOT_FOUND", unknown.Code, unknown.Body.String())
 	}
 }
 

@@ -337,6 +337,19 @@ func TestDecideCountsALegacyAttestationWhoseStepNamesNoPRForNothing(t *testing.T
 	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
 }
 
+// TestDecideCountsNoLegacyAttestationWhoseAttestingRunNamesAnotherPR: a record that names no pull
+// request counts where its task's daemon run names the pull request, but not where its own attesting
+// run's step record names another one, as a run that names another pull request decides nothing for
+// this one (spec R25).
+func TestDecideCountsNoLegacyAttestationWhoseAttestingRunNamesAnotherPR(t *testing.T) {
+	t.Parallel()
+	r := legionReader()
+	r.attestations[0].PullRequest, r.attestations[0].SourceHead = nil, headA
+	wantMissing(t, decide(t, r, headA))
+	r.steps[1].PullRequest = &workflowstore.StepPullRequest{Repo: repo, Number: number + 1}
+	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")
+}
+
 func TestDecideRefusesAMissingAcceptance(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
@@ -392,7 +405,8 @@ func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
 // record, with the assignee's acceptance at the head: where a task run names #7 (the reader's
 // LegionPR, workflowstore.LegionPRAmong), #7 is a Legion pull request, so the design gate and a plan
 // are required and the assignee's acceptance counts for nothing. Where none does, #7 stays off
-// Legion and passes.
+// Legion and passes. Then a Legion pull request whose plan and attestations all stand, with the
+// assignee's acceptance in place of the daemon's, misses its acceptance.
 func TestDecideTakesAPRThatATaskRunNamesAsLegion(t *testing.T) {
 	t.Parallel()
 	owner := model.Actor{Kind: "user", ID: "owner@example.com"}
@@ -407,6 +421,11 @@ func TestDecideTakesAPRThatATaskRunNamesAsLegion(t *testing.T) {
 			t.Errorf("with a task run naming #7 %t: legion_pr=%t, missing %q; want legion_pr=%t, missing %q", legion, d.LegionPR, got, legion, want)
 		}
 	}
+	r := legionReader()
+	r.taskRuns = true
+	withoutAcceptance(r)
+	r.steps = append(r.steps, accepted(headA, owner))
+	wantMissing(t, decideOn(t, r, headA, "feature/widgets"), "acceptance: no acceptance names #7")
 }
 
 // TestDecideReadsTheStepRecordsOnce decides a Legion pull request from one read of its step records

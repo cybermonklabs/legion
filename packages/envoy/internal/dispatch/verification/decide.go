@@ -101,14 +101,19 @@ type Reader interface {
 // Decide reads the task workflow once and decides from its plan; the design gate must stand open.
 // Under a task plan it reads the task evidence the merge gate reads (TaskWorkflow.MergeEvidence),
 // with no carry, so a report counts only at the head. It counts a report only where the report's
-// attempt was made for the role and type its task has now, refuses a testing or review report whose
-// launch names another pull request, and counts an acceptance only from an acceptance task's report
-// whose launch names pr. A work task that no testing or review task attests is missing, and an
-// acceptance task's report must accept the head. Under a plan of steps each task the pull request
-// carries must hold a passing attestation of each of its attesters, and the daemon's acceptance must
-// name the head. On any other pull request the assignee's acceptance must. Each applicable
-// before-merge check must hold a standing pass at the head. A record at another commit counts
-// nothing. Each counted record names its source (spec R31).
+// attempt was made for the role and type its task has now. A testing or review report counts only
+// where its attempt had as attested inputs the work its task attests now, and only where neither
+// the report nor its launch names another pull request (spec R25: a run that names another pull
+// request decides nothing for it). An acceptance task's report counts where it or its launch names
+// pr, or, where neither names a pull request, where its task is one of the checks of the work that
+// binds pr (TaskWorkflow.MergePlanChecks, the merge gate's rule). A work task that no testing or
+// review task attests is missing, and an acceptance task's report must accept the head. Under a
+// plan of steps each task the pull request carries must hold a passing attestation of each of its
+// attesters, and the daemon's acceptance must name the head. There an attestation record that names
+// no pull request counts only where its task's daemon run names pr and its attesting run's step
+// record names no other pull request. On any other pull request the assignee's acceptance must name
+// the head. Each applicable before-merge check must hold a standing pass at the head. A record at
+// another commit counts nothing. Each counted record names its source (spec R31).
 func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, error) {
 	d := decider{ctx: ctx, r: r, issue: issueKey, pr: pr}
 	if err := d.classify(); err != nil {
@@ -349,12 +354,14 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
 		return d.names(a.PullRequest)
 	}
+	taskNamesPR := false
 	for _, step := range d.steps {
-		if step.Generation == a.Generation && step.Task == a.Task && step.MadeByDaemon() && d.names(step.PullRequest) {
-			return true
+		if step.ID == a.Step && step.PullRequest != nil && !d.names(step.PullRequest) {
+			return false
 		}
+		taskNamesPR = taskNamesPR || step.Generation == a.Generation && step.Task == a.Task && step.MadeByDaemon() && d.names(step.PullRequest)
 	}
-	return false
+	return taskNamesPR
 }
 
 func attestedHead(a *workflowstore.Attestation) string {

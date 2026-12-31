@@ -20,8 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. " +
 			"Under a task plan the decision reads the task evidence the merge gate reads, with no carry: it counts a testing or review task's report at the head as an attestation " +
 			"and an acceptance task's report at the head as the acceptance, each with its session, attempt and report. " +
-			"It counts a report only where its attempt was made for the role and type its task has now, refuses a testing or review report whose launch names another pull request, " +
-			"and counts an acceptance task's report only where its launch names this pull request. " +
+			"It counts a report only where its attempt was made for the role and type its task has now. " +
+			"A testing or review report counts only where its attempt had as attested inputs the work its task attests now, and only where neither the report nor its launch names another pull request. " +
+			"An acceptance task's report counts where it or its launch names this pull request, or, where neither names one, where its task is one of the checks of the work that binds this pull request, as the merge gate reads it. " +
 			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
