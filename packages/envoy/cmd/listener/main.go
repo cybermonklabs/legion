@@ -550,6 +550,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithStreamMessageTTL(cfg.NotificationsAllowMsgTTL),
 		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
+		bus.WithKeptSearchesInTurn(),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
@@ -1486,7 +1487,8 @@ func main() {
 		ciDebounce:                   ciDebounce,
 		ciLegacyHeld:                 ciLegacyHeld,
 	}
-	var kvLoopsDone []<-chan struct{}
+	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, deliveryConfig, roleWakeInterval,
+		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}

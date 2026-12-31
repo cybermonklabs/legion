@@ -250,6 +250,7 @@ go_library(
         "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
+        "role_keep_walks.go",
         "role_lane.go",
         "role_lane_refusal.go",
         "role_pass.go",
@@ -1390,9 +1391,13 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+<<<<<<< 6823daff5cbecb6f745d22e25dfbe1e1fa14cd39
         "role_kept_refused_test.go",
         "role_kept_repeat_test.go",
         "role_kept_unread_test.go",
+=======
+        "role_keep_walks_test.go",
+>>>>>>> 0a94f2b58f7022b28daae9546aae61b0cdb81d74
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",

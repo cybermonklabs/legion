@@ -426,6 +426,17 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	}
 }
 
+func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
+	if walk, walked := walkKeptRoles(ctx, cfg, sweep); walk != nil {
+		sweepWalkedRoles(ctx, cfg, sweep, walk, walked)
+	}
+}
+
+func startSweepingWalks(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
+	startKeptRoleSweep(ctx, cfg)
+	return startKeptRoleWalks(ctx, cfg, interval, phase)
+}
+
 func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	sweepPassEnded(ctx, cfg, newKeptRoleSweep())
 }

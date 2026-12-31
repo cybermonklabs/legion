@@ -13,7 +13,7 @@ import (
 
 const ReconnectRecheck = reconnectRecheck
 
-const LeaderReadTry = leaderReadTry
+var LeaderReadTry = leaderReadTry.again
 
 const (
 	ConnectRetryWait     = connectRetryWait

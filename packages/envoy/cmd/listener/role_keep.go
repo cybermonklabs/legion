@@ -441,12 +441,12 @@ type roleKeepGuards struct {
 	cancel    context.CancelFunc
 	running   inflight
 	awaiting  func()
-	walked    atomic.Pointer[keptCopyWalk]
+	walks     keptWalks
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
 	handovers, cancel := context.WithCancel(context.Background())
-	return &roleKeepGuards{handovers: handovers, cancel: cancel}
+	return &roleKeepGuards{handovers: handovers, cancel: cancel, walks: keptWalks{asked: make(chan struct{}, 1)}}
 }
 
 func (g *roleKeepGuards) keepSearch(lane keptLane, searched bus.KeptSearch) {
@@ -934,6 +934,7 @@ const (
 	roleKeepHolderMoved
 	roleKeepCopyWaits
 	roleKeepDrainFailed
+	roleKeepAwaitsWalk
 )
 
 type roleKeepDrainResult struct {
@@ -943,6 +944,7 @@ type roleKeepDrainResult struct {
 	waiting     uint64
 	unconfirmed bool
 	searched    bus.KeptSearch
+	awaited     *keptWalkAwaited
 }
 
 func roleKeepDrainBackoff(last time.Duration) time.Duration {
@@ -1072,6 +1074,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		result.searched = searched
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained
+			return result, nil
+		}
+		if errors.As(err, &result.awaited) {
+			result.end = roleKeepAwaitsWalk
 			return result, nil
 		}
 		if err != nil {

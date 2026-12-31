@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -164,6 +165,29 @@ func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, wa
 			t.Errorf("listener port %d: %s grew by %g, want %g", l.Port, key, got, want[key])
 		}
 	}
+}
+
+func (p *outcomesProof) deltaWithKeptEnd(t *testing.T, beforeA, beforeB, wantA, end outcomeCounts) {
+	t.Helper()
+	testwait.Until(t, "listener A or B to count the kept copy that it ended: both sweep at one time of the wall clock", func() (string, bool) {
+		a, b := outcomeSnapshot(t, p.a), outcomeSnapshot(t, p.b)
+		var short []string
+		for key, count := range end {
+			if grown := a[key] - beforeA[key] + b[key] - beforeB[key]; grown < count {
+				short = append(short, fmt.Sprintf("%s grew by %g on both listeners together", key, grown))
+			}
+		}
+		return strings.Join(short, "; "), len(short) == 0
+	})
+	letter, wantB := outcomeSeries(outcomeDeadLetter), outcomeCounts{}
+	if outcomeSnapshot(t, p.b)[letter] != beforeB[letter] {
+		wantB = end
+	} else {
+		wantA = maps.Clone(wantA)
+		maps.Copy(wantA, end)
+	}
+	p.delta(t, p.a, beforeA, wantA)
+	p.delta(t, p.b, beforeB, wantB)
 }
 
 func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before outcomeCounts, stand *listenertest.StandIn) int {
@@ -527,7 +551,7 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	senderStand, _ := p.session(t, sender, listenertest.Done)
 	stand, _ := p.session(t, id, listenertest.Nothing)
 	p.beat.drop(id)
-	before := outcomeSnapshot(t, p.a)
+	beforeA, beforeB := outcomeSnapshot(t, p.a), outcomeSnapshot(t, p.b)
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	for i := range 2 {
 		storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), fmt.Sprintf("never answered %d", i))
@@ -556,12 +580,13 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	p.post(t, "/v1/roles/set", map[string]string{"session_id": id, "role": role}, http.StatusOK)
 	dead := senderStand.Next(t)
 	p.settled(t, sender, proofFrameSeq(t, dead))
-	p.delta(t, p.a, before, outcomeCounts{
+	p.deltaWithKeptEnd(t, beforeA, beforeB, outcomeCounts{
 		outcomeSeries(outcomeSent):        float64(stand.Frames() + senderStand.Frames()),
 		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 1),
 		outcomeSeries(outcomeReceived):    1, outcomeSeries(outcomeDone): 1,
-		outcomeSeries(outcomeExpired): 1, expirySeries(expiryKeptHour): 1,
-		outcomeSeries(outcomeDeadLetter): 1, awaitingReceiptMetric: 1,
+		awaitingReceiptMetric: 1,
+	}, outcomeCounts{
+		outcomeSeries(outcomeExpired): 1, expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeDeadLetter): 1,
 	})
 	if replies := stand.Receipts(); replies != 0 {
 		t.Errorf("the silent stand-in answered %d receipts, want none", replies)
@@ -573,7 +598,7 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 	const sender, holder, role = "ses_outcomes_mode_sender", "ses_outcomes_mode_holder", "outcomes-mode"
 	senderStand, _ := p.session(t, sender, listenertest.Done)
 	holderStand, _ := p.session(t, holder, listenertest.Done)
-	before := outcomeSnapshot(t, p.a)
+	beforeA, beforeB := outcomeSnapshot(t, p.a), outcomeSnapshot(t, p.b)
 	p.keep(t, role, map[string]string{
 		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender,
 		"message": "a kept copy requiring an unadvertised delivery mode",
@@ -585,10 +610,10 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 		t.Errorf("the sender's dead letter does not explain the holder's missing delivery mode: %s", dead.Msg.Data)
 	}
 	p.settled(t, sender, proofFrameSeq(t, dead))
-	p.delta(t, p.a, before, outcomeCounts{
+	p.deltaWithKeptEnd(t, beforeA, beforeB, outcomeCounts{
 		outcomeSeries(outcomeSent): float64(senderStand.Frames()), outcomeSeries(outcomeReceived): 1,
-		outcomeSeries(outcomeDone): 1, outcomeSeries(outcomeDeadLetter): 1,
-	})
+		outcomeSeries(outcomeDone): 1,
+	}, outcomeCounts{outcomeSeries(outcomeDeadLetter): 1})
 	if got := holderStand.Frames(); got != 0 {
 		t.Errorf("the holder that lacks the copy's delivery mode received %d frames, want none", got)
 	}

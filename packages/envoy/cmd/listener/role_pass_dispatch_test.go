@@ -851,6 +851,27 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 	}
 }
 
+func TestAnEventHasItsRolesKeptMessagesFarPastTheCursorHandedOverFirst(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	delivery := *rig.deps.delivery
+	delivery.clock, delivery.keptSearchMax = clocktest.TimeoutsAtGiveUp(t, clock.Real()), 1
+	rig.deps.delivery = &delivery
+	startWalksThatOnlyClaimsWake(t, delivery)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	far := []contracts.Envelope{passEvent(passRole), passEvent(passRole)}
+	for _, item := range far {
+		if _, err := keepRoleMessage(delivery, passRole, item, bus.KeepFor(0, item.DedupeKey)); err != nil {
+			t.Fatalf("keep an event as a listener that then stopped: %v", err)
+		}
+	}
+	rig.holdSendClock()
+	next := passEvent(passRole)
+	rig.send(t, passOf(t, passDispatch(), next)).require(t, "the event after the kept ones", http.StatusOK)
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), far[0], far[1], next)
+}
+
 func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
