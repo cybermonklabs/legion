@@ -834,6 +834,8 @@ export function createWorld(
   return { faults, finish, happens, leftByKill, possible }
 }
 
+export const counts = { isWhole: false, plays: 0 }
+
 export async function searchOrders(
   start: Start,
   depth: number,
@@ -857,7 +859,8 @@ export async function searchOrders(
     const judged = new Set<End>()
     for (const end of ENDS) {
       runs += 1
-      if (judged.has(end)) continue
+      if (!counts.isWhole && judged.has(end)) continue
+      counts.plays += 1
       const world = await played(events)
       const isEarly = world.faults.length > 0
       if (!isEarly) {

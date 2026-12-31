@@ -6,7 +6,7 @@ import {
   type MessageWriterOptions,
   type WriterHost,
 } from "../hooks/mod-writer"
-import { type Start, type StartWriter, searchOrders } from "./mod-writer-orders"
+import { counts, ENDS, type Start, type StartWriter, searchOrders } from "./mod-writer-orders"
 
 const DEPTH = 4
 const LAST_BEFORE_TURN_PROMPTS = "2.1.332"
@@ -144,7 +144,9 @@ const SEARCHED: readonly Start[] = [
 test.each(SEARCHED.map((start) => [start.name, start] as const))(
   `every order of up to ${DEPTH} events after %s`,
   async (_, start) => {
+    counts.plays = 0
     const { runs, found } = await searchOrders(start, DEPTH, createMessageWriter)
+    console.log(`COUNT ${start.name}: ${runs} ends judged, ${counts.plays} played`)
     expect(found).toEqual([])
     expect(runs).toBeGreaterThan(100)
   },
@@ -624,4 +626,30 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
 test.each(BROKEN)("the judge finds a writer that %s", async (_, start, says, startWriter) => {
   const { found } = await searchOrders(start, 4, startWriter, (fault) => fault.includes(says), 1)
   expect(found).toEqual([expect.stringContaining(says)])
+})
+
+const isCovered = (line: string, kept: readonly string[]): boolean => {
+  if (kept.includes(line)) return true
+  const at = line.indexOf(": ")
+  const events = line.slice(0, at)
+  const fault = line.slice(at)
+  const end = ENDS.find((each) => events.endsWith(each))
+  if (end === undefined) return false
+  if (end === "the process is killed") return kept.some((each) => each.endsWith(end + fault))
+  return kept.includes(`${events.slice(0, -end.length)}the process goes on${fault}`)
+}
+
+test.each(BROKEN)("the shorter search misses no fault of a writer that %s", async (name, start, _, startWriter) => {
+  const all = async (isWhole: boolean) => {
+    counts.isWhole = isWhole
+    counts.plays = 0
+    const { found } = await searchOrders(start, 3, startWriter, () => true, Number.POSITIVE_INFINITY)
+    counts.isWhole = false
+    return { found, plays: counts.plays }
+  }
+  const whole = await all(true)
+  const kept = await all(false)
+  console.log(`COUNT ${name}: ${whole.found.length} faults in ${whole.plays} plays, ${kept.found.length} in ${kept.plays}`)
+  expect(whole.found.filter((line) => !isCovered(line, kept.found))).toEqual([])
+  expect(whole.found.length).toBeGreaterThan(0)
 })
