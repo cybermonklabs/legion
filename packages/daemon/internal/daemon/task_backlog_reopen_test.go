@@ -10,15 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -402,50 +399,6 @@ func TestTheTodoTakesNothingFromAnOutsideTeamThatTookTheOpenTask(t *testing.T) {
 		if action.Task == backlogReopenTask {
 			t.Fatalf("the stopped team acts on the open task while parked: %+v", action)
 		}
-	}
-}
-
-// scopeGenerationReader answers the native task scope end of each generation it was told drained.
-type scopeGenerationReader struct {
-	*fake.Runtime
-	drained map[uint64]bool
-	asked   []uint64
-}
-
-func (r *scopeGenerationReader) NativeIssuePod(context.Context, string) (string, error) {
-	return "", nil
-}
-
-func (r *scopeGenerationReader) NativeTaskScopeEnd(_ context.Context, _ runtime.Locator, generation uint64, _ *time.Time) (bool, error) {
-	r.asked = append(r.asked, generation)
-	return r.drained[generation], nil
-}
-
-// A launcher drains a generation before it starts the next, and it can prove only its latest: the
-// end of a closed task asks each claim in each Pod for its latest generation only.
-func TestAClosedTaskWaitsOnlyForTheLatestGenerationOfEachClaimInEachPod(t *testing.T) {
-	t.Parallel()
-	r := newIssueRig(t)
-	reader := &scopeGenerationReader{Runtime: r.rt, drained: map[uint64]bool{3: true}}
-	r.sup.deps.Runtime = reader
-	w := &workflowRuntime{bootStore: taskCustodyTestStore(t), projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	worker, err := claim.NewToken("legion", custodyTestIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in := func(pod string, generation uint64) store.SavedTaskLaunch {
-		return store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: generation},
-			Claim: worker, ProcessGeneration: generation, ProcessLocator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker,
-				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "issue-sandbox", PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}}
-	}
-	waiting, err := w.nativeTaskScopeWait(t.Context(), custodyTestIssue, []store.SavedTaskLaunch{in("pod-a", 2), in("pod-a", 3)})
-	if err != nil || waiting != "" || !slices.Equal(reader.asked, []uint64{3}) {
-		t.Fatalf("with generations 2 and 3 in one Pod: waiting %q, %v, asked %v; want only the drained generation 3 asked", waiting, err, reader.asked)
-	}
-	reader.asked = nil
-	waiting, err = w.nativeTaskScopeWait(t.Context(), custodyTestIssue, []store.SavedTaskLaunch{in("pod-a", 2), in("pod-a", 3), in("pod-b", 1)})
-	if err != nil || waiting == "" || !slices.Contains(reader.asked, 1) || slices.Contains(reader.asked, 2) {
-		t.Fatalf("with an undrained generation 1 in another Pod: waiting %q, %v, asked %v; want generation 1 asked, never 2, and a wait", waiting, err, reader.asked)
 	}
 }
 

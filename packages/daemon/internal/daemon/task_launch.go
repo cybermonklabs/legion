@@ -1600,12 +1600,11 @@ func (w *workflowRuntime) reopenAfterRelease(ctx context.Context, snapshot dispa
 	return w.reopenStoppedTasks(ctx, snapshot, team)
 }
 
-// reopenStoppedTasks opens each task of the issue's own team that a stop closed, once the team's
-// agents and the work they left on the task have ended (closedTaskGrantEnded), as R57 sets. The
-// issue may still be stopped: its own team then starts nothing until it runs again (R36), and an
-// eligible team outside the stopped tree may take the open task meanwhile. A grant that an earlier
-// build closed, under a release name Dispatch chose, opens the same way. The daemon names each
-// release it closes itself (taskReleaseID), and a project release opens what it closed.
+// reopenStoppedTasks opens each task of the issue's own team that the issue's stop closed, once the
+// team's agents and the work they left on the task have ended, as R57 sets. The issue may still be
+// stopped: its own team then starts nothing until it runs again (R36), and an eligible team outside
+// the stopped tree may take the open task meanwhile. A task closed for itself, by its architect or a
+// person, or one the workflow import closed, stays closed (closedByTheIssuesStop).
 func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
 	if !snapshot.Open || team == "" {
 		return nil
@@ -1617,6 +1616,13 @@ func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispa
 	for _, slot := range snapshot.Tasks {
 		if slot.ClosedAt == nil || slot.Cancelled || slot.ReleaseRequired || slot.Attempt == "" || slot.TeamRun != team ||
 			slot.ReleaseID != stopTaskReleaseID(snapshot.Issue, slot) && !dispatchNamedRelease(slot.ReleaseID) {
+			continue
+		}
+		stopped, err := w.closedByTheIssuesStop(ctx, snapshot, slot)
+		if err != nil {
+			return err
+		}
+		if !stopped {
 			continue
 		}
 		waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot)
@@ -1653,11 +1659,107 @@ func (w *workflowRuntime) logStoppedTaskKeptClosed(snapshot dispatch.WorkflowSna
 	}
 }
 
-// dispatchNamedRelease reports whether Dispatch chose the release's name: a close that names no
-// release gets a random one. The daemon's own names are name-based (taskReleaseID).
 func dispatchNamedRelease(id string) bool {
 	parsed, err := uuid.Parse(id)
 	return err == nil && parsed.Version() == 4
+}
+
+// closedByTheIssuesStop reports whether the stop of the issue closed the task. This build names the
+// release of each task its stop closes (stopTaskReleaseID). An earlier build closed them under a name
+// Dispatch chose, as Dispatch does for the close of one task by its architect or a person and for a
+// task that stood stopped at the workflow import, so such a release counts only where the issue's own
+// Dispatch log shows the issue held by a stop when the task closed and the import did not close it.
+// The answer for a release never changes, so each is read once.
+func (w *workflowRuntime) closedByTheIssuesStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	if slot.ReleaseID == stopTaskReleaseID(snapshot.Issue, slot) {
+		return true, nil
+	}
+	key := snapshot.Issue + "/" + slot.Key + "/" + slot.ReleaseID
+	if stopped, found := w.stopReleases.Load(key); found {
+		return stopped.(bool), nil
+	}
+	why := ""
+	imported, err := w.importStoppedTask(ctx, snapshot.Issue, slot)
+	if err != nil {
+		return false, err
+	}
+	if imported {
+		why = "the workflow import closed the task, which stood stopped before it"
+	} else {
+		held, err := w.issueHeldAt(ctx, snapshot.Issue, *slot.ClosedAt)
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			why = "the issue's Dispatch log shows no stop holding the issue when the task closed, so the task was closed for itself"
+		}
+	}
+	if why != "" {
+		w.logStoppedTaskKeptClosed(snapshot, slot, why)
+	}
+	w.stopReleases.Store(key, why == "")
+	return why == "", nil
+}
+
+func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.pool, issue)
+	if err != nil || !stage.Imported || len(stage.Payload) == 0 {
+		return false, err
+	}
+	var input dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Payload, &input); err != nil {
+		return false, fmt.Errorf("decode the workflow import of %s: %w", issue, err)
+	}
+	return slices.Contains(input.Stopped, slot.ID) && slices.ContainsFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool {
+		return strings.EqualFold(a.ID, slot.Attempt)
+	}), nil
+}
+
+func (w *workflowRuntime) issueHeldAt(ctx context.Context, issue string, at time.Time) (bool, error) {
+	parked, labeled, closed, notice := false, true, false, false
+	for after := int64(0); ; {
+		page, err := w.dispatch.EventsPage(ctx, issue, after)
+		if err != nil {
+			return false, fmt.Errorf("read the event log of %s for the stop that closed its task: %w", issue, err)
+		}
+		for _, raw := range page.Events {
+			var event struct {
+				Type      string    `json:"type"`
+				CreatedAt time.Time `json:"created_at"`
+				Payload   struct {
+					Status   string     `json:"status"`
+					Labels   *[]string  `json:"labels"`
+					Changed  []string   `json:"changed"`
+					ClosedAt *time.Time `json:"closed_at"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return false, fmt.Errorf("decode an event of %s for the stop that closed its task: %w", issue, err)
+			}
+			if event.CreatedAt.After(at) {
+				return parked || !labeled || closed || notice, nil
+			}
+			switch {
+			case intake.IsIssueEvent(event.Type):
+				if event.Payload.Status != "" {
+					parked = intake.TaskIssueParked(event.Payload.Status)
+				}
+				if event.Payload.Labels != nil {
+					labeled = dispatch.CarriesLegionLabel(*event.Payload.Labels)
+				}
+				closed = event.Type == "issue.closed" || event.Payload.ClosedAt != nil
+				if event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status") && !parked && !closed {
+					notice = false
+				}
+			case event.Type == intake.StopReachedEventType:
+				notice = true
+			}
+		}
+		if !page.More {
+			return parked || !labeled || closed || notice, nil
+		}
+		after = page.Last
+	}
 }
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
@@ -1727,20 +1829,6 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	return local, nil
 }
 
-// closedTaskGrantEnded is the end R57 waits for before a closed task opens again: each agent of the
-// grant has ended (the observed end of each exact launch, and the scope end of an outside launch),
-// and so has the work it left on the task. A native task in its issue's Pod leaves work in its
-// launcher's process scope; where the runtime reads that scope, the scope of the latest generation
-// of each claim in each Pod must have drained, and a Pod that is gone holds none. A launcher drains
-// a generation before it starts the next, and it can prove only the latest. Loss of contact proves
-// no end.
-func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
-	waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot)
-	return err == nil && waiting == "", err
-}
-
-// closedTaskGrantWait names what the closed grant still waits for (closedTaskGrantEnded), or nothing
-// once that end is proved.
 func (w *workflowRuntime) closedTaskGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (string, error) {
 	local, err := w.bootStore.TaskGrantLaunches(ctx, snapshot.Issue, slot.Key, slot.TeamRun)
 	if err != nil {
@@ -1784,30 +1872,22 @@ func (w *workflowRuntime) nativeTaskScopeWait(ctx context.Context, issue string,
 	if !ok {
 		return "", nil
 	}
-	type claimInPod struct {
-		claim claim.Token
-		pod   string
-	}
-	latest := map[claimInPod]store.SavedTaskLaunch{}
+	var native []store.SavedTaskLaunch
 	for _, launch := range local {
 		loc := launch.ProcessLocator
-		if isOutsideTaskLaunch(launch) || launch.ProcessGeneration == 0 || loc == nil || loc.Sandbox == nil ||
-			loc.Sandbox.Container != runtime.IssuePodContainer {
-			continue
-		}
-		key := claimInPod{launch.Claim, loc.Sandbox.Namespace + "/" + loc.Sandbox.Name + "/" + loc.Sandbox.PodUID}
-		if held, found := latest[key]; !found || launch.ProcessGeneration > held.ProcessGeneration {
-			latest[key] = launch
+		if !isOutsideTaskLaunch(launch) && launch.ProcessGeneration != 0 && loc != nil && loc.Sandbox != nil &&
+			loc.Sandbox.Container == runtime.IssuePodContainer {
+			native = append(native, launch)
 		}
 	}
-	if len(latest) == 0 {
+	if len(native) == 0 {
 		return "", nil
 	}
 	scopes, err := w.bootStore.NativeIssueTaskScopes(ctx, w.projectID, issue)
 	if err != nil {
 		return "", err
 	}
-	for _, launch := range latest {
+	for _, launch := range native {
 		var recorded *time.Time
 		for _, scope := range scopes {
 			if scope.Claim == launch.Claim && scope.ProcessGeneration == launch.ProcessGeneration {

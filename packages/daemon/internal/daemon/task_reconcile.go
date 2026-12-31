@@ -1674,10 +1674,11 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 	if err != nil || team == "" {
 		return nil, err
 	}
-	pending, err := q.stopGrantPending(ctx, snapshot, snapshot.Tasks, team)
+	waiting, err := q.stopGrantWait(ctx, snapshot, snapshot.Tasks, team)
 	if err != nil {
 		return nil, err
 	}
+	pending := waiting != ""
 	if pending {
 		q.wakeLifecycleIssue(ctx, snapshot.Issue)
 	}
@@ -1708,26 +1709,29 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 			q.wakeOutsideIssue(key)
 		}
 	}
+	if waiting != "" {
+		return nil, fmt.Errorf("resume of %s waits for its task custody to be released: %s", snapshot.Issue, waiting)
+	}
 	if pending {
 		return nil, fmt.Errorf("resume of %s waits for its task custody to be released", snapshot.Issue)
 	}
 	return sources, nil
 }
 
-func (q *taskIssueQueue) stopGrantPending(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot, team string) (bool, error) {
+func (q *taskIssueQueue) stopGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot, team string) (string, error) {
 	for _, slot := range slots {
 		if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team {
 			continue
 		}
 		if slot.ClosedAt == nil {
-			return true, nil
+			return fmt.Sprintf("task %s is not closed", slot.Key), nil
 		}
-		ended, err := q.work.closedTaskGrantEnded(ctx, snapshot, slot)
-		if err != nil || !ended {
-			return !ended, err
+		waiting, err := q.work.closedTaskGrantWait(ctx, snapshot, slot)
+		if err != nil || waiting != "" {
+			return waiting, err
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
