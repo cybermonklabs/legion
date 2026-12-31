@@ -15,7 +15,7 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
   overPageBoxLimit,
@@ -45,6 +45,7 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
+import { useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
@@ -268,7 +269,7 @@ export function DeclineControl({
   palette?: AskPalette;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const setOpen = onOpenChange;
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,

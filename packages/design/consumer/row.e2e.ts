@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { expectInsideTheWindow, SCHEMES, type Scheme } from "./rows";
+import { expectInsideTheWindow, SCHEMES, type Scheme, windowOfThePage } from "./rows";
 
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
@@ -365,6 +365,7 @@ test("the row keeps its words and first action still when its status changes", a
   for (const scheme of SCHEMES) {
     for (const width of WIDTHS) {
       await openRows(page, width, scheme);
+      await windowOfThePage(page, width);
       const row = page.getByTestId("general-row");
       const words = part(row, "words");
       const action = row.getByRole("button", { name: "Edit requirement" });

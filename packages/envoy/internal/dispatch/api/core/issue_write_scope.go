@@ -16,7 +16,7 @@ import (
 
 type issueWriteScope interface {
 	readProvenSessions(ctx context.Context, tx pgx.Tx, key, project string) (bool, error)
-	lockDependencies(ctx context.Context, tx pgx.Tx, key string, caller ProjectTie, waits IssueWaitsInput, parent string, write treelocks.Write) (*treelocks.Trees, error)
+	lockDependencies(ctx context.Context, tx pgx.Tx, key string, write treelocks.Write) (*treelocks.Trees, error)
 	reachedOwners(ctx context.Context, tx pgx.Tx, key string, reach issueWriteReach) ([]string, error)
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller ProjectTie) error
@@ -42,12 +42,7 @@ func (*loneIssueWrite) readProvenSessions(ctx context.Context, tx pgx.Tx, _, pro
 	return ReadProvenSessionsShared(ctx, tx, project)
 }
 
-func (lone *loneIssueWrite) lockDependencies(
-	ctx context.Context, tx pgx.Tx, _ string, caller ProjectTie, waits IssueWaitsInput, parent string, write treelocks.Write,
-) (*treelocks.Trees, error) {
-	if err := RefuseUnseenDependencies(ctx, tx, caller, waits, parent); err != nil {
-		return nil, err
-	}
+func (lone *loneIssueWrite) lockDependencies(ctx context.Context, tx pgx.Tx, _ string, write treelocks.Write) (*treelocks.Trees, error) {
 	return lone.server.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle)
 }
 
@@ -148,15 +143,13 @@ func (joined *IssueWriteTransaction) readProvenSessions(_ context.Context, _ pgx
 	return on, nil
 }
 
-func (joined *IssueWriteTransaction) lockDependencies(
-	ctx context.Context, _ pgx.Tx, key string, _ ProjectTie, _ IssueWaitsInput, _ string, _ treelocks.Write,
-) (*treelocks.Trees, error) {
+func (joined *IssueWriteTransaction) lockDependencies(ctx context.Context, _ pgx.Tx, key string, write treelocks.Write) (*treelocks.Trees, error) {
 	if joined.Trees != nil {
-		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
+		if held, err := joined.Trees.Covers(ctx, write); err != nil || held {
 			return joined.Trees, err
 		}
 	}
-	return nil, fmt.Errorf("the state write of %s writes %s without the lock of its issue tree", joined.Named, key)
+	return nil, fmt.Errorf("the state write of %s writes %s without the locks of its issue trees", joined.Named, key)
 }
 
 func (*IssueWriteTransaction) reachedOwners(context.Context, pgx.Tx, string, issueWriteReach) ([]string, error) {
