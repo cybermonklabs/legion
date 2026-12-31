@@ -243,29 +243,34 @@ func TestAnInvalidSubscriptionIsADefiniteRefusal(t *testing.T) {
 }
 
 func TestTurnOverAndGrant(t *testing.T) {
-	g := agentsockettest.NewGrantCase(t)
-	c := agentsocket.New(agentsocket.Options{Path: g.Server.Path, Kind: "go-harness"})
-	_, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
-	code(t, err, "turn_over")
-	for _, w := range []agentsocket.Write{{Route: g.Route, Destination: "other"}, {Route: "envoy.publish", Destination: g.Destination}, {Route: g.Route, Destination: g.Destination, Key: "different"}} {
-		_, err := c.PrepareWrite(t.Context(), w)
-		code(t, err, "refused")
-	}
-	for range 2 {
-		allowed, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
-		if err != nil || allowed.Key != g.Key || allowed.Session.Session != agentsessiontest.SessionA {
-			t.Fatalf("prepared write = %+v, %v", allowed, err)
-		}
-		g.Server.Stop()
-		g.Server.Start()
-	}
-	if key := agentsocket.GrantIdempotencyKey(agentsocket.ReplyGrant{Recipient: g.Recipient, Delivery: g.Delivery, Route: g.Route, Destination: g.Destination}); key != g.Key {
-		t.Fatalf("grant key = %s; want %s", key, g.Key)
-	}
-	for _, r := range g.Server.Requests() {
-		if r.Path != "/session" {
-			t.Fatalf("a write reached the socket: %+v", r)
-		}
+	for _, newCase := range []func(testing.TB) agentsockettest.GrantCase{agentsockettest.NewGrantCase, agentsockettest.NewPublishGrantCase} {
+		g := newCase(t)
+		t.Run(g.Route, func(t *testing.T) {
+			c := agentsocket.New(agentsocket.Options{Path: g.Server.Path, Kind: "go-harness"})
+			_, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
+			code(t, err, "turn_over")
+			otherRoute := map[string]string{"envoy.send": "envoy.publish", "envoy.publish": "envoy.send"}[g.Route]
+			for _, w := range []agentsocket.Write{{Route: g.Route, Destination: "other"}, {Route: otherRoute, Destination: g.Destination}, {Route: g.Route, Destination: g.Destination, Key: "different"}} {
+				_, err := c.PrepareWrite(t.Context(), w)
+				code(t, err, "refused")
+			}
+			for range 2 {
+				allowed, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
+				if err != nil || allowed.Key != g.Key || allowed.Session.Session != agentsessiontest.SessionA {
+					t.Fatalf("prepared write = %+v, %v", allowed, err)
+				}
+				g.Server.Stop()
+				g.Server.Start()
+			}
+			if key := agentsocket.GrantIdempotencyKey(agentsocket.ReplyGrant{Recipient: g.Recipient, Delivery: g.Delivery, Route: g.Route, Destination: g.Destination}); key != g.Key {
+				t.Fatalf("grant key = %s; want %s", key, g.Key)
+			}
+			for _, r := range g.Server.Requests() {
+				if r.Path != "/session" {
+					t.Fatalf("a write reached the socket: %+v", r)
+				}
+			}
+		})
 	}
 }
 

@@ -153,13 +153,23 @@ type GrantCase struct {
 	Route, Destination, Key string
 }
 
-// NewGrantCase starts the socket of the grant case.
+// NewGrantCase starts the socket of the grant case for a send to a session.
 func NewGrantCase(t testing.TB) GrantCase {
 	t.Helper()
-	c := GrantCase{Server: New(t), Recipient: "recipient<&>", Delivery: "delivery\u2028one", Route: "envoy.send", Destination: "session-42", Key: "6041bc1025cc00a518507a9545f61e00"}
+	return newGrantCase(t, "envoy.send", "session-42", "6041bc1025cc00a518507a9545f61e00")
+}
+
+// NewPublishGrantCase starts the socket of the grant case for a publish to a topic.
+func NewPublishGrantCase(t testing.TB) GrantCase {
+	t.Helper()
+	return newGrantCase(t, "envoy.publish", "notifications.team.example", "31f28a966ef75fbffc5a48e10b31cd0f")
+}
+
+func newGrantCase(t testing.TB, route, destination, key string) GrantCase {
+	c := GrantCase{Server: New(t), Recipient: "recipient<&>", Delivery: "delivery\u2028one", Route: route, Destination: destination, Key: key}
 	c.Server.Script(http.MethodGet, "/session",
 		Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`},
-		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"envoy.send","destination":"session-42"}`))
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"`+route+`","destination":"`+destination+`"}`))
 	return c
 }
 
