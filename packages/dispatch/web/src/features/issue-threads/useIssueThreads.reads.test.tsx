@@ -50,6 +50,7 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { useInboxAskRead } from "../inbox/inbox-open-timing";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
@@ -629,6 +630,91 @@ test("a handoff's address opens it from the list, or from its own record when th
   });
   expect(open(own.id)).toMatchObject({ handoff: { id: own.id }, kind: "handoff" });
   expect(open(other.id)).toEqual({ issueKey: "CORE-2", kind: "elsewhere", thread: other.id });
+});
+
+test("an ask's address read is the pane's read of the ask, a read the pane already holds stays, and a refused read gives the pane nothing", async () => {
+  const base = askBody as unknown as AskRead;
+  const readOf = (id: string, question = base.ask.question): AskRead => ({
+    ...base,
+    ask: { ...base.ask, id, issue_key: ISSUE.key, question },
+  });
+  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+  answerRequests(
+    http.get("/api/v1/comments/:id", absent),
+    http.get("/api/v1/issues/:key/messages/:id", absent),
+    http.get("/api/v1/handoffs/:id", absent)
+  );
+  const getAsk = spyOn(api, "getAsk").mockImplementation((id: string) =>
+    id === "refused-ask"
+      ? Promise.reject(new ApiError(403, { error: "forbidden" }))
+      : Promise.resolve(readOf(id))
+  );
+  try {
+    const client = seededClient({});
+    const held = readOf("held-ask", "The pane's own read, newer than the address read");
+    client.setQueryData(askThreadQuery("held-ask").queryKey, held);
+    const open = (id: string) =>
+      renderHook(() => useIssueThread(ISSUE, id, undefined), within(client)).result;
+
+    const found = open("found-ask");
+    await waitFor(() => expect(found.current).toMatchObject({ kind: "row" }));
+    expect(client.getQueryData(askThreadQuery("found-ask").queryKey)).toEqual(readOf("found-ask"));
+
+    const kept = open("held-ask");
+    await waitFor(() => expect(kept.current).toMatchObject({ kind: "row" }));
+    expect(client.getQueryData(askThreadQuery("held-ask").queryKey)).toBe(held);
+
+    const refused = open("refused-ask");
+    await waitFor(() => expect(refused.current).toEqual({ kind: "missing" }));
+    expect(client.getQueryState(askThreadQuery("refused-ask").queryKey)).toBeUndefined();
+    expect(getAsk.mock.calls.map(([id]) => id)).toEqual(["found-ask", "held-ask", "refused-ask"]);
+  } finally {
+    getAsk.mockRestore();
+  }
+});
+
+test("an ask's pane that opens while the address read is out takes that read, and reads the ask itself when the address read is refused", async () => {
+  const base = askBody as unknown as AskRead;
+  const readOf = (id: string): AskRead => ({
+    ...base,
+    ask: { ...base.ask, id, issue_key: ISSUE.key },
+  });
+  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+  answerRequests(
+    http.get("/api/v1/comments/:id", absent),
+    http.get("/api/v1/issues/:key/messages/:id", absent),
+    http.get("/api/v1/handoffs/:id", absent)
+  );
+  const out = new Map<string, PromiseWithResolvers<AskRead>>();
+  const calls: string[] = [];
+  const getAsk = spyOn(api, "getAsk").mockImplementation((id: string) => {
+    calls.push(id);
+    const held = out.get(id);
+    out.delete(id);
+    return held?.promise ?? Promise.resolve(readOf(id));
+  });
+  try {
+    const client = seededClient({});
+    const paneOf = (id: string) => {
+      renderHook(() => useIssueThread(ISSUE, id, undefined), within(client));
+      return renderHook(() => useInboxAskRead(id).thread, within(client)).result;
+    };
+    const joined = Promise.withResolvers<AskRead>();
+    out.set("joined-ask", joined);
+    const joinedPane = paneOf("joined-ask");
+    joined.resolve(readOf("joined-ask"));
+    await waitFor(() => expect(joinedPane.current.data).toEqual(readOf("joined-ask")));
+    expect(calls).toEqual(["joined-ask"]);
+
+    const refused = Promise.withResolvers<AskRead>();
+    out.set("refused-ask", refused);
+    const refusedPane = paneOf("refused-ask");
+    refused.reject(new ApiError(403, { error: "forbidden" }));
+    await waitFor(() => expect(refusedPane.current.data).toEqual(readOf("refused-ask")));
+    expect(calls).toEqual(["joined-ask", "refused-ask", "refused-ask"]);
+  } finally {
+    getAsk.mockRestore();
+  }
 });
 
 test("at column width, Escape from New thread's composer gives the focus back to New thread", async () => {

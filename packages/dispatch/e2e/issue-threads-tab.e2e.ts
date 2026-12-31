@@ -3092,6 +3092,124 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
   }
 });
 
+const FIRST_PANE_HEAD = `(() => {
+  window.firstPaneHead = null;
+  const drawn = "#issue-threads-panel [data-testid='inbox-pane'] [data-ask-head-controls]";
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (window.firstPaneHead !== null || !(node instanceof Element)) continue;
+        const controls = node.matches(drawn) ? node : node.querySelector(drawn);
+        if (controls === null) continue;
+        const card = controls.closest("article");
+        window.firstPaneHead = {
+          card: card?.hasAttribute("data-ask-card") ? "ask" : card?.hasAttribute("data-inbox-thread-card") ? "thread" : "none",
+          snooze: controls.closest("[data-ask-card-head]")?.querySelector("[data-inbox-snooze]") != null,
+        };
+      }
+    }
+  }).observe(document, { childList: true, subtree: true });
+})();`;
+
+async function holdUntil(
+  page: Page,
+  held: (path: string) => boolean,
+  answered: (path: string) => boolean
+) {
+  const landed = page.waitForResponse((response) => answered(new URL(response.url()).pathname));
+  landed.catch(() => undefined);
+  await page.route(
+    (url) => held(url.pathname),
+    async (route) => {
+      await landed;
+      await route.continue();
+    }
+  );
+}
+
+// SLOW(>=2s): it opens the ask by its address twice, once with its read answered before the issue's lists and once after them.
+test("an ask opened by its address in the Threads tab is read once, whether its lists come before or after its read, and its own card with Snooze is the first card the pane draws", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const question = "Ship the atomic checkpoint writer today, after the nightly build?";
+  const ask = await createAsk(seeded.key, { question }, asSession());
+  const askRead = `/api/v1/asks/${ask.id}`;
+  const lists = [`/api/v1/issues/${seeded.key}/asks`, "/api/v1/me/replies"];
+  for (const order of ["read first", "lists first"] as const) {
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await page.addInitScript(FIRST_PANE_HEAD);
+      const reads: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "GET") reads.push(new URL(request.url()).pathname);
+      });
+      if (order === "read first") {
+        await holdUntil(
+          page,
+          (path) => path === askRead,
+          (path) => path === "/api/v2/me/inbox"
+        );
+        await holdUntil(
+          page,
+          (path) => lists.includes(path),
+          (path) => path === askRead
+        );
+      } else {
+        await holdUntil(
+          page,
+          (path) => path === askRead,
+          (path) => path === lists[0]
+        );
+      }
+      await page.goto(threadsAt(seeded.key, ask.id));
+      await expect(
+        pane(page).locator(
+          `article[data-ask-card="${ask.id}"] [data-ask-card-head] [data-inbox-snooze]`
+        )
+      ).toBeVisible();
+      expect(
+        reads.filter((path) => path === askRead),
+        `the ask's reads, ${order}`
+      ).toHaveLength(1);
+      if (order === "read first") {
+        expect(
+          await page.evaluate(
+            () => (window as unknown as { firstPaneHead: unknown }).firstPaneHead
+          ),
+          "the first card the pane draws"
+        ).toEqual({ card: "ask", snooze: true });
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
+test("a comment thread opened by its address in the Threads tab is read once", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "GET") reads.push(new URL(request.url()).pathname);
+    });
+    await page.goto(threadsAt(seeded.key, seeded.note));
+    await expect(
+      page.locator("#issue-threads-panel").getByRole("button", { exact: true, name: "Pin" })
+    ).toBeVisible();
+    expect(reads.filter((path) => path === `/api/v1/comments/${seeded.note}`)).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it opens two threads and comes back to the first after its comment is deleted.
 test("a reply typed in a thread whose comment is then deleted is kept, says the comment was deleted, and Discard my draft drops it", async ({
   browser,

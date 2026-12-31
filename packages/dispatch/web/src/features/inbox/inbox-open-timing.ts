@@ -1,9 +1,10 @@
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
 import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
+import type { AskRead } from "../../api/types";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -13,6 +14,7 @@ import {
   type NamedInboxPress,
 } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { askQuery } from "../refs/reference-target";
 
 export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
@@ -151,12 +153,23 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   };
 }
 
+function askReadInFlight(client: QueryClient, threadId: string): Promise<AskRead> | undefined {
+  if (client.getQueryData(askThreadQuery(threadId).queryKey) !== undefined) return undefined;
+  const read = client
+    .getQueryCache()
+    .find<AskRead>({ exact: true, queryKey: askQuery(threadId).queryKey });
+  return read?.state.fetchStatus === "fetching" ? read.fetch() : undefined;
+}
+
 export function useInboxAskRead(threadId: string) {
   const options = askThreadQuery(threadId);
   const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
   const thread = useQuery({
     ...options,
-    queryFn: () => read((press) => api.getAsk(threadId, press)),
+    queryFn: ({ client }) => {
+      const own = () => read((press) => api.getAsk(threadId, press));
+      return askReadInFlight(client, threadId)?.catch(own) ?? own();
+    },
   });
   return { open, thread };
 }

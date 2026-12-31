@@ -1,6 +1,7 @@
 import {
   hashKey,
   infiniteQueryOptions,
+  type QueryClient,
   type QueryKey,
   replaceEqualDeep,
   useInfiniteQuery,
@@ -12,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
 import {
+  askThreadQuery,
   handoffQuery,
   handoffsQuery,
   inboxQuery,
@@ -732,6 +734,13 @@ function placed(
     : { kind: "held", thread: found.thread };
 }
 
+async function lookedUpAsk(client: QueryClient, id: string) {
+  const read = await api.getAsk(id);
+  const pane = askThreadQuery(read.ask.id).queryKey;
+  if (client.getQueryData(pane) === undefined) client.setQueryData(pane, read);
+  return read;
+}
+
 export function useIssueThread(
   issue: IssueOfThreads,
   id: string | undefined,
@@ -740,7 +749,12 @@ export function useIssueThread(
   const look = id !== undefined && listed === undefined;
   const [ask, comment, message, handoff] = useQueries({
     queries: [
-      { ...askQuery(id), enabled: look, retry: false },
+      {
+        ...askQuery(id),
+        enabled: look,
+        queryFn: ({ client }) => lookedUpAsk(client, id ?? ""),
+        retry: false,
+      },
       { ...commentQuery(id), enabled: look, retry: false },
       { ...messageQuery(issue.key, id), enabled: look, retry: false },
       { ...handoffQuery(id ?? ""), enabled: look, retry: false },
