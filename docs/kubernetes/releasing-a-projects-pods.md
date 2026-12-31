@@ -162,6 +162,7 @@ A claim that failed during the release, or that another end left queued first, n
 When the release recorded a detail for a claim, such as a stop that was not stored in time, the line appends that detail in parentheses after those words.
 When the release could not read the claims at its end, each claim's line says that how the claim stands is not known, and names the error.
 When it read the claims but not which of them the next boot starts, each line keeps how its claim ended, and the line of each claim the release stopped says whether the next boot starts it is not known, and names the error.
+Where it could not read the next start of one root architect alone, as where Dispatch has not caught up with the architect's issue, only that architect's line says so, and names the error.
 The command exits 0 once the release finished and left no Sandbox of the project.
 It exits 1 when the release left a Sandbox, stopped short, or was ended by a boot before it finished, when the daemon refused, and when `--wait` ended first, which it says.
 By default `--wait` is the release's bound plus 30 minutes once the daemon answers with a release, and `--bound` plus 30 minutes (30 minutes with no `--bound`) before the daemon answers and for a dry run.
