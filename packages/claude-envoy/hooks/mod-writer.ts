@@ -58,6 +58,8 @@ const UNSAVED: MessageResult = {
 
 const ENDED: MessageResult = { ...UNSAVED }
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const ROW_REFUSED: MessageResult = { as: "row", deny: "Claude Code refused the message's row" }
 
 const STATUS_OF_AN_ENDED_SESSION: MessageResult = {
@@ -311,11 +313,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       "attributionToken" | "message" | "recordName" | "sessionId"
     >,
   ): WriteName => {
-    const session = sessionId ?? options.sessionId()
+    const session = (takesOut("mod-names-key") ? undefined : sessionId) ?? options.sessionId()
     if (message.kind === "person" && attributionToken !== undefined) {
       return { ...recordedName(session, eventId, message.messageId), token: attributionToken }
     }
-    if (recordName === undefined) return { key: eventId, session: sessionId, isRecorded: false }
+    if (recordName === undefined) {
+      const stored = takesOut("mod-names-stored-key") ? undefined : sessionId
+      return { key: eventId, session: stored, isRecorded: false }
+    }
     const id = message.kind === "card" ? message.dispatchMessageId : undefined
     return {
       ...recordedName(session, eventId, id, recordName),

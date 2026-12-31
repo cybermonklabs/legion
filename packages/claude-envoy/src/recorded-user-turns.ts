@@ -54,6 +54,8 @@ import type {
 
 export const PICTURES_TIMEOUT_MS = 20_000
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const LATE_ROW_MS = 2_000
 
 export function commandStillRunning(command: string): string {
@@ -387,7 +389,7 @@ export function createRecordedUserTurns<Effort>(
             let late: AbortSignal | undefined
             const stillTaken = (): void => {
               checked()
-              if (taker?.isGivenUp !== true) return
+              if (taker?.isGivenUp !== true || takesOut("waits-for-the-gone")) return
               late ??= AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
               if (late.aborted) {
                 throw new ModRequestGoneError(
@@ -541,7 +543,9 @@ export function createRecordedUserTurns<Effort>(
                 if (error instanceof NoteRefused && attempted) {
                   await runtime.attemptRefused(identity)
                 }
-                const mayBeWritten = attempted || named !== undefined
+                const mayBeWritten =
+                  (attempted && !takesOut("attempt-not-unsure")) ||
+                  (named !== undefined && !takesOut("name-not-unsure"))
                 if (mayBeWritten && error instanceof ModRequestGoneError) {
                   runtime.mayHaveShown(identity)
                 }
