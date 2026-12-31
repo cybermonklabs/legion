@@ -333,13 +333,9 @@ func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
 }
 
-// newBroker is the broker that the server and migrate append through. The commands that a person
-// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
-// event with no mark.
 func newBroker(boot bootConfig) *events.Broker {
-	broker := events.NewBroker()
-	if boot.RecipientsAtCommit {
-		broker.RecordRecipients()
+	if boot.RecipientsByLookup {
+		return events.NewBroker().LeaveRecipients()
 	}
-	return broker
+	return events.NewBroker()
 }
