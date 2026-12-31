@@ -265,6 +265,8 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		{name: "a push after a whole read, then a commit of an unread delivery", writes: []string{headWithoutCommits, read, pushed, listedDelivery}, hidden: true},
 		{name: "a push after a whole read, then a linked citation of an unread delivery", writes: []string{uncreditedHead, read, pushed, deliveryThatCites}, linked: true, hidden: true},
 		{name: "a linked citation of an unread delivery, then a whole read", writes: []string{uncreditedHead, deliveryThatCites, read}, linked: true},
+		{name: "a linked citation of a delivery beside a head, then its deletion", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted}, linked: true, hidden: true},
+		{name: "a linked citation of a delivery beside a head, then its deletion and a whole read", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted, read}, linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

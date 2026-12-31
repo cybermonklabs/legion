@@ -61,6 +61,7 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
                 ) k(key)
                 order by k.key
             ),
+            'own_cited_issues', coalesce(d.attribution_cited_issues, '{}'::text[]),
             'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0
                 and not exists (select from public.pull_request_items s
                     where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `

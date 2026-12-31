@@ -320,7 +320,7 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 }
 
 // TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo sends an event while GitHub gives no commits. A reader without
-// HIDE does not see the pull request whose body names an issue of HIDE, or cites a GitHub issue that one links. The event of
+// HIDE does not see the pull request whose body names an issue of HIDE, or cites a GitHub issue that one links later. The event of
 // a body without either, whose commits are read, shows it again.
 func TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo(t *testing.T) {
 	t.Parallel()
@@ -339,8 +339,6 @@ func TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d", tc.name, status), func(t *testing.T) {
 				t.Parallel()
 				p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
-				p.link(t, hiddenIssue, cited)
-				p.drain(t)
 				action := "opened"
 				if tc.edited {
 					p.event(t, action)
@@ -353,6 +351,8 @@ func TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo(t *testing.T) {
 				if !tc.edited {
 					p.recordRun(t, unreadRemovalNumber)
 				}
+				p.link(t, hiddenIssue, cited)
+				p.drain(t)
 				p.requireHidden(t, "without its commits", true)
 				var keys, issues []string
 				if err := p.pool.QueryRow(p.ctx, `select own_issue_keys, own_cited_issues from pull_request_items where repo = $1 and number = $2`,

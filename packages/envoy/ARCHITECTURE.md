@@ -902,7 +902,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Until then, a pull request that cites a GitHub issue which an issue links counts as unread too, also where its own words chose its issue.
   Until the head that stands was read whole, neither a push, nor another list of its commits, nor the deletion of a row takes back a key that the row stored.
   The item takes over such a key (`own_issue_keys`), and the whole read clears it there.
-  It takes over in the same way what each read that is not whole names and cites (`own_issue_keys`, `own_cited_issues`).
+  It takes over in the same way the GitHub issues that a deleted delivery row cites, and what each read that is not whole names and cites (`own_issue_keys`, `own_cited_issues`).
   A read of every commit is whole, also one through a fork.
   The digest of a head that was read through a fork leaves out the title and the body, so it shows no change of them.
   A read that is not whole therefore compares what the title and the body name and cite with the stored words, and where they differ the item names the commit as owed (`keepReadWords`).
