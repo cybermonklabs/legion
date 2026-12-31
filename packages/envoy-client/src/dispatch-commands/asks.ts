@@ -45,6 +45,7 @@ import {
   type ToolArguments,
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
+import { comparedByMeaning } from "./meaning-check";
 import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
@@ -386,11 +387,25 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       : resolved === undefined
         ? issueTopic(issue())
         : documentTopic(resolved.artifact);
-  const checkLines = relatedCheckLines(ask.advice?.suggestions, {
-    project: resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, ""),
+  const asked = waitsOnPerson(ask);
+  const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
+  const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
+  const advice = await comparedByMeaning(
+    context,
+    {
+      line: askedLine,
+      project,
+      issue: ask.issue_key,
+      document: resolved?.artifact.id,
+      checked: { text: ask.question },
+    },
+    ask.advice
+  );
+  const checkLines = relatedCheckLines(advice?.suggestions, {
+    project,
     text: stringArg(args, "question"),
     linkBase,
-    answers: await previousAnswers(client, ask.advice?.suggestions),
+    answers: await previousAnswers(client, advice?.suggestions),
   });
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
@@ -399,11 +414,10 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       legionRunsIssue: await legionRunsPostedIssue(client, input.tool, ask.issue_key, ask.advice),
     })
   );
-  const asked = waitsOnPerson(ask);
   return withWriteRecipients(
     {
       text: [
-        `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        askedLine,
         ...notComparedLines(ask),
         ...checkLines,
         DECISION_SUPPORT_LINE,
@@ -414,7 +428,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
         ...(ask.under === undefined ? {} : { under: ask.under }),
-        ...(ask.advice === undefined ? {} : { advice: ask.advice }),
+        ...(advice === undefined ? {} : { advice }),
       },
     },
     ask
