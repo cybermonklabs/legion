@@ -227,10 +227,10 @@ func putMillis(b []byte, v int64) {
 }
 
 func runRosterFront(args []string) error {
-	fs := newCommandFlagSet("roster-front", flag.ExitOnError)
+	fs := flag.NewFlagSet("roster-front", flag.ExitOnError)
 	listen := fs.String("listen", "", "the address the front listens on, host:port (required)")
 	upstream := fs.String("upstream", "", "the listener's base URL, such as http://127.0.0.1:<the stack's listener port> (required)")
-	pad := fs.Int("pad", listSeedSizes().Sessions, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones, ses-list-00000 onward as loadgen seed-lists names them, up to this count (default the list seed's roster size)")
+	pad := fs.Int("pad", listSeedSizes().Sessions, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones up to this count (default the list seed's roster size)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

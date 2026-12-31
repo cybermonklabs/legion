@@ -839,7 +839,7 @@ func parseOutageCores(s string) (low, high float64, err error) {
 }
 
 func runCodepaths(args []string) error {
-	fs := newCommandFlagSet("codepaths", flag.ExitOnError)
+	fs := flag.NewFlagSet("codepaths", flag.ExitOnError)
 	step := fs.String("step", "", "the replay step directory; each file flag defaults to its file there")
 	cpuPath := fs.String("cpu", "", "the window's CPU profile (default <step>/cpu.pprof)")
 	heapStartPath := fs.String("heap-start", "", "the heap profile at the window's start (default <step>/heap-start.pprof)")
@@ -852,9 +852,11 @@ func runCodepaths(args []string) error {
 	windowOffset := fs.Duration("window-offset", 0, "how long after 22:55 the replay's window starts, in whole minutes")
 	notesPath := fs.String("residual-notes", "", "a markdown file whose list lines are what the replay does not reproduce")
 	out := fs.String("out", "", "the directory that receives CODEPATHS.md and codepaths.json (required)")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
+		fs.PrintDefaults()
 	}
+	_ = fs.Parse(args)
 	if *out == "" || fs.NArg() != 0 {
 		fs.Usage()
 		return fmt.Errorf("name -out, and no argument")
