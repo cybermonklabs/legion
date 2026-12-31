@@ -34,7 +34,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 			('tied', 'carol@example.com'), ('tied', 'alice@example.com'), ('tied-reached-private', 'alice@example.com'),
 			('tied-listed-unseen', 'alice@example.com'), ('tied-used-private', 'alice@example.com');
 		insert into session_reached_projects (session_id, project_key) values
-			('written-reached-private', 'PRIV'), ('tied-reached-private', 'PRIV');
+			('written-reached-private', 'PRIV'), ('tied-reached-private', 'PRIV'), ('reached-public', 'PUB');
 		insert into agent_sessions (id, project_key, target_project_keys) values
 			('used-public', 'PUB', '{PUB}'), ('used-nowhere', null, '{}'), ('placed-private', 'PRIV', '{}'),
 			('used-private', 'PUB', '{PUB,PRIV}'), ('written-used-private', 'PUB', '{PRIV}'), ('tied-used-private', null, '{PRIV}');
@@ -55,7 +55,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed",
 		"written-used-private", "written-reached-private", "written-listed-unseen", longest, tooLong,
 		"tied", "tied-reached-private", "tied-listed-unseen", "tied-used-private",
-		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone"}
+		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone", "reached-public"}
 	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
 	content := `select id from unnest($1::text[]) as roster(id) where ` + SessionContentClause("id", "$2")
 	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {

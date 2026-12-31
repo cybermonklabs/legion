@@ -314,8 +314,12 @@ func SessionClause(sessionExpr, viewerParam string) string {
 // It compares ids by their bytes (collate "C"). The database's own collation makes each comparison
 // slower, and a roster of thousands of ids makes several for each id and table. The indexes
 // session_projects_session_bytes, agent_sessions_id_bytes and session_reached_projects_session_bytes
-// answer it. Only an id with no other record is looked for in session_owners, so that lookup keeps
-// the collation of session_owners_pair, which it needs: by bytes it would read the table for each id.
+// answer it. session_owners has no index by bytes, so its lookup keeps the collation of
+// session_owners_pair: by bytes it would read the table for each id.
+//
+// rosterIDs holds the ids as one value that PostgreSQL reads once, before the tables. The plan for
+// the ids at hand is then the plan for any others, so PostgreSQL keeps it (blockNodesAddressed in
+// refs/graph.go).
 var RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id collate "C" as id from unnest($1::text[]) as roster(id)
