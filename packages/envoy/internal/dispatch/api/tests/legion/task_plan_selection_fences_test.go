@@ -112,7 +112,7 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 			map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
 		apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
 			map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
-		state := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan task of "+rig.Issue.Key,
+		state := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan task of "+rig.Issue.Key,
 			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 		if state.PlanCustody == nil || !state.PlanCustody.Ready {
 			t.Fatalf("the plan task of %s is missing or unready: %+v", rig.Issue.Key, state.PlanCustody)
@@ -136,7 +136,7 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 	apitest.WantStatus(t, "the child's architect selects its plan", relay(child, childAttempt, childArchitect, 1, f1, f2), http.StatusOK)
 	selected := func(rig testserver.TaskWorkflowRig) string {
 		t.Helper()
-		state := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
+		state := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
 			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 		if state.Plan == nil {
 			t.Fatalf("%s has no selected plan", rig.Issue.Key)
