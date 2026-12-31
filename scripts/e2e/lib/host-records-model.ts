@@ -2,7 +2,22 @@ import { randomUUID } from "node:crypto";
 import { envoyCall } from "./host-records-envoy-call";
 import { type Json, record, text } from "./host-records-runtime";
 
+/** Words of the request in which Claude Code asks for the summary that a compaction puts in place of the conversation. */
+export const COMPACTING = "create a detailed summary";
+const WINDOW_TOKENS = 180_000;
+const MARKED = /HOST-RECORDS-[a-z0-9-]*?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+
 export class Model {
+  /** A prompt that names one of these gets an answer whose usage fills the context window. */
+  readonly fillsTheWindow = new Set<string>();
+  /** Whether the summary of a compaction names each marked text that the conversation held, as a real one would. */
+  namesInItsSummary = false;
+  /** A prompt that names one of these is refused as longer than the context window. A compaction of it is not. */
+  readonly overflows = new Set<string>();
+  /** Whether a request for the summary of a compaction is refused, while every other request is answered. */
+  refusesCompactions = false;
+  /** The status that each request gets in place of an answer, as from an overloaded provider. */
+  refusal: number | undefined;
   readonly requests: Json[] = [];
   readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   private readonly silent = new Set<string>();
@@ -42,9 +57,19 @@ export class Model {
             bytes: Buffer.byteLength(body),
           });
         else {
-          const seen = { at, input };
+          const seen: Json = { at, input };
+          request.signal.addEventListener("abort", () => {
+            seen.abortedAt = Date.now();
+          });
           this.requests.push(seen);
           record(evidence, seen);
+        }
+        if (this.refusal !== undefined) {
+          const type = this.refusal === 529 ? "overloaded_error" : "invalid_request_error";
+          return Response.json(
+            { type: "error", error: { type, message: "The stand-in refuses this request" } },
+            { status: this.refusal }
+          );
         }
         const messages: Json[] = input.messages ?? [];
         const isToolResult = (message: Json | undefined) =>
@@ -56,6 +81,25 @@ export class Model {
           .find((message: Json) => message.role === "user" && !isToolResult(message));
         const words = text(last?.content);
         const asked = text(prompt?.content);
+        if (this.refusesCompactions && words.includes(COMPACTING))
+          return Response.json(
+            {
+              type: "error",
+              error: { type: "invalid_request_error", message: "The stand-in refuses to summarize" },
+            },
+            { status: 400 }
+          );
+        if (!words.includes(COMPACTING) && [...this.overflows].some((each) => words.includes(each)))
+          return Response.json(
+            {
+              type: "error",
+              error: {
+                type: "invalid_request_error",
+                message: "prompt is too long: 210000 tokens > 200000 maximum",
+              },
+            },
+            { status: 400 }
+          );
         const [marker = "", hold] =
           [...this.held].find(([each]) =>
             this.shells.has(each)
@@ -95,8 +139,14 @@ export class Model {
           words
         )?.[1];
         if (side !== undefined) this.questions.push(side);
+        const named =
+          this.namesInItsSummary && words.includes(COMPACTING)
+            ? new Set(JSON.stringify(messages).match(MARKED) ?? [])
+            : [];
         const reply =
-          side === undefined ? "HOST-RECORDS-MODEL-ACK" : `HOST-RECORDS-SIDE-ANSWER-${side}`;
+          side === undefined
+            ? ["HOST-RECORDS-MODEL-ACK", ...named].join(" ")
+            : `HOST-RECORDS-SIDE-ANSWER-${side}`;
         const toolId = `toolu_${randomUUID()}`;
         const toolInput = shellTool
           ? {
@@ -116,7 +166,12 @@ export class Model {
           role: "assistant",
           model: input.model,
           stop_sequence: null,
-          usage: { input_tokens: 10, output_tokens: 5 },
+          usage: {
+            input_tokens: [...this.fillsTheWindow].some((each) => words.includes(each))
+              ? WINDOW_TOKENS
+              : 10,
+            output_tokens: 5,
+          },
         };
         if (input.stream !== true) {
           if (hold) await hold.promise;
@@ -176,15 +231,18 @@ export class Model {
       this.summarized = false;
     };
   }
+  /** A shell command that leaves `mark` here once for each run, and ends only when `mark` is not held. */
   command(mark: string): string {
     return `curl -fsS ${this.url}/shell/${mark}`;
   }
   ran(mark: string): number {
     return this.runs.filter((run) => run === mark).length;
   }
+  /** How often the side question `HOST-RECORDS-SIDE:<mark>` was put to this model. */
   asked(mark: string): number {
     return this.questions.filter((question) => question === mark).length;
   }
+  /** Keeps the shell command of `marker` from its end, and holds no request of the model that names it. */
   holdShell(marker: string): void {
     this.shells.add(marker);
     this.hold(marker);
@@ -193,10 +251,12 @@ export class Model {
   hold(marker: string): void {
     this.held.set(marker, Promise.withResolvers<void>());
   }
+  /** Holds a matching response before its first event, so that the turn has no answer at all until `release`. */
   holdSilently(marker: string): void {
     this.silent.add(marker);
     this.hold(marker);
   }
+  /** Holds a turn whose prompt names `marker` once the model has called a tool in it. */
   holdAfterWork(marker: string): void {
     this.working.add(marker);
     this.hold(marker);
