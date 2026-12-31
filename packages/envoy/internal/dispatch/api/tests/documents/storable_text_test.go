@@ -152,8 +152,8 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	}{
 		{"create project: name", nulRequest{method: http.MethodPost, target: "/api/v1/projects", body: map[string]any{"key": "NUL", "name": nulText}}, "name"},
 		{"mint agent token: name", nulRequest{method: http.MethodPost, target: "/api/v1/me/agent-tokens", body: map[string]any{"name": nulText}}, "name"},
-		{"set default repository: repo", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/default-repository", body: map[string]any{"repo": nulText}}, "repo"},
-		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
+		{"set default repository: default_repository", nulRequest{method: http.MethodPatch, target: "/api/v2/projects/TEST", body: map[string]any{"default_repository": nulText}}, "default_repository"},
+		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v2/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
 
 		{"create issue: title", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": nulText}}, "title"},
 		{"create issue: spec", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": "Spec with a NUL", "spec": nulText}}, "spec"},
