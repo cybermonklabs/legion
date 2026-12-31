@@ -296,9 +296,6 @@ func callerWrites() map[string]callerRequest {
 			return callerSend{target: "/api/v1/projects/" + key + path, body: body(t, tour, key)}
 		}
 	}
-	add("PUT /api/v1/projects/{key}/default-repository", project("/default-repository", func(*testing.T, *testserver.RouteTour, string) any {
-		return map[string]any{"repo": "acme/" + strings.ToLower(uuid.NewString()[:8])}
-	}))
 	add("PUT /api/v1/projects/{key}/gated-steps", project("/gated-steps", func(*testing.T, *testserver.RouteTour, string) any {
 		return map[string]any{"steps": []string{"spec"}}
 	}))

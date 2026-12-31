@@ -1928,7 +1928,6 @@ readonly -a openapi_listed_gains=(
   'settings|DELETE /api/v1/projects/{key}/legion/daemon'
   'settings|PUT /api/v2/projects/{key}/legion/daemon'
   'settings|DELETE /api/v2/projects/{key}/legion/daemon'
-  'settings|PUT /api/v1/projects/{key}/default-repository'
   'settings|PUT /api/v2/settings/delivery'
   'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'

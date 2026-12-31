@@ -232,7 +232,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var changedRepo *string
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
+		event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
