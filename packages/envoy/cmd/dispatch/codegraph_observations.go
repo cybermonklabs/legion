@@ -41,12 +41,23 @@ func (b *codegraphBackend) Head(ctx context.Context, source codegraphsched.Sourc
 	}
 	repository, err := github.Repository(read, token, owner, name)
 	if err != nil {
-		return "", err
+		return "", redactCodegraphRead(grant, token, err)
 	}
 	if source.RepositoryID <= 0 || repository.ID != source.RepositoryID || !strings.EqualFold(repository.FullName, owner+"/"+name) {
 		return "", fmt.Errorf("GitHub repository %s (ID %d) does not match source %s (ID %d)", repository.FullName, repository.ID, source.Repo, source.RepositoryID)
 	}
-	return github.Branch(read, token, owner, name, source.DefaultBranch)
+	head, err := github.Branch(read, token, owner, name, source.DefaultBranch)
+	return head, redactCodegraphRead(grant, token, err)
+}
+
+func redactCodegraphRead(grant *brokertokens.Grant, token string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if grant == nil {
+		grant = &brokertokens.Grant{Placeholder: token}
+	}
+	return errors.New(grant.Redact(err.Error()))
 }
 
 // airlockGrant is the grant a read of repo goes out with, or nil when the scheduler reads with the

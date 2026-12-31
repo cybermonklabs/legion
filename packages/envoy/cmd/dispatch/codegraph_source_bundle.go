@@ -117,7 +117,7 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 		defer cancel()
 		repository, err := b.airlock.github.Repository(brokertokens.WithGrant(read, *grant), grant.Placeholder, owner, repo)
 		if err != nil {
-			return nil, fmt.Errorf("read the repository ID of %s through the airlock proxy: %w", request.Source.Repo, err)
+			return nil, fmt.Errorf("read the repository ID of %s through the airlock proxy: %w", request.Source.Repo, redactCodegraphRead(grant, "", err))
 		}
 		if repository.ID != request.Source.RepositoryID {
 			return nil, fmt.Errorf("%w: GitHub names repository ID %d, expected %d", codegraphsched.ErrJobRefused, repository.ID, request.Source.RepositoryID)

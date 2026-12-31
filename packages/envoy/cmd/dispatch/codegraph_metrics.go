@@ -171,12 +171,14 @@ func (b *codegraphBackend) readLag(ctx context.Context, source codegraphsched.So
 		base = strings.TrimRight(b.githubURL, "/") + "/"
 	}
 	if grant != nil {
-		return lag.NewClientWithTransport(grant.Placeholder, base, b.airlock.transport).
+		behind, err := lag.NewClientWithTransport(grant.Placeholder, base, b.airlock.transport).
 			Behind(brokertokens.WithGrant(read, *grant), source.Repo, source.DefaultBranch, commit, now)
+		return behind, redactCodegraphRead(grant, "", err)
 	}
 	token, err := b.repositoryToken(read, owner, name)
 	if err != nil {
 		return 0, err
 	}
-	return lag.NewClientForURL(token, base).Behind(read, source.Repo, source.DefaultBranch, commit, now)
+	behind, err := lag.NewClientForURL(token, base).Behind(read, source.Repo, source.DefaultBranch, commit, now)
+	return behind, redactCodegraphRead(nil, token, err)
 }
