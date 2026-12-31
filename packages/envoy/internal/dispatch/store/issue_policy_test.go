@@ -61,7 +61,7 @@ func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
 		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
 	})
 	seedIssuePolicy(t, system)
-	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
+	execScript(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)

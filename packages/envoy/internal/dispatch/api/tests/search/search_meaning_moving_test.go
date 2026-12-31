@@ -226,7 +226,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 	const (
 		detach   = `alter table public.meaning_vectors detach partition public.meaning_vectors_p_vault`
 		loseIt   = `select pg_terminate_backend(pg_backend_pid())`
-		waitLong = `select pg_advisory_xact_lock(7302)`
+		waitLong = `select public.reader_lock_wait()`
 	)
 	f := testserver.SeedProjectAccess(t, true)
 	deps := api.ServerDepsForTest(f.Served)
@@ -236,6 +236,8 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
+	apitest.SeedExec(t, f.Database, "a read that waits for the lock", `create function public.reader_lock_wait() returns void
+		language plpgsql as $$ begin perform pg_advisory_xact_lock(7302); end $$`)
 	ensure := func(t *testing.T) {
 		t.Helper()
 		if err := f.Database.EnsureMeaningVectorPartitions(t.Context()); err != nil {

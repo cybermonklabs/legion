@@ -80,7 +80,7 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		`update pg_class set reltuples = -1, relpages = 0, relallvisible = 0, relallfrozen = 0
 			where relnamespace = 'public'::regnamespace and relkind in ('r', 'i')`,
 	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+		if err := storetest.RunScript(t.Context(), database.Pool, statement); err != nil {
 			t.Fatalf("clear the statistics: %v", err)
 		}
 	}

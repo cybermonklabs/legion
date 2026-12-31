@@ -204,7 +204,7 @@ func TestRankKeysAreTakenOnceEachInKeyOrder(t *testing.T) {
 				ctx, cancel := context.WithCancel(testwait.Context(t))
 				defer cancel()
 				waiter := begin(t, database)
-				pid := waiter.Conn().PgConn().PID()
+				pid := store.BackendPID(waiter)
 				done := make(chan error, 1)
 				exited := make(chan struct{})
 				go func() {

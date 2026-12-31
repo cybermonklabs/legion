@@ -176,7 +176,7 @@ func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err := pgx.BeginTxFunc(ctx, m.S.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := m.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.Message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err

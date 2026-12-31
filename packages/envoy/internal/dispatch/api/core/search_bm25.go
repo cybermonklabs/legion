@@ -808,8 +808,8 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 	batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&matched)
 	})
-	if reset != "" {
-		store.QueueExec(batch, "set the capped count's settings back", reset)
+	for _, setting := range reset {
+		store.QueueExec(batch, "set the capped count's settings back", setting)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
@@ -1038,8 +1038,6 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	return read, nil
 }
 
-const searchBM25BroadenedSavepoint = "search_broadened_read"
-
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParameters, broadened searchEngine, first searchBM25Read, deadline time.Time) (searchBM25Read, error) {
@@ -1058,22 +1056,26 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 		}
 		matched, bound = counted, min(half, deadline.Sub(boundClock.Now()))
 	}
-	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened, matched)
+	if _, err := savepoint.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
+		return searchBM25Read{path: first.path}, err
+	}
+	read, _, err := readBM25As(ctx, savepoint, parameters, broadened, matched)
 	if err != nil {
 		if !SearchStatementEnded(err) || ctx.Err() != nil || bound < half {
 			return read, err
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return searchBM25Read{path: first.path}, err
 		}
 		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", SearchTraceOf(ctx).RecordID(),
 			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.LogKey)
 		return first, nil
 	}
-	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+	if err := savepoint.Commit(ctx); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	if len(read.ids) == 0 {

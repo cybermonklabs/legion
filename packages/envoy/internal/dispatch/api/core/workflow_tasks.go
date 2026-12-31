@@ -36,7 +36,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 	if err != nil {
 		return answer, err
 	}
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
 		if err != nil {
 			return err

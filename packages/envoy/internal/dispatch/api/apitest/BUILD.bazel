@@ -334,6 +334,7 @@ go_library(
         "login_check.go",
         "lone_cr_identifier_writes.go",
         "maintenance.go",
+        "mark_cost_measure.go",
         "markdown_round_trip.go",
         "me_inbox.go",
         "me_threads_v2.go",
