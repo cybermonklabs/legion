@@ -383,6 +383,23 @@ describe("pullWaits", () => {
     ]);
   });
 
+  test("a failed run of an older push that ends after a newer push does not stop the wait to merge", () => {
+    const record = pull({
+      state: "MERGED",
+      mergedAt: t(80),
+      closedAt: t(80),
+      commits: {
+        totalCount: 2,
+        nodes: [commit("a1", [suite(0, 50, "FAILURE")]), commit("b2", [suite(10, 15, "SUCCESS")])],
+      },
+      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [review(20, "APPROVED")] },
+    });
+    expect(phases(record)).toEqual([
+      ["review", ms(0), ms(20)],
+      ["approved", ms(20), ms(80)],
+    ]);
+  });
+
   test("each wait names the pull request by its title", () => {
     const record = pull({
       commits: { totalCount: 1, nodes: [commit("a1", [suite(1, 9, "FAILURE")])] },
