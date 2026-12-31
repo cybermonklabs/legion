@@ -212,9 +212,12 @@ func TestWhatTheControllerEndsStaysEndedOnCodex(t *testing.T) {
 				pass(time.Hour)
 				r.worksOn()
 				all := strings.Join(r.prompts(), "\n") + "\n"
+				left := false // The subagent ended. Only what it leaves running then is a job of the agent.
 				ended := slices.ContainsFunc(lines, func(l recorded) bool {
+					state, _ := l.Update["state"].(map[string]any)
+					left = left || state["state"] == "idle"
 					row, _ := json.Marshal(l.Row)
-					return strings.Contains(string(row), `"exit_code":0`)
+					return (l.From == "" || left) && strings.Contains(string(row), `"exit_code":0`)
 				})
 				if got := strings.Count(all, "ended with exit code 0"); got > 1 || (got == 1) != ended {
 					t.Errorf("the command ended: %t, and its result came %d times: %q", ended, got, r.prompts())
