@@ -131,6 +131,7 @@ Each concern goes through one module (paths under `web/src/`):
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
   A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
+  A press that only reads (`useReadPress`) ends with the promise of its read, answered or not.
   A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
@@ -171,7 +172,7 @@ Each concern goes through one module (paths under `web/src/`):
 ## Page design
 
 - Give each screen one primary element and place the surrounding controls after it.
-  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.

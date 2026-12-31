@@ -70,6 +70,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -530,12 +531,7 @@ export function ProofDocument({
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
       ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
-  const { define, popover: definition } = useDocumentDefine(
-    root,
-    definePlace,
-    blockAsks,
-    defineRetryKey
-  );
+  const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -1390,7 +1386,7 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
       )}
