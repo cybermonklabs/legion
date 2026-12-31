@@ -236,13 +236,14 @@ func (h slowWarningHandler) Handle(ctx context.Context, r slog.Record) error {
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
 // (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
-// after it. This root was stopped before it ever had a slot, so a snapshot reload does not hand over
-// that todo: recoverTaskRootReopen reads no history for it. So when the listing cannot read the
-// root's event log, the issue reconcile must decide the root again, and when the issue worker cannot
-// read the stored todo back, the same event must be offered again: each once the paced retry is due
-// (runIssueReconciliation), with no other listing. The queue forgets the issue before the failed
-// replay is kept, so the test waits until the retry is owed. The root resumes once, and the late
-// notifications change nothing. The control has no failed read.
+// after it. A root stopped before it ever had a handout gets no todo from a snapshot reload:
+// recoverTaskRootReopen reads no history for it. So when the listing cannot read the root's event
+// log, the issue reconcile must decide the root again, and when the issue worker cannot read the
+// stored todo back, the same event must be offered again: each once the paced retry is due
+// (runIssueReconciliation), with no other listing. A root that had a handout resumes the same way.
+// The queue forgets the issue before the failed replay is kept, so the test waits until the retry is
+// owed, or has run already. The root resumes once, and the late notifications change nothing. The
+// controls have no failed read.
 func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -285,8 +286,12 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			rig.pass(t)
 			queue := rig.w.taskIssues
 			if tc.history+tc.read > 0 {
-				testwait.Eventually(t, "the failed read of "+backlogStopRoot+" to be owed to the paced retry", func() bool {
-					return queue.owesRetry() || rig.w.owesIssueReconcile()
+				testwait.Eventually(t, "the failed read of "+backlogStopRoot+" to be owed to the paced retry, or retried already", func() bool {
+					if queue.owesRetry() || rig.w.owesIssueReconcile() {
+						return true
+					}
+					now := readIssue(t, rig.w.pool, backlogStopRoot)
+					return failing.failures() == tc.history+tc.read && now.StoppedBy == "" && now.Generation == stopped.Generation+1
 				})
 			}
 			for due := 0; queue.owesRetry() || rig.w.owesIssueReconcile(); due++ {
@@ -320,9 +325,9 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 // tree and its record names a parent (ACME-2, newXPRig), so a listing takes it through the child
 // block of reconcileTaskAdmission, not the root block, which wants no parent on either side. A listing
 // that reads it at todo past a later edit, while the stop holds, must leave the person's todo to its
-// own event (listingHoldsStoppedTodo): the root resumes once, at its next generation, re-admitted by
-// that todo, and the late notifications change nothing. The control takes the notifications with no
-// listing before them.
+// own event (listingHoldsStoppedTodo) and hand that event to the issue worker: the root resumes once,
+// at its next generation, re-admitted by that todo, before the notifications arrive, and the late
+// notifications change nothing. The control takes the notifications with no listing before them.
 func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -341,6 +346,17 @@ func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *test
 			edit := r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": "retitled in Dispatch", "status": "todo",
 				"rank": "Y", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"title"}, "parent": xpParent})
 			edit.Lifecycle = false
+			resumedOnce := func(when string) {
+				t.Helper()
+				got := r.issue()
+				readmission := got.Readmitted()
+				if got.StoppedBy != "" || got.Generation != r.stopped.Generation+1 || readmission == nil || readmission.Seq != todo.Revision {
+					t.Fatalf("%s, a root with the parent %s in its record, %s, with its person's todo at %d and an edit at %d, stands at %s/%s, "+
+						"cursor %d, generation %d (stopped at %d), stopped by %q, re-admitted by %+v; want it resumed once by its own todo, at generation %d",
+						xpRoot, xpParent, when, todo.Revision, edit.Revision, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, r.stopped.Generation,
+						got.StoppedBy, readmission, r.stopped.Generation+1)
+				}
+			}
 			if listed {
 				summaries, err := r.board.ListIssues(t.Context(), "LEGION", nil)
 				if err != nil {
@@ -351,17 +367,11 @@ func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *test
 				}
 				(&gcRig{t: t, queue: r.queue}).settle()
 				r.pass()
+				resumedOnce("after a listing past both and before their notifications")
 			}
 			r.read(todo)
 			r.read(edit)
-			got := r.issue()
-			readmission := got.Readmitted()
-			if got.StoppedBy != "" || got.Generation != r.stopped.Generation+1 || readmission == nil || readmission.Seq != todo.Revision {
-				t.Fatalf("%s, a root with the parent %s in its record, after its person's todo at %d and an edit at %d (listing first: %t) stands at %s/%s, "+
-					"cursor %d, generation %d (stopped at %d), stopped by %q, re-admitted by %+v; want it resumed once by its own todo, at generation %d",
-					xpRoot, xpParent, todo.Revision, edit.Revision, listed, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, r.stopped.Generation,
-					got.StoppedBy, readmission, r.stopped.Generation+1)
-			}
+			resumedOnce("after the notifications")
 		})
 	}
 }
