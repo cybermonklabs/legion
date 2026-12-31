@@ -274,6 +274,84 @@ module wayALossNearOrders {
         and rsGapsOf("s2") == Set() and SESSIONS.forall(s => rsNeverHeld(s) == Set()))
 
 
+  run rsNamedLossSignedOrder = rsRowNamesLost.expect(NamedLossSigned and bkt.sign)
+  run rsNamedLossUnsignedOrder = rsRowNamesLost.expect(not(NamedLossSigned) and not(bkt.sign))
+
+
+
+
+
+
+
+
+  val rsNamedUntold: bool = rsNoStop and rsNoGaps and GapOnce and NoRepeat and bkt.pseq == 3 and ent(3).kind == "list"
+    and rsNeverHeld("s1") == Set() and rsNeverHeld("s2").size() == 1
+    and mbox.copies.exists(c => c.logId == log.id and c.seq <= bkt.pseq and ghost.cut.contains(c.uid))
+  action rsLostToList: bool = logCut(2).then(rewrite("s2"))
+  action rsPassesList: bool = rsHandled("r2", "s1").then(rsHandled("r2", "s2")).then(wk("r2"))
+
+
+  action rsLedBeforeWrite: bool = rsCopiedFirst.then(r2Takes).then(rsLostToList).then(rsPassesList)
+  run rsLedBeforeWriteSignedOrder = rsLedBeforeWrite.expect(rsLossSigned)
+  run rsLedBeforeWriteUnseenOrder = rsLedBeforeWrite.expect(rsNamedUntold)
+
+
+  action rsLedAfterWrite: bool =
+    rsCopiedFirst.then(r2Takes).then(writeRow("r2", "s1")).then(rsLostToList).then(rsPassesList)
+  run rsLedAfterWriteSignedOrder = rsLedAfterWrite.expect(rsLossSigned)
+  run rsLedAfterWriteUnseenOrder = rsLedAfterWrite.expect(rsNamedUntold)
+
+
+  action rsStaleTakeover: bool =
+    rsCopiedFirst.then(rsLostToList).then(pause("r1")).then(rsTakesStale("r2")).then(rsPassesList)
+  run rsStaleTakeoverSignedOrder = rsStaleTakeover.expect(rsLossSigned)
+  run rsStaleTakeoverUnseenOrder = rsStaleTakeover.expect(rsNamedUntold)
+
+
+
+  action rsCopyOnItsWay: bool =
+    rsListsPassed("cutTwice").then(publish("B")).then(rsPass("s1")).then(pushAny).then(r2Takes)
+
+  action rsLatePassed: bool = rsCopyOnItsWay.then(rsLostToList).then(rsPassesList).then(storeAny)
+  val rsSignedAtThree: bool = AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 3
+  run rsLateAfterLossSignedOrder = rsLatePassed.then(followTail("r2")).expect(rsSignedAtThree)
+  run rsLateAfterLossUnseenOrder =
+    rsLatePassed.then(followTail("r2")).then(if (bkt.sign) unchangedAll else wk("r2")).expect(rsNamedUntold)
+
+
+  action rsLateBeforeLoss: bool =
+    rsCopyOnItsWay.then(storeAny).then(followTail("r2")).then(writeRow("r2", "s1")).then(rsLostToList)
+      .then(rsPassesList)
+  run rsLateBeforeLossSignedOrder = rsLateBeforeLoss.expect(rsLossSigned)
+  run rsLateBeforeLossUnseenOrder = rsLateBeforeLoss.expect(rsNamedUntold)
+
+
+  action rsLateNextOwner: bool =
+    rsLatePassed.then(secondTakeover).then(if (bkt.sign) unchangedAll else wk("r1"))
+  run rsLateNextOwnerSignedOrder = rsLateNextOwner.expect(rsSignedAtThree and NamedLossSigned)
+  run rsLateNextOwnerUnseenOrder = rsLateNextOwner.expect(rsNamedUntold and not(NamedLossSigned))
+
+
+
+
+
+  action rsPlaceLostAfterCopy: bool =
+    pause("r1").then(rsPlaceGone).then(takeover("r2")).then(rsNewOwnerRound).then(rsNewOwnerRound)
+  action rsLowerThenCopied: bool =
+    rsCopiedFirst.then(rsLostToList).then(publish("B")).then(rsPass("s2")).then(rsCopy("s2"))
+  val rsPlaceLossUntold: bool = rsNoStop and rsNoGaps and GapOnce and NoRepeat and bkt.pseq == 4 and ghost.alerts == 1
+    and rsNeverHeld("s1") == Set() and rsNeverHeld("s2").size() == 1
+  action rsNewestNamesLost: bool = rsLowerThenCopied.then(rsPlaceLostAfterCopy)
+  run rsPlaceLossNamedSignedOrder =
+    rsNewestNamesLost.expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq < 3 and ghost.alerts == 1)
+  run rsPlaceLossNamedUnseenOrder = rsNewestNamesLost.expect(rsPlaceLossUntold and not(NamedLossSigned))
+
+
+  run rsPlaceLossOlderCopyLimitOrder =
+    rsLowerThenCopied.then(rsCopy("s1")).then(rsPlaceLostAfterCopy).expect(rsPlaceLossUntold and NamedLossSigned)
+
+
+
 
 
 
@@ -333,7 +411,12 @@ module wayALossNearOrders {
 
   action rsLostAtPlace: bool =
     rsLostListRead.then(wk("r1")).then(rsNextCopied).then(r2Takes)
-      .then(rsHandledIfAny("r2", "s1")).then(rsHandledIfAny("r2", "s2")).then(wk("r2"))
+      .then(if (bkt.sign) unchangedAll else
+        rsHandledIfAny("r2", "s1").then(rsHandledIfAny("r2", "s2")).then(wk("r2")))
+
+  run rsLostAtPlaceTakeoverOrder =
+    rsLostListRead.then(wk("r1")).then(rsNextCopied).then(r2Takes)
+      .expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 3)
   run rsLostAtPlaceSignedOrder =
     rsLostAtPlace.expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 3 and rsNoGaps)
   run rsLostAtPlaceUnseenOrder = rsLostAtPlace.expect(rsUnseenAt(4) and rsNoGaps)
@@ -347,4 +430,57 @@ module wayALossNearOrders {
 
   run rsNumberLeftEmptySignedOrder =
     rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(wk("r1")).expect(rsLossSigned)
+}
+
+
+
+
+
+module wayALossNearOldLog {
+  import wayA.* from "./way_a"
+  import wayARuns.* from "./way_a"
+  import wayAReadService.* from "./way_a"
+
+
+  action rsReplaced(k: int): bool =
+    rsListsPassed("oldLog").then(rsNextForBoth("B")).then(rsNextForBoth("B")).then(wk("r1"))
+      .then(logRestore(k)).then(reconnect("r2")).then(readIds("r2")).then(r2Takes)
+  action rsThreeNew: bool = publish("B").then(publish("B")).then(publish("B"))
+  action rsBothOnce: bool = rsHandled("r2", "s1").then(rsHandled("r2", "s2"))
+
+  action rsListStands: bool =
+    rsReplaced(2).then(rsThreeNew).then(rsBothOnce).then(rsBothOnce).then(rsBothOnce).then(wk("r2"))
+
+  action rsListReturns(s: str): bool =
+    val q = log.last + 1
+    val e = rsListAgain(s)
+    all {
+      allowed("rewrite"), rsTaken(s),
+      log' = { ...log, last: q, ents: log.ents.put(q, e) }, env' = { ...spend("rewrite"), uid: e.uid },
+      rs' = { ...rs, copies: rs.copies.set(s, rsCopyNow(s, q, e)) },
+      mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost,
+      backup' = backup, rsg' = rsg, ses' = ses, priv' = priv,
+    }
+
+  action rsListArrives: bool =
+    rsReplaced(0).then(all { SESSIONS.forall(s => nodes.get("r2").key.get(s).mlog == 1), unchangedAll })
+      .then(rsListReturns("s1")).then(rsListReturns("s2")).then(rsThreeNew)
+      .then(rsBothOnce).then(rsBothOnce).then(rsBothOnce).then(rsBothOnce).then(rsBothOnce).then(wk("r2"))
+
+  def rsNewCopies(s: str): Set[Copy] = copiesOf(s).filter(c => c.logId == 2 and c.gapTo == 0)
+  def rsEachGets(numbers: Set[int]): bool = log.id == 2 and bkt.plog == 2 and bkt.pseq == 5 and Order and NoRepeat
+    and not(bkt.sign) and SESSIONS.forall(s =>
+      rsNewCopies(s).size() == numbers.size() and rsNewCopies(s).map(c => c.seq) == numbers)
+
+
+  val rsOldLogKept: bool = rsEachGets(Set(3, 4, 5)) and AtLeastOnce and rsNoGaps
+  val rsOldLogSilent: bool = rsEachGets(Set(5)) and not(AtLeastOnce) and rsNoGaps
+  val rsOldLogTold: bool = rsEachGets(Set(5)) and AtLeastOnce and GapEntryCaused and GapOnce and SESSIONS.forall(s =>
+    rsGapsOf(s).map(c => (c.forLog, c.gapTo, c.forUid)) == Set((2, 3, ent(3).uid), (2, 4, ent(4).uid)))
+  run rsListStandsKeptOrder = rsListStands.expect(rsOldLogKept)
+  run rsListStandsSilentOrder = rsListStands.expect(rsOldLogSilent)
+  run rsListStandsToldOrder = rsListStands.expect(rsOldLogTold)
+  run rsListArrivesKeptOrder = rsListArrives.expect(rsOldLogKept)
+  run rsListArrivesSilentOrder = rsListArrives.expect(rsOldLogSilent)
+  run rsListArrivesToldOrder = rsListArrives.expect(rsOldLogTold)
 }

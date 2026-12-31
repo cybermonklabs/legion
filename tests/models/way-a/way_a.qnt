@@ -94,7 +94,13 @@ module wayA {
 
 
 
+
+
   pure val LEAD_LOOK = "off"
+
+
+
+  pure val LATE_COPIES_COUNT = false
   pure val KEPT_FORMS = Set("top-copy", "top-copy-once")
   pure val OLD_LEAD_FORMS = Set("old-lead", "each-copy", "own-copy", "gap-copy").union(KEPT_FORMS)
 
@@ -260,13 +266,15 @@ module wayA {
 
 
 
+
+
   type Rep = {
     role: str, paused: bool, conn: int, end: int, late: int, up: bool, idRead: bool, rev: int, knownLog: int,
     knownMbox: int, lk: bool, lpriv: bool, lat: int,
     sc: str -> int, lst: str -> Entry, key: str -> Key, krev: str -> int, pend: str -> Pend, dirty: Set[str], mseen: int,
     fpos: int, funtil: int, rowNum: str -> int, gto: str -> int,
     mine: str -> Row, mineKey: str -> Key, refusedRows: Set[str], placed: int, read: int -> int, looked: bool,
-    goodLead: int, goodNum: int, kept: Set[(int, int, int)], tailFrom: int,
+    goodLead: int, goodNum: int, kept: Set[(int, int, int)], tailFrom: int, namedLead: int, placeless: bool,
     cmp: Set[str], owe: Set[str], readE: str -> int, readPlace: int, readBegan: (int, int),
   }
 
@@ -552,6 +560,7 @@ module wayA {
 
 
 
+
   type Ghost = {
     due: int -> Set[str], topic: int -> str, firstSeen: (str, int) -> List[int], repeats: Set[(str, int, int)],
     leaks: Set[(str, int)], lateStores: Set[(str, int)], refused: (str, str) -> int, alerts: int, takeoverAt: int,
@@ -561,7 +570,7 @@ module wayA {
     atBucketLoss: Set[int], looked: Set[(str, int, int)], beganNew: bool, noGapDue: Set[int],
     pageMiss: Set[str], lostUnread: Set[(int, int)], rowsHeld: str -> Set[Key], rowBackAt: int,
     placeShown: bool, signPlace: int, readAgain: Set[int],
-    silent: Set[(str, int)], taken: Set[(str, str)], runGaps: Set[(str, str)],
+    silent: Set[(str, int)], taken: Set[(str, str)], runGaps: Set[(str, str)], namedUnsigned: bool,
   }
 
 
@@ -804,7 +813,10 @@ module wayA {
 
     else if (p == "cutTwice")
       Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1,
-        "copyLoss" -> 2)
+        "copyLoss" -> 2, "placeLoss" -> 1)
+
+    else if (p == "oldLog")
+      Map("publish" -> 5, "rewrite" -> 2, "logRestore" -> 1, "pause" -> 1, "takeover" -> 1)
 
     else if (p == "closeCases") Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "close" -> 1)
     else if (p == "gapCases")
@@ -915,7 +927,7 @@ module wayA {
       pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: 0, fpos: 0, funtil: -1, rowNum: SESSIONS.mapBy(s => 0),
       gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0, read: Map(), looked: false,
-      goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0,
+      goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
       cmp: Set(), owe: Set(), readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
     }
     all {
@@ -948,6 +960,7 @@ module wayA {
         atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => Set()), rowBackAt: -1,
         placeShown: false, signPlace: -1, readAgain: Set(), silent: Set(), taken: Set(), runGaps: Set(),
+        namedUnsigned: false,
         refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
       },
     }
@@ -993,7 +1006,7 @@ module wayA {
       rowNum: SESSIONS.mapBy(s => if (s == "s1") n else 0), gto: SESSIONS.mapBy(s => 0), cmp: Set(), owe: Set(),
       readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
       mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: n + 1,
-      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0,
+      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
     }
     val r1 = if (pub) {
       ...rep, role: "owner", sc: SESSIONS.mapBy(s => 5), key: SESSIONS.mapBy(s => if (s == "s1") k3 else ZERO),
@@ -1036,7 +1049,7 @@ module wayA {
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => if (s == "s1") (if (renew) Set(k1, k2, k3) else Set(k1, k2)) else Set()),
         rowBackAt: if (aged or pub) 2 else -1,
         silent: Set(), refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
-        taken: Set(), runGaps: Set(),
+        taken: Set(), runGaps: Set(), namedUnsigned: false,
       },
     }
 
@@ -1088,7 +1101,7 @@ module wayA {
       readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
       mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
       placed: if (began) 4 else if (empty) 0 else 3,
-      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0,
+      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
     }
     val r1 = if (began) {
       ...rep, role: "owner", sc: SESSIONS.mapBy(s => 5), lst: SESSIONS.mapBy(s => if (s == "s1") ents.get(4) else NOLIST),
@@ -1141,7 +1154,7 @@ module wayA {
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => if (s == "s1" and began) Set(k4)
           else if (s == "s1" and p == "rowRestored") Set(k1) else Set()), rowBackAt: -1,
         silent: Set(), refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
-        taken: Set(), runGaps: Set(),
+        taken: Set(), runGaps: Set(), namedUnsigned: false,
       },
     }
 
@@ -1859,6 +1872,11 @@ module wayA {
 
 
 
+  def rsUnderLog(k: Key, l: Entry): Key =
+    if (FAULT == "row-number-from-old-log" and l != NOLIST) { ...k, mlog: log.id } else k
+
+
+
 
 
 
@@ -1874,12 +1892,14 @@ module wayA {
       gto: SESSIONS.mapBy(s => if (FAULT == "rule-at-gap-only") 0
         else if (bkt.plog == 0 and FAULT == "gap-after-bucket-loss") max2(rule.get(s)._2, start + 1)
         else rule.get(s)._2),
-      key: ks, krev: bkt.krev,
+      key: SESSIONS.mapBy(s => rsUnderLog(ks.get(s), lsts.get(s))), krev: bkt.krev,
       pend: SESSIONS.mapBy(s => IDLE),
       dirty: SESSIONS.filter(s => ks.get(s).num != bkt.keys.get(s).num),
       rowNum: SESSIONS.mapBy(s => bkt.keys.get(s).num), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: start, read: rsReadAtStart(start), looked: false,
-      goodLead: 0, goodNum: start, tailFrom: bkt.m,
+
+      goodLead: 0, goodNum: start, tailFrom: if (bkt.plog == 0) mbox.last else bkt.m, placeless: bkt.plog == 0,
+      namedLead: if (rsLooks and LEAD_LOOK == "gap-copy") log.lead.id else 0,
       kept: rsKept(if (bkt.hi.seq > 0) Set((bkt.hi.logId, bkt.hi.seq, bkt.hi.t)) else Set(),
         if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))),
       mseen: max2(bkt.m, if (FAULT == "no-tail-read") bkt.m else mbox.last),
@@ -1919,8 +1939,11 @@ module wayA {
       else if (logChanged) {
         ...seen, sc: starts,
         lst: SESSIONS.mapBy(s => again.get(s)._1), gto: SESSIONS.mapBy(s => again.get(s)._2),
+        key: SESSIONS.mapBy(s => rsUnderLog(me.key.get(s), again.get(s)._1)),
         mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
         read: rsReadTo(place), looked: false, goodLead: 0, goodNum: min2(me.goodNum, place),
+
+        namedLead: if (me.namedLead == 0) 0 else log.lead.id,
       }
       else seen
     all {
@@ -1972,14 +1995,29 @@ module wayA {
 
 
 
+
+
+
+
   def rsNamedAbove(from: int, cs: Set[Copy]): Set[(int, int)] =
     val rows = SESSIONS.map(s => bkt.keys.get(s)).filter(k => k.muid > 0 and present(k.mlog))
       .map(k => (k.mseq, utime(k.muid)))
-    val copies = cs.filter(c => c.seq > 0 and present(c.logId)).map(c => (c.seq, stime(c)))
-    rows.union(copies).filter(x => x._1 > from)
+    val copies = cs.filter(c => c.seq > 0 and present(c.logId) and (c.seq > from or LATE_COPIES_COUNT))
+      .map(c => (c.seq, stime(c)))
+    rows.filter(x => x._1 > from).union(copies)
       .union(if (present(bkt.hi.logId) and bkt.hi.seq > 0 and bkt.hi.seq >= from) Set((bkt.hi.seq, bkt.hi.t))
         else Set())
-  def rsNumberLost(x: (int, int)): bool = endLost(Set(), { ...NOREC, logId: log.id, seq: x._1, t: x._2 })
+
+  def rsTailCopies(newest: bool): Set[Copy] = mbox.copies.filter(c =>
+    c.at > bkt.m and not(hidden(c)) and (not(newest) or c.at == natsLast(c.sess)))
+
+
+  def rsStaleAt(n: int, stale: bool): bool = stale and log.lead.lost.keys().contains(n)
+  def rsLogUid(n: int, stale: bool): int = if (rsStaleAt(n, stale)) log.lead.lost.get(n).uid
+    else if (n >= log.first and n <= log.last) ent(n).uid else 0
+  def rsNumberLost(x: (int, int), stale: bool): bool =
+    if (rsStaleAt(x._1, stale)) utime(log.lead.lost.get(x._1).uid) != x._2
+    else endLost(Set(), { ...NOREC, logId: log.id, seq: x._1, t: x._2 })
 
 
   def rsRowListGone(from: int): bool =
@@ -1987,18 +2025,39 @@ module wayA {
 
 
   pure val HIGHEST_ONLY = Set("look-highest-only", "compare-as-place-moves").contains(FAULT)
-  def rsNamedLost(from: int, cs: Set[Copy]): bool =
+  def rsNamedLost(from: int, cs: Set[Copy], stale: bool): bool =
     val named = rsNamedAbove(from, cs)
     val top = maxOf(named.map(x => x._1))
-    named.exists(x => (not(HIGHEST_ONLY) or x._1 == top) and rsNumberLost(x))
-      or (rsRowListGone(from) and (not(HIGHEST_ONLY) or named == Set()))
+    named.exists(x => (not(HIGHEST_ONLY) or x._1 == top) and rsNumberLost(x, stale))
+      or (not(stale) and rsRowListGone(from) and (not(HIGHEST_ONLY) or named == Set()))
+
+
+
+
+  def rsCountsRead(me: Rep, from: int, cs: Set[Copy], stale: bool): Rep =
+    val lists = max2(from + 1, log.first).to(log.last).filter(q =>
+      ent(q).kind == "list" and SESSIONS.exists(s => bkt.keys.get(s).e == ent(q).uid)).map(q => (q, utime(ent(q).uid)))
+    val h = maxOf(rsNamedAbove(from, cs).union(lists)
+      .filter(x => x._1 > from and rsLogUid(x._1, stale) > 0 and utime(rsLogUid(x._1, stale)) == x._2).map(x => x._1))
+    if (h == 0 or FAULT == "next-look-from-own-reads") me
+    else { ...rsNotesRead(me, h, rsLogUid(h, stale)), goodNum: max2(me.goodNum, h) }
+
+
+
+  def rsCompared(me: Rep): bool = me.namedLead == 0 or me.namedLead == log.lead.id
+
+
+  def rsNamedTruth(from: int): bool = rsPlaceTaken or rsRowListGone(from)
+    or SESSIONS.exists(s => bkt.keys.get(s).mlog == log.id and bkt.keys.get(s).mseq > from
+      and ghost.cut.contains(bkt.keys.get(s).muid))
+    or rsTailCopies(bkt.plog == 0).exists(c => c.logId == log.id and ghost.cut.contains(c.uid))
 
 
   def rsNamedPassed(me: Rep): bool =
     val upTo = SESSIONS.fold(log.last + 1, (m, s) => min2(m, me.sc.get(s)))
     FAULT == "compare-as-place-moves" and (
-      rsNamedAbove(bkt.pseq, mbox.copies.filter(c => c.at > bkt.m and not(hidden(c))))
-        .exists(x => x._1 < upTo and rsNumberLost(x))
+      rsNamedAbove(bkt.pseq, if (me.placeless) Set() else rsTailCopies(false))
+        .exists(x => x._1 < upTo and rsNumberLost(x, false))
       or (rsRowListGone(bkt.pseq) and rs.cutTo + 1 < upTo))
 
 
@@ -2008,16 +2067,24 @@ module wayA {
 
 
 
-  action takeover(r: str): bool =
+  action takeover(r: str): bool = rsTakesOver(r, false)
+
+
+  action rsTakesStale(r: str): bool = all {
+    rsLooks, LEAD_LOOK == "gap-copy", rsYoungLead, log.lead.lost.keys() != Set(), rsTakesOver(r, true),
+  }
+  action rsTakesOver(r: str, stale: bool): bool =
     val me = nodes.get(r)
     val start = startAt
     val noPlace = bkt.plog == 0
     val noList = SESSIONS.filter(s => listAt(s, start + 1) == NOLIST
       and not((start + 1).to(log.last).exists(q => q >= log.first and ent(q).kind == "list" and ent(q).sess == s))
       and 1.to(start).exists(q => q <= log.last and ent(q).kind == "list" and ent(q).sess == s))
-    val tailRead = if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))
+    val tailRead = if (FAULT == "no-tail-read") Set() else rsTailCopies(noPlace and LEAD_LOOK == "gap-copy")
     val looked = if (FAULT == "look-without-later-copies") Set() else tailRead
-    val sign = if (LEAD_LOOK == "gap-copy") rsNamedLost(start, looked)
+    val placeLost = rsPlaceTaken and not(rsStaleAt(bkt.pseq, stale)) and FAULT != "place-without-look"
+    val taken = owning(me, bkt.rev + 1, true)
+    val sign = if (LEAD_LOOK == "gap-copy") placeLost or rsNamedLost(start, looked, stale)
       else endLost(looked, bkt.hi) or rsCopyOther(tailRead, bkt.hi)
     all {
       allowed("takeover") or bkt.owner == "", me.role != "owner", active(me),
@@ -2030,13 +2097,17 @@ module wayA {
         mid: if (noPlace) placeNames(me.knownMbox) else bkt.mid, lists: if (noPlace) rowsAt(start) else bkt.lists,
         began: if (noPlace) beganStart(start) else bkt.began,
       },
-      nodes' = nodes.set(r, owning(me, bkt.rev + 1, true)),
+      nodes' = nodes.set(r,
+        if (LEAD_LOOK == "gap-copy" and rsLooks) rsCountsRead(taken, start, looked, stale) else taken),
       ghost' = {
         ...ghost, takeoverAt: env.now, looked: ghost.looked.union(looksAt(max2(start, log.first - 1))),
         gaps: if (FAULT == "no-gap" or noPlace) ghost.gaps
           else ghost.gaps.union(noList.map(s => (s, log.id, start + 1))),
         lookFrom: if (ghost.cut != Set() and bkt.plog == log.id) start else ghost.lookFrom,
         signLog: if (sign) log.id else ghost.signLog,
+
+        namedUnsigned: ghost.namedUnsigned
+          or (LEAD_LOOK == "gap-copy" and rsLooks and not(sign) and not(stale) and rsNamedTruth(start)),
         alerts: if (noPlace and lostPlace) ghost.alerts + 1 else ghost.alerts,
         pwt: if (noPlace) (if (lostPlace) -1 else env.now) else ghost.pwt,
         beganNew: if (noPlace) rowStands else ghost.beganNew,
@@ -2048,6 +2119,13 @@ module wayA {
     }
 
 
+  def rsLateRead(me: Rep, cs: Set[Copy]): Rep =
+    val h = maxOf(cs.filter(c => c.seq > 0 and c.logId == log.id and rsLogUid(c.seq, false) == c.uid).map(c => c.seq))
+    if (h == 0 or not(LATE_COPIES_COUNT)) me else rsNotesRead(me, h, ent(h).uid)
+
+
+
+
   action followTail(r: str): bool =
     val me = nodes.get(r)
     val seen = mbox.copies.filter(c => c.at > me.fpos and c.st <= me.funtil and not(hidden(c)))
@@ -2057,12 +2135,19 @@ module wayA {
       else
         val c = copyAt(maxOf(cs.map(x => x.at)))
         if (c.at <= me.key.get(s).num) me.key.get(s) else markAt(me.key.get(s), s, c.at))
+    val lost = rsLooks and LEAD_LOOK == "gap-copy" and FAULT != "late-copy-uncompared" and not(bkt.sign)
+      and bkt.plog == log.id
+      and seen.exists(c => c.seq > 0 and c.logId == log.id and rsNumberLost((c.seq, stime(c)), false))
     all {
       not(me.paused), me.role == "owner", seen != Set(),
-      setNode(r, rsKeeps({
+      if (lost) all {
+        bkt' = { ...bkt, sign: true }, ghost' = { ...ghost, signLog: log.id, signPlace: bkt.pseq },
+        env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, keepRest,
+      }
+      else setNode(r, rsLateRead(rsKeeps({
         ...me, key: ks, fpos: maxOf(seen.map(c => c.at)), mseen: max2(me.mseen, maxOf(seen.map(c => c.at))),
         dirty: me.dirty.union(SESSIONS.filter(s => ks.get(s) != me.key.get(s))),
-      }, seen)),
+      }, seen), seen)),
     }
 
   def followerDone(me: Rep): bool =
@@ -2086,8 +2171,9 @@ module wayA {
   def rsSaysMessage(c: Copy, p: int): bool = rsNamesAt(c, p) and (if (c.reason == RSNOCOPY)
       Set("gap-by-number", "gap-id-without-message").contains(FAULT) or utime(c.forUid) == utime(ent(p).uid)
     else stime(c) == utime(ent(p).uid))
+
   def rsAbsent(me: Rep, s: str, p: int): bool =
-    LEAD_LOOK == "gap-copy" and p >= log.first and p <= log.last and ent(p).kind == "msg"
+    LEAD_LOOK == "gap-copy" and not(me.placeless) and p >= log.first and p <= log.last and ent(p).kind == "msg"
       and skipped(me, s, p) and follows(me.lst.get(s)).contains(ent(p).topic)
       and not(rsSeen(me, s).exists(c => rsNamesAt(c, p) or rsEntryOver(c, p)))
       and (FAULT != "mailbox-ahead-row-trusted" or rsSeen(me, s).exists(c => rsForLog(c) == log.id and cSeq(c) >= p))
@@ -2215,11 +2301,12 @@ module wayA {
     val at = mbox.last + 1
     all {
       active(me), me.role == "owner", bkt.rev == me.rev, fanoutMayWrite, mbox.lead == mbox.last, not(mbox.full),
-      me.pend.get(s).st == "idle",
+      me.pend.get(s).st == "idle", rsCompared(me),
       mbox' = { ...mbox, last: at, lead: at, copies: mbox.copies.union(Set(
         { ...c, at: at, sess: s, gen: ses.get(s).gen, st: env.now })) },
       nodes' = nodes.set(r, {
-        ...me, key: me.key.set(s, { ...me.key.get(s), num: at }), dirty: me.dirty.union(Set(s)), mseen: at,
+        ...me, namedLead: 0, key: me.key.set(s, { ...me.key.get(s), num: at }), dirty: me.dirty.union(Set(s)),
+        mseen: at,
       }),
       rsg' = judged, env' = env, log' = log, bkt' = bkt, wire' = wire, ghost' = ghost,
       backup' = backup, rs' = rs, ses' = ses, priv' = priv,
@@ -2260,11 +2347,13 @@ module wayA {
     val known = if (key.num > me.key.get(s).num) key else me.key.get(s)
     all {
       rsDuty, active(me), me.role == "owner", bkt.rev == me.rev, bkt.lists.get(s).write == 0, row.write > 0,
+      rsCompared(me),
       bkt' = {
         ...bkt, lists: bkt.lists.set(s, row), keys: bkt.keys.set(s, key), krev: bkt.krev.set(s, bkt.krev.get(s) + 1),
       },
       nodes' = nodes.set(r, {
-        ...me, key: me.key.set(s, known), krev: me.krev.set(s, bkt.krev.get(s) + 1), mine: me.mine.set(s, row),
+        ...me, namedLead: 0, key: me.key.set(s, known), krev: me.krev.set(s, bkt.krev.get(s) + 1),
+        mine: me.mine.set(s, row),
         mineKey: me.mineKey.set(s, key), rowNum: me.rowNum.set(s, key.num),
         dirty: if (known == key) me.dirty.exclude(Set(s)) else me.dirty.union(Set(s)),
         refusedRows: me.refusedRows.exclude(Set(s)),
@@ -2398,16 +2487,20 @@ module wayA {
         else c.logId == log.id and c.seq == n and stime(c) == utime(ent(n).uid))))))
   action rsLookAgain(r: str): bool =
     val me = nodes.get(r)
+    val again = not(rsCompared(me))
+    val cs = if (Set("no-tail-read", "look-without-later-copies").contains(FAULT)) Set() else rsTailCopies(me.placeless)
     val lost = bkt.plog == log.id
-      and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me) or rsKeptOther(me) or rsNamedPassed(me))
+      and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me) or rsKeptOther(me) or rsNamedPassed(me)
+        or (again and rsNamedLost(bkt.pseq, cs, false)))
+    val right = if (again) rsCountsRead(me, bkt.pseq, cs, false) else me
     val found = lost and FAULT != "place-without-look"
     all {
-      rsLooks, active(me), me.role == "owner", lost or not(me.looked),
+      rsLooks, active(me), me.role == "owner", lost or not(me.looked) or again,
       bkt' = if (found) { ...bkt, sign: true } else bkt,
       ghost' = if (found) { ...ghost, signLog: log.id, signPlace: bkt.pseq } else ghost,
       nodes' = nodes.set(r, if (found) me else {
-        ...me, looked: true, goodLead: if (OLD_LEAD_FORMS.contains(LEAD_LOOK) and rsYoungLead) 0 else log.lead.id,
-        goodNum: maxOf(me.read.keys()),
+        ...right, looked: true, goodLead: if (OLD_LEAD_FORMS.contains(LEAD_LOOK) and rsYoungLead) 0 else log.lead.id,
+        goodNum: maxOf(right.read.keys()), namedLead: if (me.namedLead == 0) 0 else log.lead.id,
       }),
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
     }
@@ -2501,7 +2594,8 @@ module wayA {
         val onward = { ...me0, lst: me0.lst.set(s, e), sc: me0.sc.set(s, p + 1) }
         val renewed = {
           ...onward, dirty: me0.dirty.union(Set(s)),
-          key: me0.key.set(s, { ...me0.key.get(s), num: if (atZero) 0 else me0.key.get(s).num, e: e.uid }),
+          key: me0.key.set(s, rsUnderLog(
+            { ...me0.key.get(s), num: if (atZero) 0 else me0.key.get(s).num, e: e.uid }, e)),
         }
         setNode(r, if (rsDuty) onward else if (atZero) leaveCmp(renewed, s) else renewed)
       else if (e.kind == "list" or not(follows(me0.lst.get(s)).contains(e.topic))
@@ -2526,9 +2620,10 @@ module wayA {
   action push(w: Write): bool =
     val me = nodes.get(w.rep)
     all {
-      w.stage == "client", not(me.paused), canSend(me), w.conn == me.conn or FAULT == "client-resend",
+      w.stage == "client", not(me.paused), canSend(me), w.conn == me.conn or FAULT == "client-resend", rsCompared(me),
       wire' = wire.exclude(Set(w)).union(Set({ ...w, conn: me.conn, stage: "hub", sentAt: env.now })),
-      env' = env, log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, ghost' = ghost, keepRest,
+      nodes' = nodes.set(w.rep, { ...me, namedLead: 0 }),
+      env' = env, log' = log, mbox' = mbox, bkt' = bkt, ghost' = ghost, keepRest,
     }
 
 
@@ -2645,7 +2740,7 @@ module wayA {
     val pos = SESSIONS.fold(log.last + 1, (m, s) => min2(m, me.sc.get(s))) - 1
     val mNext = rsBelowPlace(me.mseen, pos)
     all {
-      MODE == "batch", active(me), me.role == "owner", rsMayPlace(me),
+      MODE == "batch", active(me), me.role == "owner", rsMayPlace(me), rsCompared(me),
       me.dirty != Set() or pos != bkt.pseq or mNext != bkt.m or bkt.plog != log.id,
       rsRowsStand(me, pos),
       if (bkt.rev != me.rev and FAULT != "keys-without-owner-key") all { refusedOnOwner(r, me), ghost' = ghost }
@@ -2658,7 +2753,7 @@ module wayA {
           gone: bkt.gone.exclude(me.dirty),
         },
         nodes' = nodes.set(r, {
-          ...me, dirty: Set(), placed: pos, looked: false,
+          ...me, dirty: Set(), placed: pos, looked: false, namedLead: 0,
           rowNum: SESSIONS.mapBy(s => if (me.dirty.contains(s)) me.key.get(s).num else me.rowNum.get(s)),
           mine: if (not(rsDuty)) me.mine
             else SESSIONS.mapBy(s => if (rsStoresRow(me, s, pos)) rowsAt(pos).get(s) else me.mine.get(s)),
@@ -2718,14 +2813,14 @@ module wayA {
     val taken = not(ok) and own and bkt.owner == r and (current or adopt) and k.e != kept.e
     all {
       MODE != "batch", active(me), me.role == "owner", me.dirty.contains(s), not(rsRowMissing(s)),
-      not(me.owe.contains(s)),
+      not(me.owe.contains(s)), rsCompared(me),
       if (ok) all {
         bkt' = {
           ...bkt, keys: bkt.keys.set(s, me.key.get(s)), krev: if (own) bkt.krev.set(s, nrev) else bkt.krev,
           gone: bkt.gone.exclude(Set(s)),
         },
         nodes' = nodes.set(r, {
-          ...me, dirty: me.dirty.exclude(Set(s)), krev: if (own) me.krev.set(s, nrev) else me.krev,
+          ...me, namedLead: 0, dirty: me.dirty.exclude(Set(s)), krev: if (own) me.krev.set(s, nrev) else me.krev,
           mineKey: if (rsDuty) me.mineKey.set(s, me.key.get(s)) else me.mineKey,
           rowNum: me.rowNum.set(s, me.key.get(s).num),
         }),
@@ -2793,11 +2888,11 @@ module wayA {
     val g = { ...NOCOPY, at: a, sess: s, gen: ses.get(s).gen, prev: if (FAULT == "gap-names-none") 0 else n,
       st: env.now, gapTo: 1, reason: "row_lost", alone: not(copiesOf(s).exists(x => x.at >= mbox.first)) }
     all {
-      active(me), me.role == "owner", me.owe.contains(s), me.pend.get(s).st == "idle",
+      active(me), me.role == "owner", me.owe.contains(s), me.pend.get(s).st == "idle", rsCompared(me),
       not(mbox.full), mbox.lead == mbox.last, not(indexLost(s)),
       mbox' = { ...mbox, last: a, copies: mbox.copies.union(Set(g)), lead: a },
       nodes' = nodes.set(r, {
-        ...me, owe: me.owe.exclude(Set(s)), key: me.key.set(s, { ...k, num: a, e: me.lst.get(s).uid }),
+        ...me, namedLead: 0, owe: me.owe.exclude(Set(s)), key: me.key.set(s, { ...k, num: a, e: me.lst.get(s).uid }),
         dirty: me.dirty.union(Set(s)), mseen: max2(me.mseen, a),
       }),
       env' = env, log' = log, bkt' = bkt, wire' = wire, keepRest,
@@ -2836,11 +2931,12 @@ module wayA {
     val me = nodes.get(r)
     val pos = mPos(me)
     all {
-      MODE != "batch", active(me), me.role == "owner", pos > bkt.m,
+      MODE != "batch", active(me), me.role == "owner", pos > bkt.m, rsCompared(me),
       if (bkt.rev != me.rev) all { refusedOnOwner(r, me), ghost' = ghost }
       else if (twoIds(pos)) signAtM
       else all {
-        bkt' = { ...bkt, m: pos, hi: hiAfter(pos), mid: placeNames(me.knownMbox) }, nodes' = nodes, ghost' = ghost,
+        bkt' = { ...bkt, m: pos, hi: hiAfter(pos), mid: placeNames(me.knownMbox) },
+        nodes' = nodes.set(r, { ...me, namedLead: 0 }), ghost' = ghost,
       },
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
     }
@@ -2854,14 +2950,15 @@ module wayA {
     val pos = placePos(me)
     all {
       MODE != "batch", active(me), me.role == "owner", pos != bkt.pseq or bkt.plog != log.id, rsMayPlace(me),
+      rsCompared(me),
       SESSIONS.forall(s => rowsAt(pos).get(s) == bkt.lists.get(s) or not(rsRowMissing(s))),
       if (bkt.rev == me.rev or FAULT == "place-no-owner") all {
         bkt' = {
           ...bkt, plog: log.id, pseq: pos, pw: placeWord(pos), pat: placeTime(env.now), logAt: placeLogAt(pos),
           mid: placeNames(me.knownMbox), lists: rowsAt(pos), began: beganAt(pos),
         },
-        nodes' = if (not(rsDuty)) nodes.set(r, { ...me, looked: false }) else nodes.set(r, {
-          ...me, placed: pos, looked: false,
+        nodes' = if (not(rsDuty)) nodes.set(r, { ...me, looked: false, namedLead: 0 }) else nodes.set(r, {
+          ...me, placed: pos, looked: false, namedLead: 0,
           mine: SESSIONS.mapBy(s =>
             if (rowsAt(pos).get(s) != bkt.lists.get(s)) rowsAt(pos).get(s) else me.mine.get(s)),
           mineKey: SESSIONS.mapBy(s =>
@@ -3540,7 +3637,8 @@ module wayA {
 
   def rsDuty: bool = RSLISTPROFILES.contains(env.profile)
 
-  def rsLooks: bool = rsDuty or (LEAD_LOOK != "off" and Set("cutCases", "cutTwice", "closeCases").contains(env.profile))
+  def rsLooks: bool = rsDuty or (LEAD_LOOK != "off"
+    and Set("cutCases", "cutTwice", "closeCases", "oldLog").contains(env.profile))
   pure def rsCount(c: RSListCopy): int = if (c.newest.seq > 0) c.newest.entry.count else c.lastCount
   pure def rsNamed(l: int, x: RSListed): RSListId =
     val e = x.entry
@@ -6139,6 +6237,11 @@ module wayA {
   val SignOnlyAfterLoss: bool = not(bkt.sign) or ghost.cutLogs.contains(ghost.signLog)
 
 
+
+
+  val NamedLossSigned: bool = not(ghost.namedUnsigned)
+
+
   val wayAChecks: bool = AtLeastOnce and wayAOtherChecks
   val wayAOtherChecks: bool = Order and GapEntryCaused and NoRepeat and NumberCurrent and ChainIntact
     and MailGoesOn and WalkBackComplete and LostEndSigned and SignOnlyAfterLoss and GapEntryFirst and ServiceGapFirst
@@ -6678,7 +6781,8 @@ module wayARuns {
   action writesAll(r: str): bool =
     if (MODE == "batch") writeKeys(r) else rowOr(r, "s1").then(rowOr(r, "s2")).then(mOr(r)).then(placeOr(r))
   action rsLookOr(r: str): bool =
-    if (owns(r) and (rsPlaceTaken or not(nodes.get(r).looked))) rsLookAgain(r) else unchangedAll
+    if (owns(r) and (rsPlaceTaken or not(nodes.get(r).looked) or not(rsCompared(nodes.get(r))))) rsLookAgain(r)
+    else unchangedAll
   action wk(r: str): bool =
     if (not(rsLooks)) writesAll(r) else rsLookOr(r).then(if (bkt.sign) unchangedAll else writesAll(r))
 
@@ -9889,7 +9993,8 @@ module wayAMoves {
   type VGap = { lid: int, lo: int, hi: int, why: str }
 
 
-  type VAgain = { mv: int, num: int, lid: int, stood: bool }
+
+  type VAgain = { mv: int, num: int, lid: int, stood: bool, tps: Set[str] }
 
 
 
@@ -10113,7 +10218,7 @@ module wayAMoves {
             from: if (keep) v.fan.from else v.own.start, stay: tk.cw, endAt: -1 } }
       else { ...v, own: rest, fan: { ...v.fan, note: tk.cw, noteAt: tk.num }, gloss: v.gloss.exclude(Set(tk.cw)),
         gagain: if (not(v.gloss.contains(tk.cw))) v.gagain
-          else v.gagain.union(Set({ mv: tk.cw, num: tk.num, lid: v.lid, stood: v.gstood })) },
+          else v.gagain.union(Set({ mv: tk.cw, num: tk.num, lid: v.lid, stood: v.gstood, tps: tk.tps })) },
   }
 
 
@@ -10270,6 +10375,7 @@ module wayAMoves {
 
 
 
+
   action vrestore: bool = all {
     v.bk.on,
     val e = v.bk.last
@@ -10280,7 +10386,8 @@ module wayAMoves {
     val p = if (at != Set()) newestOf(at) else firstOf(kept)
     val nl = if (v.fan.lst.num <= e) v.fan.lst else if (p == 0) NOLIST
       else { num: p, cw: lg.get(p).cw, tps: lg.get(p).tps }
-    val void = (v.fan.note != 0 and v.fan.noteAt > e) or (v.fan.lst.num > e and p == 0)
+    val void = FAULT != "move-note-from-old-log"
+      and ((v.fan.note != 0 and v.fan.noteAt > e) or (v.fan.lst.num > e and p == 0))
     v' = { ...v, log: lg, last: e, lid: v.lid + 1, rend: e, rec: v.bk.rec, mvAt: v.bk.mvAt, rq: NORQ, own: NOOWN,
       lfirst: vmin(v.lfirst, e + 1), slice: vmin(v.slice, e), cons: { ...v.cons, pos: vmin(v.cons.pos, e) },
       fan: { ...v.fan, pos: vmin(v.fan.pos, e), from: vmin(v.fan.from, e),
@@ -10408,8 +10515,10 @@ module wayAMoves {
 
 
 
+
   def lossBrought(c: VCopy): bool = FAULT != "bucket-loss-excuses-none"
-    and v.gagain.exists(g => g.mv == c.cw and g.lid == c.lid and c.m < g.num)
+    and v.gagain.exists(g => g.mv == c.cw and g.lid == c.lid and c.m < g.num
+      and (sameEntry(c) implies g.tps.contains(ent(c.m).tp)))
 
 
   val NoEarlyFollowMail: bool = v.gearly.forall(c => lossBrought(c))
@@ -10417,9 +10526,9 @@ module wayAMoves {
   val TopicStaysEnded: bool = not(v.gtopic)
 
 
-  def unasked(c: VCopy): bool =
-    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp)) and
-    not(lossBrought(c))
+  def notAsked(c: VCopy): bool =
+    c.cw == v.mv and sameEntry(c) and stayLists != Set() and not(ent(inForce(c.m)).tps.contains(ent(c.m).tp))
+  def unasked(c: VCopy): bool = notAsked(c) and not(lossBrought(c))
   val MovedNoUnaskedCopy: bool = v.mbox.indices().forall(i => not(unasked(v.mbox[i])))
 
 
@@ -10430,7 +10539,7 @@ module wayAMoves {
     v.gagain.exists(g => g.stood and g.mv == c.cw and g.lid == c.lid and c.m < g.num)
   val BucketGapFirst: bool = v.mbox.indices().forall(i =>
     val c = v.mbox[i]
-    not(c.cw == v.mv and sameEntry(c) and early(c.m) and broughtBesideList(c)) or bucketTold(c))
+    not((notAsked(c) or (c.cw == v.mv and sameEntry(c) and early(c.m))) and broughtBesideList(c)) or bucketTold(c))
 
 
   val MovedNoRepeat: bool = v.mbox.indices().forall(i => v.mbox.indices().forall(j =>
@@ -10785,6 +10894,17 @@ module wayAMovesRuns {
     .then(vstate(Set("A", "B"))).then(vrsDecide).then(vrsList).then(vsliceStep).then(vfollowStep).then(vfollowStep)
     .then(vpublishOn("B")).then(vsliceStep).then(vbackStep).then(vbackStep)
     .expect(movedChecks and v.mbox.length() == 1 and hasCopy(2))
+
+
+
+
+  action noteBeforeList: bool =
+    vinit.then(vstop).then(vmove).then(vrsDecide).then(vrsStop).then(vbackup).then(vrsDecide).then(vrsList)
+      .then(vtakeover).then(vfollowStep).then(vfollowStep).then(vrestore).then(vtakeover).then(vpublish)
+      .then(vstate(Set("A"))).then(vrsDecide).then(vrsList).then(vfanAll)
+  run noteBeforeListCaseTest = noteBeforeList.expect(movedChecks and hasCopy(1) and ent(2).from == 0)
+  run moveNoteFromOldLogTest =
+    noteBeforeList.expect(not(MovedStandingCopied) and MovedNoSilentLoss and not(hasCopy(1)) and toldFor(1))
 
 
 
@@ -16733,6 +16853,8 @@ module wayAReadService {
   action rsRoundOf(r: str): bool = if (bkt.sign) unchangedAll else
     rsHandled(r, "s1").then(rsHandled(r, "s1")).then(rsHandled(r, "s2")).then(rsHandled(r, "s2")).then(wk(r))
   action rsNewOwnerRound: bool = rsRoundOf("r2")
+
+  action rsAgainOr(r: str): bool = if (rsCompared(nodes.get(r))) unchangedAll else rsLookAgain(r)
   action rsTakenOverUnlooked: bool = rsRoundUnlooked.then(r2Takes).then(rsNewOwnerRound)
   run rsTakeoverUnseenSwitch = rsTakenOverUnlooked.expect(rsLossUnseen)
   run rsTakeoverEachCopySwitch = rsRoundUnlooked.then(r2Takes).expect(rsLossSigned)
@@ -16746,12 +16868,14 @@ module wayAReadService {
   run rsTakeoverPastMOwnCopySwitch = rsTakenOverPastM.expect(rsLossSigned)
 
 
+
   action rsCopiesOf(r: str, s: str): bool = handle(r, s, false).then(pushAny).then(storeAny)
   action rsTakenOverOnTheWay: bool =
     rsListsPassed("cutCases").then(publish("B")).then(rsPass("s1")).then(rsPass("s2")).then(pushAny).then(pushAny)
       .then(logCut(2)).then(publish("A")).then(publish("B")).then(r2Takes).then(storeAny).then(storeAny)
-      .then(followTail("r2")).then(handle("r2", "s1", false)).then(rsCopiesOf("r2", "s1"))
-      .then(handle("r2", "s2", false)).then(rsCopiesOf("r2", "s2")).then(wk("r2"))
+      .then(followTail("r2")).then(if (bkt.sign) unchangedAll else
+        handle("r2", "s1", false).then(rsCopiesOf("r2", "s1"))
+          .then(handle("r2", "s2", false)).then(rsCopiesOf("r2", "s2")).then(wk("r2")))
   run rsTakeoverOnTheWayUnseenSwitch = rsTakenOverOnTheWay.expect(rsLossUnseen)
   run rsTakeoverOnTheWayOwnCopySwitch = rsTakenOverOnTheWay.expect(rsLossSigned)
 
@@ -16775,9 +16899,7 @@ module wayAReadService {
 
 
   action rsLossAfterTakeover: bool =
-    r2Takes.then(logCut(2)).then(publish("A")).then(publish("B"))
-      .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s1"))
-      .then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2")).then(wk("r2"))
+    r2Takes.then(logCut(2)).then(publish("A")).then(publish("B")).then(rsAgainOr("r2")).then(rsNewOwnerRound)
   action rsTakenOverThenLoss: bool =
     rsListsPassed("cutCases").then(rsNextForBoth("B")).then(rsLossAfterTakeover)
   run rsTakeoverThenLossUnseenSwitch = rsTakenOverThenLoss.expect(rsLossUnseen)
@@ -16871,7 +16993,8 @@ module wayAReadService {
     and rsOneGapAt("s1", 3) and rsGapsOf("s2") == Set() and bkt.pseq == 3)
   action rsHalfRoundThenLoss: bool = rsListsPassed("cutCases").then(publish("B")).then(publish("B"))
     .then(rsCopy("s1")).then(rsCopy("s1")).then(wk("r1")).then(r2Takes).then(logCut(2)).then(publish("A"))
-    .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(wk("r2"))
+    .then(rsAgainOr("r2")).then(if (bkt.sign) unchangedAll else
+      rsHandled("r2", "s1").then(rsHandled("r2", "s2")).then(wk("r2")))
   run rsHalfRoundThenLossSignedGapOrder = rsHalfRoundThenLoss.expect(rsLossSigned)
   run rsHalfRoundThenLossUnseenGapOrder = rsHalfRoundThenLoss.expect(not(AtLeastOnce) and not(bkt.sign)
     and bkt.pseq == 3)
