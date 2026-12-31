@@ -46,7 +46,8 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
-	outcome := SendOutcome{answer: &answer, sendMade: answer.Outcome != rolesend.NotSent}
+	notSent := answer.Outcome == rolesend.NotSent
+	outcome := SendOutcome{answer: &answer, notSent: notSent, sendMade: !notSent}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"
@@ -69,10 +70,6 @@ func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
 
 func (m ResolvedMention) lacksMode() bool {
 	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
-}
-
-func (outcome SendOutcome) leftUnsent() bool {
-	return outcome.notSent || outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
 }
 
 // answerLost says that the role service may have taken this try. The attempt then names the holder that
