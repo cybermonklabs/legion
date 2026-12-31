@@ -25,7 +25,9 @@ type FixturePublication struct {
 
 // PublishFixture publishes a sealed generation to already authorized test buckets. A bucket without an
 // index gets one only if it holds no seed receipt of the chain; with a receipt there, the index was lost,
-// and that bucket is refused as UNKNOWN and gets nothing. The other buckets still publish.
+// and that bucket is refused as UNKNOWN and gets nothing. The index is created only if it still does
+// not exist: where another writer creates it first, that bucket is refused and its index is left as the
+// other writer made it. The other buckets still publish.
 func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generation string, row *Engine) (FixturePublication, error) {
 	if !ValidGeneration(generation) || (repo != "" && !ValidRepo(repo)) {
 		return FixturePublication{}, errors.New("invalid test generation or repository")
@@ -167,6 +169,9 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, missing[region], recordSeed, func() (Entry, error) {
 				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
 			})
+			if errors.Is(err, errIndexCreateLost) {
+				err = fmt.Errorf("another writer created the chain's index during this first seed; run the fixture again with a new generation: %w", err)
+			}
 		}
 		publication.Buckets[region] = result
 		if err != nil {
