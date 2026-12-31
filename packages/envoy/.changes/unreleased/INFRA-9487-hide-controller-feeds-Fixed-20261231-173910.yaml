@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` no longer return a `controller.feed` event to any reader, live or in a replay. Dispatch sends these events only to the controller role of their project.
+  A replay of the events view no longer counts a `controller.feed` event toward its bounds.
+time: 2026-12-31T17:39:10Z
+custom:
+  Issue: INFRA-9487

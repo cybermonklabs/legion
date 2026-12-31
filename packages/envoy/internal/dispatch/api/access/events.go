@@ -124,6 +124,8 @@ const directConversationEventsText = "A credential that names a person and lacks
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
 
+const controllerFeedEventsText = " The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project."
+
 // directConversationSessionSQL is the session a direct conversation's event names as the one the
 // conversation is with: a comment event's direct_session_id, and of a message event its root's
 // target, which a reply's event carries as thread_target and every other event as target,
