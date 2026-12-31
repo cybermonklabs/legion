@@ -48,9 +48,11 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // stays live and reachable between looks after its issue closes ("The production check" in
 // docs/site/src/content/docs/legion/concepts.md). The workers are the claims the linger and the grant route
 // keep for an open check (record.LingerCheckWorkers). A stop of the issue keeps none, as the grant route
-// keeps none (api.lingerKeeps).
+// keeps none (api.lingerKeeps). Nor does a done root without its legion label: the label's removal is a
+// stop (R36) that no stop record carries for a closed issue, so the current label decides, as
+// taskGraphInputs stops an open issue Legion no longer manages.
 func (w *workflowRuntime) closedTaskCheckers(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (map[string]claim.Token, error) {
-	if snapshot.Status != record.DoneStatus || team == "" {
+	if snapshot.Status != record.DoneStatus || team == "" || !snapshot.Labeled && snapshot.Parent == nil {
 		return nil, nil
 	}
 	records := record.NewStore()
