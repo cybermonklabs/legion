@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -305,21 +306,36 @@ archive = ["bash", HERE / "change-base-archive.sh"]
 
 type executedLookups struct {
 	root  *os.Root
+	limit int
 	calls []string
 }
 
+func (l *executedLookups) record(op, name string) error {
+	l.calls = append(l.calls, op+" "+name)
+	if l.limit > 0 && len(l.calls) > l.limit {
+		return fmt.Errorf("more than %d lookups", l.limit)
+	}
+	return nil
+}
+
 func (l *executedLookups) Lstat(name string) (fs.FileInfo, error) {
-	l.calls = append(l.calls, "Lstat "+name)
+	if err := l.record("Lstat", name); err != nil {
+		return nil, err
+	}
 	return l.root.Lstat(name)
 }
 
 func (l *executedLookups) Readlink(name string) (string, error) {
-	l.calls = append(l.calls, "Readlink "+name)
+	if err := l.record("Readlink", name); err != nil {
+		return "", err
+	}
 	return l.root.Readlink(name)
 }
 
 func (l *executedLookups) ReadFile(name string) ([]byte, error) {
-	l.calls = append(l.calls, "ReadFile "+name)
+	if err := l.record("ReadFile", name); err != nil {
+		return nil, err
+	}
 	return l.root.ReadFile(name)
 }
 
@@ -329,22 +345,15 @@ func (l *executedLookups) ReadFile(name string) ([]byte, error) {
 // fails on any kernel. A link out of the workspace is still named in the inventory and refused as
 // an entry, a link inside it is still followed, and an ordinary file is still read.
 func TestExecutedInputsLooksUpNoNamePastALink(t *testing.T) {
+	t.Parallel()
 	root := writeCheckout(t, map[string]string{
-		"bazel/stage.sh":    "#!/bin/sh\nbash bazel/linkdir/x.sh\nbash bazel/indir/inside.sh\ncat .github/ext/rows.json\nbash scripts/plain.sh\n",
-		"scripts/inside.sh": "#!/bin/sh\n",
-		"scripts/plain.sh":  "#!/bin/sh\n",
+		"bazel/stage.sh":            "#!/bin/sh\nbash bazel/linkdir/x.sh\nbash bazel/indir/inside.sh\ncat .github/ext/rows.json\nbash scripts/plain.sh\n",
+		"scripts/inside.sh":         "#!/bin/sh\n",
+		"scripts/plain.sh":          "#!/bin/sh\n",
+		".github/workflows/ci.yaml": "on: push\n",
 	})
 	linkOut(t, root, "bazel/linkdir", true)
-	outside := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outside, "rows.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".github"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(root, ".github", "ext")); err != nil {
-		t.Fatal(err)
-	}
+	linkOut(t, root, ".github/ext", true)
 	if err := os.Symlink("../scripts", filepath.Join(root, "bazel", "indir")); err != nil {
 		t.Fatal(err)
 	}
@@ -369,6 +378,7 @@ func TestExecutedInputsLooksUpNoNamePastALink(t *testing.T) {
 			[]string{"bazel/indir/inside.sh", "bazel/linkdir/x.sh", "bazel/stage.sh", "scripts/inside.sh", "scripts/plain.sh"}, []string{".github/ext/rows.json"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r, err := os.OpenRoot(root)
 			if err != nil {
 				t.Fatal(err)
@@ -387,6 +397,69 @@ func TestExecutedInputsLooksUpNoNamePastALink(t *testing.T) {
 				if link := pastLink(name); link != "" {
 					t.Errorf("%s goes past the link %s", call, link)
 				}
+			}
+		})
+	}
+}
+
+// A name the system cannot reach is missing, as the system finds it: a name below a regular file,
+// also through a link to one, and a link whose target passes through a regular file (plain/../x).
+// Such a name is left out where a script names it and refused as an entry, and the rest of the
+// inventory is still written. Two links to their own directory, which a script names together,
+// cannot make the scan go on: each file is scanned once from each directory it is reached in. An
+// absolute link is refused by name, also when its target is inside the checkout.
+func TestExecutedInputsSkipsWhatTheSystemCannotReach(t *testing.T) {
+	t.Parallel()
+	root := writeCheckout(t, map[string]string{
+		"bazel/below.sh":          "#!/bin/sh\nbash scripts/plain.sh/inner.sh\nbash bazel/filelink/inner.sh\ncat .github/plain.json/rows.json\nbash scripts/plain.sh\n",
+		"bazel/calls-through.sh":  "#!/bin/sh\nbash bazel/through.sh\nbash scripts/plain.sh\n",
+		"bazel/loop.sh":           "#!/bin/sh\nbash a/loop.sh b/loop.sh\n",
+		"bazel/plain":             "not a directory\n",
+		"bazel/payload.sh":        "#!/bin/sh\nbash scripts/payload-only.sh\n",
+		"scripts/plain.sh":        "#!/bin/sh\n",
+		"scripts/payload-only.sh": "#!/bin/sh\n",
+		".github/plain.json":      "{}\n",
+	})
+	for name, target := range map[string]string{
+		"bazel/filelink":   "../scripts/plain.sh",
+		"bazel/through.sh": "plain/../payload.sh",
+		"bazel/a":          ".",
+		"bazel/b":          ".",
+		"bazel/abs.sh":     filepath.Join(root, "bazel", "payload.sh"),
+	} {
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, entry string
+		files       []string
+		refused     string
+	}{
+		{"names below a regular file", "bazel/below.sh", []string{"bazel/below.sh", "scripts/plain.sh"}, ""},
+		{"a script link through a regular file", "bazel/calls-through.sh", []string{"bazel/calls-through.sh", "scripts/plain.sh"}, ""},
+		{"an entry link through a regular file", "bazel/through.sh", nil, "not a directory"},
+		{"two links to their own directory", "bazel/loop.sh", []string{"bazel/a/loop.sh", "bazel/b/loop.sh", "bazel/loop.sh"}, ""},
+		{"an absolute link inside the checkout", "bazel/abs.sh", nil, "bazel/abs.sh is an absolute link"},
+		{"control: the file the links name", "bazel/payload.sh", []string{"bazel/payload.sh", "scripts/payload-only.sh"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = r.Close() }()
+			lookups := &executedLookups{root: r, limit: 1000}
+			got, err := executedInventoryOf(lookups, []string{tc.entry})
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("inventory %+v, err %v; want a refusal that says %q", got, err, tc.refused)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got.Files, tc.files) || len(got.Data) != 0 {
+				t.Fatalf("inventory %+v, err %v; want Files %v and no data", got, err, tc.files)
 			}
 		})
 	}
