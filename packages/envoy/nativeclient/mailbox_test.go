@@ -552,3 +552,12 @@ func TestBox_RD11_OverlappingPagesKeepOnePositionPerCopy(t *testing.T) {
 	}
 	b.wantGiven(1, 2, 3)
 }
+
+func TestBox_LV12_AnotherMailboxGivesItsLowNumbersToAReadThatNamedNone(t *testing.T) {
+	b := newBox(t)
+	b.start(3, 1, 2, 3)
+	b.takesPage(pageWith(storeTwo, 1, numbered(1, "another")), nil)
+	if want := []string{nameOf(1), nameOf(2), nameOf(3), "another"}; !slices.Equal(b.given, want) {
+		t.Fatalf("the host is given %q, want %q", b.given, want)
+	}
+}

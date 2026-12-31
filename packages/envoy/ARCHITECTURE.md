@@ -820,29 +820,45 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They are counted for each kind of call and each mailbox, and only an answer that says how such a call went ends them.
   The page of a read that names no mailbox does not, since it can come from the other copy.
   A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for counts like one that says `more`.
+  A page that answers a read after a number gives the host none of its copies at or below that number, and its gaps are taken as always.
+  A receipt that is answered for another mailbox than its own confirms nothing.
+  A read, a receipt or a refusal that is sent to the very mailbox that it named has no answer that can be read, and holds no other call.
   A right service sends none of them, and one that is wrong must not be asked as fast as it answers.
   All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
   Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
 
-- Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`).
+- Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`, `follows_removal.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
   An answer to a call that was given up ends the tries of that call alone: the pause and the tries of the sign-in after it stay, since the end of the session has to name the list that one of those can still store.
+  For the same reason a `bad_request` ends its own try alone, also where the call was given up.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
   A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
-  A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
+
+- A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
   For the same reason no token cuts a pause short, neither the one after a `changed` nor the one after a `no_list`, whether the list or the mail heard it.
   A list that only states the rights asks at once for a new token where nobody has met those of the newest list before; an owed one waits out its pause first.
   A new connection ends each other pause that the library makes before an owed list, since no page comes there before that list is stored.
-  Only those after a `changed`, and after the `no_list` that one change hears again and again, go on, else each token that brings a connection would be a way around them.
+  Only those after a `changed`, after the `no_list` that one change hears again and again, and before a repeated `saved` go on, else each token that brings a connection would be a way around them.
   They go on over each change of the session's own rights too, also one that no token brought, since the rights that a token takes can differ after each `changed`.
-  So the first list under new rights, and the mail with it, can wait for the rest of a running pause, up to 37 seconds.
+  So the first list under new rights, and the mail with it, can wait for the rest of a running pause.
   A whole list that hears `no_list` goes at once for each stay that is new to the recovery, and a stay that was named before counts, since two copies of the service can name two stays in turn.
   A change that hears `no_list` again after the recovery's sign-in was stored waits longer each time, or one service that is behind would bring a round without a pause.
   A `changed` that names the very base of its call leaves that call's pause running, since no right service sends it; only a whole list can hear it, where the list of its base is in force again, and the sign-in follows at once.
+  The lists into which one was split because it was too long share the pauses after a `changed`, or each part would begin them anew.
+  `ended` to a list that ends nothing counts as an answer that cannot be read, since otherwise the next list would go as fast as the service answers.
+  A refusal that no list should get, such as `no_list`, waits for the next regular heartbeat as `bad_request` does.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
+
+- The confirmations of removals (`saved`) of a session of `nativeclient` have a count of their own: a list that goes only for them waits longer after each such call that did not settle them, until a `stored` names no removal and adds no topic.
+  They go beside each change of the agent and hold none back, also where a list that was too long is split.
+  That count belongs to those calls and to no topic or answer, since a service that is wrong can name another topic each time, or name it in the answer to another list in between.
+  The parts of too many confirmations count as one: a right service answers each of them with the removals that are still open, and only a removal that a part had confirmed, or a new one, counts.
+  A `changed` that names another removal each time, in turn with a sign-in that is `stored` under a new log each time, is still answered as fast as it comes: that `stored` names no removal and ends the row.
+  Each new log is a loss of the service's records, as each new stay is, so no count of the library holds over it.
+  The same goes for a `stored` that puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal: each topic waits the time that the service names, and brings two more.
 
 - That the list of a session of `nativeclient` was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.

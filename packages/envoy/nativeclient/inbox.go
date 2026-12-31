@@ -337,12 +337,6 @@ func (c *boxCall) refused(r native.SessionCallRefusal, now time.Time, spread fun
 	}
 }
 
-func (b *inbox) isSentAway(to callTo, now time.Time) {
-	if _, waits := b.sentAway[to]; !waits {
-		b.waitsLonger(to, now)
-	}
-}
-
 func (b *inbox) goesTo(to callTo, now time.Time) {
 	if _, waits := b.sentAway[to]; waits {
 		b.waitsLonger(to, now)
@@ -695,8 +689,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		b.isSentAway(callTo{aRead, b.readStore}, now)
-		if b.isElsewhere(&b.read, number, r.MailboxID, now) || stale {
+		if b.isElsewhere(&b.read, callTo{aRead, b.readStore}, number, r.MailboxID, now) || stale {
 			b.read.at = now
 		}
 		return false, nil
@@ -809,7 +802,13 @@ func (b *inbox) isOlder(call uint64) bool {
 	return call <= b.enteredWith || !b.until.IsZero() && call <= b.pagedWith
 }
 
-func (b *inbox) isElsewhere(c *boxCall, call uint64, store string, now time.Time) (goesAgain bool) {
+func (b *inbox) isElsewhere(c *boxCall, to callTo, call uint64, store string, now time.Time) (goesAgain bool) {
+	if store == to.store {
+		return false
+	}
+	if _, waits := b.sentAway[to]; !waits {
+		b.waitsLonger(to, now)
+	}
 	c.tries = 0
 	if !b.isOlder(call) {
 		return b.moves(store, now)
@@ -832,15 +831,19 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 	if a == nil || !b.receipt.ends(number) {
 		return
 	}
-	to := callTo{aReceipt, b.sent.MailboxID}
+	to, stale := callTo{aReceipt, b.sent.MailboxID}, b.receipt.stale
+	if a.Result != nil && a.Result.MailboxID != b.sent.MailboxID {
+		if stale {
+			b.receipt.at = now
+		}
+		return
+	}
 	if a.Refusal == nil {
 		delete(b.sentAway, to)
 	}
-	stale := b.receipt.stale
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		b.isSentAway(to, now)
-		if b.isElsewhere(&b.receipt, number, r.MailboxID, now) {
+		if b.isElsewhere(&b.receipt, to, number, r.MailboxID, now) || stale {
 			b.receipt.at = now
 		}
 	case r != nil:
@@ -854,7 +857,7 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 
 func (b *inbox) isReceived(p native.SessionPlaces, now time.Time) {
 	b.receipts++
-	b.gapHeard = false
+	b.gapHeard = b.gapHeard && len(b.sent.Gaps) == 0
 	if b.sent.Handled != nil {
 		b.toldHandled = b.sent.Handled
 	}
@@ -887,9 +890,9 @@ func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallA
 	}
 	switch refusal := a.Refusal; {
 	case refusal != nil && refusal.Code == native.SessionCallRefusalOtherMailbox:
-		b.isSentAway(callTo{aRefusal, r.store}, now)
-		b.isElsewhere(&r.boxCall, number, refusal.MailboxID, now)
-		r.at = r.earliest(now)
+		if b.isElsewhere(&r.boxCall, callTo{aRefusal, r.store}, number, refusal.MailboxID, now) {
+			r.at = r.earliest(now)
+		}
 	case refusal != nil:
 		r.refused(*refusal, now, b.limits.spread)
 	default:

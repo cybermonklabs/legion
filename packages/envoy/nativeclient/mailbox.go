@@ -143,6 +143,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
 		return nil, errNoProgress
 	}
+	isNext := func(c native.SessionMailCopy) bool { return c.Session == m.session && (after == nil || c.Seq > *after) }
 	m.moved(p.MailboxID)
 	m.log = p.LogID
 	if named && after == nil {
@@ -155,13 +156,13 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	if named {
 		m.passes(through.Seq, read, isHeld)
 		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !more && p.RetryAfterMs == 0 ||
-			slices.ContainsFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session })
+			slices.ContainsFunc(p.Copies, isNext)
 	}
 	if through.Seq != 0 {
 		m.takesPlace(through)
 	}
 	for _, c := range p.Copies {
-		if c.Session != m.session {
+		if !isNext(c) {
 			continue
 		}
 		if m.isNew(c.MessageID, isHeld) && !slices.ContainsFunc(fresh, func(f native.SessionMailCopy) bool { return f.MessageID == c.MessageID }) {

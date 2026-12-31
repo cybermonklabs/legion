@@ -197,6 +197,7 @@ type follows struct {
 	started    uint64
 	noMail     followPause
 	unlisted   followPause
+	savedPause followPause
 	refusal    string
 	refusedNow bool
 
@@ -507,6 +508,9 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 func (f *follows) carries(r *native.SessionListRequest, now time.Time) {
 	isFull := func() bool { return f.most > 0 && len(r.Remove)+len(r.Saved) == f.most }
 	saved := f.savedTopics()
+	if f.oneByOne && now.Before(f.savedPause.until) {
+		saved = nil
+	}
 	apart := f.oneByOne && (len(saved) > 0 || slices.ContainsFunc(f.changes, func(c *followChange) bool { return c.ends }))
 	for _, c := range f.changes {
 		switch {
@@ -538,6 +542,9 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	f.tries = slices.Delete(f.tries, at, at+1)
 	isNewest := f.call.ends(number)
 	defer f.endsWhatIsThrough(now)
+	if a != nil && a.Result != nil && a.Result.Status == native.SessionListStatusEnded && f.sent.request.End == "" {
+		a = nil
+	}
 	if a != nil && (a.Result != nil && a.Result.Status != native.SessionListStatusStored || a.Refusal != nil && a.Refusal.Code != native.SessionCallRefusalUnavailable) {
 		for _, c := range f.changes {
 			c.countsTry(f.sent.changes, -1)
@@ -569,7 +576,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	case state == listWaitsToEnd:
 		f.isRefused(*a.Refusal, isNewest, now)
 		return
-	case f.sent.stale && (a.Refusal == nil || a.Refusal.Code != native.SessionCallRefusalUnavailable):
+	case f.sent.stale && (a.Refusal == nil || a.Refusal.Code == native.SessionCallRefusalListTooLarge):
 		f.tries = slices.DeleteFunc(f.tries, func(s followSent) bool { return s.stale && s.start == f.sent.start })
 		isOut := slices.ContainsFunc(f.tries, func(s followSent) bool { return s.number == f.call.number })
 		if !isOut && (f.call.number != 0 || f.calls == f.owes.since) {
@@ -577,6 +584,8 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			f.callEnds(now)
 			f.tries = others
 		}
+		return
+	case f.sent.stale && a.Refusal.Code != native.SessionCallRefusalUnavailable:
 		return
 	case a.Refusal == nil:
 		f.answers++
@@ -598,6 +607,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	switch r.Status {
 	case native.SessionListStatusStored:
 		if r.List != nil {
+			f.pausesSaved(r, now)
 			f.isStored(number, r, now)
 		}
 	case native.SessionListStatusChanged:
@@ -608,8 +618,10 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 		if b := f.sent.base; b != nil && *b == r.List.SessionListBase && !f.sent.isWhole {
 			f.call = paused
 		}
+		f.pausesSaved(r, now)
 		f.isChanged(number, r, now)
 	case native.SessionListStatusNoList:
+		f.pausesSaved(r, now)
 		f.noList(r, now)
 	}
 }
@@ -653,6 +665,7 @@ func (f *follows) isRefused(r native.SessionCallRefusal, isNewest bool, now time
 	}
 	before := f.call.at
 	f.call.refused(r, now, f.limits.spread)
+	f.call.beat = f.call.beat || r.Code == native.SessionCallRefusalNoList
 	if !isNewest && f.call.at.Before(before) {
 		f.call.at = before
 	}
@@ -1120,6 +1133,9 @@ func (f *follows) wake(now time.Time) (at time.Time) {
 		if f.online {
 			soon(c.at)
 		}
+	}
+	if f.online && len(f.savedTopics()) > 0 {
+		soon(f.savedPause.until)
 	}
 	if f.online && !f.call.beat && f.goes(now) {
 		if at := f.pausedUntil(); at.After(f.call.at) {

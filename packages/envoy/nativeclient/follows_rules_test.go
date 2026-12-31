@@ -2547,7 +2547,10 @@ func TestFollows_FO12_ASecondRemovalIsToldAndNamedAsSavedWhileAnOlderAnswerComes
 	r.brings("save l1:13 [a], "+followed, "list saved c, on l1:13")
 	r.saves()
 	r.hears(withoutTopic(storedList("l1", 15, topicA), topicC))
-	r.brings("save l1:15 [a]", "list saved c, on l1:15")
+	r.brings("save l1:15 [a]")
+	r.saves()
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list saved c, on l1:15")
 }
 
 func TestFollows_LO11_ALowerOwnListIsTheFirstOneOnlyUnderNewRights(t *testing.T) {

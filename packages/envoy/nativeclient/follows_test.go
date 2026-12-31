@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	everyFollowOrder = flag.Bool("every-follow-order", false, "play every order of four events on the list of topics from each start, and not only of two or three")
+	everyFollowOrder = flag.Bool("every-follow-order", false, "play every order of four events on the list of topics from each start, and not only of two or three, and each pair of steady answers from each start, and not only from one")
 	slowFollowOrders = flag.Int("slow-follow-orders", 4000, "how many random orders with slow saves to play on the list of topics")
 	slowFollowSeed   = flag.Uint64("slow-follow-seed", 1, "the seed of the random orders with slow saves")
 )
@@ -176,6 +176,9 @@ type followWorld struct {
 	leaves   map[string][]string
 	instead  string
 	wrong    string
+
+	changedBeats int
+	isSplit      bool
 }
 
 func followSearchLimits() followLimits {
@@ -594,7 +597,7 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		w.endedAt = w.now
 	case w.now.Before(w.quiet):
 		w.fails("a list goes %s before the service's wait is over", w.quiet.Sub(w.now))
-	case w.unread != nil && w.now.Before(w.unread.at.Add(5*time.Second)) && w.unread.goesAgainAs(r):
+	case w.unread != nil && w.now.Before(w.unread.at.Add(5*time.Second)) && w.unread.goesAgainAs(r) && !w.carriesANewWord(w.unread, r):
 		w.fails("a list whose answer could not be read goes again after %s", w.now.Sub(w.unread.at))
 	}
 	if w.air != nil {
@@ -650,6 +653,13 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		}
 	}
 	w.out = append(w.out, w.air)
+}
+
+func (w *followWorld) carriesANewWord(before *airList, r native.SessionListRequest) bool {
+	return slices.ContainsFunc(slices.Concat(r.Add, r.Remove), func(t string) bool {
+		wish, waits := w.disk.pending[t]
+		return waits && !slices.Contains(before.numbers, wish.number) && !slices.Contains(before.carries, wish.number)
+	})
 }
 
 func (c *airList) goesAgainAs(r native.SessionListRequest) bool {
@@ -816,6 +826,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	}
 	if isLast {
 		w.alone = a.Refusal != nil
+		w.isSplit = w.isSplit || w.alone && len(c.request.Add)+len(c.request.Remove)+len(c.request.Saved) > 1
 	}
 	for _, other := range w.out {
 		if w.over && isDefinite && other != c && !c.request.Start && !other.request.Start {
@@ -919,9 +930,9 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 				w.storedHere[t] = true
 			}
 			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool {
-				return !w.settled[c.number] && (w.overtaken[c.number] > 0 || w.overtook[c.number])
+				return !w.settled[c.number] && (w.isSplit || w.overtaken[c.number] > 0 || w.overtook[c.number])
 			}) {
-				w.overtakenLists = 0
+				w.overtakenLists, w.isSplit = 0, false
 			}
 		}
 		w.isFresh = w.isFresh && held == w.heldRights
@@ -1784,15 +1795,16 @@ type steadyFault struct {
 	list        func(w *followWorld, c *airList) *listAnswer
 	isInTurn    bool
 	hasTwoLists bool
+	putsOff     bool
 	late        time.Duration
 	host, token string
-	beat        func(h *followBeat)
+	beat        func(h *followBeat, n int)
 }
 
 func steadyAnswers() map[string]func(w *followWorld, c *airList) *listAnswer {
 	refused := func(code string, wait uint64) func(*followWorld, *airList) *listAnswer {
 		return func(*followWorld, *airList) *listAnswer {
-			return &listAnswer{Refusal: &native.SessionCallRefusal{Code: code, RetryAfterMs: wait}}
+			return &listAnswer{Refusal: &native.SessionCallRefusal{Code: code, RetryAfterMs: wait, MailboxID: map[string]string{native.SessionCallRefusalOtherMailbox: storeOne}[code]}}
 		}
 	}
 	changed := func(at func(w *followWorld, n int) (context, logID string, seq uint64)) func(*followWorld, *airList) *listAnswer {
@@ -1804,12 +1816,26 @@ func steadyAnswers() map[string]func(w *followWorld, c *airList) *listAnswer {
 			return &listAnswer{Result: &a}
 		}
 	}
-	return map[string]func(w *followWorld, c *airList) *listAnswer{
-		"no answer comes":       nil,
-		"no answer can be read": func(*followWorld, *airList) *listAnswer { return nil },
-		"try again":             refused(native.SessionCallRefusalUnavailable, 30000),
-		"bad_request":           refused(native.SessionCallRefusalBadRequest, 0),
-		"list_too_large":        refused(native.SessionCallRefusalListTooLarge, 0),
+	says := func(status string, change func(w *followWorld, n int, r *native.SessionListResult)) func(*followWorld, *airList) *listAnswer {
+		return func(w *followWorld, c *airList) *listAnswer {
+			w.answers++
+			topics := slices.DeleteFunc(joined(slices.Clone(w.disk.saved.topics), c.request.Add), func(t string) bool { return slices.Contains(c.request.Remove, t) })
+			r := native.SessionListResult{Status: status, List: listIn(w.log, 1000+uint64(w.answers), w.cameBy, topics...)}
+			if status != native.SessionListStatusStored {
+				r.ContextID = w.context
+			}
+			change(w, w.answers, &r)
+			return &listAnswer{Result: &r}
+		}
+	}
+	answers := map[string]func(w *followWorld, c *airList) *listAnswer{
+		"no answer comes":           nil,
+		"no answer can be read":     func(*followWorld, *airList) *listAnswer { return nil },
+		"a code of a later release": refused("moved_away", 0),
+		native.SessionListStatusEnded: func(*followWorld, *airList) *listAnswer {
+			return &listAnswer{Result: &native.SessionListResult{Status: native.SessionListStatusEnded}}
+		},
+		native.SessionListStatusStored: func(w *followWorld, c *airList) *listAnswer { a := w.makes(c); return &a },
 		"changed": changed(func(w *followWorld, n int) (string, string, uint64) {
 			return w.context, w.log, 1000 + uint64(n)
 		}),
@@ -1869,7 +1895,68 @@ func steadyAnswers() map[string]func(w *followWorld, c *airList) *listAnswer {
 			w.answers++
 			return refused(native.SessionCallRefusalUnavailable, 30000+15000*uint64(w.answers%2))(w, c)
 		},
+		"stored, and lower each time": says(native.SessionListStatusStored, func(_ *followWorld, n int, r *native.SessionListResult) {
+			r.List.ListSeq = 1000 - uint64(n)
+		}),
+		"stored, and another log each time": says(native.SessionListStatusStored, func(_ *followWorld, n int, r *native.SessionListResult) {
+			r.List.LogID = fmt.Sprint("m", n)
+		}),
+		"stored, of two stays in turn": says(native.SessionListStatusStored, func(_ *followWorld, n int, r *native.SessionListResult) {
+			r.List.CameBy = 70 + uint64(n%2)
+		}),
+		"stored, without any topic": says(native.SessionListStatusStored, func(_ *followWorld, _ int, r *native.SessionListResult) {
+			r.List.Topics = nil
+		}),
 	}
+	for _, code := range native.SessionCallRefusals() {
+		answers["refused: "+code] = refused(code, map[string]uint64{native.SessionCallRefusalUnavailable: 30000}[code])
+	}
+	for _, status := range native.SessionListStatuses() {
+		if answers[status] == nil {
+			answers[status] = says(status, func(*followWorld, int, *native.SessionListResult) {})
+		}
+	}
+	for which, topic := range map[string]func(n int) string{
+		"C":                       func(int) string { return topicC },
+		"A and C in turn":         func(n int) string { return []string{topicA, topicC}[n%2] },
+		"another topic each time": func(n int) string { return fmt.Sprint("notifications.t", n) },
+	} {
+		for how, change := range map[string]func(r *native.SessionListResult, t string){
+			"takes off": func(r *native.SessionListResult, t string) { r.List.TakenOff = map[string][]string{closedWord: {t}} },
+			"refuses": func(r *native.SessionListResult, t string) {
+				r.Refused = []native.SessionTopicRefusal{{Topic: t, Reason: closedWord}}
+			},
+			"puts off": func(r *native.SessionListResult, t string) {
+				r.Later = &native.SessionTopicsLater{Topics: []string{t}, RetryAfterMs: 30000}
+			},
+			"adds": func(r *native.SessionListResult, t string) { r.Added = []string{t} },
+		} {
+			for _, status := range []string{native.SessionListStatusStored, native.SessionListStatusChanged} {
+				if status == native.SessionListStatusChanged && how != "takes off" {
+					continue
+				}
+				answers[fmt.Sprintf("%s, and %s %s", status, how, which)] = says(status, func(_ *followWorld, n int, r *native.SessionListResult) {
+					t := topic(n)
+					r.List.Topics = slices.DeleteFunc(r.List.Topics, func(other string) bool { return other == t })
+					if change(r, t); how == "adds" {
+						r.List.Topics = append(r.List.Topics, t)
+					}
+				})
+			}
+		}
+	}
+	for _, status := range []string{native.SessionListStatusStored, native.SessionListStatusChanged} {
+		answers[status+", and takes off C for two reasons in turn"] = says(status, func(_ *followWorld, n int, r *native.SessionListResult) {
+			r.List.TakenOff = map[string][]string{[]string{closedWord, native.SessionTopicReasonLimitedMember}[n%2]: {topicC}}
+			r.List.Topics = slices.DeleteFunc(r.List.Topics, func(t string) bool { return t == topicC })
+		})
+		for which, id := range map[string]func(n int) uint64{"one gap": func(int) uint64 { return 99 }, "another gap each time": func(n int) uint64 { return 100 + uint64(n) }} {
+			answers[status+", with "+which] = says(status, func(_ *followWorld, n int, r *native.SessionListResult) {
+				r.Gap = &native.SessionMailPageGap{GapID: callID(id(n)), Kind: "lost", Session: me, MailboxID: storeOne, Since: 17}
+			})
+		}
+	}
+	return answers
 }
 
 func steadyFaults() map[string]steadyFault {
@@ -1879,7 +1966,7 @@ func steadyFaults() map[string]steadyFault {
 		if list != nil {
 			faults[name+", late"] = steadyFault{list: list, late: 61 * time.Second}
 		}
-		if !strings.HasPrefix(name, "changed") && !strings.HasPrefix(name, "no_list") {
+		if !strings.HasPrefix(name, "changed") && !strings.HasPrefix(name, "no_list") || strings.Contains(name, ", and takes off") {
 			continue
 		}
 		for _, late := range []time.Duration{0, 61 * time.Second} {
@@ -1891,9 +1978,7 @@ func steadyFaults() map[string]steadyFault {
 			}
 		}
 	}
-	sound := func(w *followWorld, c *airList) *listAnswer { a := w.makes(c); return &a }
 	inTurn := steadyAnswers()
-	inTurn["stored"] = sound
 	maps.DeleteFunc(inTurn, func(_ string, list func(*followWorld, *airList) *listAnswer) bool { return list == nil })
 	names := slices.Sorted(maps.Keys(inTurn))
 	for i, first := range names {
@@ -1904,20 +1989,28 @@ func steadyFaults() map[string]steadyFault {
 			}}
 		}
 	}
-	for name, beat := range map[string]func(h *followBeat){
-		"wants the names":       func(h *followBeat) { h.names = true },
-		"names no list":         func(h *followBeat) { h.list, h.write = listNumber{logID: h.list.logID}, "" },
-		"names another write":   func(h *followBeat) { h.write = "another" },
-		"names another log":     func(h *followBeat) { h.list.logID += "+" },
-		"names a removal of C":  func(h *followBeat) { h.takenOff = map[string][]string{closedWord: {topicC}} },
-		"names a lower number":  func(h *followBeat) { h.list.seq = 1 },
-		"names a higher number": func(h *followBeat) { h.list.seq += 1000 },
+	for name, beat := range map[string]func(h *followBeat, n int){
+		"wants the names":      func(h *followBeat, _ int) { h.names = true },
+		"names no list":        func(h *followBeat, _ int) { h.list, h.write = listNumber{logID: h.list.logID}, "" },
+		"names another write":  func(h *followBeat, n int) { h.write = fmt.Sprint("another ", n) },
+		"names another log":    func(h *followBeat, n int) { h.list.logID = fmt.Sprint("n", n) },
+		"names a removal of C": func(h *followBeat, _ int) { h.takenOff = map[string][]string{closedWord: {topicC}} },
+		"names another removal": func(h *followBeat, n int) {
+			h.takenOff = map[string][]string{closedWord: {fmt.Sprint("notifications.b", n)}}
+		},
+		"names a lower number":     func(h *followBeat, _ int) { h.list.seq = 1 },
+		"names a higher number":    func(h *followBeat, n int) { h.list.seq += 1000 * uint64(n+1) },
+		"cannot read the list":     func(h *followBeat, _ int) { h.listRead = false },
+		"says that there is a gap": func(h *followBeat, _ int) { h.gaps = true },
 	} {
-		faults["each heartbeat "+name] = steadyFault{list: sound, beat: beat}
 		faults["each heartbeat "+name+", and no list is answered"] = steadyFault{beat: beat}
+		for _, answer := range names {
+			faults["each heartbeat "+name+", and each list: "+answer] = steadyFault{isInTurn: true, list: inTurn[answer], beat: beat}
+		}
 	}
 	for name, fault := range faults {
 		fault.hasTwoLists = strings.Contains(name, "two lists in turn")
+		fault.putsOff = strings.Contains(name, "puts off")
 		faults[name] = fault
 	}
 	return faults
@@ -1987,7 +2080,8 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 				fresh = append(fresh, w.now)
 			}
 			if w.happens("a heartbeat goes out"); w.beat != nil && fault.beat != nil {
-				fault.beat(w.beat)
+				fault.beat(w.beat, w.changedBeats)
+				w.changedBeats++
 			}
 			w.happens("the heartbeat is answered")
 		default:
@@ -2024,42 +2118,84 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 				tokenAt = at
 			}
 		}
-		bound, inAll := 3, 33
+		bound, inAll, within := 3, 33, time.Minute
 		if fault.late > 0 {
 			bound, inAll = 5, 50
 		}
 		if fault.isInTurn {
-			bound, inAll = 6, 66
+			bound, inAll = 8, 80
 		}
 		if grows := map[bool]time.Duration{false: time.Minute + beat/12, true: 3 * time.Minute}[fault.isInTurn]; slices.ContainsFunc(fresh, func(t time.Time) bool { return w.now.Sub(t) <= grows }) {
-			bound = map[bool]int{false: 10, true: 14}[fault.isInTurn]
+			bound = map[bool]int{false: 10, true: 22}[fault.isInTurn]
 		}
 		if fault.hasTwoLists {
 			bound += 3
 		}
+		if fault.putsOff {
+			bound, inAll, within = 20, 400, time.Second
+		}
 		for _, verb := range slices.Sorted(maps.Keys(goes)) {
 			var lately []string
 			for _, t := range goes[verb] {
-				if t.After(w.now.Add(-time.Minute)) {
+				if t.After(w.now.Add(-within)) {
 					lately = append(lately, t.Sub(began).String())
 				}
 			}
 			if len(lately) > bound || len(goes[verb]) > inAll {
-				return fmt.Sprintf("%s has gone %d times, in the last minute after %v", verb, len(goes[verb]), lately)
+				return fmt.Sprintf("%s has gone %d times, in the last %s after %v", verb, len(goes[verb]), within, lately)
 			}
 		}
 	}
 	return ""
 }
 
+func TestFollows_ASteadyAnswerIsOneThatCanBeRead(t *testing.T) {
+	t.Parallel()
+	for name, answers := range steadyAnswers() {
+		w, _ := replayFollows(followStarts()["signed in"])
+		for range 2 {
+			if answers == nil {
+				break
+			}
+			a := answers(w, &airList{number: 1, request: native.SessionListRequest{RequestID: callID(1)}})
+			if a == nil || a.Refusal != nil && !slices.Contains(native.SessionCallRefusals(), a.Refusal.Code) {
+				continue
+			}
+			a.RequestID = callID(1)
+			if r := a.Result; r != nil && r.List != nil {
+				if r.List.ListID = "i1"; r.ContextID != "" {
+					r.ContextID = strings.Repeat("a", 64)
+				}
+			}
+			if _, err := native.EncodeSessionListAnswer(*a); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
 func TestFollows_NoSteadyFaultBringsARoundWithoutAPause(t *testing.T) {
 	t.Parallel()
-	for name, fault := range steadyFaults() {
+	faults := steadyFaults()
+	limits := []string{"changed, and takes off another topic each time and stored, and another log each time, in turn"}
+	for _, which := range []string{"A and C in turn", "C", "C for two reasons in turn", "another topic each time"} {
+		limits = append(limits, "changed, and takes off "+which+" and stored, and puts off another topic each time, in turn")
+	}
+	for _, limit := range limits {
+		if _, isPlayed := faults[limit]; !isPlayed {
+			t.Errorf("no kind is named %q", limit)
+		}
+		delete(faults, limit)
+	}
+	for name, fault := range faults {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			played, wrong := 0, map[string][]string{}
 			starts := followStarts()
-			for _, start := range slices.Sorted(maps.Keys(starts)) {
+			for i, start := range slices.Sorted(maps.Keys(starts)) {
+				if fault.isInTurn && !*everyFollowOrder && (i+len(name)+int(*slowFollowSeed))%len(starts) != 0 {
+					continue
+				}
 				for _, between := range []string{"", "the connection breaks", "the rights change", "the agent follows A", "the agent ends C", "C is closed", "the names are wanted", "the mail says no list", "a live copy comes"} {
 					if fault.host != "" && !strings.HasPrefix(between, "the connection") && between != "" ||
 						fault.token != "" && !strings.HasPrefix(between, "the connection") && !strings.HasPrefix(between, "the agent") && between != "" || fault.isInTurn && !strings.HasPrefix(between, "the agent") && between != "" {

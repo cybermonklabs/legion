@@ -201,6 +201,12 @@ func TestFollows_FO12_ATakenOffTopicIsToldOnceAlsoAfterARestart(t *testing.T) {
 		if d = f.hasSaved(t, d); goes == nil {
 			goes = d.list
 		}
+		if seq == 12 {
+			if goes != nil {
+				t.Fatalf("after list 12, which names the removal that its call had confirmed, %+v goes at once", goes)
+			}
+			continue
+		}
 		if goes == nil || !slices.Equal(goes.Saved, []string{topicC}) {
 			t.Fatalf("after list %d %+v goes, want the word that C is saved", seq, goes)
 		}

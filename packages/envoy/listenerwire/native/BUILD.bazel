@@ -42,6 +42,7 @@ go_library(
         "session_list_generated.go",
         "session_mail.go",
         "session_mail_generated.go",
+        "session_words.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",

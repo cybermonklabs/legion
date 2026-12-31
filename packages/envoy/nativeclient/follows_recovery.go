@@ -160,7 +160,7 @@ func (f *follows) goes(now time.Time) bool {
 	case listGoesWhole, listOwesSignIn:
 		return true
 	case listRests:
-		return f.call.number != 0 || f.restate.is || f.reconcile.is || f.foreignRights() || len(f.savedTopics()) > 0 ||
+		return f.call.number != 0 || f.restate.is || f.reconcile.is || f.foreignRights() || len(f.savedTopics()) > 0 && !now.Before(f.savedPause.until) ||
 			slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) && !f.isHeld(c) })
 	}
 	return false
@@ -310,7 +310,7 @@ func (f *follows) noList(r *native.SessionListResult, now time.Time) {
 }
 
 func (f *follows) isThrough(now time.Time) bool {
-	return f.state() == listRests && !f.goes(now) && !slices.ContainsFunc(f.changes, f.isHeld)
+	return f.state() == listRests && !f.goes(now) && len(f.savedTopics()) == 0 && !slices.ContainsFunc(f.changes, f.isHeld)
 }
 
 func (f *follows) pausesEndWith(stored followSent) {
@@ -320,7 +320,7 @@ func (f *follows) pausesEndWith(stored followSent) {
 	})
 	saved := f.savedTopics()
 	p.saved = slices.DeleteFunc(p.saved, func(t string) bool { return slices.Contains(stored.request.Saved, t) || !slices.Contains(saved, t) })
-	if len(p.changes)+len(p.saved) == 0 {
+	if len(p.changes)+len(p.saved) == 0 && (len(f.changes) == 0 || !f.oneByOne && f.most == 0) {
 		*p = followPauses{}
 	}
 }

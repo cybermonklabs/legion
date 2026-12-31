@@ -3,6 +3,9 @@ package nativeclient
 import (
 	"maps"
 	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type followRemoval struct {
@@ -49,6 +52,28 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, sent followSent,
 			f.removals[t] = &followRemoval{topic: t, reason: has.takenOff[t], list: list, heard: f.calls}
 			n.removals = append(n.removals, f.removals[t])
 		}
+	}
+}
+
+func (f *follows) pausesSaved(r *native.SessionListResult, now time.Time) {
+	carried, isStored := f.sent.request.Saved, r.Status == native.SessionListStatusStored
+	var named []string
+	if isStored {
+		named = append(slices.Collect(maps.Keys(reasons(r.List.TakenOff))), r.Added...)
+	}
+	isAnew := func(t string) bool { return slices.Contains(carried, t) || !f.isRemoved(t) }
+	switch isSplit := f.oneByOne || f.most > 0; {
+	case isStored && len(named) == 0:
+		f.savedPause = followPause{}
+	case len(carried) == 0, isStored && isSplit && !slices.ContainsFunc(named, isAnew):
+	default:
+		if isStored {
+			f.savedPause.times = max(f.savedPause.times, 1)
+		}
+		if f.savedPause.times > 0 {
+			f.savedPause.until = now.Add(f.pause(f.savedPause.times))
+		}
+		f.savedPause.times++
 	}
 }
 
