@@ -146,6 +146,11 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
+FROM go-modules AS legion-cli-release-build
+COPY tools/legion-cli-release tools/legion-cli-release
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -trimpath -buildvcs=false \
+    -o /out/legion-cli-release ./legion-cli-release/cmd/legion-cli-release
+
 FROM plugin-runtime-deps AS plugin
 WORKDIR /repo
 COPY packages/contracts packages/contracts
@@ -211,11 +216,6 @@ RUN set -eu; \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
       done; \
     done
-
-FROM go-modules AS legion-cli-release-build
-COPY tools/legion-cli-release tools/legion-cli-release
-RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -trimpath -buildvcs=false \
-    -o /out/legion-cli-release ./legion-cli-release/cmd/legion-cli-release
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
 # hadolint ignore=DL3008

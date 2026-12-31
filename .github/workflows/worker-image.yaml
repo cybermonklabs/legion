@@ -213,12 +213,12 @@ jobs:
           notes="$RUNNER_TEMP/notes/legion-cli-notes/release-notes.md"
           echo >> "$notes"
           jq -erj 'strings | select(length > 0)' <<< "$LEGION_CLI_NOTES" >> "$notes"
-          packages=$(jq -er '.legion_cli.npm[1:][]' "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-cli-v$LEGION_CLI" "$notes" ./*.tar.gz ./*.tgz SHA256SUMS
+          packages=$(jq -er '.legion_cli.npm[]' "$GITHUB_WORKSPACE/.github/release-version-args.json")
           while IFS= read -r package; do
             archive=${package#@}
             "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" "$package" "$LEGION_CLI" "${archive//\//-}-$LEGION_CLI.tgz"
           done <<< "$packages"
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-cli-v$LEGION_CLI" "$notes" ./*.tar.gz ./*.tgz SHA256SUMS
       - id: pi_envoy_package
         if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true' && fromJSON(inputs.builds).pi_envoy_build.result == 'success' && env.PI_ENVOY_STATE == 'reserved' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

@@ -117,6 +117,12 @@ func (a *application) downloadImageAssets(ctx context.Context, dir, version stri
 	if err != nil {
 		return err
 	}
+	server := strings.TrimRight(os.Getenv("GITHUB_SERVER_URL"), "/")
+	if server == "" {
+		server = "https://github.com"
+	}
+	const mainRef = "refs/heads/main"
+	identity := server + "/" + repo + "/.github/workflows/worker-image.yaml@" + mainRef
 	const prefix = "sjawhar-legion-cli-linux-"
 	suffix := "-" + version + ".tgz"
 	out, err := a.runner.Run(ctx, "", nil, "gh", "release", "download", "legion-cli-v"+version, "--pattern", prefix+"*"+suffix, "--dir", dir)
@@ -139,7 +145,8 @@ func (a *application) downloadImageAssets(ctx context.Context, dir, version stri
 			return fmt.Errorf("expected an asset file, found %s", f.Name())
 		}
 		out, err := a.runner.Run(ctx, "", nil, "gh", "attestation", "verify", filepath.Join(dir, f.Name()), "--repo", repo,
-			"--cert-oidc-issuer", "https://token.actions.githubusercontent.com")
+			"--cert-identity", identity, "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
+			"--source-ref", mainRef, "--deny-self-hosted-runners")
 		if err != nil {
 			return err
 		}
