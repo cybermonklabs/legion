@@ -111,9 +111,10 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(clocktest.New(exitDeadline), shutdownPlan{
-			server: server.Config, documents: router.documents, pool: database.Pool,
-			background: []shutdownStep{{"api", func() {
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clocktest.New(exitDeadline)),
+			server:   server.Config, documents: router.documents, pool: database.Pool,
+			background: []stopStep{{"api", func() {
 				router.background.Wait()
 				passed <- time.Now()
 				_, err := database.Pool.Exec(context.Background(), "select 1")
@@ -187,9 +188,10 @@ func TestAnAgentInterruptStillReadingItsBodyWhileHTTPDrainsReachesItsTransport(t
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), shutdownPlan{
-			server: server.Config, documents: router.documents, pool: router.database.Pool,
-			background: []shutdownStep{{"api", router.background.Wait}}, stopAdmission: router.background.Stop,
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server.Config, documents: router.documents, pool: router.database.Pool,
+			background: []stopStep{{"api", router.background.Wait}}, stopAdmission: router.background.Stop,
 			running: router.background.Running, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, time.Now().Add(stopGrace-shutdownExitReserve))
 	}()

@@ -46,15 +46,8 @@ func (state *startupState) startDelivery() {
 		reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 		reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
-		if boot.ReconcileAtStart {
-			reconcile.FirstPassAtStart()
-		}
-		if boot.DeliveryReconcileInterval > 0 {
-			reconcile.TickEvery(boot.DeliveryReconcileInterval)
-		}
-		if boot.ParentPullRequestReadEvery > 0 {
-			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
-		}
+		reconcile.TickEvery(boot.DeliveryReconcileInterval)
+		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream)
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
@@ -64,7 +57,10 @@ func (state *startupState) startDelivery() {
 			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
-		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
+		runner.startJob(jobDeliveryReconcile, func() {
+			boot.beforeDeliveryReconcile(ctx, reconcile, leases.jobs[jobDeliveryReconcile])
+			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
+		})
 	}
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
@@ -72,7 +68,7 @@ func (state *startupState) startDelivery() {
 	if hasIntakes {
 		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
-		var started []shutdownStep
+		var started []stopStep
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
@@ -100,10 +96,13 @@ func (state *startupState) startDelivery() {
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			started = append(started, shutdownStep{"delivery_intakes", stop})
+			name := jobs[jobDeliveryIntakes].name
 			if intakeGitHub != nil {
 				runner.recordJob(jobDeliveryIntakes)
+			} else {
+				name = "CI record watch"
 			}
+			started = append(started, stopStep{name, stop})
 		}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
@@ -111,11 +110,11 @@ func (state *startupState) startDelivery() {
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()
-				waitSteps(started)
+				waitAll(started)
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			started = append(started, shutdownStep{"legion_intake", stop})
+			started = append(started, stopStep{jobs[jobLegionIntake].name, stop})
 			runner.recordJob(jobLegionIntake)
 		}
 		if runner.allows(jobCIIntake) {
@@ -124,11 +123,11 @@ func (state *startupState) startDelivery() {
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 				cancel()
-				waitSteps(started)
+				waitAll(started)
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			started = append(started, shutdownStep{"ci_intake", stop})
+			started = append(started, stopStep{jobs[jobCIIntake].name, stop})
 			runner.recordJob(jobCIIntake)
 		}
 		intakes.steps = started
@@ -169,26 +168,20 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 }
 
 type intakeJoin struct {
-	steps []shutdownStep
+	steps []stopStep
 }
 
 func (j *intakeJoin) wait() {
-	waitSteps(j.steps)
+	waitAll(j.steps)
 }
 
-func (j *intakeJoin) handToShutdown() []shutdownStep {
+func (j *intakeJoin) handToShutdown() []stopStep {
 	if j == nil {
 		return nil
 	}
 	steps := j.steps
 	j.steps = nil
 	return steps
-}
-
-func waitSteps(steps []shutdownStep) {
-	for _, step := range steps {
-		step.wait()
-	}
 }
 
 func stopIntakesOnExit(cancel context.CancelFunc, intakes *intakeJoin) {

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,8 +83,8 @@ func (state *startupState) stopEarlyHTTP() {
 func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
-	if state.registration != nil {
-		deregisterAfterDrain(state.registration)()
+	if state.stopping.registration != nil {
+		deregisterAfterDrain(state.stopping.registration)()
 	}
 	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
@@ -106,7 +107,7 @@ func (state *startupState) registerBeforeLoops() bool {
 		slog.Error("dispatch: register this server process", "error", err)
 		state.exitBoot()
 	}
-	state.registration = registration
+	state.stopping.registration = registration
 	return true
 }
 
@@ -197,9 +198,7 @@ func (state *startupState) prepareServer() {
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
 			bounds := searchFillBounds(boot.SearchFillLockTimeout)
-			if boot.SearchFillReadTimeout > 0 {
-				bounds.client = boot.SearchFillReadTimeout
-			}
+			bounds.client = cmp.Or(boot.SearchFillReadTimeout, bounds.client)
 			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 		} else {
@@ -212,7 +211,7 @@ func (state *startupState) prepareServer() {
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
-					ShortTestHold:  boot.SearchFillShortHold,
+					TestHooks:      boot.searchFillTestHooks(),
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
 				}); err != nil {
 					slog.Error("dispatch: start the keyword fill", "error", err)
@@ -228,9 +227,9 @@ func (state *startupState) prepareServer() {
 	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
-	waitCounts := func() {
-		waitForJob(countsStopped)
-		waitForJob(upkeepRecountStopped)
+	state.countStops = []stopStep{
+		{jobs[jobSearchCoverageCounts].name, func() { waitForJob(countsStopped) }},
+		{jobs[jobSearchUpkeepRecount].name, func() { waitForJob(upkeepRecountStopped) }},
 	}
 	waitPush := state.startPush()
 	runner.startShares(ctx, shares)
@@ -245,7 +244,7 @@ func (state *startupState) prepareServer() {
 		cancel()
 		intakes.wait()
 		waitFill()
-		waitCounts()
+		waitAll(state.countStops)
 		waitCancel()
 		state.waitMergeReads()
 		state.waitMergeBot()
@@ -257,7 +256,6 @@ func (state *startupState) prepareServer() {
 	state.background = background
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
-	state.waitCounts = waitCounts
 	state.waitPush = waitPush
 	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
@@ -276,7 +274,7 @@ func (state *startupState) serve() {
 	appCtx := state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving := state.serving
-	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
+	intakes, waitFill := state.intakes, state.waitFill
 	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
@@ -309,11 +307,11 @@ func (state *startupState) serve() {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
-		if state.registration, err = state.joinProcessRegistry(); err != nil {
+		if state.stopping.registration, err = state.joinProcessRegistry(); err != nil {
 			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
 				intakes.wait()
 				waitFill()
-				waitCounts()
+				waitAll(state.countStops)
 				waitKeepWarm()
 				waitCancel()
 				state.waitMergeReads()
@@ -326,7 +324,7 @@ func (state *startupState) serve() {
 			exitAfterIntakes()
 		}
 	}
-	registration := state.registration
+	registration := state.stopping.registration
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
@@ -362,7 +360,7 @@ func (state *startupState) serve() {
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
 		// kept for one release: decisions-step
-		if !boot.HoldDecisionsStep {
+		if !boot.DecisionsStepHeld() {
 			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}
@@ -393,7 +391,7 @@ func (state *startupState) serve() {
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
-		state.stopGitHubRate()
+		state.stopping.wait(jobs[jobGitHubRatePublisher].name, state.stopGitHubRate)
 		state.exit(1)
 	}
 }
@@ -401,22 +399,22 @@ func (state *startupState) serve() {
 func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
 	return shutdownPlan{
-		server: state.server, documents: state.documentService, pool: state.database.Pool,
-		background: []shutdownStep{
-			{"api", background.Wait},
-			{"boot_repairs", repairWorkers.Wait},
-			{"architecture_import", state.appCtx.Architecture().Close},
-			{"keyword_fill", state.waitFill},
-			{"search_coverage_counts", state.waitCounts},
-			{"embedder_keep_warm", state.waitKeepWarm},
-			{"merge_group_cancel", state.waitCancel},
-			{"merge_state_reads", state.waitMergeReads},
-			{"merge_bot", state.waitMergeBot},
-			{"search_upkeep", func() { waitForJob(state.upkeepStopped) }},
-			{"tester_wait_notices", func() { waitForJob(state.testerWaitsStopped) }},
-			{"embedding_queue", func() { waitForJob(state.embeddingStopped) }},
-			{"push_sender", state.waitPush},
-		},
+		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
+		background: slices.Concat([]stopStep{
+			{"background work of the API", background.Wait},
+			{jobs[jobIssueAskRepair].name + ", " + jobs[jobBootRepairs].name, repairWorkers.Wait},
+			{jobs[jobArchitectureImport].name, state.appCtx.Architecture().Close},
+			{jobs[jobKeywordFill].name, state.waitFill},
+		}, state.countStops, []stopStep{
+			{jobs[jobEmbedderKeepWarm].name, state.waitKeepWarm},
+			{jobs[jobMergeGroupCancel].name, state.waitCancel},
+			{jobs[jobMergeStateReads].name, state.waitMergeReads},
+			{jobs[jobMergeBot].name, state.waitMergeBot},
+			{jobs[jobSearchUpkeep].name, func() { waitForJob(state.upkeepStopped) }},
+			{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
+			{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
+			{jobs[jobPushSender].name, state.waitPush},
+		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregister, outboxStopped: state.outboxStopped, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainBeforeDocuments),
 		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
