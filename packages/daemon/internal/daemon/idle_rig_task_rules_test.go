@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"fmt"
+	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +18,12 @@ type idleRigTaskSlot struct {
 	closed    bool
 	releaseID string
 	closedAt  *time.Time
+}
+
+type idleRigTaskExecution struct {
+	model *string
+	ended *time.Time
+	scope *report.TaskScopeEnd
 }
 
 func taskFakeBindRefusal(rows []dispatch.WorkflowLaunch, number uint64) string {
@@ -82,7 +90,7 @@ func taskFakeCheckoutMismatchRefusal(row dispatch.WorkflowLaunch, result string)
 	return ""
 }
 
-func taskFakeTakeRefusal(slot idleRigTaskSlot, held string, revision, asked int64) string {
+func taskFakeTakeRefusal(slot idleRigTaskSlot, held string, revision, asked int64, dependencies, sent []dispatch.WorkflowDependencyInput) string {
 	switch {
 	case slot.closed:
 		return "the task's release is closed"
@@ -90,6 +98,113 @@ func taskFakeTakeRefusal(slot idleRigTaskSlot, held string, revision, asked int6
 		return fmt.Sprintf("the task holds the attempt %s", held)
 	case asked != revision:
 		return fmt.Sprintf("the take names the readiness revision %d, and the task's is %d", asked, revision)
+	case !slices.Equal(dependencies, sent):
+		return fmt.Sprintf("the take names the dependency inputs %+v, and the task's are %+v", sent, dependencies)
+	}
+	return ""
+}
+
+func taskFakeReleaseRefusal(operation string, given idleRigTaskGiven, slot idleRigTaskSlot, team, attempt, release string) (int, string) {
+	if team == "" && (operation == "open" || attempt == "") {
+		if operation == "close" && release != "" {
+			return http.StatusBadRequest, "release_id requires a held task attempt"
+		}
+		if given.attempt != "" {
+			return http.StatusConflict, fmt.Sprintf("the %s task holds the attempt %s, and a %s that names no team run releases a task no team holds", given.key, given.attempt, operation)
+		}
+		return 0, ""
+	}
+	if given.attempt == "" && (slot.closed || len(given.earlier) == 0) || given.team != team {
+		return http.StatusConflict, fmt.Sprintf("the %s names the team run %q, and the release of the %s task is the team run %q's", operation, team, given.key, given.team)
+	}
+	if operation == "close" && attempt != given.attempt {
+		return http.StatusConflict, fmt.Sprintf("the close names the attempt %q, and the %s task holds the attempt %q", attempt, given.key, given.attempt)
+	}
+	return 0, ""
+}
+
+func taskFakeLatestLaunch(rows []dispatch.WorkflowLaunch) *dispatch.WorkflowLaunch {
+	var latest *dispatch.WorkflowLaunch
+	for i := range rows {
+		if latest == nil || rows[i].Number > latest.Number {
+			latest = &rows[i]
+		}
+	}
+	return latest
+}
+
+func taskFakeLaunchMissing(of, task string) string {
+	if of != task {
+		return fmt.Sprintf("the launch is no launch of the task %q", task)
+	}
+	return ""
+}
+
+func taskFakeLaunchStale(given idleRigTaskGiven, slot idleRigTaskSlot, attempt string, rows []dispatch.WorkflowLaunch, number uint64) string {
+	latest := taskFakeLatestLaunch(rows)
+	if given.attempt != attempt || slot.closed || latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil {
+		return fmt.Sprintf("launch %d of the attempt %s is not the latest unretired launch of the current attempt of the open %s task", number, attempt, given.key)
+	}
+	return ""
+}
+
+func taskFakeLaunchSessionRefusal(team string, rows []dispatch.WorkflowLaunch, headers http.Header) string {
+	latest := dispatch.WorkflowLaunch{}
+	if held := taskFakeLatestLaunch(rows); held != nil {
+		latest = *held
+	}
+	session, asked, binding := headers.Get("X-Dispatch-Task-Session"), headers.Get("X-Dispatch-Task-Team"), headers.Get("X-Dispatch-Task-Binding")
+	if asked == "" || asked != team || session == "" || session != latest.Session || binding == "" || binding != latest.BindingID {
+		return fmt.Sprintf("the ask names the team run %q, the session %q and the binding %q, and launch %d is the team run %q's, bound as %q for the session %q",
+			asked, session, binding, latest.Number, team, latest.BindingID, latest.Session)
+	}
+	return ""
+}
+
+var taskFakeModelText = regexp.MustCompile(`^[!-~]{1,128}$`)
+
+func taskFakeExecutionInput(observed report.LaunchExecution) string {
+	if observed.ExecutionModel == nil && observed.EndedAt == nil && observed.ScopeEnd == nil ||
+		observed.ExecutionModel != nil && !taskFakeModelText.MatchString(*observed.ExecutionModel) ||
+		observed.EndedAt != nil && observed.EndedAt.IsZero() {
+		return "an execution observation requires a model name, a nonzero end time, or scope evidence"
+	}
+	return ""
+}
+
+func taskFakeLaunchAt(rows []dispatch.WorkflowLaunch, number uint64) (dispatch.WorkflowLaunch, int) {
+	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
+	if at < 0 {
+		return dispatch.WorkflowLaunch{}, at
+	}
+	return rows[at], at
+}
+
+func taskFakeExecutionStale(team string, row dispatch.WorkflowLaunch, observed report.LaunchExecution) string {
+	if observed.TeamRun != team || observed.BindingID != row.BindingID {
+		return fmt.Sprintf("the observation names the team run %q and the binding %q, and launch %d is the team run %q's, bound as %q",
+			observed.TeamRun, observed.BindingID, row.Number, team, row.BindingID)
+	}
+	return ""
+}
+
+func taskFakeExecutionScopeRefusal(session string, proof *report.TaskScopeEnd) (int, string) {
+	switch {
+	case proof == nil:
+	case !proof.Valid():
+		return http.StatusBadRequest, "scope evidence requires a stopped generation or a launch that never started"
+	case proof.Session != session && (proof.Kind != report.TaskScopeStopped || proof.Session != ""):
+		return http.StatusConflict, fmt.Sprintf("the scope evidence names the session %q, and the launch's is %q", proof.Session, session)
+	}
+	return 0, ""
+}
+
+func taskFakeExecutionConflict(held idleRigTaskExecution, observed report.LaunchExecution) string {
+	scope, prior := observed.ScopeEnd, held.scope
+	if scope != nil && prior != nil && (prior.Kind != scope.Kind || prior.Session != scope.Session || prior.Generation != scope.Generation || !prior.At.Equal(scope.At)) ||
+		observed.ExecutionModel != nil && held.model != nil && *observed.ExecutionModel != *held.model ||
+		observed.EndedAt != nil && held.ended != nil && !observed.EndedAt.Equal(*held.ended) {
+		return "the launch already holds a different execution observation"
 	}
 	return ""
 }
