@@ -6,9 +6,19 @@ genrule(
     srcs = [
         "plugin.py",
         "reads.py",
+        "stamps.py",
     ],
     outs = ["trace.txt"],
-    cmd = "$(execpath @trace_python//:python) -I $(location reads.py) $(execpath //tools/incremental:engine) $(location plugin.py) > $@ 2>&1",
+    cmd = """
+        python=$(execpath @trace_python//:python)
+        $$python -I $(location stamps.py) > $@.stamps 2>&1 &
+        sleep 2
+        for i in 1 2 3; do $$python -I $(location reads.py) $(execpath //tools/incremental:engine) $(location plugin.py); sleep 4; done > $@ 2>&1
+        wait
+        echo "######## stamps" >> $@
+        cat $@.stamps >> $@
+        rm $@.stamps
+    """,
     tools = [
         "//tools/incremental:engine",
         "@trace_python//:files",
