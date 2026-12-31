@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,7 +110,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 			return
 		}
 		if route.Delegation == core.DelegationCommentReplyForAPI || route.Delegation == core.DelegationDirectReplyForAPI {
-			if followUp, err := followUpRequested(r); followUp || err != nil {
+			if followUp, err := conversations.FollowUpRequested(r); followUp || err != nil {
 				s.WriteHandlerError(w, r, core.DelegationRefusal("a follow-up is not a text answer of this operation"))
 				return
 			}
@@ -197,11 +198,11 @@ func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, deli
 	if roleReply.Allows(delivery.target) {
 		return nil
 	}
-	kept, err := s.keptMentionReplier(r.Context(), delivery.comment, delivery.attempt, &delivery.target)
+	kept, err := (&conversations.Server{Server: s.Server}).KeptMentionReplier(r.Context(), delivery.comment, delivery.attempt, &delivery.target)
 	if err != nil {
 		return err
 	}
-	if kept.takes(delivery.target, core.Deref(delivery.session), delivery.state, actor.ID) {
+	if kept.Takes(delivery.target, core.Deref(delivery.session), delivery.state, actor.ID) {
 		return nil
 	}
 	return core.DelegationRefusal("the conversation delivery is not authorized for this subject")
@@ -214,9 +215,9 @@ func delegationV1Body(operation core.DelegationWriteForAPI, data []byte) (any, e
 	case core.DelegationIssueMessageForAPI:
 		return delegationInputOf[core.CreateMessageInput](data)
 	case core.DelegationMessageReplyForAPI:
-		return delegationInputOf[messageReplyInput](data)
+		return delegationInputOf[conversations.MessageReplyInput](data)
 	case core.DelegationCommentReplyForAPI:
-		return delegationInputOf[commentReplyInput](data)
+		return delegationInputOf[conversations.CommentReplyInput](data)
 	}
 	return nil, nil
 }
@@ -244,15 +245,15 @@ func (s *server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))
 	case core.DelegationIssueMessageForAPI:
 		if input := body.(core.CreateMessageInput); input.InReplyTo != nil {
-			return nil, delegatedTargetOutside(ctx, q, commentProject, covers, strings.TrimSpace(*input.InReplyTo))
+			return nil, delegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.InReplyTo))
 		}
 	case core.DelegationMessageReplyForAPI:
-		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(messageReplyInput).Attempt, nil)
+		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(conversations.MessageReplyInput).Attempt, nil)
 	case core.DelegationCommentReplyForAPI, core.DelegationDirectReplyForAPI:
 		switch input := body.(type) {
-		case commentReplyInput:
+		case conversations.CommentReplyInput:
 			return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), input.Attempt, input.Target)
-		case directReplyInput:
+		case conversations.DirectReplyInput:
 			return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), input.Attempt, input.Target)
 		}
 	}
@@ -264,7 +265,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 		return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 	}
 	if input.ReplyTo != nil {
-		if err := delegatedTargetOutside(ctx, q, commentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
+		if err := delegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
 			return err
 		}
 	}
@@ -329,7 +330,7 @@ func (s *server) delegatedReplyRefusal(
 	case comment.IssueKey != nil:
 		return nil, delegatedTargetOutside(ctx, q, core.IssueProject, covers, *comment.IssueKey)
 	case comment.ArtifactID != nil:
-		return nil, delegatedTargetOutside(ctx, q, commentProject, covers, comment.ID)
+		return nil, delegatedTargetOutside(ctx, q, conversations.CommentProject, covers, comment.ID)
 	}
 	noDelivery := core.DelegationRefusal("the conversation reply names no delivery for this subject")
 	noDelivery.Input = "attempt"

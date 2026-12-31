@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -34,9 +35,9 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 					next(w, r)
 				}
 			},
-			Judge: func(*api.ServerForTest, context.Context, core.QueryerForTest, core.RuleCallerForTest, *core.RuleStepForTest, []byte) (api.LayerJudgementForTest, error) {
+			Judge: func(*api.ServerForTest, context.Context, core.QueryerForTest, core.RuleCallerForTest, *core.RuleStepForTest, []byte) (conversations.LayerJudgementForTest, error) {
 				judged = append(judged, row)
-				return api.LayerJudgementForTest{}, nil
+				return conversations.LayerJudgementForTest{}, nil
 			},
 		})
 	}

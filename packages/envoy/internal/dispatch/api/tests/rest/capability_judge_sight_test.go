@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -100,13 +101,13 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 			switch {
 			case err != nil:
 				t.Fatalf("the judge's sight step: %v", err)
-			case api.LayerJudgementRefusalForTest(&judged) != nil || api.LayerJudgementInputRefusalForTest(&judged) != nil || api.LayerJudgementUnreadInHandlerForTest(&judged) || api.LayerJudgementAtCallForTest(&judged) != nil:
+			case conversations.LayerJudgementRefusalForTest(&judged) != nil || conversations.LayerJudgementInputRefusalForTest(&judged) != nil || conversations.LayerJudgementUnreadInHandlerForTest(&judged) || conversations.LayerJudgementAtCallForTest(&judged) != nil:
 				t.Fatalf("the judge's sight step answered refusal %v, input refusal %v, unread in the handler %v, at-call %v",
-					api.LayerJudgementRefusalForTest(&judged), api.LayerJudgementInputRefusalForTest(&judged), api.LayerJudgementUnreadInHandlerForTest(&judged), api.LayerJudgementAtCallForTest(&judged))
-			case api.LayerJudgementMarkedForTest(&judged) == nil:
+					conversations.LayerJudgementRefusalForTest(&judged), conversations.LayerJudgementInputRefusalForTest(&judged), conversations.LayerJudgementUnreadInHandlerForTest(&judged), conversations.LayerJudgementAtCallForTest(&judged))
+			case conversations.LayerJudgementMarkedForTest(&judged) == nil:
 				t.Fatal("the judge's sight step answered no context for the step to go on with")
 			}
-			if judgePasses := !api.LayerJudgementUnreadableForTest(&judged); judgePasses != row.passes {
+			if judgePasses := !conversations.LayerJudgementUnreadableForTest(&judged); judgePasses != row.passes {
 				t.Errorf("the judge's sight step passes the caller without reading the project's row: %v, want %v", judgePasses, row.passes)
 			}
 		})

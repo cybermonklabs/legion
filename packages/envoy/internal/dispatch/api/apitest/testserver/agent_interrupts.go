@@ -9,14 +9,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func PostInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: turnID}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
 }
 
 func ExpectInterrupt(t *testing.T, response *httptest.ResponseRecorder, turnID string, outcome agentstream.StopOutcome, withdrawn []string, reason string) {
@@ -24,7 +25,7 @@ func ExpectInterrupt(t *testing.T, response *httptest.ResponseRecorder, turnID s
 	if response.Code != http.StatusOK {
 		t.Fatalf("stop = %d %s, want 200", response.Code, response.Body)
 	}
-	got := apitest.DecodeBody[api.AgentInterruptResponseForTest](t, response)
+	got := apitest.DecodeBody[conversations.AgentInterruptResponseForTest](t, response)
 	if got.TurnID != turnID || got.Outcome != outcome || got.Reason != reason ||
 		(got.Withdrawn == nil) != (withdrawn == nil) ||
 		(withdrawn != nil && !slices.Equal(*got.Withdrawn, withdrawn)) {

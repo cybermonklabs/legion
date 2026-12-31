@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -236,7 +238,7 @@ var PostWriters = []postWriter{
 	{http.MethodPost, "/api/v1/me/inbox/dismiss", func(t *testing.T, rig *ReleaseOneRig) {
 		root, seen := rig.answeredThread(t)
 		rig.Answered(t, "the dismissal of the agent thread", apitest.PostInboxDismiss(t, rig.Handler, "alice", map[string]any{
-			"threads": []string{api.InboxDismissAgentPrefixForTest + root}, "seen_replies": map[string]any{api.InboxDismissAgentPrefixForTest + root: seen},
+			"threads": []string{inbox.InboxDismissAgentPrefixForTest + root}, "seen_replies": map[string]any{inbox.InboxDismissAgentPrefixForTest + root: seen},
 		}))
 	}},
 	{http.MethodPost, "/api/v1/me/inbox/dismiss-by-type", func(t *testing.T, rig *ReleaseOneRig) {
@@ -316,7 +318,7 @@ var PostWriters = []postWriter{
 		coverSearch(t, rig, &apitest.FakeEmbedder{})
 	}},
 	{"", "the task notice from check settlement", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("An input task lost standing"),
 		}))
 	}},
@@ -326,31 +328,31 @@ var PostWriters = []postWriter{
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select seq from events where id = $1`, source).Scan(&sequence); err != nil {
 			t.Fatal(err)
 		}
-		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("A CI fix has a manual finding"), SourceID: source, SourceSeq: sequence,
 			DedupeID: "task-ci-finding:capture:receipt:fix:1",
 		}))
 	}},
 	{"", "the cancelled task worker's direct notice", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, nil, rig.NewestEvent(t), *api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, nil, rig.NewestEvent(t), *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("The worker's task was cancelled"),
 		}))
 	}},
 	{"", "the cancelled task pull's architect notice", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, &rig.Issue, rig.NewestEvent(t), *api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, rig.NewestEvent(t), *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("The cancelled task's pull is still open"),
 		}))
 	}},
 	{"", "the historical task test's architect notice", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("The historical test's evidence was inconclusive"),
 		}))
 	}},
 }
 
-func (rig *ReleaseOneRig) taskNotice(t *testing.T, issue *string, cause int64, notice api.TaskNoticeMessageForTest) {
+func (rig *ReleaseOneRig) taskNotice(t *testing.T, issue *string, cause int64, notice core.TaskNoticeMessageForTest) {
 	t.Helper()
-	emitted, err := WriteTaskNoticeBatch(t.Context(), rig.Database, api.ServerDepsForTest(rig.Served).Events, issue, cause, []api.TaskNoticeMessageForTest{notice})
+	emitted, err := WriteTaskNoticeBatch(t.Context(), rig.Database, api.ServerDepsForTest(rig.Served).Events, issue, cause, []core.TaskNoticeMessageForTest{notice})
 	if err != nil || len(emitted) != 1 {
 		t.Fatalf("write the task notice in the capture: events=%+v err=%v", emitted, err)
 	}
@@ -452,7 +454,7 @@ func (rig *ReleaseOneRig) stop(t *testing.T, version string) {
 	message := rig.Direct(t, apitest.ReleaseOneStopped, "steer")
 	rig.Sent(t, message)
 	apitest.SetStopped(t, rig.stream, apitest.ReleaseOneStopped, message)
-	rig.Answered(t, "the Stop", rig.Alice(t, http.MethodPost, "/api/"+version+"/agents/"+apitest.ReleaseOneStopped+"/interrupts", api.AgentInterruptInputForTest{TurnID: "turn-" + version}))
+	rig.Answered(t, "the Stop", rig.Alice(t, http.MethodPost, "/api/"+version+"/agents/"+apitest.ReleaseOneStopped+"/interrupts", conversations.AgentInterruptInputForTest{TurnID: "turn-" + version}))
 }
 
 func (rig *ReleaseOneRig) answeredThread(t *testing.T) (string, map[string]any) {

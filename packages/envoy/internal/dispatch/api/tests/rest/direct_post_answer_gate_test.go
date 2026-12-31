@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -599,7 +600,7 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 				judged, err := api.ServerJudgeDeliveryAnswerForTest(rig.Served, request.Context(), rig.Database.Pool, caller,
 					core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": row.post}}), sent)
 				judge := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
-				if atCall := api.LayerJudgementAtCallForTest(&judged); atCall != nil {
+				if atCall := conversations.LayerJudgementAtCallForTest(&judged); atCall != nil {
 					if gate.Passed || atCall.Code.Name() != api.HandlerRefusalCodeForTest(&gate.Refusal) {
 						t.Errorf("the judge leaves %s to the call, and the gate answers %+v", atCall.Code.Name(), gate)
 					}

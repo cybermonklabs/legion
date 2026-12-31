@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -38,13 +39,13 @@ func GateVerdict(t *testing.T, gate func(http.HandlerFunc) http.HandlerFunc, r *
 	return LayerVerdict{Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: body.Code, Message: body.Error})}
 }
 
-func JudgeVerdict(t *testing.T, served *api.ServerForTest, r *http.Request, judged api.LayerJudgementForTest, err error) LayerVerdict {
+func JudgeVerdict(t *testing.T, served *api.ServerForTest, r *http.Request, judged conversations.LayerJudgementForTest, err error) LayerVerdict {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("the judge failed: %v", err)
 	}
-	if api.LayerJudgementRefusalForTest(&judged) == nil {
+	if conversations.LayerJudgementRefusalForTest(&judged) == nil {
 		return LayerVerdict{Passed: true}
 	}
-	return LayerVerdict{Refusal: api.ServerHandlerRefusalOfForTest(served, r, api.LayerJudgementRefusalForTest(&judged))}
+	return LayerVerdict{Refusal: api.ServerHandlerRefusalOfForTest(served, r, conversations.LayerJudgementRefusalForTest(&judged))}
 }

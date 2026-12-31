@@ -249,3 +249,7 @@ func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.View
 	err := q.QueryRow(ctx, sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
 	return sees, err
 }
+
+func AnswersSideQuestion(route ApiRoute) bool {
+	return route.Caller.Refusal == apicode.ReplyForbidden
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -56,7 +57,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		session, ok := s.directReader(w, r, actor)
+		session, ok := (&conversations.Server{Server: s.Server}).DirectReader(w, r, actor)
 		if !ok {
 			return
 		}

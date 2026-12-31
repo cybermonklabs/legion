@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -181,7 +181,7 @@ func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("Mark all read under type %s: status=%d body=%s", mark.typ, response.Code, response.Body.String())
 		}
-		if marked := apitest.DecodeBody[api.InboxReadResponseForTest](t, response).Marked; marked != mark.marked {
+		if marked := apitest.DecodeBody[apiMoveInbox.InboxReadResponseForTest](t, response).Marked; marked != mark.marked {
 			t.Fatalf("Mark all read under type %s marked %d threads, want %d", mark.typ, marked, mark.marked)
 		}
 	}

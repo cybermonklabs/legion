@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +27,7 @@ func AgeAttemptPastTheRoleHolderWait(t *testing.T, database *store.Store, table,
 	tag, err := database.Pool.Exec(context.Background(), `
 		update `+table+` set created_at = created_at - make_interval(secs => $2)
 		where `+column+` = $1 and attempt = 1
-	`, id, (api.RoleHolderWaitForTest + time.Minute).Seconds())
+	`, id, (conversations.RoleHolderWaitForTest + time.Minute).Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age attempt 1 of %s past the role holder wait: %v (%d rows)", id, err, tag.RowsAffected())
 	}

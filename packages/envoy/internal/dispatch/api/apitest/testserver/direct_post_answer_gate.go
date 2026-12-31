@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -51,12 +52,12 @@ func (rig *DirectPostRig) GatedRoutes(t *testing.T) []GatedRoute {
 	var gated []GatedRoute
 	held := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if !api.AnswersDeliveryForTest(route) {
+		if !conversations.AnswersDeliveryForTest(route) {
 			continue
 		}
 		held[route.Method+" "+route.Pattern] = true
 		row := GatedRoute{ApiRouteForTest: route, Answers: true, Forbidden: "REPLY_FORBIDDEN", NotFound: "COMMENT_NOT_FOUND"}
-		if !api.AnswersSideQuestionForTest(route) {
+		if !core.AnswersSideQuestionForTest(route) {
 			row.Answers, row.Forbidden = false, "ACCEPT_FORBIDDEN"
 		}
 		if route.ProjectOf == core.ProjectPathMessageForTest {

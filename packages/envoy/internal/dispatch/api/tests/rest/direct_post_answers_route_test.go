@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -110,7 +110,7 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 				case "v1 after":
 					items = apitest.DecodeBody[displaymodel.SessionAnswersChanges](t, response).Changed
 				case "v2":
-					items = apitest.DecodeBody[api.SessionAnswersV2ForTest](t, response).Items
+					items = apitest.DecodeBody[conversations.SessionAnswersV2ForTest](t, response).Items
 				}
 				got := map[string]shape{}
 				for _, item := range items {

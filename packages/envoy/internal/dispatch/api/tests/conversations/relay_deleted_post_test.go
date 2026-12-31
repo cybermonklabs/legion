@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,7 +52,7 @@ func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select id::text from delivery_intents where post_id = $1`, comment.ID).Scan(&intentID); err != nil {
 		t.Fatalf("read the mention's intent: %v", err)
 	}
-	intent, _, err := api.LoadPendingIntentForTest(ctx, database.Pool, intentID)
+	intent, _, err := conversations.LoadPendingIntentForTest(ctx, database.Pool, intentID)
 	if err != nil {
 		t.Fatalf("read the pending intent: %v", err)
 	}
@@ -84,7 +85,7 @@ func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 	`, comment.ID).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the mention's attempt: %v", err)
 	}
-	if state != model.DeliveryStateFailed || failure == nil || *failure != api.DeletedPostDeliveryErrorForTest {
-		t.Errorf("the mention's attempt ended %s with error %v, want failed with %q", state, failure, api.DeletedPostDeliveryErrorForTest)
+	if state != model.DeliveryStateFailed || failure == nil || *failure != conversations.DeletedPostDeliveryErrorForTest {
+		t.Errorf("the mention's attempt ended %s with error %v, want failed with %q", state, failure, conversations.DeletedPostDeliveryErrorForTest)
 	}
 }

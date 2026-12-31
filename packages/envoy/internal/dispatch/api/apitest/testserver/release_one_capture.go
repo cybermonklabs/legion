@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -32,7 +33,7 @@ type ReleaseOneRig struct {
 	daemon      *BrokerCaller
 	sends       *apitest.SendLog
 	stream      *agentstream.Memory
-	queued      *api.AgentPublishRecorder
+	queued      *conversations.AgentPublishRecorder
 	published   *apitest.RecordingOutboxPublisher
 	keptLanes   *apitest.KeptLaneStandIn
 	moved       storetest.MessageShapes
@@ -67,7 +68,7 @@ func NewReleaseOneRig(t *testing.T) *ReleaseOneRig {
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		AgentStream:   stream,
 	})
-	queued, ok := api.ServerDepsForTest(intent.Served).AgentPublisher.(*api.AgentPublishRecorder)
+	queued, ok := api.ServerDepsForTest(intent.Served).AgentPublisher.(*conversations.AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the rig's server queues through %T, not a recorder", api.ServerDepsForTest(intent.Served).AgentPublisher)
 	}

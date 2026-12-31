@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -769,10 +770,10 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 	t.Run("a first try that no send made", func(t *testing.T) {
 		const stamped = `
 			update delivery_intents set last_error = $2, attempt_count = $3 where post_id = $1 and attempt = 1 and state = 'failed'`
-		exec(t, stamped, refusedMessage, fmt.Sprintf(api.IntentPastBoundFormatForTest, 72), 0)
+		exec(t, stamped, refusedMessage, fmt.Sprintf(conversations.IntentPastBoundFormatForTest, 72), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.Database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.ReadNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
-		exec(t, stamped, comment, api.MentionSupersededTextForTest(model.Comment{IssueKey: &rig.Issue}, true), 1)
+		exec(t, stamped, comment, conversations.MentionSupersededTextForTest(model.Comment{IssueKey: &rig.Issue}, true), 1)
 		requireTimes(t, "the comment, which an older build tried once before its Retry was taken", world.ReadNow(t, commentAt+comment), comment, refuses, 1,
 			intentTimes(t, rig.Database, comment, refuses, 1))
 	})
@@ -951,7 +952,7 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 				update comment_deliveries
 				set state = 'failed', error = $2, claimed_at = null
 				where comment_id = $1
-			`, comment, api.UndeliverableMentionGoneForTest); err != nil {
+			`, comment, conversations.UndeliverableMentionGoneForTest); err != nil {
 				t.Fatalf("fail the attempt as the delivery sweep does: %v", err)
 			}
 			target := apitest.CommentListOf(rig.Issue)

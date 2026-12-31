@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -194,7 +195,7 @@ func keptNameOf(value []byte, reader keptReader) (keptName, bool) {
 		return keptName{kind: "issue", id: item.Key, reader: reader}, item.Key != ""
 	}
 	kind := item.Kind
-	if kind == searchMessageKindName {
+	if kind == search.SearchMessageKindName {
 		kind = core.SearchIndexedKinds[core.SearchCommentKind]
 	}
 	return keptName{kind: kind, id: item.ID, reader: reader}, kind != "" && item.ID != ""

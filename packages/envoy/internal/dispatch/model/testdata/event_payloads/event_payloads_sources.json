@@ -2136,7 +2136,7 @@
       "file": "comment.accepted-writer.json",
       "event_type": "comment.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/direct_post_take.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/direct_post_take.go",
       "source_symbol": "server.takeCommentDeliveryLocked",
       "source_commit": "72341dac3f62"
     },
@@ -2295,7 +2295,7 @@
       "file": "comment.delivery-writer-direct.json",
       "event_type": "comment.delivery",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go",
       "source_symbol": "commentRelay.settled",
       "source_commit": "1ccb1ca16d70"
     },
@@ -2427,7 +2427,7 @@
       "file": "comment.withdrawn-writer.json",
       "event_type": "comment.withdrawn",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/agent_interrupts.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/agent_interrupts.go",
       "source_symbol": "server.recordWithdrawals",
       "source_commit": "72341dac3f62"
     },

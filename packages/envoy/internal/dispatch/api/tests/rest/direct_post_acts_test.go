@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -245,7 +246,7 @@ func TestATakeThatWaitsOnAStopsWithdrawalIsRefused(t *testing.T) {
 		t.Fatalf("begin the Stop's transaction: %v", err)
 	}
 	defer stop.Rollback(ctx)
-	if err := api.LockWithdrawnPostsForTest(ctx, stop, []string{post}); err != nil {
+	if err := conversations.LockWithdrawnPostsForTest(ctx, stop, []string{post}); err != nil {
 		t.Fatalf("take the Stop's lock on the post: %v", err)
 	}
 	if _, err := stop.Exec(ctx, `update comment_deliveries set withdrawn_at = now() where comment_id = $1 and attempt = 1`, post); err != nil {
@@ -703,7 +704,7 @@ func TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn(t *testing.T) {
 					if first == "failed" {
 						apitest.SeedExec(t, rig.Database, "record attempt 1 as a send whose answer was lost", `
 							update comment_deliveries set state = 'failed', envelope_id = null, error = $2
-							where comment_id = $1 and attempt = 1`, post, api.ReceiptTimeoutTextForTest)
+							where comment_id = $1 and attempt = 1`, post, conversations.ReceiptTimeoutTextForTest)
 					} else {
 						apitest.SeedExec(t, rig.Database, "leave attempt 1 waiting, its claim free", `
 							update comment_deliveries set state = 'pending', envelope_id = null, claimed_at = now() - interval '2 minutes'
@@ -742,7 +743,7 @@ func TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn(t *testing.T) {
 							t.Fatalf("read the post %s: %v", post, err)
 						}
 						if attempts := testserver.SettledCommentDeliveries(t, rig.Database, post); attempts[0].State != model.DeliveryStateFailed ||
-							core.DerefForTest(attempts[0].Error) != api.MentionSupersededTextForTest(comment, false) {
+							core.DerefForTest(attempts[0].Error) != conversations.MentionSupersededTextForTest(comment, false) {
 							t.Errorf("attempt 1 = %+v, want it failed as one a later attempt delivered in its place", attempts[0])
 						}
 					}

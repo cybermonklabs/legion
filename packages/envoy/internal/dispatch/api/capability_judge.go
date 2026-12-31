@@ -11,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -212,18 +214,18 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 			return unreadableTargetStep(), nil
 		case err != nil:
 			return core.CapabilityStepAnswer{}, err
-		case judged.refusal != nil:
-			return refused(judged.refusal)
-		case judged.inputRefusal != nil:
-			return inputRefused(judged.inputRefusal)
-		case judged.unreadInHandler:
+		case judged.Refusal != nil:
+			return refused(judged.Refusal)
+		case judged.InputRefusal != nil:
+			return inputRefused(judged.InputRefusal)
+		case judged.UnreadInHandler:
 			unread, q = true, core.UnreadTargetQueryer{Authority: q}
-		case judged.unreadable, unread && judged.atCall != nil:
+		case judged.Unreadable, unread && judged.AtCall != nil:
 			return unreadableTargetStep(), nil
-		case judged.atCall != nil:
-			return atCallStep(judged.atCall), nil
-		case judged.marked != nil:
-			ctx = judged.marked
+		case judged.AtCall != nil:
+			return atCallStep(judged.AtCall), nil
+		case judged.Marked != nil:
+			ctx = judged.Marked
 		}
 	}
 	atCall, err := judge(s.Server, ctx, q, caller, *step)
@@ -242,26 +244,26 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 	return allowedStep(), nil
 }
 
-func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
+func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (conversations.LayerJudgement, error) {
 	route := *step.Route
-	if !sightHoldsNoRow(route.Sight) {
+	if !apiaccess.SightHoldsNoRow(route.Sight) {
 		ctx = core.WithHeldViewer(ctx, caller.Viewer)
 	}
-	if !holdsEveryCaller(route) && caller.Project != "" {
-		holdListedProject(ctx, caller.Viewer, caller.Project)
-		return layerJudgement{marked: ctx}, nil
+	if !apiaccess.HoldsEveryCaller(route) && caller.Project != "" {
+		apiaccess.HoldListedProject(ctx, caller.Viewer, caller.Project)
+		return conversations.LayerJudgement{Marked: ctx}, nil
 	}
 	if err := sightClassRefusal(route, caller.Viewer); err != nil {
-		return layerJudgement{refusal: err}, nil
+		return conversations.LayerJudgement{Refusal: err}, nil
 	}
-	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) || browserRefusedLater(route, caller.Human) {
-		return layerJudgement{marked: ctx}, nil
+	if !sightReadsPathRow(route.Sight) || (&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(route) || apiaccess.BrowserRefusedLater(route, caller.Human) {
+		return conversations.LayerJudgement{Marked: ctx}, nil
 	}
-	if s.sightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
-		return layerJudgement{marked: ctx}, nil
+	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
+		return conversations.LayerJudgement{Marked: ctx}, nil
 	}
-	refusal, err := sightRowRefusal(ctx, q, route, step.Path, caller.Viewer)
-	return layerJudgement{marked: ctx, unreadable: refusal != nil}, err
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Viewer)
+	return conversations.LayerJudgement{Marked: ctx, Unreadable: refusal != nil}, err
 }
 
 func (s *server) readStepTargets(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (core.StepTargetRead, error) {
@@ -305,9 +307,9 @@ func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.Pro
 	case core.ProjectPathAskForAPI:
 		return s.AskReads().In(q).Held(ctx, value)
 	case core.ProjectPathCommentForAPI:
-		return core.HeldV2(ctx, q, value, "comment", commentHeldSQL)
+		return core.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
 	case core.ProjectPathMessageForAPI:
-		return core.HeldV2(ctx, q, value, "message", commentHeldSQL)
+		return core.HeldV2(ctx, q, value, "message", conversations.CommentHeldSQL)
 	case core.ProjectPathResultForAPI:
 		return core.HeldV2(ctx, q, value, "check result", resultHeldSQL)
 	}

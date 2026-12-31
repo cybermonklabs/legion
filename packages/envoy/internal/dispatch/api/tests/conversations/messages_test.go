@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -285,7 +286,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	}, "alice")
 	testserver.RelayOutOfItsRetries(t, database, failed.ID)
 	if settled := testserver.SettledMessageDelivery(t, database, failed.ID, 1); settled.State != "failed" ||
-		settled.Error == nil || !strings.HasPrefix(*settled.Error, api.ListenerUnreachablePrefixForTest) {
+		settled.Error == nil || !strings.HasPrefix(*settled.Error, conversations.ListenerUnreachablePrefixForTest) {
 		t.Fatalf("failed delivery = %#v", settled)
 	}
 
@@ -799,7 +800,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	testserver.RelayOutOfItsRetries(t, database, failedMessage.ID)
 	settledFailure := testserver.SettledMessageDelivery(t, database, failedMessage.ID, 1)
 	if settledFailure.State != "failed" || settledFailure.Error == nil ||
-		!strings.HasPrefix(*settledFailure.Error, api.ListenerUnreachablePrefixForTest) {
+		!strings.HasPrefix(*settledFailure.Error, conversations.ListenerUnreachablePrefixForTest) {
 		t.Fatalf("failed issue-less delivery = %#v", settledFailure)
 	}
 
@@ -833,7 +834,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list agent messages: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	messages := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, listed)
+	messages := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, listed)
 	if len(messages) != 2 || messages[0].Message.ID != failedMessage.ID ||
 		len(messages[0].Message.Deliveries) != 2 || len(messages[0].Replies) != 1 ||
 		messages[0].Replies[0].Body != "It is ready." || messages[1].Message.ID != firstMessage.ID {
@@ -1022,7 +1023,7 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("get message: status=%d body=%s", read.Code, read.Body.String())
 	}
-	stored := apitest.DecodeBody[api.MessageReadForTest](t, read)
+	stored := apitest.DecodeBody[conversations.MessageReadForTest](t, read)
 	if len(stored.Message.Deliveries) != 1 {
 		t.Fatalf("deliveries = %#v", stored.Message.Deliveries)
 	}
@@ -1096,7 +1097,7 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 		t.Fatalf("second answer = %#v", got)
 	}
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+root.ID, nil, "alice")
-	chain := apitest.DecodeBody[api.MessageReadForTest](t, read)
+	chain := apitest.DecodeBody[conversations.MessageReadForTest](t, read)
 	if len(chain.Replies) != 3 || chain.Replies[1].ID != followUp.ID ||
 		len(chain.Replies[1].Deliveries) != 1 || chain.Replies[1].Deliveries[0].State != "sent" {
 		t.Fatalf("reply chain = %#v, want answer, delivered follow-up, second answer", chain.Replies)
@@ -1439,7 +1440,7 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read stranded message: status=%d body=%s", read.Code, read.Body.String())
 	}
-	stranded := apitest.DecodeBody[api.MessageReadForTest](t, read).Message
+	stranded := apitest.DecodeBody[conversations.MessageReadForTest](t, read).Message
 	if len(stranded.Deliveries) != 1 || stranded.Deliveries[0].State != "pending" {
 		t.Fatalf("stranded attempt = %#v, want it reported pending", stranded.Deliveries)
 	}
@@ -2219,13 +2220,13 @@ func messageAttemptRow(t *testing.T, database *store.Store, messageID string, at
 	return row
 }
 
-func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []api.MessageReadForTest {
+func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []conversations.MessageReadForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/messages", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list issue messages: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[[]api.MessageReadForTest](t, response)
+	return apitest.DecodeBody[[]conversations.MessageReadForTest](t, response)
 }
 
 // An issue's message list holds each post that was a message, and each post to a recipient that came
@@ -2318,7 +2319,7 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 		if read.Code != http.StatusOK {
 			t.Fatalf("read message %s: status=%d body=%s", id, read.Code, read.Body.String())
 		}
-		if expected := apitest.DecodeBody[api.MessageReadForTest](t, read); !reflect.DeepEqual(rows[index], expected) {
+		if expected := apitest.DecodeBody[conversations.MessageReadForTest](t, read); !reflect.DeepEqual(rows[index], expected) {
 			t.Fatalf("listed row for %s = %#v, want the message read's %#v", id, rows[index], expected)
 		}
 	}

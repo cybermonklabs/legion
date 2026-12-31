@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -276,7 +277,7 @@ func requireReferenceRead(t *testing.T, reader sightReader, reference string, re
 		t.Fatalf("GET %s as %s: status=%d body=%s, want 200", path, reader.name, response.Code, response.Body.String())
 	}
 	var page struct {
-		Items []api.ReferenceReadForTest `json:"items"`
+		Items []graph.ReferenceReadForTest `json:"items"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode the read of several records: %v: %s", err, response.Body.String())

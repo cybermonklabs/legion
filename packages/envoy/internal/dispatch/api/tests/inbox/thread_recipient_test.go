@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -145,7 +146,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 
 			single := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/messages/"+post, nil, "alice")
 			apitest.RequireTaken(t, "read the post at its issue's message route", single, http.StatusOK)
-			if got := core.DerefForTest(apitest.DecodeBody[api.MessageReadForTest](t, single).Message.Target); got != want {
+			if got := core.DerefForTest(apitest.DecodeBody[conversations.MessageReadForTest](t, single).Message.Target); got != want {
 				t.Errorf("the issue's message route gives the target %q, want %q", got, want)
 			}
 			if got := targetOf(t, rig, post); got != want {
@@ -153,7 +154,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 			}
 			listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/messages", nil, "alice")
 			apitest.RequireTaken(t, "list the issue's messages", listed, http.StatusOK)
-			for _, read := range apitest.DecodeBody[[]api.MessageReadForTest](t, listed) {
+			for _, read := range apitest.DecodeBody[[]conversations.MessageReadForTest](t, listed) {
 				for _, message := range append(read.Replies, read.Message) {
 					if got := core.DerefForTest(message.Target); message.ID == post && got != want {
 						t.Errorf("the issue's list gives the target %q, want %q", got, want)

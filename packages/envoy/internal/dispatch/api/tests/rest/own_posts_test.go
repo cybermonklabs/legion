@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -191,8 +191,8 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 			}
 		}
 	}
-	summaries := apitest.DecodeBody[[]api.BroadcastSummaryForTest](t, rig.Answered(t, "alice's broadcast list", rig.Alice(t, http.MethodGet, "/api/v1/broadcasts", nil)))
-	listed := slices.IndexFunc(summaries, func(summary api.BroadcastSummaryForTest) bool { return summary.ID == broadcast })
+	summaries := apitest.DecodeBody[[]conversations.BroadcastSummaryForTest](t, rig.Answered(t, "alice's broadcast list", rig.Alice(t, http.MethodGet, "/api/v1/broadcasts", nil)))
+	listed := slices.IndexFunc(summaries, func(summary conversations.BroadcastSummaryForTest) bool { return summary.ID == broadcast })
 	if listed < 0 || summaries[listed].Recipients != 2 {
 		t.Errorf("the broadcast list answers %+v, want the broadcast with its two copies", summaries)
 	}
@@ -297,7 +297,7 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 			if answered.Code != http.StatusAccepted {
 				t.Fatalf("the writer's answer: %d %s, want 202", answered.Code, answered.Body.String())
 			}
-			if got := apitest.DecodeBody[api.DefinitionAnswerReadForTest](t, answered); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
+			if got := apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, answered); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 				t.Errorf("the writer's answer = %+v, want the definition answered with it", got)
 			}
 			if kept := apitest.DecodeBody[core.DefinitionReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")); kept.Agent.Answer != apitest.AgentAnswer {

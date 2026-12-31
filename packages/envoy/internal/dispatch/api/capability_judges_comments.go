@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,13 +28,13 @@ var (
 )
 
 func (s *server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	return s.judgeCommentEditOf(ctx, q, caller, step, step.Decoded.Body.(editCommentInput))
+	return s.judgeCommentEditOf(ctx, q, caller, step, step.Decoded.Body.(conversations.EditCommentInput))
 }
 
 func (s *server) judgeCommentEditOf(
-	ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, input editCommentInput,
+	ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, input conversations.EditCommentInput,
 ) (*core.RuleAtCall, error) {
-	if err := directPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
+	if err := conversations.DirectPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
 		return nil, err
 	}
 	writer, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, step.Decoded.SessionSent())
@@ -43,7 +44,7 @@ func (s *server) judgeCommentEditOf(
 	input.Body = pmdoc.LineFeeds(input.Body)
 	prose := step.MemberSent("body")
 	if prose {
-		if err := editCommentRefusal(input, false); err != nil {
+		if err := conversations.EditCommentRefusal(input, false); err != nil {
 			return nil, err
 		}
 	}
@@ -59,15 +60,15 @@ func (s *server) judgeCommentEditOf(
 		if err != nil {
 			return nil, err
 		}
-		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.Deps.Origins, time.Now(), nil, input.carriedEdit()); err != nil {
-			return nil, carriedBlocksRefusal(err)
+		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.Deps.Origins, time.Now(), nil, input.CarriedEdit()); err != nil {
+			return nil, conversations.CarriedBlocksRefusal(err)
 		}
 	}
 	return s.threadMarkAtCall(ctx, q, comment)
 }
 
 func (s *server) judgeCommentDelete(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	if err := directPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
+	if err := conversations.DirectPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
 		return nil, err
 	}
 	input, _ := step.Decoded.Body.(core.ActorInput)
@@ -104,24 +105,24 @@ func (s *server) correctedComment(ctx context.Context, q core.Queryer, id string
 	if _, _, err := core.OwnerStatus(ctx, core.OwnerOf(comment.IssueKey, comment.ArtifactID), core.PooledOwnerRead(q), core.ReadsDeleted); err != nil {
 		return model.Comment{}, err
 	}
-	return comment, commentCorrectionRefusal(ctx, comment, writer, verb)
+	return comment, conversations.CommentCorrectionRefusal(ctx, comment, writer, verb)
 }
 
 func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	if err := directPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
+	if err := conversations.DirectPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
 		return nil, err
 	}
-	var sent commentStateInput
+	var sent conversations.CommentStateInput
 	var actor model.Actor
 	switch body := step.Decoded.Body.(type) {
-	case resolveCommentStateInput:
-		sent = commentStateInput(body)
+	case conversations.ResolveCommentStateInput:
+		sent = conversations.CommentStateInput(body)
 		writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 		if err != nil {
 			return nil, err
 		}
 		actor = writer.Actor
-	case commentStateInput:
+	case conversations.CommentStateInput:
 		sent = body
 		var err error
 		if actor, err = correctionActorOf(ctx, q, caller.Actor, caller.Human, body.Actor, ""); err != nil {
@@ -134,10 +135,10 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	if commentStateUnchanged(comment, sent, actor) {
+	if conversations.CommentStateUnchanged(comment, sent, actor) {
 		return nil, nil
 	}
-	if err := commentStateRefusal(comment, sent.State); err != nil {
+	if err := conversations.CommentStateRefusal(comment, sent.State); err != nil {
 		return nil, err
 	}
 	_, open, err := core.OwnerStatus(ctx, core.OwnerOf(comment.IssueKey, comment.ArtifactID), core.PooledOwnerRead(q), core.ReadsDeleted)
@@ -148,7 +149,7 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	if sent.State == "open" {
-		if err := reopenRefusal(comment); err != nil {
+		if err := conversations.ReopenRefusal(comment); err != nil {
 			return nil, err
 		}
 	}
@@ -168,7 +169,7 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 		if sent.State == "rejected" {
 			action = "reject"
 		}
-		artifact, err := suggestionActionRefusal(ctx, q, comment, action)
+		artifact, err := conversations.SuggestionActionRefusal(ctx, q, comment, action)
 		if err != nil {
 			return nil, err
 		}

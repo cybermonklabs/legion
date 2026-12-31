@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -223,7 +225,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 							SentPath: target, Body: data,
 						})
 						decoded, err := api.ServerJudgeV2BodyForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
-						if err != nil || api.LayerJudgementInputRefusalForTest(&decoded) != nil {
+						if err != nil || conversations.LayerJudgementInputRefusalForTest(&decoded) != nil {
 							t.Fatalf("decode the mark's body: %+v, %v", decoded, err)
 						}
 						judged, err := api.ServerJudgeV2AuthoritiesForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
@@ -254,7 +256,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
 							}
 						} else {
-							if updates := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
+							if updates := apitest.DecodeBody[apiMoveInbox.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
 								t.Errorf("the own-session bulk pin updated %d marks, want 1", updates.Updated)
 							}
 							read := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me/marks/agent/"+apitest.BrokerTestSession, token, nil))

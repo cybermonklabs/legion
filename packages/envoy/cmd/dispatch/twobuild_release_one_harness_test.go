@@ -22,7 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,7 +44,7 @@ func releaseOneBrokerEnv(t *testing.T, broker *ciphertokentest.StubBroker) map[s
 	}
 }
 
-const releaseOneDeliverySweepLease = api.DeliveryResumeLease
+const releaseOneDeliverySweepLease = conversations.DeliveryResumeLease
 
 func releaseOneAwaitPasses(t *testing.T, database *store.Store, lease string, passes int, what string) {
 	t.Helper()

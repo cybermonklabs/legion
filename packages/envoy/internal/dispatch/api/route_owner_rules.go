@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,8 +17,8 @@ func (s *server) withRouteOwnerRules(route core.ApiRoute, handler http.HandlerFu
 	}
 }
 
-func (*server) judgeOwnerRules(ctx context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
-	return layerJudgement{marked: ownerRulesOf(*step.Route)(ctx)}, nil
+func (*server) judgeOwnerRules(ctx context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, _ []byte) (conversations.LayerJudgement, error) {
+	return conversations.LayerJudgement{Marked: ownerRulesOf(*step.Route)(ctx)}, nil
 }
 
 func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {

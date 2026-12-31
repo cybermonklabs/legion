@@ -7,6 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +25,7 @@ func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 	case core.ProjectPathAskForAPI:
 		return s.projectOfAsk, true
 	case core.ProjectPathCommentForAPI:
-		return s.projectOfComment, true
+		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
 	case core.ProjectPathMessageForAPI:
 		return s.projectOfMessage, true
 	case core.ProjectPathResultForAPI:
@@ -43,7 +45,7 @@ func pathObjectOf(collection, wildcard string) core.ProjectPathForAPI {
 
 func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
 	if route.ProjectOf == core.ProjectPathResultForAPI {
-		return projectOfRetractedCheck
+		return checks.ProjectOfRetractedCheck
 	}
 	return nil
 }
@@ -96,26 +98,8 @@ func askProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 	`, id))
 }
 
-func (s *server) projectOfComment(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return commentProject(ctx, q, path.PathValue("id"))
-}
-
-func commentProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := access.CanonicalID(id)
-	if !ok {
-		return "", false, nil
-	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from comments c
-		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+askrows.OwnerProjectJoin+`
-		where c.id = $1
-	`, id))
-}
-
 func (s *server) projectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return commentProject(ctx, q, path.PathValue("id"))
+	return conversations.CommentProject(ctx, q, path.PathValue("id"))
 }
 
 func (s *server) projectOfCheckResult(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
@@ -189,8 +173,8 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	if answersDelivery(*route) {
-		if bySession, err := answeredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
+	if conversations.AnswersDelivery(*route) {
+		if bySession, err := conversations.AnsweredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
 			return err
 		}
 	}

@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -134,7 +136,7 @@ var PostReaders = []postReader{
 	{http.MethodGet, "/api/v2/messages/{id}/corrections", editedPosts, readByID("/api/v2/messages/%s/corrections", "")},
 	{"", "sessionanswers", directPosts, readPath("/api/v1/agents/s-alpha/answers")},
 	{"", "agents_known", directPosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		known := apitest.DecodeAs[api.KnownSessionsForTest](t, rig.Read(t, "/api/v1/agents/known?id=s-alpha"))
+		known := apitest.DecodeAs[access.KnownSessionsForTest](t, rig.Read(t, "/api/v1/agents/known?id=s-alpha"))
 		if slices.ContainsFunc(known.Sessions, func(session core.KnownSessionForTest) bool { return session.SessionID == "s-alpha" }) {
 			return map[string]any{"id": id}
 		}
@@ -229,7 +231,7 @@ var PostReaders = []postReader{
 		return kinds
 	}},
 	{"", "project_scope", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		project, _, err := api.CommentProjectForTest(context.Background(), rig.Database.Pool, id)
+		project, _, err := conversations.CommentProjectForTest(context.Background(), rig.Database.Pool, id)
 		if err != nil {
 			t.Fatalf("resolve the post's project: %v", err)
 		}

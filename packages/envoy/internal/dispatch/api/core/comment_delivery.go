@@ -64,3 +64,25 @@ type CommentReplyRead struct {
 	model.Comment
 	Duplicate bool `json:"duplicate,omitempty"`
 }
+
+func DirectPostDeliveries(deliveries []model.CommentDelivery) []model.CommentDelivery {
+	if deliveries == nil {
+		return []model.CommentDelivery{}
+	}
+	return deliveries
+}
+
+func DirectPostPayloadOf(comment model.Comment) DirectPostPayload {
+	body, truncated := model.EventBody(comment.Body)
+	payload := DirectPostPayload{
+		ID: comment.ID, IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, DirectSessionID: comment.DirectSessionID,
+		BroadcastID: comment.BroadcastID, Author: comment.Author, Body: body, BodyTruncated: truncated, ReplyTo: comment.ReplyTo,
+		Answers: comment.Answers, AskID: comment.AskID, CreatedAt: comment.CreatedAt, EditedAt: comment.EditedAt,
+		DeletedAt: comment.DeletedAt, DeletedBy: comment.DeletedBy, Mentions: comment.Mentions,
+		Deliveries: DirectPostDeliveries(comment.Deliveries), ReplyBlock: comment.ReplyBlock,
+	}
+	if comment.ReplyTo != nil && comment.AskID == nil {
+		payload.ThreadRootID = *comment.ReplyTo
+	}
+	return payload
+}

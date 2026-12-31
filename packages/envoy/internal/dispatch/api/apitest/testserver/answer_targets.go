@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 )
 
 func RequireAnswerTargetInThread(t *testing.T, handler http.Handler, path, id, target string) {
@@ -17,12 +17,12 @@ func RequireAnswerTargetInThread(t *testing.T, handler http.Handler, path, id, t
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
-	var thread api.MessageReadForTest
+	var thread conversations.MessageReadForTest
 	if strings.HasPrefix(path, "/api/v2/") {
-		read := apitest.DecodeBody[api.MessageReadV2ForTest](t, response)
-		thread = api.MessageReadForTest{Message: api.MessageReadV2ShapedMessageForTest(&read), Replies: read.Replies}
+		read := apitest.DecodeBody[conversations.MessageReadV2ForTest](t, response)
+		thread = conversations.MessageReadForTest{Message: conversations.MessageReadV2ShapedMessageForTest(&read), Replies: read.Replies}
 	} else {
-		thread = apitest.DecodeBody[api.MessageReadForTest](t, response)
+		thread = apitest.DecodeBody[conversations.MessageReadForTest](t, response)
 	}
 	if thread.Message.ID == id {
 		apitest.RequireStoredAnswerTarget(t, path, thread.Message.Message, id, target)
@@ -44,7 +44,7 @@ func RequireAnswerTargetInIssueList(t *testing.T, handler http.Handler, issue, i
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
-	for _, thread := range apitest.DecodeBody[[]api.MessageReadForTest](t, response) {
+	for _, thread := range apitest.DecodeBody[[]conversations.MessageReadForTest](t, response) {
 		for _, reply := range thread.Replies {
 			if reply.ID == id {
 				apitest.RequireStoredAnswerTarget(t, path, reply.Message, id, target)

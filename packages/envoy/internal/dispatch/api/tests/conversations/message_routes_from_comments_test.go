@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1532,7 +1533,7 @@ func TestASessionsAnswerNamesThePartyOfThePostItAnswers(t *testing.T) {
 				if !apitest.Replayed(again) {
 					t.Errorf("S's repeat of the edit ran again: %s", again.Body.String())
 				}
-				listed := apitest.DecodeBody[api.MessageReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+answer, nil, "alice"))
+				listed := apitest.DecodeBody[conversations.MessageReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+answer, nil, "alice"))
 				got := map[string]string{}
 				for _, reply := range listed.Replies {
 					got[reply.ID] = core.DerefForTest(reply.Target)
@@ -1714,7 +1715,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 
 func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
 	t.Helper()
-	recorder, ok := deps.AgentPublisher.(*api.AgentPublishRecorder)
+	recorder, ok := deps.AgentPublisher.(*conversations.AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
