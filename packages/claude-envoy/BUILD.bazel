@@ -912,3 +912,20 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "again_%d" % n,
+        size = "small",
+        srcs = ["tests/mod-switch.test.ts"],
+        bun_args = [
+            "-t",
+            "'gets its mail after a /.* whose session id'",
+        ],
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for n in range(70)
+]
