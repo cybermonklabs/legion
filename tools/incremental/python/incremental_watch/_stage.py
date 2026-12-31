@@ -1389,6 +1389,8 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
             seen.failed(text)
         elif kind == "k":
             seen.forks.discard(text)
+        elif kind == "e":
+            seen.unheard[f"{text}: {_library.FAILED}"] = None
         elif kind == "n":
             folder, *entries = text.split("\0")[:-1]
             seen.had(normal(folder), {one[1:]: _KINDS[one[0]] for one in entries})

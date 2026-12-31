@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -2129,6 +2130,95 @@ def test_a_program_that_did_not_start_and_nobody_knows_why(way: str, root: pathl
     assert [[gap for gap in record["unheard"] if watch.NOT_STARTED in gap] for record in (one, two)] == [
         [_library.UNWATCHED.format(f"{root}/./tool", watch.NOT_STARTED)],
         [],
+    ]
+
+
+# What an error of a call hangs on: the words of the call alone, or what is at its path, on the way there or in its file
+# system. Each other error is one of that moment.
+OF_THE_CALL = {errno.EFAULT, errno.EBADF, errno.EINVAL, errno.ENAMETOOLONG, errno.ENOSYS, errno.E2BIG}
+OF_THE_PATH = {
+    *(errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EROFS, errno.ELOOP, errno.EEXIST),
+    *(errno.EISDIR, errno.ENOTEMPTY, errno.EXDEV, errno.ENXIO, errno.ENODEV, errno.EOPNOTSUPP),
+    *(errno.ENODATA, errno.ERANGE, errno.ENOEXEC),
+}
+
+
+@pytest.fixture(scope="session")
+def errors(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
+    at = tmp_path_factory.mktemp("errors")
+    source = CRATE / "tests/programs/errors.c"
+    subprocess.run(["cc", "-O1", "-o", at / "errors", source], check=True)
+    library = at / "errors.so"
+    subprocess.run(["cc", "-O1", "-DLIBRARY", "-shared", "-fPIC", "-o", library, source, "-ldl"], check=True)
+    return str(at / "errors"), str(library)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        *("open to read", "open to write", "open to change", "openat", "fopen", "opendir", "stat", "lstat"),
+        *("access", "readlink", "mkdir", "unlink", "rename", "truncate"),
+    ],
+)
+def test_an_error_that_says_nothing_of_the_file_counts_for_no_other_run(
+    call: str, errors: tuple[str, str], root: pathlib.Path, stages: Stages
+) -> None:
+    """With each number that an error can have. In any case the record has the path, but where the kernel could not even read
+    it."""
+    program, library = errors
+    for n in range(1, 134):
+        (root / f"asked{n}").write_text("text")
+    (record,) = stages(f"""
+        import os, subprocess
+        env = os.environ | {{"LD_PRELOAD": {library!r}}}
+        done = subprocess.run([{program!r}, {call!r}], env=env, capture_output=True, text=True, check=True)
+        assert done.stdout.split() == [str(n) for n in range(1, 134)]
+    """)
+    of_the_moment = {
+        n for n in range(1, 134) if f"{root}/asked{n}: {watch.FAILED}" in record["unheard"]
+    }
+    assert of_the_moment == set(range(1, 134)) - OF_THE_CALL - OF_THE_PATH
+    named = {*(name for field in ("files", "left", "links", "dirs", "own_changed") for name in record[field])}
+    assert {n for n in range(1, 134) if f"asked{n}" not in named} <= {errno.EFAULT, errno.EBADF}
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        "open('words.txt')",
+        "os.open('words.txt', os.O_RDONLY)",
+        "os.listdir('notes')",
+        "os.scandir('notes')",
+        "c.open(b'words.txt', 0) >= 0 or fails()",
+        "c.opendir(b'notes') or fails()",
+        "c.fopen(b'words.txt', b'r') or fails()",
+        "sqlite3.connect('file:words.txt?mode=ro', uri=True).execute('select 1 from t')",
+    ],
+)
+def test_a_stage_with_too_many_open_files_counts_for_no_other_run(
+    look: str, root: pathlib.Path, stages: Stages
+) -> None:
+    limited, free = stages(*(
+        f"""
+        import contextlib, ctypes, os, resource, sqlite3
+        c = ctypes.CDLL(None)
+        def fails(): raise OSError
+        had = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, ({soft}, had[1]))
+        try:
+            {look}
+            works = True
+        except (OSError, sqlite3.Error):
+            works = False
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, had)
+        assert works == {works} or "sqlite3" in {look!r}
+        """
+        for soft, works in (("3", False), ("had[0]", True))
+    ))  # fmt: skip
+    assert [any(watch.FAILED in one for one in record["unheard"]) for record in (limited, free)] == [
+        True,
+        False,
     ]
 
 
