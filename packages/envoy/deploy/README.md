@@ -220,6 +220,7 @@ An earlier Dispatch counts the hours that a post waited for a missing answer tow
 ### Waiting-items store
 
 `envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing ([its invariants](../ARCHITECTURE.md#invariants)).
+It also keeps an item of a private project while its session's project check is missing or nine minutes old, which that session's next registration ends.
 A cluster listener with a NATS user of its own moves such an item there before the item's limit, also for an edge listener that asks, and gives it back within about 30 seconds of the answer's return.
 Where the bucket or the grant is missing, the item stays where it is and ends at the stream's age of 72 hours.
 A listener that runs as its host's NATS user (`ENVOY_LISTENER_ROLE=host`) stores none, and logs one ERROR once the stored privacy answer is `restricted`.

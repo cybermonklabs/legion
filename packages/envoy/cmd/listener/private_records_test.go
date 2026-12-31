@@ -165,7 +165,7 @@ func storePrivateRecord(t *testing.T, rig *privateRig, subject, project, issue, 
 	return storeRecordOn(t, rig.relayRig, subject, project, issue, typ, identity)
 }
 
-func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, identity string) contracts.Envelope {
+func recordItem(t *testing.T, subject, project, issue, typ, identity string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(subject, identity)
 	item.EventID, item.Source, item.SourceEventID = identity, "dispatch", identity
@@ -175,6 +175,12 @@ func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, id
 		"notify": false, "quiet": true, "created_at": "2026-12-26T00:00:00Z",
 		"payload": map[string]any{"record": map[string]string{"body": fmt.Sprintf("%s private content", typ)}},
 	})
+	return item
+}
+
+func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, identity string) contracts.Envelope {
+	t.Helper()
+	item := recordItem(t, subject, project, issue, typ, identity)
 	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)

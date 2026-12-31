@@ -361,6 +361,8 @@ func (cfg listenerDeliveryHandlerConfig) judgeKeptRecipient(ctx context.Context,
 	return cfg.judgePrivateProjects(sessionID, item, origin)
 }
 
+var errProjectCheckStale error = missingAnswer("the session's project check is missing or no longer counts")
+
 func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, item contracts.Envelope, origin string) (recipientOutcome, error) {
 	subject := contracts.LegacyAgentSubject(sessionID)
 	record := privateSubject(subject, origin) != ""
@@ -380,10 +382,15 @@ func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, 
 	case frameDrop:
 		return recipientRefused, nil
 	}
-	if cfg.private != nil && verdict.unanswered {
-		return recipientUndecided, errPrivateProjectsUnknown
+	if !verdict.unanswered {
+		return recipientUndecided, nil
 	}
-	return recipientUndecided, nil
+	if cfg.private != nil {
+		if _, readable := cfg.private.current(); !readable {
+			return recipientUndecided, errPrivateProjectsUnknown
+		}
+	}
+	return recipientUndecided, errProjectCheckStale
 }
 
 func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string, msg bus.SessionMessage) frameVerdict {

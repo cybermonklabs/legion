@@ -361,7 +361,7 @@ The inspection mark does not split equal access facts, and a write-conflict retr
 A missing sequence preserves its facts and lets other losses be reported; another read error changes nothing.
 An older identity-less loss is judged by the original access facts and current private-project list once the message is gone.
 
-An answer is missing (`bus.ErrAuthorizationAnswerMissing`) where the listener cannot read the stored privacy answer or the list of private projects, where Dispatch does not answer, or where Dispatch answers that it cannot judge this item yet (`bus.ErrItemUndecided`, `undecided` on the wire).
+An answer is missing (`bus.ErrAuthorizationAnswerMissing`) where the listener cannot read the stored privacy answer or the list of private projects, where the item needs the session's project check and that check is missing or at least nine minutes old, where Dispatch does not answer, or where Dispatch answers that it cannot judge this item yet (`bus.ErrItemUndecided`, `undecided` on the wire).
 A question about an item that finds no free slot in Dispatch is answered as undecided too: a busy Dispatch says nothing of the item.
 A refusal is an answer, and so is any other error that Dispatch answers: such an item ends at the limit of the lane that it is on.
 An item that waits only for a missing answer does not run out (`cmd/listener/waiting_items.go`):
@@ -369,7 +369,7 @@ An item that waits only for a missing answer does not run out (`cmd/listener/wai
 - The relay moves a session's item into the bucket `envoy_waiting_items` once it is 71 hours old, an hour before the stream drops it.
   The walk of a role's lane moves a copy ten minutes before its window ends.
   Until then it goes on past the copy and lists it, as it does with a refused one, and a copy that moves leaves the list.
-  Once a question gets no answer, the walk asks about no later copy of Dispatch, unless the answer is missing for that one copy alone.
+  Once a question gets no answer, the walk asks about no later copy of Dispatch, unless the answer is missing for that one copy alone, or only the list of private projects or the holder's project check holds the copy back.
   A vacant role's copy moves only while the same missing answer refuses the claims of that role.
 - An item leaves the stream or its lane only after the bucket acknowledged it, or is read to hold the same item under its key.
   Where the bucket holds another item under that key, the listener acknowledges nothing and logs a WARN.
@@ -379,6 +379,8 @@ An item that waits only for a missing answer does not run out (`cmd/listener/wai
   The stream takes it under an id made of the item's key and revision, so listeners of two machine ids that give one item back at once store one message, and only then the item leaves the bucket.
   It leaves by a delete that overwrites its text on the server's disk, since it can hold the text of a private project.
   The relay or the lane's walk judges it anew.
+  An item that waits for its session's project check goes back after that session registers again with a newer one.
+  An item of a session that has ended goes back too, and ends with the stream's age.
   A pass ends after 16 items that still wait, and the next one goes on behind them.
 - An edge listener holds no grant on the bucket.
   It names the item's stream sequence on a subject that its grant alone publishes, and a cluster listener, a standby too, reads the item from the stream itself and stores it only where it is 71 hours old and goes to a session registered on that machine.
@@ -525,7 +527,7 @@ Dispatch's verified `ENVOY_DISPATCH_PRINCIPAL` keeps access for its lists, claim
 Wildcard interests stay accepted, one for the records of every project such as `notifications.dispatch.record.>` among them; an explicit private-project topic still requires that project.
 The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
 For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
-Without such a check its private messages wait unacknowledged, while messages known to be public continue.
+Without such a check its private messages wait and do not run out, while messages known to be public continue.
 A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded has an unknown one, and they wait.
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
 The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.

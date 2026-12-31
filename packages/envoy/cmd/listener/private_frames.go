@@ -69,12 +69,19 @@ func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 	return entryScope(entry).mail()
 }
 
+func (held mailAccess) givesBack() frameVerdict {
+	if held.stale {
+		return frameWaits()
+	}
+	return frameGivesBack()
+}
+
 func (p *privateProjects) privateRecordAccess(held mailAccess, verdict frameVerdict, checkEvent func(*privateReader) frameVerdict) frameVerdict {
 	switch {
 	case verdict.action != framePass && verdict.reason != withheldPrivateProject:
 		return verdict
 	case verdict.action != framePass && !held.known:
-		return frameGivesBack()
+		return held.givesBack()
 	case verdict.action != framePass || p == nil:
 		return verdict
 	}
@@ -126,7 +133,7 @@ func privateProjectsVerdict(private []string, readable bool, held mailAccess, na
 		case !unnamed:
 			return framePasses()
 		case !held.known:
-			return frameGivesBack()
+			return held.givesBack()
 		}
 		return frameDrops(unread)
 	}
@@ -137,7 +144,7 @@ func privateProjectsVerdict(private []string, readable bool, held mailAccess, na
 			return frameWaits()
 		case !slices.Contains(private, project):
 		case !held.known:
-			return frameGivesBack()
+			return held.givesBack()
 		default:
 			return frameDrops(withheldPrivateProject)
 		}
@@ -265,7 +272,7 @@ func (r *privateReader) givesBack() frameVerdict {
 	if !r.readable {
 		return frameWaits()
 	}
-	return frameGivesBack()
+	return r.held.givesBack()
 }
 
 func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {

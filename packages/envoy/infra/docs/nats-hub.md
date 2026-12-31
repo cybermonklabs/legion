@@ -3272,6 +3272,7 @@ No policy resource or notification destination is embedded in this component.
 An item's age starts when it enters this store, not when its access answer went missing, so `envoy_waiting_items_old` is no alert on the missing answer itself.
 
 For a full or old store, restore the session-access answer service and let the listener drain stored items.
+An item can also wait for its session's project check: that session must register again, which needs Cipher and Dispatch.
 Do not increase the age limit: there is none.
 Do not delete messages or purge the stream as a diagnostic step.
 For an unreadable store, check NATS quorum, stream placement, the reason in the collector's log and its scrape.

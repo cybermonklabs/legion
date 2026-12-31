@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -109,12 +110,27 @@ func (rig *waitingRig) serveDispatch(t *testing.T) {
 	}
 }
 
-func (rig *waitingRig) register(t *testing.T, sessionID string) (token string, receiver *sessionStandIn) {
+func (rig *waitingRig) register(t *testing.T, sessionID string, topics ...string) (token string, receiver *sessionStandIn) {
 	t.Helper()
 	receiver = startSessionStandIn(t, rig.url, sessionID, answerDone)
 	token = listenerCredentialToken(t, rig.privateRig, sessionID, sessionID+"@example.com", "INFRA")
-	requireStatus(t, rig.subscribe(t, token, sessionID, infraEvent), http.StatusOK, "the registration of "+sessionID)
+	requireStatus(t, rig.subscribe(t, token, sessionID, append(topics, infraEvent)...), http.StatusOK, "the registration of "+sessionID)
 	return token, receiver
+}
+
+func (rig *waitingRig) registerChecked(t *testing.T, sessionID string, checked time.Time) {
+	t.Helper()
+	token := fmt.Sprintf("%s-checked-%d", sessionID, checked.UnixMilli())
+	answer := sessionAnswer(sessionID, sessionID+"@example.com", rig.caller.JKT())
+	answer.Projects, answer.ProjectsCheckedAt = []string{"INFRA"}, checked.UnixMilli()
+	rig.broker.Says(token, answer)
+	requireStatus(t, rig.subscribe(t, token, sessionID, infraEvent), http.StatusOK, "the next registration of "+sessionID)
+}
+
+func (rig *waitingRig) loseProjectCheck(t *testing.T, sessionID, private string) {
+	t.Helper()
+	rig.makePrivate(t, private)
+	rig.registerChecked(t, sessionID, rig.private.now().Add(-mailProjectCheckLifetime))
 }
 
 func (rig *waitingRig) held(t *testing.T) []bus.WaitingItem {
@@ -235,6 +251,17 @@ func undecidedItem() waitingCause {
 	}
 }
 
+func staleProjectCheck() waitingCause {
+	return waitingCause{
+		name: "the session's project check no longer counts",
+		begin: func(t *testing.T, rig *waitingRig) {
+			rig.serveDispatch(t)
+			rig.loseProjectCheck(t, privIntruder, "INFRA")
+		},
+		end: func(t *testing.T, rig *waitingRig) { rig.registerChecked(t, privIntruder, rig.private.now()) },
+	}
+}
+
 func judgedItem(topic, key string) contracts.Envelope {
 	item := listenerTestEnvelope(topic, key)
 	item.Source = "dispatch"
@@ -245,7 +272,7 @@ const pastTwiceTheAge = 150 * time.Hour
 
 func TestWhatRanOutWhileTheAnswerWasUnknownArrives(t *testing.T) {
 	t.Parallel()
-	for _, cause := range []waitingCause{unreadAnswer(), stoppedDispatch(), undecidedItem()} {
+	for _, cause := range []waitingCause{unreadAnswer(), stoppedDispatch(), undecidedItem(), staleProjectCheck()} {
 		for name, subject := range map[string]string{
 			"an item on a session's own subject": contracts.LegacyAgentSubject(privIntruder),
 			"an event of a topic it follows":     infraEvent,
@@ -288,6 +315,7 @@ func TestWhatRanOutWhileTheAnswerWasUnknownArrives(t *testing.T) {
 				requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the claim of the role")
 				awaitKeptHandoversIdle(t, rig.deps.delivery, role)
 				cause.begin(t, rig)
+				awaitKeptHandoversIdle(t, rig.deps.delivery, role)
 				cfg, ctx := *rig.deps.delivery, testwait.Context(t)
 				lane := keptLane{role: role, keepFor: kind.keep.For}
 				item := judgedItem(contracts.RoleTopicPrefix+role, "ran-out-role")
@@ -389,38 +417,46 @@ func TestAnUndecidedCopyHoldsBackNoOtherOfItsRole(t *testing.T) {
 	}
 }
 
-func TestAnUnreadPrivateListLeavesTheNextCopyToDispatch(t *testing.T) {
+func TestACopyThatWaitsForItsProjectLeavesTheNextCopyToDispatch(t *testing.T) {
 	t.Parallel()
-	const role, refused = "waiting-unlisted", "unlisted-refused"
-	rig := newWaitingRig(t, true)
-	token, _ := rig.register(t, privIntruder)
-	requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the claim of the role")
-	awaitKeptHandoversIdle(t, rig.deps.delivery, role)
-	rig.judge(func(item contracts.Envelope) (bus.DispatchSessionAccessAnswer, error) {
-		if item.DedupeKey == refused {
-			return refusesItem(item)
-		}
-		return allowsItem(item)
-	})
-	rig.serveDispatch(t)
-	rig.private.view.Store(nil)
-	cfg, ctx := *rig.deps.delivery, testwait.Context(t)
-	allowed := judgedItem(contracts.RoleTopicPrefix+role, "unlisted-allowed")
-	if _, err := keepRoleMessage(cfg, role, allowed, bus.Keep{Origin: "notifications.dispatch.issue.PRIV.PRIV-1.comment"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := keepRoleMessage(cfg, role, judgedItem(contracts.RoleTopicPrefix+role, refused), bus.Keep{}); err != nil {
-		t.Fatal(err)
-	}
-	rig.ahead.Store(int64(roleKeepWindow + time.Minute))
-	if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
-		t.Fatal(err)
-	}
-	if held := rig.held(t); len(held) != 1 || !strings.Contains(string(held[0].Data), allowed.EventID) {
-		t.Fatalf("the store holds %d items, want the copy that only the unread list holds back, %s", len(held), allowed.EventID)
-	}
-	if notices := storedForwards(t, rig.harness.client, bus.KeptExpiredSubject(role)); notices != 1 {
-		t.Fatalf("Dispatch was told %d times that a copy ended, want once, for the copy that it refused", notices)
+	const role, refused = "waiting-project", "project-refused"
+	for name, begin := range map[string]func(t *testing.T, rig *waitingRig){
+		"the list of private projects cannot be read": func(_ *testing.T, rig *waitingRig) { rig.private.view.Store(nil) },
+		"the holder's project check no longer counts": func(t *testing.T, rig *waitingRig) { rig.loseProjectCheck(t, privIntruder, "PRIV") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitingRig(t, true)
+			token, _ := rig.register(t, privIntruder)
+			requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the claim of the role")
+			rig.judge(func(item contracts.Envelope) (bus.DispatchSessionAccessAnswer, error) {
+				if item.DedupeKey == refused {
+					return refusesItem(item)
+				}
+				return allowsItem(item)
+			})
+			rig.serveDispatch(t)
+			begin(t, rig)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, role)
+			cfg, ctx := *rig.deps.delivery, testwait.Context(t)
+			allowed := judgedItem(contracts.RoleTopicPrefix+role, "project-allowed")
+			if _, err := keepRoleMessage(cfg, role, allowed, bus.Keep{Origin: "notifications.dispatch.issue.PRIV.PRIV-1.comment"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := keepRoleMessage(cfg, role, judgedItem(contracts.RoleTopicPrefix+role, refused), bus.Keep{}); err != nil {
+				t.Fatal(err)
+			}
+			rig.ahead.Store(int64(roleKeepWindow + time.Minute))
+			if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
+				t.Fatal(err)
+			}
+			if held := rig.held(t); len(held) != 1 || !strings.Contains(string(held[0].Data), allowed.EventID) {
+				t.Fatalf("the store holds %d items, want the copy that only its project holds back, %s", len(held), allowed.EventID)
+			}
+			if notices := storedForwards(t, rig.harness.client, bus.KeptExpiredSubject(role)); notices != 1 {
+				t.Fatalf("Dispatch was told %d times that a copy ended, want once, for the copy that it refused", notices)
+			}
+		})
 	}
 }
 
@@ -570,21 +606,25 @@ func keepSince(publish keptRolePublish, now func() time.Time) keptRolePublish {
 
 func TestAnItemThatWaitedAndIsRefusedReachesNobody(t *testing.T) {
 	t.Parallel()
+	const record = "private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded"
 	for _, row := range []struct {
 		name, subject string
+		item          contracts.Envelope
 		counted       int64
 	}{
-		{"an event of a followed topic", infraEvent, 1},
-		{"an item on the session's own subject", contracts.LegacyAgentSubject(privIntruder), -1},
+		{"an event of a followed topic", infraEvent, judgedItem(infraEvent, "waited-refused"), 1},
+		{"a private record of a followed topic", record, recordItem(t, record, "INFRA", "INFRA-1", "plan.recorded", "waited-refused"), 1},
+		{"an item on the session's own subject", contracts.LegacyAgentSubject(privIntruder), judgedItem(contracts.LegacyAgentSubject(privIntruder), "waited-refused"), -1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			cause := stoppedDispatch()
 			rig := newWaitingRig(t, true)
-			_, receiver := rig.register(t, privIntruder)
+			bustest.CarryPrivateRecords(t, rig.harness.client.JS())
+			_, receiver := rig.register(t, privIntruder, "notifications.dispatch.record.>")
 			cause.begin(t, rig)
 			rig.ahead.Store(int64(waitingSessionAge))
-			rig.runOut(t, rig.publishHeld(t, judgedItem(row.subject, "waited-refused"), row.subject))
+			rig.runOut(t, rig.publishHeld(t, row.item, row.subject))
 			rig.judge(refusesItem)
 			cause.end(t, rig)
 			before := rig.judged.Load()
@@ -940,6 +980,22 @@ func TestAnEdgesItemIsStoredFromTheStreamAndForItsOwnSessionAlone(t *testing.T) 
 	if strings.Contains(held[0].Key, edgeSession) || strings.Contains(held[0].Key, item.EventID) {
 		t.Fatalf("the key %s names what it holds", held[0].Key)
 	}
+}
+
+func TestAnItemOfASessionThatEndedStopsWaiting(t *testing.T) {
+	t.Parallel()
+	cause := staleProjectCheck()
+	rig := newWaitingRig(t, true)
+	rig.register(t, privIntruder)
+	cause.begin(t, rig)
+	rig.hold(t, "of-an-ended-session")
+	rig.handOut(t)
+	rig.requireHeld(t, 1, "while the session is registered")
+	if err := rig.deps.sessions.Delete(testwait.Context(t), privIntruder); err != nil {
+		t.Fatalf("end the session: %v", err)
+	}
+	rig.handOut(t)
+	rig.requireHeld(t, 0, "after the session ended")
 }
 
 func TestAHostsListenerSaysOnceThatItemsEnd(t *testing.T) {

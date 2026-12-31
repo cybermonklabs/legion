@@ -1004,6 +1004,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An item that waits only because nobody can say whether its receiver may have it does not run out.
   The listener moves it into the hub's store of waiting items before its limit, and gives it back once it can be judged (`docs/architecture.md`, "Dispatch receiving credentials").
+  A session's project check that no longer counts is such a missing answer: the item goes out after the session's next registration brings a check that counts (`mailAccess.givesBack`).
+  Where nothing recorded a session's access, no answer is due, so its item is not kept.
   The listener does this, and not Dispatch, because it alone sees each such item, whoever sent it, and knows why it waits.
   It uses a store, and does not renew the item in place, because a renewal needs the memory of one listener and leaves operators no place to watch.
   A refusal, and an error that Dispatch answers about one item, are answers: such an item ends as it would otherwise, since the store must not keep what may never be delivered.
@@ -1261,7 +1263,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a limited person is held where no project is private, and while the row rules are on and nothing is hidden a frame loses only what its event holds for the servers alone.
   Dispatch is asked about a private record that passed the first stage too, since holding its project says nothing of a limited person or of an issue that is hidden within the project.
   A frame goes out only where both stages let it: a refusal of either ends it, and where the first cannot decide, the frame waits and Dispatch is not asked.
-  A frame that waits is judged again from the start at each try, so a new project check, a list that can be read again or Dispatch's answer ends the wait, and the age of the message does at the latest.
+  A frame that waits is judged again from the start at each try, so a new project check, a list that can be read again or Dispatch's answer ends the wait.
+  The age of the message does not end a wait for one of these answers where the listener can keep the item in the hub's store, and it ends every other wait.
   Each source has an age of its own: 30 seconds for the list and for the stored answer, and nine minutes for the project check (`privateProjectsStale`, `privacyAnswerLifetime`, `mailProjectCheckLifetime`).
   No verdict of Dispatch on an item is kept, so the second stage is always the newer, and a refusal that came after the project check holds there.
   An edge listener judges in the same order, by its own rule and then by the stored answer.
@@ -1309,7 +1312,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A caller is judged by the projects Dispatch still allows its token, except about its own session: a token that names the session sees it where one of the projects it was issued for is one of the session's.
 
 - Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
-  While it counts, private frames of a project the session may not receive are dropped; once it no longer counts, or where there is none, every private frame is given back and waits.
+  While it counts, private frames of a project the session may not receive are dropped; once it no longer counts, or where there is none, every private frame is given back and waits as for any missing answer.
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.

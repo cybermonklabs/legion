@@ -171,8 +171,8 @@ func TestAnExpiredPrivateRecordIsJudgedByItsProjectAndThenByDispatch(t *testing.
 
 // TestAForwardOfAPrivateRecordIsHeldToTheRecordsRule: a kept role copy that was first published on a
 // private subject goes to a holder as the record would, whether or not a list of private projects
-// says that its project is private. Control: a copy of the same record that is not private goes to a
-// holder without its project.
+// says that its project is private. A holder whose project check no longer counts has no answer for
+// it. Control: a copy of the same record that is not private goes to a holder without its project.
 func TestAForwardOfAPrivateRecordIsHeldToTheRecordsRule(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -206,20 +206,21 @@ func TestAForwardOfAPrivateRecordIsHeldToTheRecordsRule(t *testing.T) {
 			name, holder, origin string
 			item                 contracts.Envelope
 			want                 recipientOutcome
+			missing              error
 		}{
-			{"the record, for a holder of its project", "ses_forward_owner", message.Subject, record, recipientAllowed},
-			{"the record, for a holder of another project", "ses_forward_other", message.Subject, record, recipientRefused},
-			{"the record, for a holder whose person lost the project", "ses_forward_lost", message.Subject, record, recipientRefused},
-			{"the record, for a holder whose check no longer counts", "ses_forward_stale", message.Subject, record, recipientUndecided},
-			{"the record, for a holder without a token", "ses_forward_service", message.Subject, record, recipientRefused},
-			{"the record, for a holder that is not registered", "ses_forward_missing", message.Subject, record, recipientUndecided},
-			{"a record with a role's mark, for a holder of its project", "ses_forward_owner", message.Subject, marked, recipientRefused},
-			{"a record with a role's mark, for a holder without a token", "ses_forward_service", message.Subject, marked, recipientRefused},
-			{"control: the public record, for a holder of another project", "ses_forward_other", public.Topic, public, recipientAllowed},
-			{"control: the public record, for a holder without a token", "ses_forward_service", public.Topic, public, recipientAllowed},
+			{"the record, for a holder of its project", "ses_forward_owner", message.Subject, record, recipientAllowed, nil},
+			{"the record, for a holder of another project", "ses_forward_other", message.Subject, record, recipientRefused, nil},
+			{"the record, for a holder whose person lost the project", "ses_forward_lost", message.Subject, record, recipientRefused, nil},
+			{"the record, for a holder whose check no longer counts", "ses_forward_stale", message.Subject, record, recipientUndecided, errProjectCheckStale},
+			{"the record, for a holder without a token", "ses_forward_service", message.Subject, record, recipientRefused, nil},
+			{"the record, for a holder that is not registered", "ses_forward_missing", message.Subject, record, recipientUndecided, nil},
+			{"a record with a role's mark, for a holder of its project", "ses_forward_owner", message.Subject, marked, recipientRefused, nil},
+			{"a record with a role's mark, for a holder without a token", "ses_forward_service", message.Subject, marked, recipientRefused, nil},
+			{"control: the public record, for a holder of another project", "ses_forward_other", public.Topic, public, recipientAllowed, nil},
+			{"control: the public record, for a holder without a token", "ses_forward_service", public.Topic, public, recipientAllowed, nil},
 		} {
-			if got, err := cfg.judgePrivateProjects(row.holder, row.item, row.origin); err != nil || got != row.want {
-				t.Errorf("%s, with %s: outcome %d (%v), want %d", row.name, listing.name, got, err, row.want)
+			if got, err := cfg.judgePrivateProjects(row.holder, row.item, row.origin); err != row.missing || got != row.want {
+				t.Errorf("%s, with %s: outcome %d (%v), want %d (%v)", row.name, listing.name, got, err, row.want, row.missing)
 			}
 		}
 	}

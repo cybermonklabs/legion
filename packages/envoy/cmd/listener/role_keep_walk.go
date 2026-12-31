@@ -278,7 +278,7 @@ func (w *keptRoleWalk) judgeHolder(ctx context.Context, stored bus.StoredMessage
 		return outcome, false, fmt.Errorf("ask whether %s may take role %s's kept message %s: %w", w.holder, w.lane.role, item.EventID, cause)
 	}
 	logRecipientUnread(w.cfg, w.lane.role, w.holder, item, cause)
-	ofThisCopy := errors.Is(cause, bus.ErrItemUndecided) || errors.Is(cause, errPrivateProjectsUnknown)
+	ofThisCopy := errors.Is(cause, bus.ErrItemUndecided) || errors.Is(cause, errPrivateProjectsUnknown) || errors.Is(cause, errProjectCheckStale)
 	if !ofThisCopy && (forwards || missing(cause)) {
 		w.silent = cause
 	}
