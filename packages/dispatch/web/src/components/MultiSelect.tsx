@@ -339,7 +339,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (open || (!arrow && !typed)) return;
     event.preventDefault();
     if (typed) {
-      opensWith.current = event.key;
       onQueryChange?.(event.key);
     }
     onOpenChange(true);
