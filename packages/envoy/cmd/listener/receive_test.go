@@ -36,6 +36,8 @@ func testReceiveTiming() receiveConfig {
 		settleCap:       production.settleCap,
 		durablePoll:     50 * time.Millisecond,
 		moveRetry:       300 * time.Millisecond,
+		moveAgain:       production.moveAgain,
+		unnamedEvery:    production.unnamedEvery,
 		alarmAfter:      time.Hour,
 		alarmEvery:      time.Hour,
 		inProgressEvery: inProgressEvery,

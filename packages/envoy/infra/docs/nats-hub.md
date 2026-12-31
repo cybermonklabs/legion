@@ -2198,6 +2198,7 @@ No stream import or JetStream API import is needed, and the broker's grant admit
 
 At the containment cut a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, so a deployment's clients must use their per-account prefixes before the cut is applied.
 A listener takes its deliveries under `_INBOX_envoy.listener.<machine id>.notifications.`, and envoy-dispatch and a host's listener under `_INBOX.notifications.`, for every store they read (`natslayout.AccountOfStore`).
+This release therefore fits a hub whose stores stay together in one account, and it does not fit the containment cut: there each store account exports only its own word, so a listener of this release would not hear `envoy_interests` or `envoy_sessions`.
 An edge listener names its inboxes under `_INBOX_envoy_edge_<machine id>`, without an account's word.
 The deliveries cross through the inbox prefixes that the account holding the consumer's stream exports to `CLIENTS`.
 At the first hold `JETSTREAM` exports each inbox root whole: `_INBOX.>`, the reply root's `_INBOX_envoy.>`, and `_INBOX_envoy_edge_<machine id>.>` for each edge listener.

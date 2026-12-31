@@ -23,6 +23,7 @@ type receiveTerm struct {
 
 	judgedOn         *nats.Conn
 	judgedReconnects uint64
+	moveTried        time.Time
 	leave            chan struct{}
 	leaveOnce        sync.Once
 
@@ -42,6 +43,8 @@ type receiveTerm struct {
 	holding       bool
 	held          []*nats.Msg
 	unsettled     map[*nats.Msg]struct{}
+	moving        bool
+	moved         map[uint64]struct{}
 	handedBack    map[uint64]int
 	handBackDelay time.Duration
 	naked         int
@@ -55,6 +58,9 @@ func (t *receiveTerm) intake(m *nats.Msg) {
 	if t.closed {
 		return
 	}
+	if t.copied(m) {
+		return
+	}
 	if t.handedBack != nil {
 		t.handBackLocked(m)
 		return
@@ -62,9 +68,58 @@ func (t *receiveTerm) intake(m *nats.Msg) {
 	select {
 	case t.queue <- m:
 		t.unsettled[m] = struct{}{}
+		if t.moving {
+			t.note(m)
+		}
 	default:
 		t.logger.Warn("durable message dropped: the local queue is full", slog.Int("capacity", cap(t.queue)))
 	}
+}
+
+// noteInHand records what this pod has in hand as its durable moves, until the caller calls done. On
+// a move NATS sends each unacknowledged message again at once, and intake drops the copy of a noted
+// one, since the message in hand settles both. sentAgain takes a message out of the record when NATS
+// has to send it once more: it was given back, or its handler ended with no answer.
+func (t *receiveTerm) noteInHand() (done func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.moving, t.moved = true, make(map[uint64]struct{}, len(t.unsettled))
+	for m := range t.unsettled {
+		t.note(m)
+	}
+	return func() {
+		t.mu.Lock()
+		t.moving = false
+		t.mu.Unlock()
+	}
+}
+
+func (t *receiveTerm) note(m *nats.Msg) {
+	if sequence := streamSequence(m); sequence > 0 {
+		t.moved[sequence] = struct{}{}
+	}
+}
+
+func (t *receiveTerm) copied(m *nats.Msg) bool {
+	if len(t.moved) == 0 {
+		return false
+	}
+	_, noted := t.moved[streamSequence(m)]
+	return noted
+}
+
+func (t *receiveTerm) sentAgain(m *nats.Msg) {
+	if len(t.moved) > 0 {
+		delete(t.moved, streamSequence(m))
+	}
+}
+
+func streamSequence(m *nats.Msg) uint64 {
+	meta, err := m.Metadata()
+	if err != nil {
+		return 0
+	}
+	return meta.Sequence.Stream
 }
 
 func (t *receiveTerm) stopHandling() {
@@ -90,6 +145,7 @@ func (t *receiveTerm) handBack(delay time.Duration) {
 }
 
 func (t *receiveTerm) handBackLocked(m *nats.Msg) {
+	t.sentAgain(m)
 	if meta, err := m.Metadata(); err == nil {
 		naks := t.handedBack[meta.Sequence.Stream]
 		if naks >= handBackNaksMax {
@@ -141,8 +197,11 @@ func (t *receiveTerm) takeQueuedLocked() []*nats.Msg {
 
 func (t *receiveTerm) settled(m *nats.Msg) {
 	t.mu.Lock()
-	delete(t.unsettled, m)
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	if _, unanswered := t.unsettled[m]; unanswered {
+		delete(t.unsettled, m)
+		t.sentAgain(m)
+	}
 }
 
 func (t *receiveTerm) publishAnswer(m *nats.Msg, kind durableReplyKind, delay time.Duration) error {
@@ -161,6 +220,9 @@ func (t *receiveTerm) answer(m *nats.Msg, kind durableReplyKind, delay time.Dura
 	err := t.publishAnswer(m, kind, delay)
 	if err == nil && kind != durableProgress {
 		delete(t.unsettled, m)
+	}
+	if err == nil && kind == durableNak {
+		t.sentAgain(m)
 	}
 	return err
 }
