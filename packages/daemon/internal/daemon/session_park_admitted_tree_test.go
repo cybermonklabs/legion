@@ -34,12 +34,14 @@ import (
 )
 
 const (
-	admittedParkSession = "ses-other"
-	admittedParkProven  = "ses-proven-park"
-	admittedParkExit    = 60 * time.Second
-	admittedParkQuiet   = 3 * time.Second
-	admittedParkSweep   = 2 * time.Second
-	admittedParkRule    = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
+	admittedParkSession    = "ses-other"
+	admittedParkProven     = "ses-proven-park"
+	admittedParkExit       = 60 * time.Second
+	admittedParkQuiet      = 3 * time.Second
+	admittedParkSweep      = 2 * time.Second
+	admittedParkPoll       = 50 * time.Millisecond
+	admittedParkRoundGrace = 2 * time.Second
+	admittedParkRule       = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
 )
 
 type admittedParkRig struct {
@@ -195,7 +197,7 @@ func TestASessionsParkIsRefusedWhereTheProjectHasProvenSessions(t *testing.T) {
 
 func TestATaskAddedAfterItsIssuePodWasBuiltStartsAfterThePodsUpdateRound(t *testing.T) {
 	t.Parallel()
-	p := newAdmittedParkRigWith(t, admittedParkOptions{outsiders: []string{"tasks"}, ownTasks: []string{"tasks"}}, "tasks")
+	p := newAdmittedParkRigWith(t, admittedParkOptions{outsiders: []string{"tasks"}, ownTasks: []string{"tasks"}, roundGrace: admittedParkRoundGrace}, "tasks")
 	p.tasksRun(t)
 }
 
@@ -354,7 +356,7 @@ func (p *admittedParkRig) withheld(t *testing.T, tree admittedParkTree, parked [
 	idleRigEventually(t, fmt.Sprintf("the daemon to recover %s's withheld stop at sequence %d from Dispatch", tree.root, event.Seq), func() bool {
 		return p.row(t, tree.root).stopSeq == event.Seq
 	})
-	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool { runs, _ := child.runs(); return !runs }) {
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool { runs, _ := child.runs(); return !runs }) {
 		_, how := child.runs()
 		t.Fatalf("%s's %s worker process %d still runs (%s) after the daemon recovered %s's withheld stop", tree.child, child.role, child.pid, how, tree.root)
 	}
@@ -384,6 +386,7 @@ type admittedParkOptions struct {
 	outsiders     []string
 	ownTasks      []string
 	active        []string
+	roundGrace    time.Duration
 }
 
 func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
@@ -401,6 +404,9 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		noWakeJitter:  true,
 		configure: func(cfg *config.Config) {
 			cfg.AdmissionCap, cfg.PodUpdateGrace = 4*len(names), 30*time.Minute
+			if options.roundGrace != 0 {
+				cfg.PodUpdateGrace = options.roundGrace
+			}
 			if options.tokenBroker {
 				cfg.DispatchTokenBroker = true
 			}
@@ -418,20 +424,26 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 				options.afterProject(t, p.board, r.cfg.Project)
 			}
 			for i, name := range names {
-				tree := admittedParkTree{name: name, root: r.cfg.Project + "-" + strconv.Itoa(i+1),
-					child: r.cfg.Project + "-" + strconv.Itoa(len(names)+i+1)}
-				p.trees = append(p.trees, tree)
-				for _, key := range []string{tree.root, tree.child} {
-					p.seat(t, r, key, tree.root)
-				}
+				p.trees = append(p.trees, admittedParkTree{name: name, root: r.cfg.Project + "-" + strconv.Itoa(i+1)})
 			}
-			n := 2 * len(names)
+			n := len(names)
 			for i := range p.trees {
 				p.trees[i].ownTask = slices.Contains(options.ownTasks, p.trees[i].name)
 				if slices.Contains(options.outsiders, p.trees[i].name) {
 					n++
 					p.trees[i].outside = r.cfg.Project + "-" + strconv.Itoa(n)
-					p.seat(t, r, p.trees[i].outside, p.trees[i].outside)
+				}
+			}
+			for i := range p.trees {
+				n++
+				p.trees[i].child = r.cfg.Project + "-" + strconv.Itoa(n)
+				for _, key := range []string{p.trees[i].root, p.trees[i].child} {
+					p.seat(t, r, key, p.trees[i].root)
+				}
+			}
+			for _, tree := range p.trees {
+				if tree.outside != "" {
+					p.seat(t, r, tree.outside, tree.outside)
 				}
 			}
 		},
@@ -476,10 +488,23 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		}
 		setDispatchStatus(t, p.board.base, tree.root, "todo")
 	}
-	settled(t, p.api, "admit each labelled root", func(s api.State) bool {
+	for _, tree := range p.trees {
+		if tree.outside == "" {
+			continue
+		}
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.cfg.Project, "title": "Outside team " + tree.name, "labels": []string{"legion"},
+		}, asPerson); key != tree.outside {
+			t.Fatalf("Dispatch made %s, want the outside team's issue %s", key, tree.outside)
+		}
+		setDispatchStatus(t, p.board.base, tree.outside, "todo")
+	}
+	settled(t, p.api, "admit each labelled root and outside team", func(s api.State) bool {
 		for _, tree := range p.trees {
-			if !slices.Contains(s.Admission.Active, tree.root) {
-				return false
+			for _, key := range []string{tree.root, tree.outside} {
+				if key != "" && !slices.Contains(s.Admission.Active, key) {
+					return false
+				}
 			}
 		}
 		return true
@@ -504,6 +529,15 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 	for _, tree := range p.trees {
 		p.release(t, tree)
 		setDispatchStatus(t, p.board.base, tree.child, "todo")
+		if tree.grandchild == "" {
+			continue
+		}
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.other.cfg.Project, "title": "Open grandchild " + tree.name, "parent": tree.child, "labels": []string{"legion"},
+		}, asPerson); key != tree.grandchild {
+			t.Fatalf("Dispatch made %s, want the grandchild %s", key, tree.grandchild)
+		}
+		setDispatchStatus(t, p.board.base, tree.grandchild, "todo")
 	}
 	for _, tree := range p.trees {
 		worker := p.worker(t, tree.child)
@@ -516,12 +550,6 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		if tree.grandchild == "" {
 			continue
 		}
-		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
-			"project": p.other.cfg.Project, "title": "Open grandchild " + tree.name, "parent": tree.child, "labels": []string{"legion"},
-		}, asPerson); key != tree.grandchild {
-			t.Fatalf("Dispatch made %s, want the grandchild %s", key, tree.grandchild)
-		}
-		setDispatchStatus(t, p.board.base, tree.grandchild, "todo")
 		settled(t, p.other.api, "admit the labelled grandchild "+tree.grandchild+" in its own project", func(s api.State) bool {
 			return slices.Contains(s.Admission.Active, tree.grandchild)
 		})
@@ -706,7 +734,6 @@ func (p *admittedParkRig) registerPlanAt(t *testing.T, r *idleWakeRig, key strin
 
 func (p *admittedParkRig) unseen(t *testing.T, do func()) {
 	t.Helper()
-	p.quiet(t)
 	since := p.holdDispatch(t)
 	do()
 	p.transform(t, nil)
@@ -715,13 +742,6 @@ func (p *admittedParkRig) unseen(t *testing.T, do func()) {
 
 func (p *admittedParkRig) outsideTeam(t *testing.T, tree admittedParkTree) {
 	t.Helper()
-	if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
-		"project": p.cfg.Project, "title": "Outside team " + tree.name, "labels": []string{"legion"},
-	}, asPerson); key != tree.outside {
-		t.Fatalf("Dispatch made %s, want the outside team's issue %s", key, tree.outside)
-	}
-	setDispatchStatus(t, p.board.base, tree.outside, "todo")
-	settled(t, p.api, "admit the outside team's issue "+tree.outside, func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.outside) })
 	p.openGate(t, p.idleWakeRig, tree.outside)
 	team := admittedParkTeam{before: p.launchedPids()}
 	if tree.ownTask {
@@ -759,7 +779,7 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 	architect, grant := p.currentArchitect(t, tree.outside), p.currentGrant(t, tree.outside, tree.outside)
 	var status int
 	var body []byte
-	testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+	testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
 		status, body = p.api.request(http.MethodPost, "/legion/v1/tasks/take", api.TaskTakeRequest{GrantID: grant(), Issue: source, Task: "held"}, false)
 		return status != http.StatusConflict
 	})
@@ -777,13 +797,14 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	t.Helper()
 	architect := p.currentArchitect(t, tree.child)
 	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask(claim.RoleReviewer))
+	p.quiet(t)
 	p.unseen(t, func() {
 		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
 		p.takeHeld(t, tree, tree.child)
 	})
 	holds := p.holds[tree.name]
 	var launched []admittedParkLaunch
-	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
 		launched = p.outsideLaunches(tree)
 		return len(launched) >= len(holds)
 	}) {
@@ -926,7 +947,7 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 	}
 	if slices.Contains(p.active, tree.name) {
 		var active, waiting api.OperatorClaim
-		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
 			active, waiting = p.architectClaim(tree.child), p.architectClaim(tree.root)
 			return active.InTurn && waiting.Token != "" && !waiting.InTurn
 		}) {
@@ -971,7 +992,7 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 	}
 	ended := func(held string) {
 		t.Helper()
-		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, exited) {
+		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, exited) {
 			_, how := child.runs()
 			left := []string{}
 			for _, worker := range append(append([]admittedParkWorker{child}, roots...), grand...) {
@@ -1097,7 +1118,7 @@ func (p *admittedParkRig) heldMove(t *testing.T, tree admittedParkTree, seq int6
 	t.Helper()
 	var held []*jetstream.RawStreamMsg
 	grand := 0
-	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
 		held, source, notices, others, grand = p.heldSince(t, since), nil, nil, nil, 0
 		for _, msg := range held {
 			switch decoded := admittedParkDecode(msg.Data); {
@@ -1212,7 +1233,7 @@ func (p *admittedParkRig) acknowledged(t *testing.T, last uint64, marks map[*idl
 		}
 		return all, strings.Join(read, "; ")
 	}
-	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool { all, _ := floors(); return all }) {
+	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool { all, _ := floors(); return all }) {
 		_, read := floors()
 		var stuck, keys []string
 		for _, r := range p.rigs() {
@@ -1531,7 +1552,7 @@ func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
 	r := p.rigOf(key)
 	var found admittedParkWorker
 	last := "no working claim"
-	if !testwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), admittedParkPoll, func() bool {
 		if !slices.ContainsFunc(r.api.claims(), func(c api.OperatorClaim) bool { return c.Issue == key && idleRigWorking(c) }) {
 			return false
 		}
@@ -1781,12 +1802,21 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 	t.Helper()
 	for _, tree := range p.trees {
 		var root, team api.OperatorClaim
-		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
 			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, admittedParkTeamTaskRole)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
 				tree.root, root.Token, root.State, root.Generation, root.LastStartFailure, root.UpdateRound, tree.outside, team.Token)
+		}
+		round, past := team.UpdateRound, admittedParkRoundGrace+2*admittedParkSweep
+		if testwait.Holds(past, admittedParkPoll, func() bool {
+			team = p.taskClaimOf(tree.outside, admittedParkTeamTaskRole)
+			return team.UpdateRound != round || !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil ||
+				slices.ContainsFunc(p.holds[tree.name], func(hold admittedParkHold) bool { runs, _ := hold.worker.runs(); return !runs })
+		}) {
+			t.Fatalf("within %s of round %s of the outside team %s's pod, which runs past the round's %s bound and two sweeps, the team's own task claim %s became %s with round %q and process %+v, or one of the team's %d original task processes ended: the round did not wait for them",
+				past, round, tree.outside, admittedParkRoundGrace, team.Token, team.State, team.UpdateRound, team.Locator, len(p.holds[tree.name]))
 		}
 		if !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil || team.Budgets.LaunchFailures != 0 || team.LastStartFailure != "" {
 			t.Fatalf("the outside team %s's own task claim %s is %s at generation %d with %d launch failures, last start failure %q and process %+v; want it queued, uncharged, while round %s of its pod waits for the outside task processes",
