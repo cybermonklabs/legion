@@ -7,11 +7,13 @@
 | <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
 | <a name="the-aws-components"></a>`aws:NatsService` | Three NATS JetStream servers on Amazon ECS Fargate, with Cloud Map, Tailscale, CloudWatch alarms, and an optional TLS WebSocket endpoint. |
 | `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
+| `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
+| `gcp:WebhookIntake` | A public webhook receiver on Cloud Run, three Pub/Sub topics with pull subscriptions, and alerts. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 
@@ -180,6 +182,23 @@ Set `notificationChannels` to receive incidents. The metrics count matching entr
 On the `gcp:NatsHub` virtual machine, use [`listener.alarms`](docs/nats-hub.md#the-vm-listeners-log-alarms) with optional `notificationChannels`.
 The Google components expose no webhook signing inputs for these listeners. The webhook refusal policy only receives matching logs from a listener that handles signed webhooks.
 Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closure timing.
+
+### Webhook intake
+
+Give the component an explicit provider, a queue-capable `envoy-intake-receiver` image, and references to the two signing secrets.
+Use different identities for the listener and the resend command.
+Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
+Send one-hour failure warnings and failed-queue notices to destinations that do not page.
+
+For the listener, set `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` from `listenerCi`, `listenerOther` and `failedWrite`.
+For `envoy-infra intake resend`, set `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` and `ENVOY_INTAKE_FAILED` from `resendCi`, `resendOther` and `failedRead`.
+The outputs use topic addresses for writes and subscription addresses for reads on Google.
+On Amazon both operations use the queue URL.
+
+Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
+Preview an existing stack before updating it.
+On Google the subscriptions have Pulumi deletion protection.
+For a planned trial teardown, unprotect only the trial subscriptions before destroying the trial stack.
 
 ### The AWS provider for `aws:NatsService`
 

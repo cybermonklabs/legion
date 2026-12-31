@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Pulumi components `gcp:WebhookIntake` and `aws:WebhookIntake` deploy a webhook
+  receiver, separate queues for CI and other events, a queue for failed events,
+  and their access grants and alerts.
+time: 2026-12-31T00:47:24Z
+custom:
+  Issue: INFRA-7056
