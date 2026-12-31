@@ -407,7 +407,8 @@ func (h *HubProcess) readMonitor(t testing.TB, path string, into any) {
 }
 
 // Freeze stops the process where it is, with its connections open, until the caller calls goOn or the
-// test ends.
+// test ends. It returns once every thread of the process stands still, since one that still runs could
+// answer a question that comes right after the signal.
 func (h *HubProcess) Freeze(t testing.TB) (goOn func()) {
 	t.Helper()
 	h.mu.Lock()
@@ -415,6 +416,14 @@ func (h *HubProcess) Freeze(t testing.TB) (goOn func()) {
 	h.mu.Unlock()
 	if err := process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("stop %s where it is: %v", h.name, err)
+	}
+	var state syscall.WaitStatus
+	_, err := syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	for errors.Is(err, syscall.EINTR) {
+		_, err = syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	}
+	if err != nil || !state.Stopped() {
+		t.Fatalf("%s does not stand still: status %#x, %v", h.name, uint32(state), err)
 	}
 	goOn = sync.OnceFunc(func() {
 		if err := process.Signal(syscall.SIGCONT); err != nil {
