@@ -11,17 +11,7 @@ import type {
 } from "@legion/proof-editor/transport";
 import { installPagehideSave } from "@legion/proof-editor/unload-fallback";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -68,7 +58,6 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { AskCard } from "../inbox/AskCard";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -117,6 +106,8 @@ import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
+
+const AskCard = lazy(() => import("../inbox/AskCard").then((module) => ({ default: module.AskCard })));
 
 const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
 
@@ -627,15 +618,17 @@ export function ProofDocument({
   );
   const hostedBlockCard = useCallback(
     (ask: Ask): ReactNode => (
-      <AskCard
-        ask={ask}
-        frame="block"
-        markRead
-        onAnswered={blockAnswered}
-        owner={blockOwner}
-        thread="collapsed"
-        variant="compact"
-      />
+      <Suspense fallback={null}>
+        <AskCard
+          ask={ask}
+          frame="block"
+          markRead
+          onAnswered={blockAnswered}
+          owner={blockOwner}
+          thread="collapsed"
+          variant="compact"
+        />
+      </Suspense>
     ),
     [blockAnswered, blockOwner]
   );
