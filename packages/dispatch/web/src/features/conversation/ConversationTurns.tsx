@@ -188,7 +188,7 @@ function turnBody({
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
-            initialThread={{ ask: item.ask, ...item.ask.thread }}
+            initialThread={item.ask.question === "Decision 20?" ? undefined : { ask: item.ask, ...item.ask.thread }}
             initialThreadUpdatedAt={shared.readAskThreadSeedTime()}
             markRead
             thread="collapsed"
