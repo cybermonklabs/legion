@@ -218,8 +218,8 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	})
 	t.Run("a stop of its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		g.pulls[3].closed = true
-		r.landSteps(t, g, 3)
+		r.landSteps(t, g, 2)
+		g.pushMain()
 		holdNewStagings(r)
 		r.step(t)
 		r.step(t)

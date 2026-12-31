@@ -3,8 +3,8 @@
 -- writes it and the staging page shows it.
 --
 -- merge_bot_merges.untold_layers: the pull requests of this merge whose issues are owed a notice, which
--- mergebotstore.UntoldMerges reads: GitHub refused the merge for the first time in its staging, or the
--- merge gave the default branch another tree than the staging tested. A told notice leaves the array.
+-- mergebotstore.UntoldMerges reads: the merge did not give the default branch the change that the
+-- staging tested. A told notice leaves the array.
 --
 -- Rollout: columns that are null or hold a constant default rewrite no row, and the release before this
 -- one names its columns in every insert. It reads neither column. The way back is an image rollback alone.

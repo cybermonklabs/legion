@@ -22,16 +22,17 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 		}
 		layers, err := l.withTestedTrees(ctx, a.Layers)
 		owed := []int{}
-		if i := slices.IndexFunc(layers, differs); err == nil && i >= 0 && !known {
-			known, owed = true, []int{layers[i].Number}
-			l.untestedTree(layers[i].Number, layers[i].Commit, layers[i].Tree, layers[i].TestedTree)
+		for _, layer := range layers {
+			if differs(layer) && (!known || l.memberLeftBefore(layer.Number)) {
+				known, owed = true, append(owed, layer.Number)
+				l.untestedTree(layer.Number, layer.Commit, layer.Tree, layer.TestedTree)
+			}
 		}
 		if err == nil {
 			err = l.store.RecordTestedTrees(ctx, a.ID, layers, owed)
 		}
 		if err != nil {
 			l.b.log().Warn("dispatch: merge bot: a merge is not compared with the tree that its staging tested", "repo", l.s.Repo, "staging", l.s.ID, "merge", a.ID, "error", err)
-			return
 		}
 	}
 }
@@ -52,8 +53,13 @@ func (l *landing) withTestedTrees(ctx context.Context, merged []MergeLayer) ([]M
 	return layers, nil
 }
 
+func (l *landing) memberLeftBefore(number int) bool {
+	at := slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == number })
+	return at > 0 && slices.ContainsFunc(l.s.Members[:at], l.left)
+}
+
 func (l *landing) testedTree(ctx context.Context, at int, merged MergeLayer) (string, error) {
-	if slices.ContainsFunc(l.s.Members[:at], l.left) {
+	if l.memberLeftBefore(merged.Number) {
 		return l.changeOn(ctx, l.s.Members[at], merged.Parent)
 	}
 	if at == len(l.s.Members)-1 && l.s.Tree != "" {

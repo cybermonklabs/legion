@@ -66,6 +66,18 @@ func TestALandingComparesATreeOnceGitHubAnswersIt(t *testing.T) {
 	}
 }
 
+// A staging commit that GitHub never answers hides no difference of the last merge, whose tested tree
+// the bot holds itself.
+func TestALandingComparesItsLastTreeWithNoReadOfGitHub(t *testing.T) {
+	w := newTreeLanding(t, "partial-1", "tree")
+	delete(w.g.commits, "member-commit-1")
+	w.g.wrongTree = true
+	w.landSteps(t, w.g, 2)
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree"); len(got) != 1 || !landed(t, w.stagingRig) {
+		t.Fatalf("landed=%t, %d errors name #2, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
+	}
+}
+
 // After a member left, the default branch never holds the tested trees. The bot then compares each
 // later merge with the member's tested change on the same parent, and one before the departed member
 // with its tested tree.

@@ -755,9 +755,9 @@ a duplicate comment. A pull request without an issue has a marker with a null co
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
 [MergeBotTeller.TellMerge](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
-tells the issue of a pull request, once in each staging, that GitHub refused its merge, in GitHub's
-words, and tells it when its merge gave the default branch a tree that the staging did not test. The
-merge journal holds which pull requests are owed such a notice (`merge_bot_merges.untold_layers`).
+tells the issue of a pull request, once, that its merge did not give the change that the staging
+tested, with both trees. The merge journal holds which pull requests are owed such a notice
+(`merge_bot_merges.untold_layers`).
 
 ## Landing a passed group
 
@@ -857,15 +857,17 @@ each unit not merged yet it:
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
-merged, the default branch's head must still be the commit of that merge, and its root tree must
-equal the tree the staging tested; the staging then ends as landed. With any other head or tree the
-staging does not count as landed.
+merged, the default branch's head must still be the commit of that merge; the staging then ends as
+landed, and with any other head it does not count as landed.
 
-After each merge the bot also compares the tree of that squash with the tree of the staging's commit
-for the same pull request. A difference stops nothing: the bot logs the error
-`dispatch: merge bot: a merge gave an untested tree` for the first such merge of the staging, tells
-that pull request's issue, and merges the rest of the group. A comparison that GitHub does not let
-the bot make holds no merge, and the next step makes it.
+After each merge the bot compares the tree of that squash with the tree of the staging's commit for
+the same pull request. After a member left, the default branch never holds those trees. The bot then
+builds the later member's tested head on the same parent as the merge, pushes nothing, and compares
+the two trees. A difference stops nothing: the bot logs the error
+`dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
+rest of the group. One different tree makes the trees of the later merges different too, so the bot
+reports the first one alone, and each difference that it finds in a member's own change. A
+comparison that the bot cannot make holds no merge, and the next step makes it.
 
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
@@ -922,9 +924,9 @@ test. A merge at another head or on another parent does not count as the bot's.
 
 ### Stops and the `merge-bot` failure
 
-A changed head, state or base, a member read not ready, a moved default branch and a stack that
-GitHub merged only in part can each stop the landing. GitHub's refusal of a merge does not (see
-"Waits" below).
+A default branch that moved, a member that merged outside the landing, a staging whose test does not
+prove a member's check, and a stack that GitHub merged only in part can each stop the landing. A
+member that cannot merge does not: it leaves, and the others merge (see "Members that leave" below).
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
@@ -946,31 +948,41 @@ the same heads again: 30 minutes after the first such end, then 1 and 2 hours, a
 the fourth on (see "Holds and cooldowns"). A member whose head moves waits for nothing. Each
 member's issue says that the staging ended without a result that lets it merge, with the reason.
 
+### Members that leave
+
+A member that cannot merge leaves the landing, and the others merge from the same staging with no
+new test, those before it and those after it. A layer of a stack takes the layers above it with it.
+The bot logs the warning `dispatch: merge bot: a member leaves its landing` with the reason, and
+tells the member's issue once. A member that left can enter the next group once the merge window
+reads it ready.
+
+A member leaves:
+
+- at once, where its head, state or base changed, or the bot reads it not ready, for example with a
+  conflict, a failed required check or a withdrawn approval;
+- at GitHub's second refusal of its merge. A refusal is a 4xx answer that is not a rate limit, a 429
+  or the airlock proxy's 407, or a stack merge that GitHub failed. After the first one the bot takes
+  its `merge-bot` success back, with GitHub's words on the check, waits one minute
+  (`mergebot.MergeCallWait`), reads the member again and calls once more. The refusals stay on their
+  journal rows, so a bot that restarts still counts them. If a refused unit's heads merged in another
+  way, the landing goes on;
+- after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
+  member alone and the group that the bot recorded last, in the same mode and on the same base, goes
+  without it.
+
 ### Waits
 
-A passed group is tested, so a landing that cannot merge now keeps it and goes on from it, with no
-new test, once the cause ends. A refused merge (a 4xx answer that is not a rate limit, a 429 or the
-airlock proxy's 407), a stack merge that GitHub failed, and a call that did not reach GitHub are
-such waits. The bot takes its `merge-bot` success back, with GitHub's words on the check, and sends
-the merge again after one minute and then every 10 minutes. The refusal stays on its journal row,
-so a bot that restarts still counts it. Before each call the bot reads the unit again: a conflict, a
-failed required check, a new head or a moved default branch stops the landing as above. If a refused
-unit's heads merged in another way, the landing goes on.
+A passed group is tested, so a landing that must wait keeps it, and no clock ends it. The bot waits
+for a fact that it cannot read, for the merge window's judgment of the default branch, or for GitHub
+itself. A merge call that did not reach GitHub is such a wait: the bot calls again each minute, and
+the member does not leave for it.
 
-After 10 minutes without a merge (`mergebot.LandingWaitLimit`), and again every 10 minutes, the bot
-logs the warning `dispatch: merge bot: landing stands still` with the reason. It logs the same line
-where it can start no staging, and where a passed staging is open in a mode in which the bot does
-nothing. From one minute on, `GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with
-its reason, its pull request where it waits for one, and the time of the last merge or of the pass.
-A reader who misses a project sees that there is a wait, and not its words.
-
-Such a landing ends in one case: it has waited for one pull request for 10 minutes, and the group
-that the bot recorded last, in the same mode and on the same base, goes without that pull request.
-That pull request leaves with a `not_ready` departure, and the bot stages the others at once. While
-the bot's own next group still holds the pull request, an end would only test the same group again.
-So a pull request that GitHub refuses each time, for a reason that the merge window does not read,
-holds the repository until a person acts on it. The warning, `landing_wait` and the notice on its
-issue name it.
+After 10 minutes without a merge or a departure, and again every 10 minutes, the bot logs the warning
+`dispatch: merge bot: landing stands still` with the reason. It logs the same line where it can start
+no staging, and where a passed staging is open in a mode in which the bot does nothing. From one
+minute on, `GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with its reason, its
+pull request where it waits for one, and the time of the last merge or departure, or of the pass. A
+reader who misses a project sees that there is a wait, and not its words.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any

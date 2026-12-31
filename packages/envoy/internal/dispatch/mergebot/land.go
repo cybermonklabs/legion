@@ -27,11 +27,13 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	case err == errNoWindowAdmission:
 		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
-		return nil, nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+		wait := memberWait(member, fmt.Sprintf("member #%d issue facts are unreadable", member.Number), err)
+		wait.named = nil
+		return nil, nil, wait
 	case !r.Ready && r.Check != "" && noConflictResult(asked) && !asked.GitHubReadiness.HeadShows(r.Check):
 		return nil, nil, memberWait(member, fmt.Sprintf(
 			"the head of #%d does not show the required check %s, and GitHub gives no conflict result, whose test merge could show it", member.Number, r.Check), nil)
-	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
+	case !r.Ready && r.Reason == LeftOutFactNotRead:
 		fact, others := readinessFact(r)
 		wait := memberWait(member, fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), nil)
 		wait.named = others

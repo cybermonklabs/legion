@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-  A group that the merge bot tested stays ready to merge while the bot waits. Before, a refusal by GitHub, or 10 minutes with no conflict result, ended the landing, and the whole group was tested again. Now the bot sends a refused merge again after 1 minute and then every 10 minutes, and goes on from the same group with no new test. It waits at most 1 minute for GitHub's conflict result, since GitHub decides at the merge call. After 10 minutes with no merge it logs `dispatch: merge bot: landing stands still` with the reason, every 10 minutes, and `GET /api/v2/merge-bot/staging` shows the reason as `landing_wait`. The landing ends only where the bot's own next group goes on without the pull request that it waits for: that one leaves, and the others are staged at once.
+  A group that the merge bot tested stays ready to merge while the bot waits, and one pull request that cannot merge no longer ends the landing of the others. Before, a refusal by GitHub, a pull request that was no longer ready, or 10 minutes with no conflict result ended the landing, and the whole group was tested again. Now the bot sends a refused merge once more after 1 minute. If GitHub refuses it again, that pull request leaves with GitHub's words, and the others merge with no new test. The bot waits at most 1 minute for GitHub's conflict result, since GitHub decides at the merge call. After 10 minutes with no merge it logs `dispatch: merge bot: landing stands still` with the reason, every 10 minutes, and `GET /api/v2/merge-bot/staging` shows the reason as `landing_wait`.
 
   In land mode the bot starts no staging that it could not land, while the rules of the default branch refuse it or its start sweep is not done.
 
-  The merge bot compares the tree of each merge with the tree that it tested for that pull request. A difference stops nothing: the bot logs an error and tells the pull request's issue. It also tells the issue, in GitHub's words, when GitHub refuses a merge.
+  The merge bot compares the tree of each merge with the tree that it tested for that pull request. After a pull request left the landing, it compares the change of the merge with the change that it tested. A difference stops nothing: the bot logs an error and tells the pull request's issue.
 
   `GET /api/v2/merge-bot/staging` also answers why a landing failed (`landing_failure`) and why a staging was discarded (`discard_reason`).
 

@@ -1,6 +1,8 @@
 package mergebot_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +162,45 @@ func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *
 			w.nextGroup(t, others...)
 			w.step(t)
 			w.requireLeft(t, row.member, "no merge for 10 minutes: "+row.reason)
+		})
+	}
+}
+
+// The results of a member's issue are a fact as each other one is: while the bot cannot read them, the
+// landing waits, and then it goes on from its staging.
+func TestALandingWaitsForIssueResultsThatItCannotRead(t *testing.T) {
+	for _, row := range []struct {
+		name, reason string
+		err          error
+	}{
+		{"the read fails", "member #2 issue facts are unreadable", errors.New("the store closed the connection")},
+		{"the results are not read", "member #2 is not ready: " + string(mergebot.LeftOutFactNotRead) + ": " + mergebot.LeftOutFactIssueResults, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g, _ := newIssueLandingRig(t, 3)
+			w := waitingLandingOn(t, r, g)
+			accepted := w.b.Results
+			w.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+				if number == 2 {
+					return mergebot.IssueResults{}, row.err
+				}
+				return accepted(ctx, issue, head, repo, base, number)
+			}
+			w.step(t)
+			w.stepAfter(t, mergebot.LandingWaitLimit)
+			w.requireOpen(t, "after the limit")
+			if w.warnings(row.reason) != 1 || len(w.g.merges()) != 0 {
+				t.Fatalf("the bot called %v, and its log does not say once that it waits for %q:\n%s", w.g.merges(), row.reason, w.logs.String())
+			}
+			if row.err != nil && w.warnings(row.err.Error()) != 1 {
+				t.Fatalf("the log does not name the error of the read:\n%s", w.logs.String())
+			}
+			w.b.Results = accepted
+			w.landSteps(t, w.g, 3)
+			if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+				t.Fatalf("the landing did not go on from its staging: calls=%v\n%s", w.g.calls, w.logs.String())
+			}
 		})
 	}
 }

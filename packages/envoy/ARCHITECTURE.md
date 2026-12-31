@@ -2049,8 +2049,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A group that the merge bot tested stays open while its landing waits, and the landing goes on from it with no new test.
   No clock ends it: after a time without a merge the bot only says what it waits for, in its log and in the staging answer.
-  A wait ends it in one case, where the bot's own next group goes on without the pull request that it waits for.
-  While that group still holds the pull request, an end gains nothing: the bot would test the same pull requests again on the same base.
+  A pull request that cannot merge leaves the landing alone, and the others merge from the same test.
+  Each member's change was tested, so a member that left takes nothing from the others, and a new test would only delay them.
   GitHub decides a merge at the merge call, so a fact that only predicts its answer, such as a missing conflict result, holds the call for a short time only.
 
 - The parts of a GitHub event fail each on its own.

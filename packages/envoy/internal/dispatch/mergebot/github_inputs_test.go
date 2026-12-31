@@ -189,7 +189,7 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 			}
 			run := &p.GitHubReadiness.HeadChecks.Contexts[index]
 			run.State, run.Conclusion = tc.state, tc.conclusion
-			r.readiness.Evaluation.Admissions = nil
+			r.readiness.Evaluation.Admissions = slices.DeleteFunc(r.readiness.Evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 })
 			r.step(t)
 			d := departures(t, r, r.first(t).ID)[1]
 			if got := g.merges(); !slices.Equal(got, []string{"merge #2 head-2"}) || g.check(p.Head) == "success" || d.reason != mergebot.LeftNotReady || !named.MatchString(d.test) {
