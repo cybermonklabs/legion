@@ -38,6 +38,7 @@ type startAgainRig struct {
 
 	mu         sync.Mutex
 	up         *taskwayRuns
+	dead       bool
 	loses      bool
 	silent     chan struct{}
 	said       agentrun.State
@@ -83,7 +84,7 @@ func (r *startAgainRig) daemonStops() (back func()) {
 }
 
 func (r *startAgainRig) tellState() {
-	if r.up == nil || r.said.Conversation == "" {
+	if r.up == nil || r.dead || r.said.Conversation == "" {
 		return
 	}
 	r.up.AgentStateTold(r.token, "pod-8", r.connection, shimwire.LauncherChild{Generation: startTaskGeneration, PID: 42,
@@ -123,9 +124,12 @@ func (r *startAgainRig) StartTask(ctx context.Context) (agentrun.StartAnswer, er
 
 func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 	r.mu.Lock()
-	runs := r.up
+	runs, dead := r.up, r.dead
 	r.mu.Unlock()
-	if runs == nil {
+	switch {
+	case dead:
+		return nil
+	case runs == nil:
 		return errors.New("no daemon connection is up to carry it")
 	}
 	line := shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At}
@@ -137,10 +141,17 @@ func (r *startAgainRig) TurnEnded(ctx context.Context, end journal.End) error {
 		Session: startTaskSession, End: line}); err != nil {
 		return err
 	}
+	if end.Reason != launcherwire.EndReasonCompleted {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ended = end.Turn
 	return nil
+}
+
+func (r *startAgainRig) SendReport(context.Context, json.RawMessage) (int, string, error) {
+	return http.StatusConflict, `{"code":"RUN_REPORT_CONFLICT"}`, nil
 }
 
 func (r *startAgainRig) dials(says any) net.Conn {
@@ -179,6 +190,16 @@ func (r *startAgainRig) starts() {
 	if answer, may := r.asks().(launcherwire.MayStart); !may {
 		r.t.Fatalf("got the answer %+v, want may-start", answer)
 	}
+}
+
+func (r *startAgainRig) startsUnheard() {
+	r.t.Helper()
+	conn := r.dials(launcherwire.StartTaskRequest{ID: uuid.NewString()})
+	r.t.Cleanup(func() { _ = conn.Close() })
+	testwait.Eventually(r.t, "the launcher saves that the agent may start", func() bool {
+		state, err := os.ReadFile(filepath.Join(r.running.journal, "state.json"))
+		return err == nil && strings.Contains(string(state), r.authority.current[0].BindingID)
+	})
 }
 
 func (r *startAgainRig) waits() {
@@ -243,16 +264,26 @@ func (r *startAgainRig) works(does func()) {
 
 func (r *startAgainRig) dies(does func()) {
 	r.t.Helper()
-	r.turn(func() {
+	died := r.running.journal + ".died"
+	before := r.turn(func() {
 		does()
+		r.mu.Lock()
+		r.dead = true
+		r.mu.Unlock()
+		if err := os.CopyFS(died, os.DirFS(r.running.journal)); err != nil {
+			r.t.Error(err)
+		}
 		r.running.kill()
 	})
 	if err := testwait.Receive(r.t, "the launcher's run ends", r.running.returned); err == nil {
 		r.t.Fatal("the run of a program that was killed ended without an error")
 	}
+	if err := errors.Join(os.RemoveAll(r.running.journal), os.Rename(died, r.running.journal)); err != nil {
+		r.t.Fatal(err)
+	}
 	r.mu.Lock()
-	conversation, before := r.said.Conversation, r.said.Ended
-	r.said = agentrun.State{}
+	conversation := r.said.Conversation
+	r.said, r.dead = agentrun.State{}, false
 	r.mu.Unlock()
 	r.running.start(conversation)
 	r.rests(before)
@@ -330,9 +361,10 @@ func TestAnAgentThatReadItsTaskAndCouldNotStartHearsWhenItCan(t *testing.T) {
 func TestAnAgentHearsOfItsTaskHoweverItsLauncherDies(t *testing.T) {
 	t.Parallel()
 	for name, does := range map[string]func(*startAgainRig){
-		"it holds the answer that the agent may start": (*startAgainRig).starts,
-		"it waits for the daemon's answer":             (*startAgainRig).asksASilentDaemon,
-		"its disk took no answer":                      (*startAgainRig).asksWithAFullDisk,
+		"the agent has the answer that it may start":         (*startAgainRig).starts,
+		"the agent did not get the answer that it may start": (*startAgainRig).startsUnheard,
+		"it waits for the daemon's answer":                   (*startAgainRig).asksASilentDaemon,
+		"its disk took no answer":                            (*startAgainRig).asksWithAFullDisk,
 	} {
 		t.Run(name+", and the agent had read its task", func(t *testing.T) {
 			t.Parallel()
@@ -366,6 +398,33 @@ func TestAnAgentHearsOfItsTaskHoweverItsLauncherDies(t *testing.T) {
 			r.passes(time.Hour)
 			r.wantHeard(t, "after one more turn", len(told)+1, 1)
 		})
+	}
+}
+
+func TestAnAgentIsAskedWhenItsReportCommandGotTheRefusalItself(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.works(func() {
+		r.starts()
+		path := r.running.save(savedReportFile(t, func(saved *launcherwire.SavedReport) {
+			saved.Issue, saved.Attempt, saved.Launch = startTaskIssue, startTaskAttempt, 1
+		}))
+		testwait.Eventually(t, "the launcher has the refusal of the report", func() bool {
+			_, err := os.Stat(path)
+			return err == nil
+		})
+		if answer, waits := r.asks().(launcherwire.MustWait); !waits || !strings.Contains(answer.Reason, "A message about it comes") {
+			t.Fatalf("got the answer %+v, want that a message about the refusal comes", answer)
+		}
+		answer, err := json.Marshal(launcherwire.SavedAnswer{Status: http.StatusConflict, Body: `{"code":"RUN_REPORT_CONFLICT"}`, At: time.Now().UTC()})
+		if err := errors.Join(err, os.WriteFile(path, answer, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the turn of the report", 1, 0)
+	if kinds := r.kinds(t); kinds[0] != "report-missing" {
+		t.Errorf("the agent got the message %q, want report-missing", kinds[0])
 	}
 }
 
