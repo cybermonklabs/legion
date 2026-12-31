@@ -240,7 +240,7 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
   const unsentNotice = /saved in this browser/u;
   try {
     const page = await alice.newPage();
-    const transport = await documentTransport(page);
+    const transport = await documentTransport(page, { pageClosesFirst: true });
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
@@ -252,6 +252,9 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
 
     await patchIssue(issue.key, { status: "backlog" });
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeHidden();
+    await expect
+      .poll(() => transport.closes().find(({ socket }) => socket === previousSocket), PROBE)
+      .toMatchObject({ by: "page", socket: previousSocket });
     await reconnectNow(page, transport, previousSocket);
     await expect(editor).toHaveAttribute("contenteditable", "true");
     await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
