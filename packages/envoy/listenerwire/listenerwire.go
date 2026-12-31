@@ -213,8 +213,9 @@ const (
 	CodeRegistrationLockHeld = "registration_lock_held"
 	// CodeAnswerUnrecorded: the registration's answer could not be recorded.
 	CodeAnswerUnrecorded = "answer_unrecorded"
-	// CodeKnownRecordUnreadable: the session's known-session record could not be read, or no such
-	// record names the session's key and the session's entry does not name the caller.
+	// CodeKnownRecordUnreadable: the session's known-session record could not be read or cleared
+	// before the registration, or no such record names the session's key and the session's entry
+	// does not name the caller.
 	CodeKnownRecordUnreadable = "known_record_unreadable"
 	// CodeEdgeReleaseFailed: the bus answered the release of the session's claim of a role the
 	// access token may not hold (another project's at an edge listener, or a private project's the

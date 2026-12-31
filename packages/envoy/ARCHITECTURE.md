@@ -1739,9 +1739,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
   An edge listener ends a socket when its next token check returns a different effective list.
   During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
-  Where a claim leaves the holder's entry without the project of a private role, only the messages kept for the role wait: until the entry names the project, the relay acknowledges undelivered each message that goes straight to the holder.
+
+- Where a claim leaves the holder's entry without the project of a private role, only the messages kept for the role wait: until the entry names the project, the relay acknowledges undelivered each message that goes straight to the holder.
   An edge listener's relay does so for a role of any project that the entry does not name.
   Where an edge listener cannot narrow the entry for a registration, it narrows its own admission whatever revision that carries, and the session's frames wait until its next registration or role claim.
+  Such a narrowing takes nothing from a newer registration or role claim: the registration reads the entry's credential and the edge admission before the judgement (`readRecorded`), and narrows them only while exactly those stand.
 
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
   Three registrations write before that admission, and none of them changes the recorded principal.
@@ -1760,9 +1762,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either.
   That check reads the session's record and then its entry, and each read takes at most a quarter of the time that the request has left when it starts (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
 
-- A newer registration that lands while a refusal releases a role keeps the role: the refusal reads the entry first and releases no role whose project a newer entry names.
-  It releases only a claim that nobody wrote since the judgement read it (`store.Registry.ReleaseUnrenewedRoleClaims`), and gives it back, with the grant and the epoch it had, where the entry, read after the release, is a newer one that names the role's project (`releaseJudgedRoles`, `cmd/listener/private_projects.go`).
-  Another session gets the role only where the newer registration lands between the first read and the release, and the other session claims the role before it is given back.
+- A newer registration that lands while a refusal releases a role keeps the role: the refusal reads the entry first and releases no role whose project a newer entry names and Dispatch did not refuse (`session.TokenProjects.Received`).
+  It releases only a claim that nobody wrote since the judgement read it (`store.Registry.ReleaseUnrenewedRoleClaims`), and gives it back, with the grant and the epoch it had, where the entry, read after the release, is a newer one that names the role's project and Dispatch did not refuse it (`releaseJudgedRoles`, `cmd/listener/private_projects.go`).
+  Another session gets the role only where the newer registration lands between the first read and the read after the release, and the other session claims the role before it is given back.
   A newer registration that lands while a refusal removes a topic keeps the topic: the refusal stores it again where the entry, read after the removal, is a newer one that names its project, also where another writer has changed the row since.
   A topic that an unsubscribe through the same listener has named since stays out (`keepNewerTopics`, `cmd/listener/private_projects.go`, and `store.TopicRemoval`).
   A refused registration reads the entry once more after it gave a role or a topic back (`releaseJudgedRoles`, `keepNewerTopics`, `cmd/listener/private_projects.go`), and takes it again where the entry no longer names the project: another refused registration can have narrowed the entry in between, and found nothing to take.
