@@ -1590,9 +1590,6 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
-	if issue, err = w.withTaskRootHistory(ctx, issue, recorded); err != nil {
-		return issue, err
-	}
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
