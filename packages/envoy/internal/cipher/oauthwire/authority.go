@@ -18,6 +18,11 @@ const personPodOwner = "theorem-session"
 // token, which no exchange decided, and for an owner or an OnBehalfOf outside the form, whose text
 // the error does not hold.
 //
+// The scope is the token's project_scope without a narrowing: named for read-named and for a
+// delegated token, person for read-person and for consented, none for read-none. It is not the
+// scope at the top of the answer, which is OAuth's. read_only is whether the token holds the OAuth
+// scope read, and approve_only whether it holds approve without person.
+//
 // The owner is LegionOwner for a session whose name a Legion daemon holds, theorem-session for a
 // person's pod, the binding's for an actor, and absent for every other token.
 func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
