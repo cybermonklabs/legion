@@ -671,6 +671,47 @@ func TestATokenGitHubRefusedListsTheInstallationsAgain(t *testing.T) {
 	}
 }
 
+func TestATokenForgottenWhileTheFirstListIsReadListsAgain(t *testing.T) {
+	t.Parallel()
+	r := newHeldRig(t)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	r.github.answerListings(func(http.ResponseWriter) int {
+		arrived <- struct{}{}
+		<-release
+		return http.StatusOK
+	})
+	first := make(chan error, 1)
+	go func() {
+		_, err := r.tokens.InstalledOwners(context.Background(), Implement)
+		first <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first read of the implement App's installations reached no listing")
+	}
+	r.github.answerListings(nil)
+	r.github.remove(heldImplement, "203")
+	r.clock.set(time.Second)
+	r.tokens.Forget(Implement, "sjawhar")
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("the first read of the implement App's installations: %v", err)
+	}
+	r.github.take()
+
+	owners, err := r.tokens.InstalledOwners(context.Background(), Implement)
+	if err != nil {
+		t.Fatalf("the read after the forgotten token: %v", err)
+	}
+	if want := []string{"acme", "globex"}; !slices.Equal(owners, want) {
+		t.Errorf("the implement App's owners after a token forgotten during the first list = %q, want %q from a list read again", owners, want)
+	}
+	if calls, want := countHeld(r.github.take()), (heldCounts{list: 1}); calls != want {
+		t.Errorf("the read after the forgotten token sent %s, want %s: the list read during the forget is not kept", calls, want)
+	}
+}
+
 func heldNarrowed() map[string]string {
 	return map[string]string{"contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write"}
 }
@@ -832,15 +873,27 @@ func TestAnInstallationSuspendedAfterTheListIsLeftOutAsBefore(t *testing.T) {
 	if dirs := tick.bundles["implementer acme/widgets"].DirNames(); !slices.Equal(dirs, []string{"acme", "sjawhar"}) {
 		t.Errorf("the acme implementer holds %q, want globex's suspended installation left out", dirs)
 	}
-	if err := tick.failures["implementer globex/gizmo"]; !errors.Is(err, errInstallationSuspended) {
-		t.Errorf("the globex implementer, whose own owner is suspended, failed with %v, want the suspension", err)
+	if err := tick.failures["implementer globex/gizmo"]; !errors.Is(err, ErrNotInstalled) {
+		t.Errorf("the globex implementer, whose own owner is suspended, failed with %v, want github_app_not_installed as main answers", err)
 	}
 	for _, slot := range []string{"reviewer acme/widgets", "reviewer sjawhar/legion", heldController} {
 		if err := tick.failures[slot]; err != nil {
 			t.Errorf("the %s bundle failed: %v", slot, err)
 		}
 	}
-	if want := (heldCounts{list: 1, grant: 2, mint: 9}); tick.calls != want {
-		t.Errorf("minute 40:30 sent %s, want %s: globex's refused exchange, then its grant read for each bundle that asks", tick.calls, want)
+	if want := (heldCounts{list: 2, grant: 1, mint: 9}); tick.calls != want {
+		t.Errorf("minute 40:30 sent %s, want %s: globex's refused exchange and one read of it, the globex implementer's read of the list, and the review App's list", tick.calls, want)
+	}
+
+	next := r.tickAt(41*time.Minute + 30*time.Second)
+	t.Logf("path installation suspended after the list was read, the next tick (minute 41:30): %s", next.calls)
+	if dirs := next.bundles["implementer acme/widgets"].DirNames(); !slices.Equal(dirs, []string{"acme", "sjawhar"}) {
+		t.Errorf("at minute 41:30 the acme implementer holds %q, want globex's suspended installation left out", dirs)
+	}
+	if err := next.failures["implementer globex/gizmo"]; !errors.Is(err, ErrNotInstalled) {
+		t.Errorf("at minute 41:30 the globex implementer failed with %v, want github_app_not_installed as main answers", err)
+	}
+	if want := (heldCounts{list: 1}); next.calls != want {
+		t.Errorf("minute 41:30 sent %s, want %s: the globex implementer's read of the list alone, and nothing asked of the suspended installation", next.calls, want)
 	}
 }
