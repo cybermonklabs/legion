@@ -3,8 +3,7 @@
 // (native.DispatchAgentSubject) and a role's topic in either form (contracts.RoleSubject), in Go and
 // as SQL twins of the same rule. Every reader of events.published_destinations, of a fallback copy's
 // destination, of the delivered graph's far ends and of the outbox's destination keys reads a name
-// through it, so a copy a later build records on another form reads as the copy this build records
-// on the old one.
+// through it, so a copy reads as the same copy on whichever form a build recorded it.
 package subjectnames
 
 import (

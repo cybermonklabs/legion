@@ -854,7 +854,7 @@ type outcome struct {
 // subject, the key that road asks by. A destination NATS refused for good is not owed either: one
 // an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
 // refused. The outbox never sends it again, and planChains lets the owner's later events go past
-// it. A role route is the exception: it is recorded as its role topic, not as
+// it. A role route is the exception: it is recorded as the old form of its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks

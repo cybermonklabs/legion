@@ -11,8 +11,10 @@ body: |-
   Before this release, run one that holds `0ae25ff6`, the build whose Dispatch reads both forms, and
   have Dispatch publish through a listener that holds `2200c28e`, the first that takes a role under
   its project. The first release that holds `0ae25ff6` is `legion-envoy-v59.4.0`. Once this release
-  has served, do not roll Dispatch back past that one: when a message kept for a role expires, an
-  earlier build neither keeps it again nor says that it did not arrive.
+  has served, do not roll Dispatch back past that one: when the outbox's copy of an event, kept for a
+  role, expires, an earlier build neither keeps it again nor says that it did not arrive (it still
+  settles a message sent to the role itself). Such a build also sends a copy that has reached its
+  role again while another destination of the event is still owed.
 time: 2026-12-29T07:15:00Z
 custom:
     Issue: INFRA-7347

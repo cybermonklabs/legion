@@ -20,8 +20,9 @@ A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of 
 A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
 `legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
 This release records a role's topic under the role's project (`notifications.role.<PROJECT>.<role>`), so once it has served, do not roll Dispatch back past `legion-envoy-v59.4.0` (`097a6bb4e72d`): that release is then the rollback floor.
-An earlier build takes `<PROJECT>.<role>` for the role's whole name, so when a message kept for the role expires, that build neither keeps it again nor says that it did not arrive.
-For the same reason, no such build may serve beside this release.
+An earlier build takes `<PROJECT>.<role>` for the role's whole name, so when the outbox's copy of an event, kept for the role, expires, that build neither keeps it again nor says that it did not arrive.
+It also does not see that a copy recorded under such a topic has reached the role, so it sends that copy again while another destination of the event is still owed.
+For both reasons, no such build may serve beside this release.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

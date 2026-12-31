@@ -308,8 +308,8 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roles.R
 // expiry notice to Dispatch rather than a dead letter, so that the outbox
 // keeps it again or records it undelivered (readKeptExpiries), and which a holder that claimed the
 // role while the keep was in flight is handed by the keep itself (handOverKept). The keep carries
-// no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back
-// no session's later events.
+// no holder, so the route is keyed on the old form of its role topic as the skip it replaced was,
+// and holds back no session's later events.
 //
 // One role token is not kept for and skips as it did before the kept lane, under skipped: one no
 // claim can ever name (roles.Valid, the pattern POST /v1/roles/set refuses), since a copy kept
@@ -528,9 +528,9 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // settled and given back (publishBatch, lanes) - follow it, which a handover of its own would
 // race. What it costs every acknowledged keep is the role's claim read; a session read, the
 // lane's reads and a forward follow only for a keep whose role a session claimed meanwhile.
-// A keep is keyed on its role topic, no holder being known when the batch planned its chains
-// (destination.key), so an event of the same owner that this batch sends to that session on a key
-// of its own - an author or follower route among them - races the handover as any two keys of one
+// A keep is keyed on the old form of its role topic, no holder being known when the batch planned
+// its chains (destination.key), so an event of the same owner that this batch sends to that session
+// on a key of its own - an author or follower route among them - races the handover as any two keys of one
 // owner do; before it, the kept copy waited for the sweep and lost to every such event.
 //
 // A read that failed - the lane, its cursor, the claim or the holder's session - ends the
@@ -674,9 +674,9 @@ func leadingKeptCopy(ctx context.Context, deps Deps, project, role string, item 
 // role, the holder this batch last forwarded a copy of that role to with a handover of its own,
 // and that copy's stream sequence (handOverKept). A handover writes no cursor and leaves its
 // copy on the lane, so without this record that copy still leads the lane and the batch's next
-// copy of the same role - the second event of one issue, sent in turn on the role topic's own
-// chain - would find it in front of itself and decline, and wait for the listener's sweep
-// behind a copy this batch had already delivered to that holder (keptCopyLeadsTheLane).
+// copy of the same role - the second event of one issue, sent in turn on the chain keyed on the old
+// form of the role topic - would find it in front of itself and decline, and wait for the listener's
+// sweep behind a copy this batch had already delivered to that holder (keptCopyLeadsTheLane).
 //
 // The holder is part of the record because the record stands for "this holder already has
 // everything up to here", which is false for any other: a role whose claim changed hands between
