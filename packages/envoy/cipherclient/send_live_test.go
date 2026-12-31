@@ -75,6 +75,10 @@ func TestLiveSend(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Transport: credential.Transport(nil), Timeout: 2 * time.Minute}
 	response, err := client.Do(request)
+	var refusal *cipherclient.RefusedError
+	if errors.As(err, &refusal) {
+		t.Log(refusal.PrintableText())
+	}
 	if expect == "refused" {
 		switch {
 		case err == nil:
@@ -98,7 +102,7 @@ func TestLiveSend(t *testing.T) {
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&accepted); err != nil || accepted.EventID == "" {
 		t.Fatal("the listener did not return a send response naming the event")
 	}
-	t.Log("the listener accepted the send with HTTP 200")
+	t.Logf("the listener accepted the send with HTTP 200 and event ID %q", accepted.EventID)
 }
 
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes

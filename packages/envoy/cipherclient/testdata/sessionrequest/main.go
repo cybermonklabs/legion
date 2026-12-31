@@ -38,7 +38,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	response, err := client.Get(target)
 	if err != nil {
 		var refusal *cipherclient.RefusedError
-		if errors.As(err, &refusal) {
+		if cipherclient.IsFinalRefusal(err) || errors.As(err, &refusal) {
 			fmt.Fprintln(stderr, "the broker refused the trade")
 			return 5
 		}

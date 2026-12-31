@@ -46,14 +46,22 @@ func (p *ProjectedToken) Describe() string {
 type MetadataIdentity struct {
 	Audience   string
 	FromBroker bool
+	getenv     func(string) string
 }
 
 func NewMetadataIdentity(audience string) *MetadataIdentity {
 	return &MetadataIdentity{Audience: audience}
 }
 
+func (m *MetadataIdentity) environment() func(string) string {
+	if m.getenv != nil {
+		return m.getenv
+	}
+	return os.Getenv
+}
+
 func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {
-	token, err := googleidentity.Token(ctx, m.Audience)
+	token, err := googleidentity.TokenWithEnv(ctx, m.Audience, m.environment())
 	if err != nil {
 		return "", "", err
 	}
@@ -69,7 +77,7 @@ func (m *MetadataIdentity) Describe() string {
 		}
 	}
 	described := "this machine's Google identity token for " + audience
-	if os.Getenv(googleidentity.MetadataHostVar) != "" {
+	if m.environment()(googleidentity.MetadataHostVar) != "" {
 		described += " (" + googleidentity.MetadataHostVar + " names the metadata server)"
 	}
 	return described

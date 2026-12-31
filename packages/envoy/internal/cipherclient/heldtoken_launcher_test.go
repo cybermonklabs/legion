@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// Not parallel: the metadata client reads GCE_METADATA_HOST from the process environment.
+// Not parallel: the credential uses the shared HTTP client transport.
 func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 	const (
 		origin   = "https://example.test"
@@ -52,7 +52,6 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata, "http://"))
 	broker, trades := cacheAuditBroker(t, nil)
 	dir, key := t.TempDir(), testKey(t)
 	roleKey := filepath.Join(dir, RoleKeyFile)
@@ -61,7 +60,8 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 	writeTradeFixture(t, enrollment, []byte("fixture-enrollment\n"))
 	env := map[string]string{
 		BrokerURLVar: broker, IdentityVar: "metadata", MachineAudienceVar: audience,
-		KeyDirVar: dir, EnrollWaitVar: wait.String(), SignInDirVar: t.TempDir(),
+		googleidentity.MetadataHostVar: strings.TrimPrefix(metadata, "http://"),
+		KeyDirVar:                      dir, EnrollWaitVar: wait.String(), SignInDirVar: t.TempDir(),
 	}
 	credential, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
 	if err != nil {

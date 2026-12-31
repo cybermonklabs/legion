@@ -733,12 +733,15 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, deviceLoginAttempt)
 		defer cancel()
-		_, want, err := login.loaded(ctx)
+		binding, err := login.loaded(ctx)
 		if err != nil {
 			return nil, err
 		}
+		if err := checkDeviceLoginBroker(binding.broker, c.brokerURL.Raw(), binding.scopes); err != nil {
+			return nil, err
+		}
 		got, err := proof.Thumbprint(&c.key.PublicKey)
-		if err != nil || got != want {
+		if err != nil || got != binding.thumbprint {
 			return nil, errors.New("brokerclient: a device login trade must be proved with the device login's own DPoP key")
 		}
 	}

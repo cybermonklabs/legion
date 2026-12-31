@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// Not parallel: the metadata fixture changes the process environment.
+// Not parallel: the credential uses the shared HTTP client transport.
 func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 	requireSessionCacheOS(t)
 	for _, kind := range []string{"projected", "pane", "enrolled"} {
@@ -61,7 +61,7 @@ func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 						http.NotFound(w, r)
 					}
 				})
-				t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata, "http://"))
+				env[googleidentity.MetadataHostVar] = strings.TrimPrefix(metadata, "http://")
 				writeTradeFixture(t, filepath.Join(env[KeyDirVar], "enrollment"), []byte("fixture-enrollment\n"))
 			}
 			cfg := cacheAuditConfig(t, env)

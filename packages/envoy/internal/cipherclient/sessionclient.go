@@ -2,7 +2,6 @@ package cipherclient
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ErrNoBrokerRoute is that the environment names no broker trade: no AGENT_SECRETS_URL, or no
@@ -42,8 +40,8 @@ type SessionClient struct {
 	TokenFile       bool
 	cachePrincipal  string
 	deviceKey       string
-	launcherKey     *ecdsa.PrivateKey
-	launcherPending bool
+	keyFromIdentity bool
+	person          string
 }
 
 // BrokerRoute reads only the environment and reports which route it selects: nil where it
@@ -75,47 +73,9 @@ func sessionMachine(getenv func(string) string, client *http.Client) (Source, er
 	return machine, nil
 }
 
-var sessionBrokerVariables = [...]string{
-	BrokerURLVar,
-	IdentityVar,
-	TokenFileVar,
-	MachineTokenFileVar,
-	KeyDirVar,
-	PaneRegistrarVar,
-	EnrollWaitVar,
-	MachineAudienceVar,
-	googleidentity.MetadataHostVar,
-	SessionVar,
-	ProjectsVar,
-	PoolAudienceVar,
-	PoolAccountVar,
-	ActionsIDTokenRequestURLVar,
-	ActionsIDTokenRequestTokenVar,
-	DeviceLoginFileVar,
-	SignInDirVar,
-	"XDG_STATE_HOME",
-	"HOME",
-	PersonVar,
-	personTradeVar,
-	SignInIssuerVar,
-	SignInClientIDVar,
-	SignInClientSecretFileVar,
-}
-
-type sessionClientBuild struct {
-	forCache             bool
-	endedEnrollments     map[enrollmentIdentity]struct{}
-	allowPendingLauncher bool
-	lastLauncherKey      *ecdsa.PrivateKey
-}
-
 // NewSessionClient makes the client that trades for the session own ("" for the environment's
 // rules), narrowed to reading where read is not nil.
 func NewSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions) (*SessionClient, error) {
-	return newSessionClient(ctx, getenv, own, read, opts, sessionClientBuild{})
-}
-
-func newSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions, build sessionClientBuild) (*SessionClient, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -145,29 +105,18 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 		cfg.Scope, cfg.AsOf = oauthwire.ScopeRead, read.AsOf
 	}
 	if login, ok := machine.(*DeviceLoginIdentity); ok {
-		client, err := sessionDeviceClient(getenv, cfg, login)
-		if err != nil || !build.forCache {
-			return client, err
-		}
-		client.deviceKey, err = login.Thumbprint()
-		if err != nil {
-			return nil, err
-		}
-		return bindSessionPrincipal(ctx, getenv, client, "device-login", "", client.deviceKey)
+		return sessionDeviceClient(ctx, getenv, cfg, login)
 	}
-	boxKey, pending, err := enrolledBoxKey(ctx, getenv, build.allowPendingLauncher)
+	boxKey, err := enrolledBoxKey(ctx, getenv)
 	if err != nil {
 		return nil, err
-	}
-	if pending && boxKey == nil {
-		boxKey = build.lastLauncherKey
 	}
 	record, err := signInForTrade(getenv)
 	if err != nil {
 		return nil, err
 	}
 	if record != nil {
-		flow, err := sessionSignInFlow(ctx, getenv, cfg, *record, build.endedEnrollments)
+		flow, err := sessionSignInFlow(ctx, getenv, cfg, *record)
 		if err != nil {
 			return nil, err
 		}
@@ -182,15 +131,11 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 				cfg.Session = SessionFor(*record)
 			}
 			client, err := sessionExchange(getenv, cfg, true)
-			if err != nil || !build.forCache {
-				return client, err
-			}
-			thumbprint, err := proof.Thumbprint(&cfg.Key.PublicKey)
 			if err != nil {
 				return nil, err
 			}
-			client.launcherKey, client.launcherPending = boxKey, pending
-			return bindSessionPrincipal(ctx, getenv, client, "sign-in", record.Person, thumbprint)
+			client.keyFromIdentity, client.person = true, record.Person
+			return client, nil
 		}
 	}
 	cfg.Key, cfg.NoLauncherCredential = boxKey, true
@@ -201,45 +146,50 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 		}
 	}
 	client, err := sessionExchange(getenv, cfg, false)
-	if err != nil || !build.forCache {
-		return client, err
+	if err != nil {
+		return nil, err
 	}
-	var thumbprint string
 	kind := strings.TrimSpace(getenv(IdentityVar))
-	if boxKey != nil || (kind == IdentityKubernetes || kind == IdentityPane) && strings.TrimSpace(getenv(KeyDirVar)) != "" {
-		thumbprint, err = proof.Thumbprint(&cfg.Key.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-	}
-	client.launcherKey, client.launcherPending = boxKey, pending
-	return bindSessionPrincipal(ctx, getenv, client, "machine", "", thumbprint)
+	client.keyFromIdentity = boxKey != nil || (kind == IdentityKubernetes || kind == IdentityPane) && strings.TrimSpace(getenv(KeyDirVar)) != ""
+	return client, nil
 }
 
-func bindSessionPrincipal(ctx context.Context, getenv func(string) string, session *SessionClient, route, person, thumbprint string) (*SessionClient, error) {
-	source := &session.Client.subject
-	if session.Client.actor != nil {
-		source = &session.Client.actor
+func (s *SessionClient) bindPrincipal(ctx context.Context) error {
+	if s.TokenFile || s.cachePrincipal != "" {
+		return nil
+	}
+	client := s.Client
+	source := &client.subject
+	parts := []string{"machine", client.projects}
+	if client.actor != nil {
+		person, ok := client.subject.(*PersonIdentity)
+		if !ok {
+			return errors.New("the sign-in source does not define a session principal")
+		}
+		source = &client.actor
+		parts = []string{"sign-in", s.person, person.Flow.Issuer, person.Flow.ClientID, client.projects}
+	}
+	var key string
+	if s.keyFromIdentity {
+		var err error
+		key, err = proof.Thumbprint(&client.key.PublicKey)
+		if err != nil {
+			return err
+		}
 	}
 	resolved, identity, err := resolveSessionSource(ctx, *source)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	*source = resolved
+	parts = append(parts, key)
+	s.cachePrincipal = sessionPrincipalDigest(append(parts, identity...)...)
+	return nil
+}
 
-	values := []string{route, person, thumbprint, identity}
-	for _, name := range sessionBrokerVariables {
-		values = append(values, getenv(name))
-	}
-	if personSource, ok := session.Client.subject.(*PersonIdentity); ok {
-		values = append(values, personSource.Flow.Issuer, personSource.Flow.ClientID)
-	}
-	data, err := json.Marshal(values)
-	if err != nil {
-		return nil, err
-	}
-	session.cachePrincipal = sessionDigest(string(data))
-	return session, nil
+func sessionPrincipalDigest(parts ...string) string {
+	data, _ := json.Marshal(parts)
+	return sessionDigest(string(data))
 }
 
 type resolvedSessionSource struct {
@@ -272,34 +222,44 @@ func (s sessionMetadataSource) Token(ctx context.Context) (string, string, error
 	return token, kind, nil
 }
 
-func resolveSessionSource(ctx context.Context, source Source) (Source, string, error) {
+func resolveSessionSource(ctx context.Context, source Source) (Source, []string, error) {
 	switch current := source.(type) {
+	case *ProjectedToken:
+		return resolveSessionAssertion(ctx, current, IdentityKubernetes)
+	case *WorkflowRunTokenFile:
+		return resolveSessionAssertion(ctx, current, "github-actions-file")
+	case *PaneIdentity:
+		return resolveSessionAssertion(ctx, current, IdentityPane)
+	case *GitHubActionsIdentity:
+		return current, []string{IdentityGitHubActions, current.RequestURL, current.Audience, sessionDigest(current.RequestToken)}, nil
 	case *MetadataIdentity:
-		account, err := googleidentity.Probe(ctx)
+		getenv := current.environment()
+		account, err := googleidentity.ProbeWithEnv(ctx, getenv)
 		if err != nil {
-			return nil, "", fmt.Errorf("read the default metadata service account: %w", err)
+			return nil, nil, fmt.Errorf("read the default metadata service account: %w", err)
 		}
-		return sessionMetadataSource{MetadataIdentity: current, account: account}, account, nil
+		return sessionMetadataSource{MetadataIdentity: current, account: account},
+			[]string{IdentityMetadata, getenv(googleidentity.MetadataHostVar), account, current.Audience}, nil
 	case *PoolIdentity:
-		resolved, identity, err := resolveSessionSource(ctx, current.Subject)
+		resolved, subject, err := resolveSessionSource(ctx, current.Subject)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		pool := *current
 		pool.Subject = resolved
-		return &pool, identity, nil
-	case *ProjectedToken, *WorkflowRunTokenFile, *PaneIdentity:
-		raw, kind, err := source.Token(ctx)
-		if err != nil {
-			if _, file := source.(*WorkflowRunTokenFile); file {
-				return nil, "", fmt.Errorf("read the workflow run's token file: %w", redact.File(err))
-			}
-			return nil, "", err
-		}
-		return resolvedSessionSource{Source: source, token: raw, kind: kind}, sessionDigest(raw), nil
+		return &pool, append([]string{IdentityPool, current.Audience, current.ServiceAccount, current.TokenAudience,
+			current.SecurityTokenServiceURL, current.IAMCredentialsURL}, subject...), nil
 	default:
-		return source, "", nil
+		return nil, nil, errors.New("the selected identity does not define a session principal")
 	}
+}
+
+func resolveSessionAssertion(ctx context.Context, source Source, route string) (Source, []string, error) {
+	raw, kind, err := source.Token(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolvedSessionSource{Source: source, token: raw, kind: kind}, []string{route, sessionDigest(raw)}, nil
 }
 
 func isSessionHTTPURL(raw string) bool {
@@ -341,23 +301,28 @@ func requireDevicePersonTrade(getenv func(string) string) error {
 	return nil
 }
 
-func sessionDeviceClient(getenv func(string) string, cfg Config, login *DeviceLoginIdentity) (*SessionClient, error) {
+func sessionDeviceClient(ctx context.Context, getenv func(string) string, cfg Config, login *DeviceLoginIdentity) (*SessionClient, error) {
 	if err := requireDevicePersonTrade(getenv); err != nil {
 		return nil, err
 	}
-	key, err := login.Key()
+	binding, err := login.loaded(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cfg.Key = key
-	if cfg.Session == "" {
-		thumbprint, err := login.Thumbprint()
-		if err != nil {
-			return nil, err
-		}
-		cfg.Session = DeviceLoginSessionName(thumbprint)
+	if err := checkDeviceLoginBroker(binding.broker, cfg.BrokerURL.Raw(), binding.scopes); err != nil {
+		return nil, err
 	}
-	return sessionExchange(getenv, cfg, true)
+	cfg.Key = binding.key
+	if cfg.Session == "" {
+		cfg.Session = DeviceLoginSessionName(binding.thumbprint)
+	}
+	session, err := sessionExchange(getenv, cfg, true)
+	if err != nil {
+		return nil, err
+	}
+	session.deviceKey = binding.thumbprint
+	session.cachePrincipal = sessionPrincipalDigest(IdentityDeviceLogin, binding.broker, binding.credentialID, binding.thumbprint, session.Client.projects)
+	return session, nil
 }
 
 func sessionExchange(getenv func(string) string, cfg Config, person bool) (*SessionClient, error) {

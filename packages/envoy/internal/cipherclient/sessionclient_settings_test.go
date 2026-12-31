@@ -308,13 +308,12 @@ func TestSessionCachePrincipalFollowsTheResolvedRoute(t *testing.T) {
 		t.Fatal("the same environment and files gave no principal or two different ones")
 	}
 	env[MachineAudienceVar] = "https://other-audience.example"
-	audience := cachePrincipalFor(t, env)
-	if audience == initial {
-		t.Error("changing a broker environment variable gave the same principal")
+	if cachePrincipalFor(t, env) != initial {
+		t.Error("the projected route's principal used an audience absent from its source")
 	}
-	env[IdentityVar] = IdentityMetadata
-	if cachePrincipalFor(t, env) == audience {
-		t.Error("changing the identity alone gave the same principal")
+	env[IdentityVar], env[PaneRegistrarVar] = IdentityPane, "fixture.pod"
+	if cachePrincipalFor(t, env) == initial {
+		t.Error("changing only the route that presented the assertion gave the same principal")
 	}
 	device := sessionDeviceEnv(t, broker.URL(), testKey(t))
 	first := cachePrincipalFor(t, device)
@@ -332,8 +331,12 @@ func TestSessionCachePrincipalFollowsTheResolvedRoute(t *testing.T) {
 
 func cachePrincipalFor(t *testing.T, env map[string]string) string {
 	t.Helper()
-	made, err := newSessionClient(testwait.Context(t), getenvOf(env), "", nil, SessionClientOptions{HTTP: ownHTTPClient(t)}, sessionClientBuild{forCache: true})
+	ctx := testwait.Context(t)
+	made, err := NewSessionClient(ctx, getenvOf(env), "", nil, SessionClientOptions{HTTP: ownHTTPClient(t)})
 	if err != nil {
+		t.Fatalf("construct the session client: %v", err)
+	}
+	if err := made.bindPrincipal(ctx); err != nil {
 		t.Fatalf("resolve the session principal: %v", err)
 	}
 	return made.cachePrincipal

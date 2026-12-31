@@ -213,6 +213,12 @@ func credentialFileError(err error) error {
 	if errors.Is(err, errDispatchFileNotRegular) || errors.Is(err, errDispatchFileTooLarge) {
 		return err
 	}
+	var path *os.PathError
+	if errors.As(err, &path) {
+		err = &os.PathError{Op: path.Op, Err: path.Err}
+	} else if errors.Is(err, syscall.EISDIR) {
+		err = &os.PathError{Op: "read", Err: syscall.EISDIR}
+	}
 	return redact.File(err)
 }
 

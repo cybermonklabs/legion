@@ -39,13 +39,12 @@ type SessionCredential struct {
 	read      *ReadTrade
 	newClient func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error)
 
-	mu               ctxlock.Mutex
-	client           *SessionClient
-	clientKey        sessionCacheKey
-	held             *sessionAccess
-	refused          string
-	deviceKey        string
-	endedEnrollments map[enrollmentIdentity]struct{}
+	mu        ctxlock.Mutex
+	client    *SessionClient
+	clientKey sessionCacheKey
+	held      *sessionAccess
+	refused   string
+	deviceKey string
 }
 
 // NewSessionCredential checks the config and defers file reads and network calls to the first
@@ -66,7 +65,7 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 	}
 	cfg.Origin = origin
 	cfg.Session = strings.TrimSpace(cfg.Session)
-	c := &SessionCredential{cfg: cfg, endedEnrollments: make(map[enrollmentIdentity]struct{})}
+	c := &SessionCredential{cfg: cfg}
 	if cfg.Read {
 		c.read = &ReadTrade{AsOf: cfg.AsOf}
 	}
@@ -82,20 +81,19 @@ func (c *SessionCredential) Transport(base http.RoundTripper) http.RoundTripper 
 	return &sessionCredentialTransport{credential: c, base: base}
 }
 
-func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) string, allowPendingLauncher bool) (*SessionClient, error) {
+func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) string) (*SessionClient, error) {
 	opts := SessionClientOptions{UserAgent: c.cfg.UserAgent, Log: c.cfg.Log}
 	if c.newClient != nil {
 		return c.newClient(ctx, getenv, c.cfg.Session, c.read, opts)
 	}
-	build := sessionClientBuild{
-		forCache:             true,
-		endedEnrollments:     c.endedEnrollments,
-		allowPendingLauncher: allowPendingLauncher,
+	client, err := NewSessionClient(ctx, getenv, c.cfg.Session, c.read, opts)
+	if err != nil {
+		return nil, err
 	}
-	if allowPendingLauncher {
-		build.lastLauncherKey = c.client.launcherKey
+	if err := client.bindPrincipal(ctx); err != nil {
+		return nil, err
 	}
-	return newSessionClient(ctx, getenv, c.cfg.Session, c.read, opts, build)
+	return client, nil
 }
 
 func sessionEnvironment(getenv func(string) string) func(string) string {
@@ -133,17 +131,11 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	getenv := sessionEnvironment(c.cfg.Getenv)
-	client, err := c.makeClient(ctx, getenv, c.freshHeldToken())
-	if err == nil && client.launcherPending {
-		if c.cacheKey(client) == c.clientKey && c.freshHeldToken() {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return c.held, nil
-		}
-		client, err = c.makeClient(ctx, getenv, false)
+	if c.freshHeldToken() {
+		return c.held, nil
 	}
+	getenv := sessionEnvironment(c.cfg.Getenv)
+	client, err := c.makeClient(ctx, getenv)
 	if err != nil {
 		return nil, err
 	}
@@ -154,18 +146,16 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		return sessionClientAccess(ctx, client, sessionCacheLookup{})
 	}
 	key := c.cacheKey(client)
-	if c.client == nil || c.clientKey != key {
-		c.client, c.clientKey, c.held, c.refused = client, key, nil, ""
-	} else if person, ok := client.Client.subject.(*PersonIdentity); ok {
-		previous, _ := c.client.Client.subject.(*PersonIdentity)
-		if previous == nil || previous.Flow.ClientSecret != person.Flow.ClientSecret || previous.RefreshToken != person.RefreshToken {
-			c.client.Client.subject = person
-		}
+	if c.client != nil && c.clientKey == key {
+		previous := c.client.Client
+		client.Client.key, client.Client.holderKey = previous.key, previous.holderKey
+		client.Client.held.Store(previous.held.Load())
+		client.Client.gate.Store(previous.gate.Load())
+	} else {
+		c.held, c.refused = nil, ""
 	}
-	now := c.client.Client.Now()
-	if c.held != nil && sessionTokenFresh(c.held.token, key.Scope, now) {
-		return c.held, nil
-	}
+	c.client, c.clientKey = client, key
+	now := client.Client.Now()
 	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key, log: c.cfg.Log}
 	cache, err := lockSessionCache(ctx, lookup, true)
 	if err != nil {
@@ -274,7 +264,7 @@ func (t *sessionCredentialTransport) send(r *http.Request) (*http.Response, bool
 		return nil, false, err
 	}
 	t.mu.Lock()
-	if t.key != access.key {
+	if t.key == nil || !t.key.Equal(access.key) {
 		t.key = access.key
 		t.signed = NewDPoPTransport(access.key, t.base)
 	}

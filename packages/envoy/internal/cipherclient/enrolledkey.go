@@ -23,40 +23,37 @@ const (
 	roleKeyNamed          = "this role's agent-secrets key in the directory " + KeyDirVar + " names"
 )
 
-func enrolledBoxKey(ctx context.Context, getenv func(string) string, allowPending bool) (*ecdsa.PrivateKey, bool, error) {
+func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if dir == "" || strings.TrimSpace(getenv(IdentityVar)) != IdentityMetadata {
-		return nil, false, nil
+		return nil, nil
 	}
 	wait := defaultEnrollWait
 	if raw := strings.TrimSpace(getenv(EnrollWaitVar)); raw != "" {
 		var err error
 		wait, err = time.ParseDuration(raw)
 		if err != nil || wait < 0 {
-			return nil, false, fmt.Errorf("%s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
+			return nil, fmt.Errorf("%s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
 		}
 	}
-	sawPending, pending, err := waitForLauncherFiles(ctx, dir, wait, allowPending)
+	sawPending, err := waitForLauncherFiles(ctx, dir, wait)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	key, err := readRoleKey(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, false, err
+		return nil, err
 	}
 	enrollment, err := readDispatchFile(filepath.Join(dir, boxEnrollmentFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
+		return nil, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
 	}
 	hasEnrollment := strings.TrimSpace(string(enrollment)) != ""
 	if key != nil && hasEnrollment {
-		return key, false, nil
-	}
-	if pending && (err != nil || hasEnrollment) {
-		return key, true, nil
+		return key, nil
 	}
 	if key == nil && err != nil && !sawPending && !holdsLauncherFile(dir) {
-		return nil, false, nil
+		return nil, nil
 	}
 	var missing []string
 	if key == nil {
@@ -67,15 +64,15 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string, allowPendin
 	} else if !hasEnrollment {
 		missing = append(missing, "an empty "+boxEnrollmentFile)
 	}
-	return nil, false, fmt.Errorf("%s is not enrolled: the directory holds %s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
+	return nil, fmt.Errorf("%s is not enrolled: the directory holds %s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
 		roleKeyNamed, strings.Join(missing, " and "))
 }
 
-func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration, allowPending bool) (sawPending, pending bool, err error) {
+func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (sawPending bool, err error) {
 	deadline := time.Now().Add(wait)
 	for {
 		if err := ctx.Err(); err != nil {
-			return sawPending, false, err
+			return sawPending, err
 		}
 		var missing []string
 		if marker, err := os.Stat(filepath.Join(dir, pendingEnrollmentFile)); err == nil && time.Since(marker.ModTime()) < pendingEnrollmentLife {
@@ -86,19 +83,19 @@ func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration, a
 				}
 			}
 		}
-		if len(missing) == 0 || allowPending {
-			return sawPending, len(missing) != 0, nil
+		if len(missing) == 0 {
+			return sawPending, nil
 		}
 		left := time.Until(deadline)
 		if left <= 0 {
-			return sawPending, false, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
+			return sawPending, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
 				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " and "), EnrollWaitVar)
 		}
 		timer := time.NewTimer(min(left, enrollmentPoll))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return sawPending, false, ctx.Err()
+			return sawPending, ctx.Err()
 		case <-timer.C:
 		}
 	}

@@ -30,7 +30,7 @@ const (
 	sessionTradePerson = "ada@example.com"
 )
 
-// Not parallel: GCE_METADATA_HOST and SetTransport are process-wide.
+// Not parallel: SetTransport changes the process-wide HTTP transport.
 func TestSessionClientTradesEachMachineIdentity(t *testing.T) {
 	const (
 		audience  = "https://cipher.example"
@@ -41,7 +41,7 @@ func TestSessionClientTradesEachMachineIdentity(t *testing.T) {
 		registrar = "account:system:serviceaccount:example-ns:legion-daemon"
 	)
 	projectedPath := subjectTokenFile(t, projected)
-	t.Setenv(googleidentity.MetadataHostVar, newStubMetadata(t, audience, metadata))
+	metadataHost := newStubMetadata(t, audience, metadata)
 	keyDir := t.TempDir()
 	roleKey := testKey(t)
 	writeRoleKey(t, keyDir, roleKey)
@@ -90,8 +90,8 @@ func TestSessionClientTradesEachMachineIdentity(t *testing.T) {
 		key                            *ecdsa.PrivateKey
 	}{
 		{"kubernetes", "kubernetes", projected, oauthwire.SubjectTokenTypeKubernetes, map[string]string{MachineTokenFileVar: projectedPath, KeyDirVar: keyDir}, roleKey},
-		{"metadata", "metadata", metadata, oauthwire.SubjectTokenTypeGoogle, map[string]string{MachineAudienceVar: audience}, nil},
-		{"enrolled metadata", "metadata", metadata, oauthwire.SubjectTokenTypeGoogle, map[string]string{MachineAudienceVar: audience, KeyDirVar: keyDir}, roleKey},
+		{"metadata", "metadata", metadata, oauthwire.SubjectTokenTypeGoogle, map[string]string{MachineAudienceVar: audience, googleidentity.MetadataHostVar: metadataHost}, nil},
+		{"enrolled metadata", "metadata", metadata, oauthwire.SubjectTokenTypeGoogle, map[string]string{MachineAudienceVar: audience, KeyDirVar: keyDir, googleidentity.MetadataHostVar: metadataHost}, roleKey},
 		{"pool", "pool", pool, oauthwire.SubjectTokenTypeGoogle, map[string]string{
 			MachineTokenFileVar: projectedPath, MachineAudienceVar: audience,
 			PoolAudienceVar: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/example/providers/example",
@@ -165,10 +165,9 @@ func TestSessionClientReturnsTheBrokersSessionRequiredRefusal(t *testing.T) {
 	}
 }
 
-// Not parallel: t.Setenv sets GCE_METADATA_HOST for the machine actor.
+// Not parallel: the session client uses the shared HTTP client transport.
 func TestSessionClientTradesTheChosenPersonAndProvesTheHolder(t *testing.T) {
 	const audience, machineToken = "https://cipher.example", "fixture.actor.metadata"
-	t.Setenv(googleidentity.MetadataHostVar, newStubMetadata(t, audience, machineToken))
 	rig := newSignInRig(t, acceptSessionTrade)
 	record := rig.signIn(t, sessionTradePerson)
 	boxKey, err := record.Key()
@@ -178,7 +177,8 @@ func TestSessionClientTradesTheChosenPersonAndProvesTheHolder(t *testing.T) {
 	env := map[string]string{
 		BrokerURLVar: rig.broker.URL(), IdentityVar: "metadata", MachineAudienceVar: audience,
 		SignInDirVar: rig.store.Dir, SessionVar: sessionEnvName, ProjectsVar: "PUB  PRIV",
-		"HOME": t.TempDir(), SignInIssuerVar: rig.flow.Issuer + "/",
+		googleidentity.MetadataHostVar: newStubMetadata(t, audience, machineToken),
+		"HOME":                         t.TempDir(), SignInIssuerVar: rig.flow.Issuer + "/",
 	}
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	writeTradeFixture(t, secretFile, []byte(rig.flow.ClientSecret+"\n"))

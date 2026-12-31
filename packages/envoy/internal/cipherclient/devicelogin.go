@@ -53,9 +53,14 @@ type DeviceLoginIdentity struct {
 	broker cipheraddr.Address
 	http   *http.Client
 
-	mu         ctxlock.Mutex
-	key        *ecdsa.PrivateKey
-	thumbprint string
+	mu      ctxlock.Mutex
+	binding deviceLoginBinding
+}
+
+type deviceLoginBinding struct {
+	key                              *ecdsa.PrivateKey
+	thumbprint, broker, credentialID string
+	scopes                           []string
 }
 
 // NewDeviceLoginIdentity checks brokerURL and reads nothing.
@@ -111,42 +116,53 @@ func (d *DeviceLoginIdentity) Token(ctx context.Context) (string, string, error)
 
 // Key is the login's DPoP key, kept after the first successful read.
 func (d *DeviceLoginIdentity) Key() (*ecdsa.PrivateKey, error) {
-	key, _, err := d.loaded(context.Background())
-	return key, err
+	binding, err := d.loaded(context.Background())
+	return binding.key, err
 }
 
 // Thumbprint is the JWK thumbprint of Key.
 func (d *DeviceLoginIdentity) Thumbprint() (string, error) {
-	_, thumbprint, err := d.loaded(context.Background())
-	return thumbprint, err
+	binding, err := d.loaded(context.Background())
+	return binding.thumbprint, err
 }
 
-func (d *DeviceLoginIdentity) loaded(ctx context.Context) (*ecdsa.PrivateKey, string, error) {
+func (d *DeviceLoginIdentity) loaded(ctx context.Context) (deviceLoginBinding, error) {
 	if deviceLoginUnsupported != nil {
-		return nil, "", deviceLoginUnsupported
+		return deviceLoginBinding{}, deviceLoginUnsupported
 	}
 	if err := d.mu.LockContext(ctx); err != nil {
-		return nil, "", err
+		return deviceLoginBinding{}, err
 	}
 	defer d.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, "", err
+		return deviceLoginBinding{}, err
 	}
-	if d.key == nil {
+	if d.binding.key == nil {
 		login, err := readDeviceLogin(d.path)
 		if err != nil {
-			return nil, "", err
+			return deviceLoginBinding{}, err
 		}
 		thumbprint, err := proof.Thumbprint(&login.key.PublicKey)
 		if err != nil {
-			return nil, "", errors.New("could not compute the device login key's thumbprint")
+			return deviceLoginBinding{}, errors.New("could not compute the device login key's thumbprint")
 		}
-		d.key, d.thumbprint = login.key, thumbprint
+		d.binding = deviceLoginBinding{
+			key: login.key, thumbprint: thumbprint, broker: strings.TrimRight(login.broker, "/"),
+			credentialID: login.credentialID, scopes: login.dispatchScopes,
+		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, "", err
+		return deviceLoginBinding{}, err
 	}
-	return d.key, d.thumbprint, nil
+	return d.binding, nil
+}
+
+func checkDeviceLoginBroker(fileBroker, broker string, scopes []string) error {
+	if strings.TrimRight(fileBroker, "/") == broker {
+		return nil
+	}
+	return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s",
+		deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(scopes))
 }
 
 func leastAccessLifeMs(leastLife time.Duration, lifeSeconds float64) time.Duration {
@@ -163,7 +179,7 @@ func leastAccessLifeMs(leastLife time.Duration, lifeSeconds float64) time.Durati
 
 // Spend trades the device login's access token while it holds the file's lock.
 func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration, trade func(subject, subjectType string) error) error {
-	_, thumbprint, err := d.loaded(ctx)
+	binding, err := d.loaded(ctx)
 	if err != nil {
 		return err
 	}
@@ -176,14 +192,14 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if strings.TrimRight(login.broker, "/") != d.broker.Raw() {
-			return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s", deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(login.dispatchScopes))
+		if err := checkDeviceLoginBroker(login.broker, d.broker.Raw(), login.dispatchScopes); err != nil {
+			return err
 		}
 		current, err := proof.Thumbprint(&login.key.PublicKey)
 		if err != nil {
 			return errors.New("could not compute the device login key's thumbprint")
 		}
-		if current != thumbprint {
+		if current != binding.thumbprint || login.credentialID != binding.credentialID {
 			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)}
 		}
 		original := login

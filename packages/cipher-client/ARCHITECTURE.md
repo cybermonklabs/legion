@@ -20,7 +20,8 @@ This package has no `AGENTS.md` or `README.md`.
 - Proof: the one RFC 9449 signer, which also signs the broker's own session proof.
 
 - Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, so a deployment writes one set of values.
-  One value differs: the Go client refuses a plain-http broker address that spells localhost another way, such as `LOCALHOST` or `localhost.`, because Go sends that address to `HTTP_PROXY`; write `localhost`.
+  Both clients use the metadata host from the environment their caller supplies.
+  The Go client requires the spelling `localhost` for a plain HTTP broker at that hostname because alternative spellings such as `LOCALHOST` or `localhost.` can use `HTTP_PROXY`.
 
 It depends on `@legion/contracts`, `jose` and `openid-client`.
 
@@ -36,7 +37,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - Each exchange identity is read when it is traded, not once at start, because the grant issues no refresh token.
   A token-file session takes no part in the exchange or its renewal loop.
 
-- Only the public half of a DPoP key leaves the signer, except in a device login, which writes its key into the login's own file.
+- The clients store the device login's private proof key in the login file.
+  The Go client also stores a session's private proof key beside its token in the owner-only cache under `$XDG_RUNTIME_DIR`.
 
 - This package reads a person's sign-in records and never writes one; the Go client is their only writer.
 
