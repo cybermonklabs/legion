@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,11 +30,15 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	return (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+}
+
+func lostEveryProject(caller ciphertoken.Caller) bool {
+	return len(caller.Projects) == 0 && len(caller.RefusedProjects()) > 0
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Broker: true}
+	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: lostEveryProject(caller), Broker: true}
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
@@ -49,7 +54,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 		use.Person = model.CanonicalLogin(*caller.Owner)
 	}
 	if caller.Credential != nil {
-		use.Projects = caller.Credential.Projects
+		use.Projects, use.Lost = caller.Credential.Projects, caller.Credential.LostProjects
 	}
 	return s.recordSessionUse(ctx, use)
 }
@@ -234,7 +239,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Lost == use.Lost && last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {

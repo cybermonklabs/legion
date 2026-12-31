@@ -47,6 +47,11 @@ func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue)
 
 func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
 	t.Helper()
+	return r.giveUpEvent(t, event, seq, false)
+}
+
+func (r *issueReconcileRig) giveUpEvent(t *testing.T, event intake.DispatchIssue, seq uint64, fromEarlierRelease bool) record.IntakeFailure {
+	t.Helper()
 	subject, envelope, eventID := r.envelopeOf(t, event)
 	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
 		StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: envelope, EventSource: "dispatch", EventID: eventID}
@@ -57,7 +62,22 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 		if err != nil {
 			return err
 		}
-		given, _, err = records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", noted.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-time.Hour))
+		at := time.Now().Add(-time.Hour)
+		given, _, err = records.GiveUpIntakeMessage(ctx, tx, message.Project, noted.ID, record.GiveUpBound, noted.LastError, at)
+		if err != nil || !fromEarlierRelease {
+			return err
+		}
+		if !given.Dropped {
+			return errors.New("the unrecorded root's give-up was kept, want it dropped")
+		}
+		// A replay can still read the record an earlier release kept for this event.
+		given, err = records.NoteFailure(ctx, tx, message, noted.Deliveries, noted.LastError, noted.FirstFailedAt)
+		if err != nil {
+			return err
+		}
+		given.GivenUpAt, given.GiveUpReason, given.UpdatedAt = at, record.GiveUpBound, at
+		_, err = tx.Exec(ctx, `update intake_failures set given_up_at = $2, give_up_reason = $3, updated_at = $2 where id = $1`,
+			given.ID, at, string(given.GiveUpReason))
 		return err
 	}); err != nil {
 		t.Fatalf("give up event %s of %s: %v", eventID, event.Key, err)
@@ -518,7 +538,7 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 	t.Run("the control, the todo's replay with no backlog after it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
 		unrecordedRoot(t, control)
-		given := control.giveUp(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11)
+		given := control.giveUpEvent(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11, true)
 		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
 		control.replay(t, given)
 		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got == nil || got.DispatchStatus != "todo" {
@@ -528,7 +548,7 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 
 	rig := newIssueReconcileRig(t)
 	unrecordedRoot(t, rig)
-	given := rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", todo), 11)
+	given := rig.giveUpEvent(t, rig.client.move(t, reconcileUnrecorded, "status", todo), 11, true)
 	rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", backlog), 12)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
 	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {

@@ -640,16 +640,16 @@ func (d *outboxDispatch) PutGatedSteps(_ context.Context, project string, steps 
 	d.gatedSteps = append(d.gatedSteps, append(make([]string, 0, len(steps)), steps...))
 	return d.gatedStepsErr
 }
-func (d *outboxDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+func (d *outboxDispatch) PutStep(context.Context, string, string, report.StepWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+func (d *outboxDispatch) PutStepRating(context.Context, string, string, report.StepRatingWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, report.StepExperimentWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
+func (d *outboxDispatch) PutPlan(context.Context, string, string, report.PlanWrite) error {
 	return d.recordErr
 }
 func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -692,10 +692,18 @@ func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSumm
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
-func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+func (noArtifacts) PutStep(context.Context, string, string, report.StepWrite) error { return nil }
+func (noArtifacts) PutStepRating(context.Context, string, string, report.StepRatingWrite) error {
 	return nil
 }
-func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, dispatch.AttestationWrite) error {
+func (noArtifacts) PutStepExperiment(context.Context, string, string, report.StepExperimentWrite) error {
+	return nil
+}
+func (noArtifacts) PutPlan(context.Context, string, string, report.PlanWrite) error { return nil }
+func (noArtifacts) PutStepCommits(context.Context, string, string, report.StepCommitsWrite) error {
+	return nil
+}
+func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, report.AttestationWrite) error {
 	return nil
 }
 
@@ -2637,12 +2645,10 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a role message the listener was denied: %v", err)
 	}
-	for _, reason := range []string{notify.ReasonReceiptTimeout, notify.ReasonDeliveryFailed} {
-		publisher.err = fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w", notify.ErrNotDelivered{Reason: reason, Holder: "ses_impl"})
-		var notDelivered notify.ErrNotDelivered
-		if err := runner.execute(context.Background(), row); !errors.As(err, &notDelivered) || notDelivered.Reason != reason {
-			t.Fatalf("a role message answered %s = %v, want the answer as a failure, retried", reason, err)
-		}
+	publisher.err = fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w", notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, Holder: "ses_impl"})
+	var notDelivered notify.ErrNotDelivered
+	if err := runner.execute(context.Background(), row); !errors.As(err, &notDelivered) || notDelivered.Reason != notify.ReasonDeliveryFailed {
+		t.Fatalf("a role message that the listener could not deliver = %v, want the answer as a failure, retried", err)
 	}
 	if got := client.messages; len(got) != 0 {
 		t.Fatalf("Dispatch messages = %q, want none: a role message posts nothing to the issue", got)
@@ -2708,12 +2714,12 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateFailed, "",
 			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
 		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
-			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
+			http.StatusGatewayTimeout, listenerReceiptTimeout, "tried again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := newListenerStandIn(t, tc.status, tc.body)
 			runner, id, topic := queueNotice(t, listener, tc.state, tc.session)
-			row := claimedRow(t, runner, id)
+			row, key := claimedRow(t, runner, id), publishKey(t, runner.pool, id)
 
 			err := runner.execute(ctx, row)
 			waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
@@ -2740,9 +2746,15 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 				if err != nil || kept || len(queued) != 0 {
 					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished undelivered with no error and no copy", err, kept, queued)
 				}
-			case "copied":
-				if err != nil || kept || len(queued) != 1 || !strings.Contains(queued[0], fmt.Sprintf(`"resend_of": %d`, id)) {
-					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished and one copy of it queued", err, kept, queued)
+			case "tried again":
+				var notDelivered notify.ErrNotDelivered
+				if !errors.As(err, &notDelivered) || waits || permanent || !kept || len(queued) != 1 || strings.Contains(queued[0], "resend_of") {
+					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the answer as a failure, the row kept alone and no copy of it",
+						err, waits, permanent, kept, queued)
+				}
+				runRowAt(t, runner, id, 5*time.Minute)
+				if keys, again := publishedKeys(listener), queuedNotices(t, runner.pool); !slices.Equal(keys, []string{key, key}) || !slices.Equal(again, queued) {
+					t.Fatalf("after the next run the keys sent are %v and the notices queued %v; want both sends under %s and still %v alone", keys, again, key, queued)
 				}
 			}
 		})
@@ -3572,8 +3584,8 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("claim state = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("claim state = %s, want exhausted", got)
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: "Continue. Reason: retry held phase.", Generation: issue.Generation}, time.Now())
@@ -3657,8 +3669,8 @@ func failTheClaim(t *testing.T, machine *supervise.Machine, token claim.Token, r
 	t.Helper()
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("tester after its launches failed = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("tester after its launches failed = %s, want exhausted", got)
 	}
 }
 
@@ -4166,8 +4178,8 @@ func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.
 		t.Fatal("launch with exhausted budget returned no error")
 	}
 	persisted := machine.Claim()
-	if persisted.State != supervise.StateFailed {
-		t.Fatalf("persisted claim state = %s, want failed before the terminal hook", persisted.State)
+	if persisted.State != supervise.StateExhausted {
+		t.Fatalf("persisted claim state = %s, want exhausted before the terminal hook", persisted.State)
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -5611,8 +5623,8 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 				Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation",
 				Agent: "legion-legion-legion-2-implementer", Generation: 1, StartedAt: &started}, now))
 			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: tc.code, Message: "no route for " + tc.route}
-			noStepRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-				Message: "no route for PUT /api/v1/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
+			noStepRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE",
+				Message: "no route for PUT /api/v2/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
 			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, recordErr: noStepRoute}
 			tc.meets(client, noRoute)
 			logs := &syncBuffer{}

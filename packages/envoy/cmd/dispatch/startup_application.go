@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 
@@ -25,10 +26,7 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := cireconcile.Interval
-	if boot.CIReconcileInterval > 0 {
-		ciReconcileInterval = boot.CIReconcileInterval
-	}
+	ciReconcileInterval := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
@@ -38,6 +36,12 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
+	processIDTestHook(func() string {
+		if registration := startup.registered.Load(); registration != nil {
+			return registration.ID
+		}
+		return ""
+	}, &built)
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
