@@ -1,6 +1,6 @@
 import type { RoleNotice } from "../../../src/native/host";
 import type { RoleAnswer } from "../../../src/native/role";
-import { type Calls, epochOf, type Flight } from "./calls";
+import { type Calls, epochOf, type Flight, SETTLES_AT_END_MS, SETTLES_MS } from "./calls";
 import {
   type Answered,
   isOwnRefusal,
@@ -188,7 +188,7 @@ export class RoleChecks {
     if (this.isLost) return;
     const isOver = isWon || isRefused || shown.isKept || (this.#isUnknown(now) && !isLeftOpen);
     if (!isOver) this.claimOwedAt ??= now;
-    else this.isLost = this.#judge.isNamed("claim", now) || !this.#isClaimOut();
+    else this.isLost = !this.#judge.isClaimOut();
   }
 
   answered(
@@ -225,7 +225,7 @@ export class RoleChecks {
     const isBetween = isNobody && before.who === "ours";
     if (isBetween && epoch > before.epoch && last?.kind === "held") this.isLossUntold = wasOpen;
     const isWaiting = judge.isNamed("claim", now);
-    const isClaimOut = judge.isClaimOut();
+    const isClaimOut = judge.isClaimOut(SETTLES_AT_END_MS);
     const isAskedSince = flight.id > judge.refusedBy;
     return () => {
       this.settled(now);
@@ -346,6 +346,16 @@ export class RoleChecks {
         judge.fail("the look after a superseded has no answer, and does not go again");
       }
     }
+    const youngest = judge.word?.isHeldOpen ? this.#calls.claimsOut(SETTLES_MS).at(-1) : undefined;
+    if (youngest !== undefined && !judge.isRefused && judge.isWish) {
+      const isPast = ({ sentAt }: Flight) => sentAt - youngest.sentAt >= SETTLES_MS;
+      const from = Math.max(youngest.sentAt + SETTLES_AT_END_MS, busy, named("read"));
+      if (from + MARGIN_MS < next && !this.#calls.of("read").some(isPast)) {
+        judge.fail(
+          "the 5 seconds of a claim without an answer are over, and nothing asks who has the role"
+        );
+      }
+    }
     const looksEndAt = Math.max(judge.claimedAt + LOOKS_MS, busy, named("read"));
     const lastLookBy = looksEndAt + HEARTBEAT_MS + LONGEST_REPEAT_MS + MARGIN_MS;
     if (lastLookBy < next) this.#judgeHidden(lastLookBy);
@@ -359,11 +369,6 @@ export class RoleChecks {
     if (from < next && !this.#calls.hasGone("release", ours.epoch)) {
       judge.fail("a role that the host may not have is still held, and no release goes for it");
     }
-  }
-
-  #isClaimOut(): boolean {
-    const isOut = ({ word, isSettled }: Flight) => word === this.#judge.words && !isSettled;
-    return this.#calls.of("claim").some(isOut);
   }
 
   #hasAsked({ call }: Since): boolean {
