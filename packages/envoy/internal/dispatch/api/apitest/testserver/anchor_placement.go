@@ -65,7 +65,8 @@ func NewPeerAnchorServer(t *testing.T) *AnchorServer {
 
 func (s *AnchorServer) Rig(t *testing.T, markdown string) *AnchorRig {
 	t.Helper()
-	issue := apitest.CreateSpecIssue(t, s.handler, anchorProject, markdown)
+	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, s.handler,
+		map[string]any{"project": anchorProject, "title": "Block index", "spec": markdown, "force": true}))
 	return &AnchorRig{Handler: s.handler, Database: s.database, Documents: s.documents, Key: issue.Key, Spec: issue.PrimaryArtifactID}
 }
 
