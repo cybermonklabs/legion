@@ -562,9 +562,7 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	rig.WaitForEvent(t, start, "the retitle on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == newest
-	})
+	rig.WaitForEvent(t, start, "the retitle on the hub's feed", testserver.EventIs(newest))
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
@@ -621,9 +619,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	start := rig.Mark()
 	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: "session-not-shown"}, model.UserStateEventPayload{}))
-	rig.WaitForEvent(t, start, "the session's event on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == written.ID
-	})
+	rig.WaitForEvent(t, start, "the session's event on the hub's feed", testserver.EventIs(written.ID))
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
@@ -813,9 +809,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if first >= old {
 		t.Fatalf("the new log's first event has the id %d, want one below %d, where the hub stood in the old log", first, old)
 	}
-	rig.WaitForEvent(t, retitled, "the hub's take of the new log's first event", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == first
-	})
+	rig.WaitForEvent(t, retitled, "the hub's take of the new log's first event", testserver.EventIs(first))
 	rig.PassQuiet(t)
 	delta = conn.EventDelta(t, rig.Database, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship all widgets" {
@@ -867,9 +861,7 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	rig.WaitForEvent(t, start, "the newest event on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == newest
-	})
+	rig.WaitForEvent(t, start, "the newest event on the hub's feed", testserver.EventIs(newest))
 	if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool { return core.DeliveryHubNoteWhatForTest(&note) == "event" }); n != 500 {
 		t.Fatalf("the hub received %d events, want each of the 500 once", n)
 	}

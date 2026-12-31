@@ -19,8 +19,8 @@ import (
 // then on each signal of wake, a wake on events.EventsChannel, at most once each core.SearchItemsWorkerGap,
 // until ctx ends. A statement that queued a row notifies that channel at its commit (migration
 // 20261222175301_search_items_queue_notify), as every commit that appends an event does, and
-// events.LogWaker signals it with no notification for as long as the queue holds a row. So the
-// worker also wakes on events that queued nothing: before each batch a pass reads the queue
+// events.LogWaker signals it with no notification where it finds other rows in the queue than before.
+// So the worker also wakes on events that queued nothing: before each batch a pass reads the queue
 // (store.SearchItemsQueued), which takes no lock, and ends where it holds no row that the pass may
 // take. Between passes it sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
@@ -43,7 +43,7 @@ import (
 // pass that finds another process's batch holding it ends without waiting. No notification says that
 // the other batch ended, or that its process stopped and left its rows, so the refused worker passes
 // again after core.SearchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
-// lease. With the lease, a batch takes the one advisory lock every writer of search_items and of its
+// lease. With the lease, a batch takes the one advisory lock every writer of an item's text and of the
 // counts takes before it reads (store's lockSearchItemsQuery), so it still waits behind a transaction
 // that takes that lock without the lease: a batch of the BM25 counts fill or of the search word
 // counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
@@ -67,11 +67,12 @@ import (
 //
 // After any other failure of a read or a batch, which is logged, the queue rows stay, since they go
 // only with a batch's commit, and the worker tries again after a wait of its own that grows the same
-// way until a pass succeeds. The rows that stay keep waking the worker, so a wake inside that wait
+// way until a pass succeeds. Every commit to the event log wakes the worker, so a wake inside that wait
 // starts a pass only where the queue is not as the worker read it before the batch that failed
-// (store.SearchItemsQueue): a row joined it, or another process wrote one. A pass that another
-// process's batch refused leaves both waits as they were. ctx ending is how the loop stops and is no
-// failure.
+// (store.SearchItemsQueue): a row joined it, or another process wrote one. Where that read of the queue
+// fails, the worker makes it again after core.SearchItemsWorkerRetry, since the wake may not come again.
+// A pass that another process's batch refused leaves both waits as they were. ctx ending is how the
+// loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
@@ -112,8 +113,12 @@ func newSearchItemsPasses(database *store.Store, c clock.Clock) *searchItemsPass
 }
 
 func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
-	if p.clock.Now().Before(p.pause.until) {
-		if queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...); err != nil || queue == p.pause.queue {
+	if now := p.clock.Now(); now.Before(p.pause.until) {
+		queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...)
+		if err != nil {
+			return slices.MinFunc([]time.Time{p.pause.until, now.Add(core.SearchItemsWorkerRetry)}, time.Time.Compare)
+		}
+		if queue == p.pause.queue {
 			return p.pause.until
 		}
 	}

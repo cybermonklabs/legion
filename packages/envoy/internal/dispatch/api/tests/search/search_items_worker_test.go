@@ -482,15 +482,15 @@ func (w *steppedSearchWorker) wakesFor(t *testing.T, span time.Duration) {
 	}
 }
 
-// A drain that fails is tried again after 1, 2, 4 and 8 s, though the queue rows it left wake the
-// worker every 500 ms meanwhile, as events.LogWaker does while a row stands. A row that joins the
-// queue starts a drain with no wait for the retry. With no further wake, the worker drains at its
-// retry's time and then rests. A read of the queue that fails keeps its wait the same way.
+// A drain that fails is tried again after 1, 2, 4 and 8 s, though a wake comes every 500 ms meanwhile,
+// as each commit to the event log brings one. A row that joins the queue starts a drain with no wait
+// for the retry. With no further wake, the worker drains at its retry's time and then rests. A read of
+// the queue that fails keeps its wait the same way.
 //
 // Negative controls: a pause that every wake ends drains at each second; one that no new row ends
 // leaves the new row for the retry; a wake in the pause that answers a rest loses the retry; and a
 // read that fails in the pause and starts a pass moves the retry on.
-func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
+func TestAFailingDrainKeepsItsPauseWhileOtherWritesWakeTheWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
@@ -555,14 +555,17 @@ func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
 const batchesTheLimitEnded = `select case when is_called then last_value else 0 end from batches_the_limit_ended`
 
 // A row takes its id before its write commits, so one can join the queue below the newest row that a
-// failed batch saw, in the pause or while that batch runs. It ends the pause as any new row does.
+// failed batch saw, in the pause or while that batch runs. It ends the pause as any new row does, also
+// where another process took a row meanwhile, and a second later where the first look at the queue fails.
 //
-// Negative controls: a pause that looks for an id above the newest one leaves both rows for the
+// Negative controls: a pause that looks for an id above the newest one leaves the rows for the
 // retry, and so does one that reads the queue after the batch failed, for the row that committed
-// while the batch ran.
+// while the batch ran, one that compares the newest id and the number of rows, and one that waits
+// for the retry after a look that failed.
 func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 	t.Parallel()
-	for _, during := range []string{"the pause", "the batch that fails"} {
+	const inTheBatch, afterATake, beforeALookThatFails = "the batch that fails", "the pause, after another process took a row", "the pause, before a look that fails"
+	for _, during := range []string{"the pause", inTheBatch, afterATake, beforeALookThatFails} {
 		t.Run(during, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
@@ -583,7 +586,9 @@ func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 			if err := searchItemsRun(ctx, late, []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment that commits late.")}); err != nil {
 				t.Fatalf("write the comment that commits late: %v", err)
 			}
-			searchItemsCommit(t, database, "write a comment behind the open one", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the quokka.")})
+			searchItemsCommit(t, database, "write two comments behind the open one", []searchItemsStatement{
+				insertSearchComment(uuid.NewString(), "A comment about the quokka."), insertSearchComment(uuid.NewString(), "A comment about the numbat."),
+			})
 			rename("search_items", "search_items_away")
 
 			var commitInBatch atomic.Bool
@@ -597,19 +602,31 @@ func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 				}))
 			}))
 			worker.passesThrough(t, worker.fake.Now().Add(time.Second))
-			commitInBatch.Store(during == "the batch that fails")
+			commitInBatch.Store(during == inTheBatch)
 			worker.passesThrough(t, worker.fake.Now().Add(2*time.Second))
 			if pause := worker.wait.At.Sub(worker.fake.Now()); pause != 4*time.Second || commitInBatch.Load() {
 				t.Fatalf("after its third failure the worker waits %v and the open write still waits for a batch: %v, want 4s and false", pause, commitInBatch.Load())
 			}
-			if during == "the pause" {
+			if during == afterATake {
+				if _, err := database.Pool.Exec(ctx, `delete from search_items_queue where id = (select min(id) from search_items_queue)`); err != nil {
+					t.Fatalf("take the older of the two committed rows: %v", err)
+				}
+			}
+			if during != inTheBatch {
 				if err := late.Commit(ctx); err != nil {
 					t.Fatalf("commit the open write in the pause: %v", err)
 				}
 			}
 			rename("search_items_away", "search_items")
 
+			if during == beforeALookThatFails {
+				rename("search_items_queue", "search_items_queue_away")
+			}
 			worker.wakeAfter(t, time.Second)
+			if during == beforeALookThatFails {
+				rename("search_items_queue_away", "search_items_queue")
+				worker.passesThrough(t, worker.fake.Now().Add(time.Second))
+			}
 			if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
 				t.Errorf("a wake after the late commit left %d rows in the queue and the worker waits %+v, want none and a rest", queued, worker.wait)
 			}

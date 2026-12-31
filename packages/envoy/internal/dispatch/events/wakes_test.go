@@ -202,7 +202,7 @@ func TestALostWakeHealsInTime(t *testing.T) {
 	}
 }
 
-func TestWhatOnlyStandsWakesTheReadersAFewTimesASecond(t *testing.T) {
+func TestHowOftenWhatOnlyStandsWakesTheReaders(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name  string
@@ -213,7 +213,7 @@ func TestWhatOnlyStandsWakesTheReadersAFewTimesASecond(t *testing.T) {
 			open := rig.commitAboveAnOpenWrite(ctx, t)
 			return func() error { return open.Rollback(ctx) }
 		}},
-		{"a row in the search queue", 2, func(ctx context.Context, t *testing.T, rig *wakeRig) func() error {
+		{"a row in the search queue", 0, func(ctx context.Context, t *testing.T, rig *wakeRig) func() error {
 			rig.queueSearchItem(ctx, t)
 			return func() error {
 				_, err := rig.database.Pool.Exec(ctx, `delete from search_items_queue`)
@@ -484,5 +484,56 @@ func TestTheProcesssReadCountsEachFailureAndLogsWhereTheyBeginAndEnd(t *testing.
 	rig.nextLook(t)
 	if failed, logged := rig.failed.Load(), lines(); failed != 2 || len(logged) != 2 || !strings.Contains(logged[1], "failed_for=100ms") {
 		t.Fatalf("after two reads that succeeded, the count is %d and the log %q; want 2 and one more line that says how long the reads failed", failed, logged)
+	}
+}
+
+func (r *wakeRig) queueSearchItemsAt(ctx context.Context, t *testing.T, ids ...int64) {
+	t.Helper()
+	if _, err := r.database.Pool.Exec(ctx, `insert into search_items_queue (id, kind, item_id) select id, 'issue', 'WAKE-' || id from unnest($1::bigint[]) as id`, ids); err != nil {
+		t.Fatalf("queue %d search items: %v", len(ids), err)
+	}
+}
+
+func TestSearchItemsInThePlaceOfOthersWakeTheReadersUnderTheSameNewestIDCountAndSum(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.queueSearchItemsAt(ctx, t, 1, 4, 5)
+	rig.nextLook(t)
+	rig.woken()
+	if wakes := rig.wakesOver(t, time.Second); wakes != 0 {
+		t.Fatalf("a queue that nothing changed woke the readers %d times in a second, want none", wakes)
+	}
+
+	if _, err := rig.database.Pool.Exec(ctx, `
+		with taken as (delete from search_items_queue where id in (1, 4))
+		insert into search_items_queue (id, kind, item_id) values (2, 'issue', 'WAKE-2'), (3, 'issue', 'WAKE-3')`); err != nil {
+		t.Fatalf("take two search items and queue two others: %v", err)
+	}
+	if wakes := rig.wakesOver(t, time.Second); wakes != 1 {
+		t.Errorf("two search items in the place of two others woke the readers %d times in a second, want once", wakes)
+	}
+}
+
+func TestAQueueLongerThanALookReadsWakesTheReadersAtEachLook(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	ids := make([]int64, wakeQueueRows+1)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	rig.queueSearchItemsAt(ctx, t, ids...)
+	rig.nextLook(t)
+	rig.woken()
+	if wakes := rig.wakesOver(t, time.Second); wakes != 2 {
+		t.Errorf("a queue of %d rows woke the readers %d times in a second, want twice", len(ids), wakes)
+	}
+
+	if _, err := rig.database.Pool.Exec(ctx, `delete from search_items_queue where id > 1`); err != nil {
+		t.Fatalf("take all rows but one: %v", err)
+	}
+	if wakes := rig.wakesOver(t, time.Second); wakes != 1 {
+		t.Errorf("the queue that shrank to one row woke the readers %d times in a second, want once", wakes)
 	}
 }
