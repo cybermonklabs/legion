@@ -14,7 +14,6 @@ import {
   HOUR,
   isReminder,
   OPENED_MS,
-  onActions,
   QUESTION,
   reminderOf,
   skipped,
@@ -76,8 +75,7 @@ export default function yieldTool(pi) {
     await session.prompt("Yield now.");
     const yielded = session.stepOf(1);
     const passes = (await readFile(stopPasses, "utf8")).split("\n").filter(Boolean).length;
-    expect([0, 1]).toContain(passes);
-    if (onActions) expect(passes).toBe(1);
+    expect(passes).toBe(0);
     expect(yielded.after).toEqual([]);
     expect(yielded.turns.map(isReminder)).toEqual([false]);
     expect(await stamps(session.sessions)).toEqual([]);
