@@ -1589,7 +1589,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
-  The known-session bucket is the one the listener can serve without.
+  The known-session bucket is the one the listener can serve without, and a session's own entry then decides who may change the session.
   The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
 
 - A head's CI records are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
@@ -1689,7 +1689,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A registration leaves such a record unwritten, so a claim that has written reads the entry once more, and copies the scope that a registration or a later claim has put there since.
   It leaves a record that names no person then: the registration that cleared it records itself, and until it has, the record names the entry that is being replaced.
   The late own-claim check judges the authority of the refreshed registration even when no private project is lost, and both of the claim's known-scope writes keep that checked identity through compare-and-set retries.
-  New registration tokens bind their nonce to principal and registration key; old opaque tokens stay readable and keep their earlier authority behavior until a new listener replaces the registration.
+  New registration tokens bind their nonce to principal and registration key; old opaque tokens stay readable and name nobody, so they prove no caller where no known-session record does.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete writes nothing, since the stop copied the scope the entry then had.
   A broker token's entry with no scope recorded leaves the record with none, since what the record named before can be more than the session had left.
 
@@ -1719,6 +1719,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The two differ after another replica's refusal, which narrows the entry alone, and after a registration that this listener admitted and could not store.
   The wait ends once a registration or a role claim makes them the same again.
   An edge removes no GitHub topic of a session while the two differ or the mark stands, since the topic can be one of a project that only one of them names or that the registration adds.
+  It judges each topic that it removed again by the entry that the leader then holds, and stores one that may stay again before the consumer's filter follows the row, so that no event of it is lost to a registration that came between (`keepGithubTopicsAllowedSince`, `cmd/listener/project_scope.go`).
+  One exception stays: where another change of the session's topics sets the filter from the row in those milliseconds, an event of the topic that is stored before the topic is back does not reach the session.
+  It stores one again also where another writer has changed the row since, but none that an unsubscribe through the same listener has named since (`store.TopicRemoval`).
+  Where the row changes under every attempt, the topic is out until a registration or a subscribe names it.
 
 - A role claim changes an edge's admission only once the entry names its token's projects, so the admission never runs ahead of the entry on a claim that is refused.
   An admission carries the revision of the entry that it was recorded from, and one of an older revision never replaces it, so a claim that ends late leaves what a newer registration or claim admitted.
@@ -1734,7 +1738,26 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A private record that passes is then cut for its reader as its public form is, and in the list of expired messages it is judged by the same two rules.
   For a public one there are two rules: an edge's relay and its socket share one, since an edge passes only its sessions' own projects and holds no list of private ones, and an ordinary listener keeps its own.
 
-- A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof allows the registration.
+- Where no known-session record holds a session's key, the admission token of the session's entry decides which broker token may change the session (`entryRule`, `cmd/listener/mail_authorization.go`).
+  That is so while the listener has no known-session store open, and also where an open store has no record of the session, or one that names no key while the entry's token names one: a bucket made again after its loss would otherwise give each session to the first key that comes.
+  A caller whose principal or key the token names goes on as with a record.
+  Every other caller whose token names the session is answered 503 with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, and nothing of the session changes: its entry, its roles, its presence record and an edge's admission stay.
+  A registration without a broker token is refused 403 there where the entry's token names a key.
+  An entry that a role claim alone wrote, or a registration without a broker token, holds no key, so the first registration with a key takes the session.
+  A session that the Legion daemon stopped has no entry, so while the store is missing it has no owner either, and the next key that registers holds it.
+  A role claim with a broker token marks such an entry as one of a broker token, so it also keeps there which registration had none (`keyless_admission`): another key can still be the first.
+  An entry whose token names a principal and no key holds the session for that principal while the store has no record, and holds nobody back where a record without a key exists.
+  An old opaque token names nobody, so while no record of the session can be read it lets no broker token in, the session's own included; only while an open store does not answer does a registration still renew such an entry through an outage of the list it needs, where the machine and the projects are the entry's.
+  For a registration, an entry whose `UpdatedAt` is two hours old counts as none; a role claim and a deletion are judged by it still.
+  The registry judges the entry again inside each write and deletion, at the revision that it replaces (`session.EntryCheck`), since a session can register between the first judgement and the write.
+  What such a request does before that write is judged once, so it stands: a registration that passed while nobody held the session has freed the roles that its token does not name, and has written the topics and the consumer's filter, when the entry refuses it.
+  A deletion of the interests (`DELETE /v1/interests/{id}`) and an unsubscribe write no entry, and are judged once.
+  So a session that registers in the same moment keeps its entry and its projects, but it can lose a role until it claims it again and topics until its next registration.
+  A topic that Dispatch alone had subscribed it to comes back only when Dispatch does so again.
+  The bus client refuses to read an id that is no key of the bucket, before it asks the leader, and no session can hold an entry under such an id.
+  A deletion that has to judge the entry is refused then (`session.ErrEntryUnjudged`), while an unconditional one that a record allows goes on.
+
+- A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof, or without a recorded key the entry's admission token, allows the registration.
   The entry then holds those of its projects that the token names, those that Dispatch refused among them, and the time of that check, written as one value, and the admission holds the same projects without the refused ones.
   The listener writes the entry before the admission: where a newer registration has replaced the entry, the admission must stay as wide as that entry, since an edge gives every frame back while the two differ.
   So no later refusal or failure leaves the access of an earlier token in place, whatever the consumer's filter still matches, unless this listener's copy of the entry still lacks what another replica has just stored; then the session's next registration narrows it.
