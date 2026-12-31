@@ -122,19 +122,25 @@ for (const [surface, place] of Object.entries(PAGES)) {
                   page
                     .locator(place.pane)
                     .getByText(held ? DECISION : QUESTION)
+                    .filter({ visible: true })
                     .first()
                 ).toBeVisible({ timeout: 10_000 });
               } catch {
                 words = false;
               }
-              const loadingAtKey = await page.evaluate(
-                (pane) =>
-                  document.querySelector(pane)?.querySelector("[data-ask-options-pending]") !==
-                    null &&
-                  document.querySelector(pane)?.querySelector("[data-ask-options-pending]") !==
-                    undefined,
-                place.pane
-              );
+              const atKey = await page.evaluate((pane) => {
+                const box = document.querySelector(pane);
+                const active = document.activeElement;
+                return {
+                  answerAtKey: (box?.querySelectorAll("[data-ask-answer]").length ?? 0) > 0,
+                  focusAtKey:
+                    active === null || active === document.body
+                      ? "nothing"
+                      : `${active.tagName.toLowerCase()} ${active.getAttribute("data-inbox-row") === null ? "" : "row "}${(active.getAttribute("aria-label") ?? "").slice(0, 30)}`,
+                  loadingAtKey:
+                    (box?.querySelectorAll("[data-ask-options-pending]").length ?? 0) > 0,
+                };
+              }, place.pane);
               await page.keyboard.press(key);
               await sleep(60);
               await page.keyboard.type(DRAFT, { delay: 60 });
@@ -191,7 +197,7 @@ for (const [surface, place] of Object.entries(PAGES)) {
               );
               const priority = (await getIssue(issue.key)).priority;
               console.log(
-                `probe-row ${JSON.stringify({ heldReads, key, loadingAtKey, priority, question, repeat, row, surface, words, ...seen })}`
+                `probe-row ${JSON.stringify({ heldReads, key, ...atKey, priority, question, repeat, row, surface, words, ...seen })}`
               );
             } finally {
               await context.close();
