@@ -48,6 +48,7 @@ case "$control" in
   parent-approval|access-bypass) control_case=subset ;;
   live-manager) control_case=unplanned-takeover ;;
   management-fence) control_case=handover ;;
+  omit-shutdown|accept-late-report) control_case=outside-backlog ;;
 esac
 if [[ -n "$control_case" ]]; then
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -75,7 +76,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -396,6 +397,8 @@ if [[ -n "$control" ]]; then
     parent-approval|access-bypass) assertion="$control"; operation=$control ;;
     live-manager) assertion='live-manager'; operation=live-manager ;;
     management-fence) assertion='management-fence'; operation=management-management-fence ;;
+    omit-shutdown) assertion='omit-shutdown: the original process stayed alive without a recorded execution end' ;;
+    accept-late-report) assertion='accept-late-report: the late report changed the current result' ;;
     *) refuse_input "unknown control $control" ;;
   esac
   mkdir "$scratch/control"

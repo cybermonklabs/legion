@@ -127,6 +127,7 @@ type composedOutside struct {
 	architectClients map[string]*http.Client
 	streams          map[*personHandoverRig]*built
 	workerRuntimes   map[*personHandoverRig]*composedWorkerRuntime
+	decorateRuntime  func(*personHandoverRig, *composedWorkerRuntime) runtime.Runtime
 	broker           *ciphertest.Rig
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
@@ -312,6 +313,9 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				rt, err := fakeRuntime(workers, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
 				if err == nil && r == home && f.launchFailure != nil {
 					return composedFailureRuntime{composedWorkerRuntime: workers, failure: f.launchFailure}, nil
+				}
+				if err == nil && f.decorateRuntime != nil {
+					return f.decorateRuntime(r, workers), nil
 				}
 				return rt, err
 			}
