@@ -664,6 +664,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `roster-sessions.json` gives the driver and proxy the same registered and added ids.
      Registered ids include the copied-item authors with the most planned writes.
      Author-bound target pools use those registered authors without changing route rates.
+     A comment's edit and a result's retraction that the day sent on a broker token go out as the item's author.
+     The token then names that session and the person it is tied to, and `stub-broker` answers with them.
      A plan with an empty eligible author pool is refused before load.
      Added ids come from distinct session actors in the copy's events, most recent first.
      A seed can fill a shortfall with generated ids, but a production copy cannot.

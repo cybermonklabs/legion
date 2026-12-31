@@ -23,6 +23,7 @@ type mixTarget struct {
 	replica    int
 	proven     bool
 	others     bool
+	owners     []string
 	version    int64
 	versions   []string
 	attributes map[string]any
@@ -186,8 +187,11 @@ func (p *mixTargetPool) refill(rows []mixTarget) int {
 	return added
 }
 
+// writable tells whether the server takes the spec's write of t. A broker's token speaks for one session, so
+// an authored write presents its author's (mixRequest.author), whom Dispatch refuses while its newest ties name two persons.
 func writable(t mixTarget, spec mixTargetSpec) bool {
-	return (!spec.writerUnproven || !t.proven) && (!spec.personalToken || !t.others) && (!spec.writerBound || spec.anyWriter || t.session == "") &&
+	return (!spec.writerUnproven || !t.proven) && (!spec.personalToken || !t.others) &&
+		(!spec.writerBound || spec.anyWriter || t.session == "" || (spec.authored && len(t.owners) < 2)) &&
 		(t.person == "" || spec.caller == mixPersonKind ||
 			(spec.person != "" && model.CanonicalLogin(t.person) == model.CanonicalLogin(spec.person)))
 }
@@ -523,7 +527,8 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 			where t.id <> all(coalesce($`+strconv.Itoa(len(args)-1)+`::text[], '{}'))),
 		f as (`+families+`)
 		select f.id, f.person, f.session, f.extra, f.proven, exists (select 1 from (select login from public.session_owners
-			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`), f.source, f.replica
+			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`),
+			array(select login from public.session_owners where session_id = f.session order by first_at desc fetch first row with ties), f.source, f.replica
 		from (select f.*, dense_rank() over (order by (f.source = any($1)) desc, md5(f.source), f.source) as o from f) f
 		where f.o <= $2 order by f.o, f.replica, f.person`, args...)
 	if err != nil {
@@ -532,7 +537,7 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 	var out []mixTarget
 	var row mixTarget
 	var extra string
-	_, err = pgx.ForEachRow(rows, []any{&row.id, &row.person, &row.session, &extra, &row.proven, &row.others, &row.source, &row.replica}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&row.id, &row.person, &row.session, &extra, &row.proven, &row.others, &row.owners, &row.source, &row.replica}, func() error {
 		t := row
 		if decode != nil {
 			if err := decode(&t, extra); err != nil {

@@ -32,8 +32,12 @@ type rosterAuthorPlan struct {
 }
 
 func (e *mixEntry) authoredPerSecond() float64 {
-	if !mixTargetSpecs[e.Method+" "+e.Route].authored {
+	mount := e.Method + " " + e.Route
+	if !mixTargetSpecs[mount].authored {
 		return 0
+	}
+	if writtenByItsAuthor(mount) {
+		return e.rates[accesslog.KindSession]
 	}
 	return e.rates[accesslog.KindSession] * (1 - e.sessionCredentials()[accesslog.KindBrokerToken])
 }

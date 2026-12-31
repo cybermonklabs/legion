@@ -316,7 +316,7 @@ func mixWindowAgent(markerNonce string) string {
 }
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
-	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials[req.credentialKey()], userAgent: mixReplayAgent}
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}

@@ -232,11 +232,11 @@ func TestReplayMissingRefusalDoesNotSpendSuccess(t *testing.T) {
 
 func TestReplayMissingAuthorKindStaysUnsent(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
-	if _, err := c.database.Pool.Exec(context.Background(), `update comments set deleted_at = now() where author->>'kind' in ('user', 'person')`); err != nil {
-		t.Fatal(err)
-	}
-	for _, caller := range []string{mixPersonKind, accesslog.KindBrokerToken} {
+	for caller, kinds := range map[string][]string{mixPersonKind: {"user", "person"}, accesslog.KindBrokerToken: {accesslog.KindSession}} {
+		c := writeTargetCopy(t)
+		if _, err := c.database.Pool.Exec(context.Background(), `update comments set deleted_at = now() where author->>'kind' = any($1::text[])`, kinds); err != nil {
+			t.Fatal(err)
+		}
 		route := targetRoute("PATCH /api/v1/comments/{id}", caller, landing)
 		if caller == accesslog.KindBrokerToken {
 			route.CallerKinds = map[string]float64{accesslog.KindSession: 1000}
@@ -468,8 +468,9 @@ func TestReplayBrokerAuthorMismatchKeepsItsWireCredential(t *testing.T) {
 	route = targetRoute("PATCH /api/v1/comments/{id}", accesslog.KindSession, landing)
 	route.Peers.Credentials = map[string]mixCount{accesslog.KindBrokerToken: {Requests: 1000}}
 	_, d = c.drawerFor(t, route)
-	if req, ok := d.draw(rand.New(rand.NewPCG(3, 9))); ok || req.credential != accesslog.KindBrokerToken {
-		t.Fatalf("an unavailable broker author draw changed credential or was sent: %+v, held %t", req, ok)
+	req, ok = d.draw(rand.New(rand.NewPCG(3, 9)))
+	if author := c.value(t, `select author->>'id' from comments where id = $1::uuid`, id); !ok || req.credential != accesslog.KindBrokerToken || req.namedSender(req.body) != author {
+		t.Fatalf("the broker's comment edit was drawn %t as %q under %q, want its author %q under a broker's token", ok, req.namedSender(req.body), req.credential, author)
 	}
 }
 
