@@ -31,7 +31,7 @@ const TURN_START_MS = 2_000
 const WAKE_PAUSE_MS = 1_000
 const WAKES_MAX = 4
 
-const STOPPED_PROMPTS_MS = 500
+const STOPPED_PROMPTS_MS = 0
 
 const OPEN_CARDS_MAX = 8
 
@@ -667,7 +667,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         if (isWithdrawn() || token === undefined) return WITHDRAWN
         const note = { token, door: "note" } as const
         const { saved, ended } = await options.attribute({ ...note, phase: "before-write" })
-        if (!saved && name.token !== token) continue
         if (!saved) return ended === true ? ENDED : UNSAVED
         if (ahead !== appending) continue
         return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
