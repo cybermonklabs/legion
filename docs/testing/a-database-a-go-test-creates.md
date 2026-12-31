@@ -127,7 +127,6 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
-The multi-process target and the live-server targets (`_LIVE_TESTS` in `cmd/dispatch/BUILD.bazel`) set `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
 Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
@@ -185,6 +184,7 @@ Under `storetest.Main`, the first test that asks for a template of the binary's 
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 `cmd/dispatch`'s `TestMain` makes only the `Filled` templates whose tests the whole `-test.run` and `-test.skip` patterns select (`selectedTemplates`), so a target that selects its tests by name pays for no corpus that another target's tests open.
+The choice goes by the test's name alone: a run by hand without `testhooks` makes the template of a test that only a build with that tag holds.
 A shard of `dispatch_test` names only the tests that it skips, so each shard makes the template of every other test, whichever shard runs it.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
@@ -219,7 +219,7 @@ Each store gets a deadline of its own, so setting it changes no other store, tho
 A store that another package's test opens itself, such as a store on the URL that `Empty` or `CopyOf` answers or a `&store.Store{Pool: …}` it builds, takes that test's give-up through `storetest.WithTestDeadline`, and keeps a deployment's bounds where the test has no deadline.
 A store that another package's `OpenFrom` migrate or `Build` opens takes the binary's through `storetest.WithBuildDeadline`.
 Code under test that opens a store of its own, as a command's `run` does, takes the binary's give-up where the package's `TestMain` calls `pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())`, which fills each zero `Deadline` in that process; a binary with no deadline, such as a test binary run as a server, keeps a deployment's bounds.
-`pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
+In a build with the `testhooks` tag, `pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, the two stores' through `pgmigratetest.PanicOnZeroDeadlineCuts`, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
 
 Open's template migrations, search-index builds and index retirement run on one store, which `store.WithLocking` opens under the clock and bounds of `templateLocking`.
 Its transactional and concurrent-index lock waits, including a leftover's concurrent drop, take its lock_timeout to `MainGiveUpAt`; transactional statements and standalone drops take statement_timeout to `CleanupShare` after it unless a migration explicitly declares its own bound.

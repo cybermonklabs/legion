@@ -80,7 +80,7 @@ func ReadCIReceipts(ctx context.Context, pool *store.Pool) (store.CIReceipts, er
 	if read.Serving, err = Serving(ctx, pool); err != nil || !read.Serving {
 		return read, err
 	}
-	err = pool.QueryRow(ctx, awaitedReceiptsQuery, cievidence.CopiesStream, copyPositionKey(cievidence.CopiesStream),
-		copyPositionKey(bus.Stream), copyRetention, setAsideMost).Scan(&read.ReadAt, &read.Oldest, &read.SetAside)
+	err = pool.QueryRow(ctx, awaitedReceiptsQuery, cievidence.CopiesStream, bus.DispatchCICopiesPosition,
+		bus.DispatchCIDurable, copyRetention, setAsideMost).Scan(&read.ReadAt, &read.Oldest, &read.SetAside)
 	return read, err
 }

@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `nativeclient` decides who has a role in one part, from what each answer says and from when its question went
+  out. So a slow or overtaken answer of the role service no longer leaves a role without its mail, nor one held
+  after its program has gone. What a host sees of it:
+  the last `Claim` of a role brings a word of its own, also where the session holds the role already, and
+  `RoleStatus.HeldSince` tells whether the hold is new. `End` lasts as long as its deadline allows, also longer than
+  the library's own time, and a second `End` with a sooner deadline shortens the first. While a claim of its own can
+  still win, `End` asks who has the role, and gives it up or confirms what is owed. A message that cannot be read
+  comes as an item (`Item.Unreadable`), and is refused once the host has answered `Handled`. A message for a delivery
+  mode that the session does not show is refused without a call to the host, unless it is a repeat. `Never` is one
+  value and no longer takes a text, and `NeverRun` refuses an instruction with its case. `WordStill` comes once for a
+  role that gets no page for two minutes, whatever its claims bring. `WordLost`, `WordNotAllowed` and the host's own
+  release end that state as well as `WordMoves` does. A call without an answer goes again after 30 seconds at most,
+  and a claim of the library's own accord after 75 seconds at most, down from more than six minutes. A directory, or
+  another text that only describes the session, is fitted where it is too long or cannot go out, and the session stays
+  present. The delivery probe is the only program with the package, and it holds no role.
+time: 2026-12-29T04:15:00Z
+custom:
+  Issue: INFRA-9024

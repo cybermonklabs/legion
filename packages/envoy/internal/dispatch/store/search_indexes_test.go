@@ -162,7 +162,7 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 		t.Fatalf("the build with %s alone dropped returned %+v, %v; want %+v", passIndex, rebuilt, err, want)
 	}
 	requireSearchIndexesReady(t, store, true, "once "+passIndex+" is built again")
-	dropped := []string{searchIndexesOfThePresent[1].Name, searchIndexesOfThePresent[len(searchIndexesOfThePresent)-1].Name}
+	dropped := []string{"search_items_name_bm25_issue", "search_items_bm25"}
 	for _, name := range dropped {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)
@@ -1382,17 +1382,9 @@ const killedBuildChildEnv, killedBuildIndexEnv = "STORE_KILLED_SEARCH_INDEX_BUIL
 func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	opened := openTestStore(t)
-	config := opened.Pool.Config()
-	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool whose sessions check for their client: %v", err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the checking pool to come back, so the pool closes", pool.Close)
+	store := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
 	})
-	store := &Store{Pool: NewPool(pool), storeSettings: opened.storeSettings}
 	conns, err := store.backgroundBuildConns()
 	if err != nil {
 		t.Fatal(err)

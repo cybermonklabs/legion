@@ -267,15 +267,9 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		return ciGapFinding{}, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
-	copyLane := positionKey == bus.DispatchCICopiesPosition
-	switch {
-	case copyLane:
+	watchLoss := positionKey == bus.DispatchCICopiesPosition
+	if watchLoss {
 		if _, err := cievents.TakeCILane(ctx, tx, writer); err != nil {
-			return ciGapFinding{}, nil, err
-		}
-	case watchLoss:
-		if err := cievents.LockCILane(ctx, tx); err != nil {
 			return ciGapFinding{}, nil, err
 		}
 	}
@@ -326,51 +320,35 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		finding.position.lastAppliedPublishedAt = reading.now
 	}
 	if watchLoss && stored.stored {
-		if copyLane {
-			observed := reading.now
-			if observed.IsZero() {
-				observed = now
+		observed := reading.now
+		if observed.IsZero() {
+			observed = now
+		}
+		if stored.epoch != reading.epoch {
+			finding.recoveryUnknown = "stream_identity_changed"
+		}
+		for _, gap := range finding.gaps {
+			if gap.epoch != reading.epoch || !gap.recoverable() {
+				continue
 			}
-			if stored.epoch != reading.epoch {
-				finding.recoveryUnknown = "stream_identity_changed"
-			}
-			// Each observation that names copies the repair can work gets its own work row, of its
-			// exact extent, timed by the watch's own reading (observed_at), never a publish time.
-			for _, gap := range finding.gaps {
-				if gap.epoch != reading.epoch || !gap.recoverable() {
-					continue
-				}
-				var incomplete string
-				var err error
-				if gap.measured() {
-					incomplete, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
-						stored.lastAppliedSeq, gap.from, gap.boundUnknown, bus.NotificationStreamState{
-							Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
-						})
-				} else {
-					incomplete, err = cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
-						Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: reading.lastSeq,
-						Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
+			var incomplete string
+			var err error
+			if gap.measured() {
+				incomplete, err = cievents.CaptureCILossBound(ctx, tx, positionKey, stored.epoch,
+					stored.lastAppliedSeq, gap.from, gap.boundUnknown, bus.NotificationStreamState{
+						Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
 					})
-				}
-				if err != nil {
-					return ciGapFinding{}, nil, err
-				}
-				if incomplete != "" {
-					finding.incomplete = append(finding.incomplete, ciLossWindow{gap.epoch, gap.firstSeq, gap.lastSeq})
-				}
-			}
-		} else {
-			finding.recoveryUnknown, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
-				stored.lastAppliedSeq, stored.lastAppliedPublishedAt, !stored.publishedKnown, bus.NotificationStreamState{
-					Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+			} else {
+				incomplete, err = cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
+					Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: reading.lastSeq,
+					Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
 				})
+			}
 			if err != nil {
 				return ciGapFinding{}, nil, err
 			}
-			if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
-				finding.incomplete = append(finding.incomplete, ciLossWindow{stored.epoch, stored.lastAppliedSeq + 1, reading.firstSeq - 1})
-				finding.recoveryUnknown = ""
+			if incomplete != "" {
+				finding.incomplete = append(finding.incomplete, ciLossWindow{gap.epoch, gap.firstSeq, gap.lastSeq})
 			}
 		}
 	}
@@ -382,7 +360,7 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	if finding.recreated && stored.epoch != reading.epoch {
 		gapEpochs = append(gapEpochs, stored.epoch)
 	}
-	if copyLane && finding.first {
+	if watchLoss && finding.first {
 		rows, err := tx.Query(ctx, `select distinct stream_epoch from ci_event_gaps where operator_purge and counted_at is null`)
 		if err != nil {
 			return ciGapFinding{}, nil, err

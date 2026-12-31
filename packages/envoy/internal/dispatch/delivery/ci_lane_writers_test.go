@@ -317,7 +317,6 @@ func TestTheCIIntakeRecordsItsWriterBeforeItsFirstFetch(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
 	ctx := t.Context()
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
 	type firstWatch struct {
 		fetches int64
@@ -367,7 +366,6 @@ func TestACIIntakeRefusedByANewerHolderFetchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
 	ctx := t.Context()
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
 	holdLaneForNewerWriter(t, ctx, r.pool, uuid.New())
 	record := readLaneWriterRecord(t, ctx, r.pool)

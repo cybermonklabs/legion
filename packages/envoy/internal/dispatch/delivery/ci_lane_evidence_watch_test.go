@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -560,63 +561,48 @@ func TestAPublishTimeNoApplyWroteIsAnUnknownBound(t *testing.T) {
 	}
 }
 
-// L-1 (design r8 4.12, I9): each lane counts and closes only its own epochs' rows. A quiet watch of
-// the legacy lane counts and closes the row of its stream's epoch and leaves the row of the copy
-// lane's epoch uncounted and open; a quiet watch of the copy lane does the reverse.
-// Mutants: the count over every epoch, as the base's legacy lane (the other lane's row is counted;
-// fails); the close over every epoch (the other lane's row is closed; fails).
 func TestEachLaneCountsAndClosesOnlyItsOwnEpochs(t *testing.T) {
 	t.Parallel()
-	const legacyEpoch, copyEpoch int64 = 1001, 2002
-	for _, tc := range []struct {
-		name       string
-		copy       bool
-		own, other int64
-	}{
-		{"a legacy watch", false, legacyEpoch, copyEpoch},
-		{"a copy watch", true, copyEpoch, legacyEpoch},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := storetest.Open(t).Pool
-			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			legacy := laneObservationsOn(t, pool, bus.DispatchCIDurable, ciStreamReading{epoch: legacyEpoch, consumerCreated: 7,
-				quiet: true, firstSeq: 1, lastSeq: 10, delivered: 10})
-			copies := laneObservationsOn(t, pool, bus.DispatchCICopiesPosition, ciStreamReading{epoch: copyEpoch, consumerCreated: 7,
-				metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 10, ackFloor: 10})
-			legacy.watch(base, time.Time{})
-			copies.watch(base, time.Time{})
-			for _, epoch := range []int64{legacyEpoch, copyEpoch} {
-				legacy.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
-					values ($1, 11, 14, $2, $3, false)`, epoch, base, base.Add(time.Minute))
-			}
-			watch := legacy
-			if tc.copy {
-				watch = copies
-			}
-			_, rows := watch.watch(base.Add(2*time.Minute), time.Time{})
-			if len(rows) != 1 || rows[0].epoch != tc.own || rows[0].count != 4 {
-				t.Errorf("the watch counted %+v, want only its own epoch %d's row, 4 copies", rows, tc.own)
-			}
-			state := func(epoch int64) (counted, closed bool) {
-				t.Helper()
-				if err := pool.QueryRow(t.Context(), `select counted_at is not null, closed_at is not null from ci_event_gaps
-					where stream_epoch = $1`, epoch).Scan(&counted, &closed); err != nil {
-					t.Fatal(err)
-				}
-				return counted, closed
-			}
-			if counted, closed := state(tc.own); !counted || !closed {
-				t.Errorf("the quiet watch left its own epoch %d's row counted %t and closed %t, want both", tc.own, counted, closed)
-			}
-			counted, closed := state(tc.other)
-			if counted {
-				t.Errorf("the watch counted the row of the other lane's epoch %d", tc.other)
-			}
-			if closed {
-				t.Errorf("the watch closed the row of the other lane's epoch %d", tc.other)
-			}
-		})
+	const notificationsEpoch, copyEpoch int64 = 1001, 2002
+	pool := storetest.Open(t).Pool
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	notifications := laneObservationsOn(t, pool, cievidence.NotificationsDurable, ciStreamReading{
+		epoch: notificationsEpoch, consumerCreated: 7, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 10, ackFloor: 10,
+	})
+	copies := laneObservationsOn(t, pool, bus.DispatchCICopiesPosition, ciStreamReading{
+		epoch: copyEpoch, consumerCreated: 7, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 10, ackFloor: 10,
+	})
+	notifications.watch(base, time.Time{})
+	copies.watch(base, time.Time{})
+	for _, epoch := range []int64{notificationsEpoch, copyEpoch} {
+		copies.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
+			values ($1, 11, 14, $2, $3, false)`, epoch, base, base.Add(time.Minute))
+	}
+	state := func(epoch int64) (counted, closed bool) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `select counted_at is not null, closed_at is not null from ci_event_gaps
+			where stream_epoch = $1`, epoch).Scan(&counted, &closed); err != nil {
+			t.Fatal(err)
+		}
+		return counted, closed
+	}
+	if _, rows := notifications.watch(base.Add(time.Minute), time.Time{}); len(rows) != 0 {
+		t.Errorf("the notification watch counted %+v; want no copy gaps", rows)
+	}
+	for _, epoch := range []int64{notificationsEpoch, copyEpoch} {
+		if counted, closed := state(epoch); counted || closed {
+			t.Errorf("the notification watch changed epoch %d: counted %t, closed %t", epoch, counted, closed)
+		}
+	}
+	_, rows := copies.watch(base.Add(2*time.Minute), time.Time{})
+	if len(rows) != 1 || rows[0].epoch != copyEpoch || rows[0].count != 4 {
+		t.Errorf("the copy watch counted %+v, want four copies of epoch %d", rows, copyEpoch)
+	}
+	if counted, closed := state(copyEpoch); !counted || !closed {
+		t.Errorf("the quiet copy watch left its row counted %t and closed %t, want both", counted, closed)
+	}
+	if counted, closed := state(notificationsEpoch); counted || closed {
+		t.Errorf("the copy watch changed the other epoch's row: counted %t, closed %t", counted, closed)
 	}
 }
 
@@ -626,90 +612,81 @@ func TestEachLaneCountsAndClosesOnlyItsOwnEpochs(t *testing.T) {
 // durable's first unacknowledged copy, the alarm adds one unknown-extent event and no copy; a later
 // watch of the same onset after a later fetched checkpoint writes no row and adds nothing; after a
 // quiet watch a new onset is a new episode, +1. A fixture proof of 6..8 then counts its 3 copies and
-// no event, and once 6..8 is covered the alarms of both episodes are released. The legacy lane's
-// alarm has no anchor and the same episodes; a stored row with no reason and no anchor and the same
-// onset is no alarm of that episode and does not suppress a new one.
+// no event, and once 6..8 is covered the alarms of both episodes are released. A stored row of
+// the same onset with no reason counts as the alarm only when it has the same anchor.
 // Mutants: the guessed sequence in the episode's key, r7's (the second watch writes a row and an
 // event; fails); a row with no reason matching any alarm of its onset (the control's alarm is
 // suppressed; fails); an anchored alarm never released (the hold stays; fails).
 func TestAnAgeAlarmIsOneObservationPerEpisode(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		key      string
-		anchored bool
-	}{
-		{"copy lane, anchored", bus.DispatchCICopiesPosition, true},
-		{"legacy lane, unanchored", bus.DispatchCIDurable, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			reading := ciStreamReading{epoch: 1, consumerCreated: 7, quiet: true, firstSeq: 1, lastSeq: 9, maxAge: time.Hour}
-			if tc.anchored {
-				reading.metadataOnly, reading.ackFloor = true, 5
-			} else {
-				reading.delivered = 5
-			}
-			l := newLaneObservations(t, tc.key, reading)
-			l.watch(base, time.Time{})
-			events := func(step string, counted []ciGap, want int) {
-				t.Helper()
-				if copies, unknown := countedAdds(counted); copies != 0 || unknown != want {
-					t.Errorf("%s added %d copies and %d unknown-extent events, want 0 and %d", step, copies, unknown, want)
-				}
-			}
-			l.reading.quiet = false
-			first := base.Add(2 * time.Hour)
-			_, counted := l.watch(first, time.Time{})
-			events("the first watch past MaxAge", counted, 1)
-			if err := recordCIFetch(t.Context(), l.pool, tc.key, 1, 7, first, first); err != nil {
-				t.Fatalf("record a later fetched checkpoint: %v", err)
-			}
-			_, counted = l.watch(first.Add(time.Minute), time.Time{})
-			events("a watch of the same onset after a later fetched checkpoint", counted, 0)
-			l.reading.quiet = true
-			quietAt := first.Add(2 * time.Minute)
-			_, counted = l.watch(quietAt, time.Time{})
-			events("the quiet watch", counted, 0)
-			l.reading.quiet = false
-			second := quietAt.Add(2 * time.Hour)
-			_, counted = l.watch(second, time.Time{})
-			events("the first watch past MaxAge of a new onset", counted, 1)
-			var alarms, anchored int
-			if err := l.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where unapplied_from = 6) from ci_event_gaps
-				where reason = 'oldest_uncommitted'`).Scan(&alarms, &anchored); err != nil {
-				t.Fatal(err)
-			}
-			if want := map[bool]int{true: 2, false: 0}[tc.anchored]; alarms != 2 || anchored != want {
-				t.Errorf("the two episodes stored %d alarm rows, %d anchored at copy 6; want 2 rows, %d anchored", alarms, anchored, want)
-			}
-			if tc.anchored {
-				proofAt := second.Add(time.Minute)
-				l.insertProof(1, 6, 8, base, proofAt)
-				_, counted = l.watch(proofAt.Add(time.Minute), time.Time{})
-				if copies, unknown := countedAdds(counted); copies != 3 || unknown != 0 || len(counted) != 1 || !counted[0].proved {
-					t.Errorf("the proof 6..8 counted %+v (%d copies, %d unknown-extent events), want one proved row of 3 copies", counted, copies, unknown)
-				}
-				if end := l.hold(); end == nil {
-					t.Fatal("control: before coverage nothing holds the lane, want the alarms and the proof")
-				}
-				l.cover(1, 6, 8, base, proofAt.Add(2*time.Minute))
-				if end := l.hold(); end != nil {
-					t.Errorf("under coverage of the proof 6..8, which names both alarms' anchor 6, the lane hold is %s; want none", end)
-				}
-				return
-			}
-			l.reading.quiet = true
-			onset := second.Add(time.Minute)
-			_, counted = l.watch(onset, time.Time{})
-			events("the second quiet watch", counted, 0)
-			l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, counted_at) values (1, 8, 8, $1, $1, $1)`, onset)
-			l.reading.quiet = false
-			_, counted = l.watch(onset.Add(2*time.Hour), time.Time{})
-			events("the alarm of an onset a stored row with no reason and no anchor shares", counted, 1)
-		})
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const position = bus.DispatchCICopiesPosition
+	l := newLaneObservations(t, position, ciStreamReading{
+		epoch: 1, consumerCreated: 7, quiet: true, firstSeq: 1, lastSeq: 9, maxAge: time.Hour, metadataOnly: true, ackFloor: 5,
+	})
+	l.watch(base, time.Time{})
+	events := func(step string, counted []ciGap, want int) {
+		t.Helper()
+		if copies, unknown := countedAdds(counted); copies != 0 || unknown != want {
+			t.Errorf("%s added %d copies and %d unknown-extent events, want 0 and %d", step, copies, unknown, want)
+		}
 	}
+	l.reading.quiet = false
+	first := base.Add(2 * time.Hour)
+	_, counted := l.watch(first, time.Time{})
+	events("the first watch past MaxAge", counted, 1)
+	if err := recordCIFetch(t.Context(), l.pool, position, 1, 7, first, first); err != nil {
+		t.Fatalf("record a later fetched checkpoint: %v", err)
+	}
+	_, counted = l.watch(first.Add(time.Minute), time.Time{})
+	events("a watch of the same onset after a later fetched checkpoint", counted, 0)
+	l.reading.quiet = true
+	quietAt := first.Add(2 * time.Minute)
+	_, counted = l.watch(quietAt, time.Time{})
+	events("the quiet watch", counted, 0)
+	l.reading.quiet = false
+	second := quietAt.Add(2 * time.Hour)
+	_, counted = l.watch(second, time.Time{})
+	events("the first watch past MaxAge of a new onset", counted, 1)
+	var alarms, anchored int
+	if err := l.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where unapplied_from = 6) from ci_event_gaps
+		where reason = 'oldest_uncommitted'`).Scan(&alarms, &anchored); err != nil {
+		t.Fatal(err)
+	}
+	if alarms != 2 || anchored != 2 {
+		t.Errorf("the two episodes stored %d alarm rows, %d anchored at copy 6; want 2 rows, both anchored", alarms, anchored)
+	}
+	proofAt := second.Add(time.Minute)
+	l.insertProof(1, 6, 8, base, proofAt)
+	_, counted = l.watch(proofAt.Add(time.Minute), time.Time{})
+	if copies, unknown := countedAdds(counted); copies != 3 || unknown != 0 || len(counted) != 1 || !counted[0].proved {
+		t.Errorf("the proof 6..8 counted %+v (%d copies, %d unknown-extent events), want one proved row of 3 copies", counted, copies, unknown)
+	}
+	if end := l.hold(); end == nil {
+		t.Fatal("control: before coverage nothing holds the lane, want the alarms and the proof")
+	}
+	l.cover(1, 6, 8, base, proofAt.Add(2*time.Minute))
+	if end := l.hold(); end != nil {
+		t.Errorf("under coverage of the proof 6..8, which names both alarms' anchor 6, the lane hold is %s; want none", end)
+	}
+	l.reading.quiet = true
+	onset := proofAt.Add(3 * time.Minute)
+	_, counted = l.watch(onset, time.Time{})
+	events("the second quiet watch", counted, 0)
+	l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, counted_at, unmeasured)
+		values (1, 8, 8, $1, $1, $1, true)`, onset)
+	l.reading.quiet = false
+	_, counted = l.watch(onset.Add(2*time.Hour), time.Time{})
+	events("the alarm of an onset an unanchored stored row shares", counted, 1)
+	l.reading.quiet = true
+	anchoredOnset := onset.Add(3 * time.Hour)
+	_, counted = l.watch(anchoredOnset, time.Time{})
+	events("the third quiet watch", counted, 0)
+	l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, counted_at, unmeasured, unapplied_from)
+		values (1, 8, 8, $1, $1, $1, true, 6)`, anchoredOnset)
+	l.reading.quiet = false
+	_, counted = l.watch(anchoredOnset.Add(2*time.Hour), time.Time{})
+	events("the alarm of an onset and anchor a stored row shares", counted, 0)
 }
 
 // Retained copy, false metadata (design r8 4.6, N7): a metadata reading can name copies that were not
