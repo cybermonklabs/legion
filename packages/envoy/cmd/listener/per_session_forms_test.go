@@ -134,6 +134,10 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 		t.Helper()
 		item := listenerTestEnvelope(topic, contracts.AgentSendDedupeKey(replaced, id.New()))
 		item.Source = source
+		if source == "dispatch" {
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			item = item.ForBroker()
+		}
 		msg := natsgo.NewMsg(subject)
 		msg.Data = marshalListenerEnvelope(t, item)
 		if subject == wake {
