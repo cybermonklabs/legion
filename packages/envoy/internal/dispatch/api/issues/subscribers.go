@@ -33,6 +33,7 @@ func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	core.SortNewestHeartbeatFirst(subscribers)
 	core.WriteJSON(w, http.StatusOK, subscribers)
 }
 

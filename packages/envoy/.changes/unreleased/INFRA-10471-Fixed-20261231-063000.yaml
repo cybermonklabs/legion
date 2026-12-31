@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A reader of a paged `/api/v2` list of followers no longer loses rows when a session's heartbeat
+  moves between two pages: `GET /api/v2/issues/{key}/subscribers` and
+  `GET /api/v2/artifacts/{id}/subscribers` list the sessions in the order of their ids, no longer
+  the newest heartbeat first.
+time: 2026-12-31T06:30:00Z
+custom:
+  Issue: INFRA-10471

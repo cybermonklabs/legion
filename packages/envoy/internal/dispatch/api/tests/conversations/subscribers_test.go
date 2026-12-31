@@ -509,6 +509,15 @@ func unsubscribePlaces(key string, document model.Artifact) []unsubscribePlace {
 	return places
 }
 
+func (place unsubscribePlace) ordered(newestFirst []core.SubscriberForTest) []core.SubscriberForTest {
+	if strings.HasPrefix(place.path, "/api/v1/") {
+		return newestFirst
+	}
+	return slices.SortedFunc(slices.Values(newestFirst), func(left, right core.SubscriberForTest) int {
+		return strings.Compare(left.SessionID, right.SessionID)
+	})
+}
+
 func (rig unsubscribeRig) Follow(session string, topics ...string) {
 	rig.listener.Mu.Lock()
 	defer rig.listener.Mu.Unlock()
@@ -722,13 +731,13 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 			registered.Title, registered.State, registered.Live = "Private plan", envoy.StateLive, true
 			stopped.Title, stopped.State = "Private report", envoy.StateStopped
 			seen.Title, seen.State, seen.Live = "Public plan", envoy.StateLive, true
-			if rows, want := rig.rowsAs(t, place, "alice"), []core.SubscriberForTest{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
+			if rows, want := rig.rowsAs(t, place, "alice"), place.ordered([]core.SubscriberForTest{following, leaving, registered, stopped, seen}); !reflect.DeepEqual(rows, want) {
 				t.Errorf("a member of the private project reads %+v, want %+v", rows, want)
 			}
 			asked := newest.UnixMilli()
-			hidden := []core.SubscriberForTest{
+			hidden := place.ordered([]core.SubscriberForTest{
 				listed("ses_leaving", asked, true), row("ses_registered", asked), row("ses_stopped", asked), seen, listed("ses_following", 0, false),
-			}
+			})
 			if rows := rig.rowsAs(t, place, "bob"); !reflect.DeepEqual(rows, hidden) {
 				t.Errorf("a reader outside the private project reads %+v, want %+v", rows, hidden)
 			}
@@ -1316,7 +1325,8 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 		if len(rows) != 4 || len(reads) != 0 {
 			t.Fatalf("%s with no open request: rows %+v and registry reads %v, want four rows and no read", place.name, rows, reads)
 		}
-		if both := rows[3]; both.SessionID != "ses_both" || !both.Removable || both.UnsubscribeRequested || both.Via != place.broader {
+		both := slices.DeleteFunc(rows, func(row core.SubscriberForTest) bool { return row.SessionID != "ses_both" })
+		if len(both) != 1 || !both[0].Removable || both[0].UnsubscribeRequested || both[0].Via != place.broader {
 			t.Fatalf("%s: the row of a session that follows the place and all of its project = %+v, want it removable, via %s", place.name, both, place.broader)
 		}
 		if want := [][]string{listed}; !reflect.DeepEqual(named, want) {
@@ -1348,7 +1358,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 			wide.Via = place.broader
 			both := live("ses_both", "Both", 100, place.topic, place.broader)
 			both.Via = place.broader
-			want := []core.SubscriberForTest{
+			want := place.ordered([]core.SubscriberForTest{
 				follower,
 				live("ses_working", "Working", 500, place.topic, place.second),
 				live("ses_listed", "Listed", 400, place.topic),
@@ -1362,7 +1372,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 				},
 				wide,
 				both,
-			}
+			})
 			rows, reads, named := readsOf(t, place)
 			if !reflect.DeepEqual(rows, want) {
 				t.Fatalf("subscribers = %+v, want %+v", rows, want)
@@ -2484,5 +2494,50 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 					apitest.DecodeBody[[]map[string]json.RawMessage](t, resp))
 			}
 		})
+	}
+}
+
+func TestAPagedSubscriberListAnswersEachSessionOnceWhileHeartbeatsMove(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	sessions := []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"}
+	heartbeat := int64(0)
+	var newestFirst []string
+	beat := func(session string) {
+		heartbeat++
+		newestFirst = slices.Insert(slices.DeleteFunc(newestFirst, func(held string) bool { return held == session }), 0, session)
+		rig.listener.Mu.Lock()
+		rig.listener.Sessions = slices.DeleteFunc(rig.listener.Sessions, func(held map[string]any) bool { return held["session_id"] == session })
+		rig.listener.Mu.Unlock()
+		rig.register(session, session, heartbeat)
+	}
+	for _, session := range sessions {
+		rig.Follow(session, rig.places[0].topic, rig.places[1].topic)
+		beat(session)
+	}
+	listed := func(place unsubscribePlace, query string) []string {
+		t.Helper()
+		place.path += query
+		var ids []string
+		for _, row := range rig.Rows(t, place) {
+			ids = append(ids, row.SessionID)
+		}
+		return ids
+	}
+	for _, place := range rig.places {
+		if strings.HasPrefix(place.path, "/api/v1/") {
+			if whole := listed(place, ""); !slices.Equal(whole, newestFirst) {
+				t.Errorf("the %s list holds %v, want the newest heartbeat first: %v", place.name, whole, newestFirst)
+			}
+			continue
+		}
+		var read []string
+		for offset := 0; offset < len(sessions); offset += 2 {
+			read = append(read, listed(place, fmt.Sprintf("?limit=2&offset=%d", offset))...)
+			beat(newestFirst[len(newestFirst)-1])
+		}
+		if !slices.Equal(read, sessions) {
+			t.Errorf("the pages of the %s list, with a heartbeat after each, hold %v, want each session once by its id: %v", place.name, read, sessions)
+		}
 	}
 }

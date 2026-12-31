@@ -135,12 +135,12 @@ func readSubscribersGolden(t *testing.T) map[string]subscriberAnswer {
 }
 
 // The four subscriber lists (v1 and v2, issue and document) and the removals that are refused
-// answer, status and body byte for byte, as the routes answered at the base of their move onto the
-// listener's filtered reads, over one set of listener records served with the filters on
-// (subscriberRecords): a session that follows only every issue of the project is listed by the
-// issue routes and by no document route, an issue whose stored project differs from its key's is
-// read through its stored project's form, and each removal is requested, refused or not found. A
-// requested removal answers 202 with its request's write recipients.
+// answer, status and body byte for byte, as subscribersGolden holds, over one set of listener
+// records served with the filters on (subscriberRecords): a v1 list gives the newest heartbeat
+// first and a v2 list goes by session id, a session that follows only every issue of the project is
+// listed by the issue routes and by no document route, an issue whose stored project differs from
+// its key's is read through its stored project's form, and each removal is requested, refused or not
+// found. A requested removal answers 202 with its request's write recipients.
 func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	t.Parallel()
 	records := newSubscriberRecords(t)

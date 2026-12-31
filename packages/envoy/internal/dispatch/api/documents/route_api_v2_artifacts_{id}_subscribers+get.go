@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/subscribers"),
 		Description: "The sessions subscribed to a project document's topics, and each session with an open unsubscribe " +
-			"request on the document that Envoy still knows, newest heartbeat first, for every " +
+			"request on the document that Envoy still knows, in the order of session_id, compared byte by byte, for every " +
 			"authenticated caller that sees the document's project: unsubscribe_requested true only for a session with " +
 			"such a request, removable false where only a broader topic matches and no such request is open, and via the " +
 			"first broader topic that matches, also beside one of the document's own. A session the caller may not see " +

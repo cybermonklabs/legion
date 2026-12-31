@@ -143,7 +143,7 @@ func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Ow
 		s.WriteEnvoyError(w, r, err)
 		return nil, false
 	}
-	sortSubscribers(subscribers)
+	slices.SortFunc(subscribers, func(left, right Subscriber) int { return strings.Compare(left.SessionID, right.SessionID) })
 	return subscribers, true
 }
 
@@ -167,7 +167,7 @@ func bareUnseenSubscribers(ctx context.Context, subscribers []Subscriber, visibl
 	return nil
 }
 
-func sortSubscribers(subscribers []Subscriber) {
+func SortNewestHeartbeatFirst(subscribers []Subscriber) {
 	slices.SortFunc(subscribers, func(left, right Subscriber) int {
 		return cmp.Or(cmp.Compare(right.LastSeen, left.LastSeen), cmp.Compare(left.SessionID, right.SessionID))
 	})
