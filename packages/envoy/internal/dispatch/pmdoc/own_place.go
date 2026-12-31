@@ -50,7 +50,8 @@ type PlacePart struct {
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
-// the named block where that holds the stretch. An end of a stretch that has no mark cuts no word in two.
+// the named block where that holds the stretch. An end of a stretch that has no mark is the end of a word, where sky-high
+// and it's are one word each: up to the next white space, no letter and no digit goes on from it.
 type PlaceFinder struct {
 	text   *QuoteFinder
 	marks  map[MarkRef][]MarkFound
@@ -665,18 +666,26 @@ func (f *QuoteFinder) clearStretches(quote string, pieces []markedPart) ([]clear
 }
 
 func (f *QuoteFinder) cutsAWord(stretch clearStretch, pieces []markedPart) bool {
-	return stretch.From < pieces[stretch.first].From && f.insideAWord(stretch.From) ||
-		pieces[stretch.last].To < stretch.To && f.insideAWord(stretch.To)
+	return stretch.From < pieces[stretch.first].From && f.wordGoesOn(stretch.From, -1) ||
+		pieces[stretch.last].To < stretch.To && f.wordGoesOn(stretch.To, 1)
 }
 
-func (f *QuoteFinder) insideAWord(position int) bool {
+func (f *QuoteFinder) wordGoesOn(position, step int) bool {
 	units := f.text.units16()
 	at, _ := slices.BinarySearch(f.text.positions, position)
-	if at == 0 || at == len(units) {
-		return false
+	if step < 0 {
+		at--
 	}
-	before, after := utf16.Decode(units[max(at-2, 0):at]), utf16.Decode(units[at:min(at+2, len(units))])
-	return isWordRune(before[len(before)-1]) && isWordRune(after[0])
+	for ; 0 <= at && at < len(units) && !unicode.IsSpace(rune(units[at])); at += step {
+		char := rune(units[at])
+		if utf16.IsSurrogate(char) && at+1 < len(units) {
+			char = utf16.DecodeRune(char, rune(units[at+1]))
+		}
+		if isWordRune(char) || unicode.IsMark(char) {
+			return true
+		}
+	}
+	return false
 }
 
 type placeText struct {

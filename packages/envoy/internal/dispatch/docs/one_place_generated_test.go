@@ -30,6 +30,12 @@ func TestOnePersonsEditsLeaveTheCommentOnItsOwnWords(t *testing.T) {
 		{"words of the quote beside it, seed", func(t *testing.T) *onePlaceDocument {
 			return newOnePlaceDocument(t, service, "Intro.\n\ntrueblue blue sky skyline.\n\nTail.\n", "blue sky", onePlaceOpenComment)
 		}, onePersonFault},
+		{"words of the quote before and after a hyphen, seed", func(t *testing.T) *onePlaceDocument {
+			return newOnePlaceDocument(t, service, "Intro.\n\nsky-blue blue sky sky-high.\n\nTail.\n", "blue sky", onePlaceOpenComment)
+		}, onePersonFault},
+		{"words of the quote in a path and a short form, seed", func(t *testing.T) *onePlaceDocument {
+			return newOnePlaceDocument(t, service, "Intro.\n\ndocs/blue blue sky sky's.\n\nTail.\n", "blue sky", onePlaceOpenComment)
+		}, onePersonFault},
 		{"words of the quote in the paragraphs beside it, seed", func(t *testing.T) *onePlaceDocument {
 			return newOnePlaceDocument(t, service, "Intro.\n\nrisky blue\n\nblue sky\n\nskyline report.\n\nTail.\n", "blue sky", onePlaceOpenComment)
 		}, onePersonFault},
@@ -242,7 +248,7 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 }
 
 func quoteAsWords(quote string) *regexp.Regexp {
-	return regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(quote) + `($|[^\pL\pN])`)
+	return regexp.MustCompile(`(^|\s)[^\pL\pM\pN\s]*` + regexp.QuoteMeta(quote) + `[^\pL\pM\pN\s]*($|\s)`)
 }
 
 func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string {

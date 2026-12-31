@@ -215,6 +215,17 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 			want: "own:trueblue [sky] end", reads: "sky"},
 		{name: "the last letter lost the mark, a letter of two units after it", text: "own:A [blue s]k\U00010400", quote: "blue sk", block: "own",
 			want: "own:A [blue s]k\U00010400", reads: "blue s"},
+		{name: "the last word deleted, a compound with a hyphen after it", text: "own:A [blue] sky-high tower.", quote: "blue sky", block: "own", want: "own:A [blue] sky-high tower.", reads: "blue"},
+		{name: "the last word deleted, a short form after it", text: "own:Please [fix] it's broken.", quote: "fix it", block: "own", want: "own:Please [fix] it's broken.", reads: "fix"},
+		{name: "the last word deleted, a short form with a typographic apostrophe after it", text: "own:Please [fix] it\u2019s broken.", quote: "fix it", block: "own", want: "own:Please [fix] it\u2019s broken.", reads: "fix"},
+		{name: "the last word deleted, a name with an underscore after it", text: "own:See [the] build_id here.", quote: "the build", block: "own", want: "own:See [the] build_id here.", reads: "the"},
+		{name: "the last word deleted, a path after it", text: "own:See [the] docs/site here.", quote: "the docs", block: "own", want: "own:See [the] docs/site here.", reads: "the"},
+		{name: "the last word deleted, a file name after it", text: "own:See [the] plan.md here.", quote: "the plan", block: "own", want: "own:See [the] plan.md here.", reads: "the"},
+		{name: "the last word deleted, its letters with an accent of their own after it", text: "own:See [the] cafe\u0301 here.", quote: "the cafe", block: "own", want: "own:See [the] cafe\u0301 here.", reads: "the"},
+		{name: "the first word deleted, a compound with a hyphen before it", text: "own:A sky-blue [sea] here.", quote: "blue sea", block: "own", want: "own:A sky-blue [sea] here.", reads: "sea"},
+		{name: "the last word lost the mark, a full stop after it", text: "own:A [blue] sky.", quote: "blue sky", block: "own", want: "own:A [blue sky].", reads: "blue sky"},
+		{name: "both words in brackets, the last one lost the mark", text: "own:(A [blue] sky) here", quote: "blue sky", block: "own", want: "own:(A [blue sky]) here", reads: "blue sky"},
+		{name: "the first word lost the mark, a quotation mark before it", text: "own:\"blue [sky]\" here", quote: "blue sky", block: "own", want: "own:\"[blue sky]\" here", reads: "blue sky"},
 		{name: "a mark that begins and ends inside a word", text: "own:sky[blue s]k[y]line", quote: "blue sky", block: "own",
 			want: "own:sky[blue sky]line", reads: "blue sky"},
 		{name: "the named quote holds the place in one of its paragraphs", text: "red:[blue]|x:x|own>a:the [blue]|own>b:the", quote: "blue", block: "own",
@@ -243,6 +254,16 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 				t.Errorf("the place has the attributes of the mark %q", id)
 			}
 		})
+	}
+}
+
+func TestAPlaceEndsBeforeAHardLineBreak(t *testing.T) {
+	t.Parallel()
+	plain := func(text string) *Node { return &Node{Type: "text", Text: text} }
+	marked := &Node{Type: "text", Text: "blue", Marks: []Mark{placeMark}}
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{marked, plain(" sky"), {Type: "hardbreak"}, plain("high")}}}}
+	if place, found := findPlace(t, doc, "blue sky", ""); !found || place.Quote != "blue sky" || place.Range != (Range{From: 1, To: 9}) {
+		t.Errorf("the place is %+v, found %t, want the words before the line break", place, found)
 	}
 }
 
