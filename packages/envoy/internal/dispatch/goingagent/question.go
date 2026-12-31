@@ -53,12 +53,18 @@ func (w *Work) answerFirst(ctx context.Context) (bool, error) {
 }
 
 func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
-	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown}
+	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level}
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
+		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words})
 	}
 	if page := w.run.Page; page != nil {
 		request.Issue, request.Project, request.Path = page.Issue, page.Project, page.Path
+		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
+	}
+	if w.a.Catalogue != nil {
+		request.Reads = changeplan.QuestionReads(*w.a.Catalogue, asked)
 	}
 	if _, err := question.Answer(ctx, questionWork{w}, request); err != nil {
 		var fault going.ProseFault

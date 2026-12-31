@@ -35,6 +35,7 @@ const (
 	fillProse
 	fillRecord
 	fillPerson
+	fillWords
 )
 
 var (
@@ -66,7 +67,8 @@ type field struct {
 
 type filler struct {
 	ctx       context.Context
-	source    Source
+	source    reader
+	writes    Source
 	catalogue goingapi.Catalogue
 	operation goingapi.Operation
 	request   Request
@@ -80,6 +82,10 @@ type filler struct {
 	issues    map[string]*Issue
 	projects  []string
 	people    []Person
+	read      bool
+	optional  bool
+	known     func(collection, member string) map[string]string
+	left      []string
 }
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
@@ -91,12 +97,15 @@ func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalo
 	if err != nil {
 		return agentwire.PlanChange{}, "", err
 	}
-	f := &filler{ctx: ctx, source: source, catalogue: catalogue, operation: operation, request: request, said: said, latest: latest, page: page,
+	f := &filler{ctx: ctx, source: source, writes: source, catalogue: catalogue, operation: operation, request: request, said: said, latest: latest, page: page,
 		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]string{}, body: map[string]any{}, issues: map[string]*Issue{}}
-	return f.fill()
+	if err := f.fill(); err != nil {
+		return agentwire.PlanChange{}, "", err
+	}
+	return f.change()
 }
 
-func (f *filler) fill() (agentwire.PlanChange, string, error) {
+func (f *filler) fill() error {
 	maps.Copy(f.body, f.operation.Picks)
 	fields := f.fields()
 	slots := f.pathSlots()
@@ -106,7 +115,7 @@ func (f *filler) fill() (agentwire.PlanChange, string, error) {
 		}
 	}
 	if err := f.offer(slots, fields); err != nil {
-		return agentwire.PlanChange{}, "", err
+		return err
 	}
 	questions := map[string]agentloop.Question{}
 	for _, s := range slots {
@@ -119,7 +128,7 @@ func (f *filler) fill() (agentwire.PlanChange, string, error) {
 	}
 	found, err := f.decide(questions)
 	if err != nil {
-		return agentwire.PlanChange{}, "", err
+		return err
 	}
 	touched := func(field field) bool { return field.required || found.yes("touch:"+field.key()) }
 	for at := range slots {
@@ -131,25 +140,37 @@ func (f *filler) fill() (agentwire.PlanChange, string, error) {
 		}
 	}
 	if err := f.readRecords(slots); err != nil {
-		return agentwire.PlanChange{}, "", err
+		return err
 	}
 	var prose []field
 	for _, field := range fields {
 		if !touched(field) {
 			continue
 		}
-		if field.kind == fillProse {
+		if field.kind == fillProse && !f.read {
 			prose = append(prose, field)
 			continue
 		}
 		if err := f.settleField(field, found); err != nil {
-			return agentwire.PlanChange{}, "", err
+			return err
 		}
 	}
-	if err := f.write(prose); err != nil {
-		return agentwire.PlanChange{}, "", err
+	return f.write(prose)
+}
+
+func (f *filler) note(label string) error {
+	if f.writes == nil {
+		return nil
 	}
-	return f.change()
+	return f.writes.Note(f.ctx, label)
+}
+
+func (f *filler) leave(label string) error {
+	if f.writes == nil {
+		f.left = append(f.left, label)
+		return nil
+	}
+	return f.writes.Note(f.ctx, label)
 }
 
 func (f *filler) says() string {
@@ -287,6 +308,8 @@ func (f *filler) kindOf(name string, schema map[string]any) (fillKind, map[strin
 		return fillPerson, schema, nil
 	case listed || format == "uuid":
 		return fillRecord, schema, nil
+	case f.read:
+		return fillWords, schema, nil
 	case format != "" || patterned:
 		return fillOther, schema, nil
 	}
@@ -459,6 +482,11 @@ func (f *filler) offer(slots []slot, fields []field) error {
 				s.options[value] = value + ", which `request` names"
 			}
 		}
+		for value, label := range f.knownOf(*s) {
+			if _, held := s.options[value]; !held {
+				s.options[value] = value + ": " + label + ", which the reads so far hold"
+			}
+		}
 		if s.noun == "issue" {
 			if err := f.describeIssues(s); err != nil {
 				return err
@@ -471,6 +499,14 @@ func (f *filler) offer(slots []slot, fields []field) error {
 		}
 	}
 	return nil
+}
+
+func (f *filler) knownOf(s slot) map[string]string {
+	collection := s.list[strings.LastIndex(s.list, "/")+1:]
+	if f.known == nil || collection == "" || strings.HasPrefix(collection, "{") {
+		return nil
+	}
+	return f.known(collection, cmp.Or(s.item, s.name))
 }
 
 func (f *filler) named(s *slot) ([]string, error) {
@@ -536,7 +572,7 @@ func (f *filler) issue(key string) (*Issue, bool, error) {
 		return nil, false, err
 	}
 	f.issues[key] = &issue
-	return &issue, true, f.source.Note(f.ctx, "Read "+key)
+	return &issue, true, f.note("Read " + key)
 }
 
 func (f *filler) offerValues(field *field) error {
@@ -562,6 +598,12 @@ func (f *filler) offerValues(field *field) error {
 				field.options[person.Email] += ", the person who wrote `request` (me, myself, I)"
 			}
 			field.values[person.Email] = person.Email
+		}
+	case fillWords:
+		field.options, field.values = map[string]string{}, map[string]any{}
+		for value, meaning := range f.wordsSaid(field.schema) {
+			field.options[value] = meaning
+			field.values[value] = value
 		}
 	}
 	return nil
@@ -602,6 +644,9 @@ func (f *filler) fieldQuestions(field field) map[string]agentloop.Question {
 	if said, held := field.schema["description"].(string); held && said != "" {
 		detail = " (" + said + ")"
 	}
+	if !field.required && f.read && (!f.optional || codeSet(field) || field.kind != fillChoice && field.kind != fillFlag && field.kind != fillRecord && len(field.options) == 0) {
+		return questions
+	}
 	if !field.required {
 		questions["touch:"+field.key()] = noul("%sThe assistant is to make this call: %s Does `request` give, or ask for, a value of its %s `%s`%s? Answer no when it says nothing of it.",
 			askedOn, write, field.words(), field.name, detail)
@@ -619,6 +664,13 @@ func (f *filler) fieldQuestions(field field) map[string]agentloop.Question {
 		}
 		options := with(maps.Clone(field.options), none, "None of these: `request` gives no value of it.")
 		questions[id] = choice(options, "%sThe assistant is to make this call: %s Which of these does `request` give as its %s `%s`%s, exactly?",
+			askedOn, write, field.words(), field.name, detail)
+	case fillWords:
+		if len(field.options) == 0 {
+			break
+		}
+		options := with(maps.Clone(field.options), none, "None of these: `request` means no value of it.")
+		questions[id] = choice(options, "%sThe assistant is to make this call: %s Which of these values does `request` mean for its %s `%s`%s?",
 			askedOn, write, field.words(), field.name, detail)
 	}
 	return questions
@@ -686,7 +738,7 @@ func (f *filler) readRecords(slots []slot) error {
 		switch {
 		case !s.wanted || f.settled(s):
 		case !s.required:
-			if err := f.source.Note(f.ctx, "Left out: the "+memberWords(s.name)+" of “"+f.operation.Says()+"”, as I could not tell which "+s.noun); err != nil {
+			if err := f.leave("Left out: the " + memberWords(s.name) + " of “" + f.operation.Says() + "”, as I could not tell which " + s.noun); err != nil {
 				return err
 			}
 		case len(s.unfound) != 0:
@@ -755,9 +807,15 @@ func (f *filler) records(s slot) (map[string]string, error) {
 		_, formatted := member["format"]
 		return !idMember(name) && !enumerated && !constant && !patterned && !formatted
 	}))}
+	if f.read {
+		labels = append(labels, "title", "name", "label", "slug", "question", "body")
+	}
 	options := map[string]string{}
 	for _, item := range recordsOf(raw) {
 		value := firstText(item, keys)
+		if value == "" && f.read {
+			value = firstNumber(item, keys)
+		}
 		if value == "" {
 			continue
 		}
@@ -770,7 +828,7 @@ func (f *filler) records(s slot) (map[string]string, error) {
 			break
 		}
 	}
-	return options, f.source.Note(f.ctx, "Read "+path)
+	return options, f.note("Read " + path)
 }
 
 func (f *filler) escapedPath() map[string]string {
@@ -854,7 +912,7 @@ func (f *filler) settleField(field field, found answers) error {
 		if field.required {
 			return ask("I cannot fill the %s that “%s” takes yet. Make this change on its page.", memberWords(field.name), f.operation.Says())
 		}
-		return f.source.Note(f.ctx, "Left out: the "+memberWords(field.name)+" of “"+f.operation.Says()+"”, which I cannot fill yet")
+		return f.leave("Left out: the " + memberWords(field.name) + " of “" + f.operation.Says() + "”, which I cannot fill yet")
 	}
 	answer := found[id]
 	if value, held := field.values[answer.Choice]; held && chosenLikelihood(answer) > likely {
@@ -888,7 +946,7 @@ func (f *filler) write(prose []field) error {
 		values["query:"+name] = value
 	}
 	input := map[string]any{"request": f.request.Words, "page": f.page.Words(), "write": f.operation.Description, "values": values, "members": members}
-	text, err := f.source.Write(f.ctx, fillRules, string(encoded(input)))
+	text, err := f.writes.Write(f.ctx, fillRules, string(encoded(input)))
 	if err != nil {
 		return err
 	}
@@ -912,26 +970,38 @@ func (f *filler) write(prose []field) error {
 	if len(wrote) == 0 {
 		return nil
 	}
-	return f.source.Note(f.ctx, "Wrote "+listed(wrote))
+	return f.note("Wrote " + listed(wrote))
 }
 
-func (f *filler) change() (agentwire.PlanChange, string, error) {
+func (f *filler) call() (goingapi.Call, error) {
 	path, err := goingapi.Path(f.operation.Pattern, f.escapedPath())
 	if err != nil {
-		return agentwire.PlanChange{}, "", err
+		return goingapi.Call{}, err
 	}
 	call := goingapi.Call{Method: f.operation.Method, Path: path}
-	arguments := map[string]any{"method": call.Method, "path": call.Path}
 	if len(f.query) != 0 {
 		call.Query = f.query
-		arguments["query"] = f.query
 	}
 	if len(f.operation.Body) != 0 && (len(f.body) != 0 || f.operation.BodyRequired) {
 		call.Body = f.body
-		arguments["body"] = f.body
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
-		return agentwire.PlanChange{}, "", ask("I could not make “%s” from your words: %s. Say it in other words.", f.operation.Says(), err.Error())
+		return goingapi.Call{}, ask("I could not make “%s” from your words: %s. Say it in other words.", f.operation.Says(), err.Error())
+	}
+	return call, nil
+}
+
+func (f *filler) change() (agentwire.PlanChange, string, error) {
+	call, err := f.call()
+	if err != nil {
+		return agentwire.PlanChange{}, "", err
+	}
+	arguments := map[string]any{"method": call.Method, "path": call.Path}
+	if call.Query != nil {
+		arguments["query"] = call.Query
+	}
+	if call.Body != nil {
+		arguments["body"] = call.Body
 	}
 	raw, err := json.Marshal(arguments)
 	if err != nil {

@@ -55,6 +55,8 @@ type Read struct {
 // that the person may still read, the oldest first. ThenPlan says a plan of the changes the same
 // words ask for comes after the answer. Shown says this run has already shown words or blocks for
 // the same question, as a run that starts again has, so the answer takes them back first.
+// Reads chooses the reads of the Dispatch API the answer makes beside its own, nil for none, and
+// Level is the run's level, which bounds how many of them it makes.
 type Request struct {
 	Words    string
 	Issue    string
@@ -64,6 +66,8 @@ type Request struct {
 	Now      time.Time
 	ThenPlan bool
 	Shown    bool
+	Reads    Reads
+	Level    string
 }
 
 // Turn is an earlier question of the conversation and the answer it got. Withheld says the answer
