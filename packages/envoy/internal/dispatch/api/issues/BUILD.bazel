@@ -363,6 +363,7 @@ go_library(
 
 go_test(
     name = "issues_test",
+    size = "small",  # keep
     srcs = ["server_stand_ins_test.go"],
     embed = [":issues"],
     deps = ["//packages/envoy/internal/dispatch/api/core"],

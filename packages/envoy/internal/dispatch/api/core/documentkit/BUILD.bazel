@@ -74,6 +74,7 @@ go_library(
 
 go_test(
     name = "documentkit_test",
+    size = "small",  # keep
     srcs = ["new_artifact_bounds_test.go"],
     embed = [":documentkit"],
     deps = [
