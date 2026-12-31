@@ -239,9 +239,7 @@ func profileCounts(path string) (countedJudgment, error) {
 }
 
 func TestMain(m *testing.M) {
-	if os.Getenv(countedRowEnv) == "" {
-		testwait.SkipChildTests("TestCountedWorkOfOneJudgment")
-	}
+	testwait.SkipChildTests("TestCountedWorkOfOneJudgment")
 	os.Exit(testwait.Run(m))
 }
 
