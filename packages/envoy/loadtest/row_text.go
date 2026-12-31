@@ -79,7 +79,7 @@ func withoutFlattenedCause(err error) string {
 	end := len(text)
 	for _, server := range flattenedCauses {
 		if at := strings.Index(text, server.Error()); at >= 0 && errors.Is(err, server) {
-			end = min(end, at+len(server.Error()))
+			_ = at
 		}
 	}
 	return text[:end]
