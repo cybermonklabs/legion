@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -20,7 +21,7 @@ func (w CommandWitness) ProposeByToken(t *testing.T) (string, goingplan.Plan, ag
 	t.Helper()
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 	token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-	input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+	input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
 	apitest.RequireCommandStatus(t, "start a run with the personal token", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID

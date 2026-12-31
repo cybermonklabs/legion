@@ -11,7 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,7 +34,7 @@ func readSearchTotals(t *testing.T, handler http.Handler, target string) (search
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	if strings.HasPrefix(target, "/api/v2/") {
-		answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		answer := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		return searchTotalsReading{answer.Total, answer.Reachable, answer.TotalCapped}, len(answer.Items), answer.Degraded
 	}
 	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)

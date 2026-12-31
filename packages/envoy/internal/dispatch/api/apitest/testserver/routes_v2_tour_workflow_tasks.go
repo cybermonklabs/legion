@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
 func init() { addTourSteps("workflow-tasks", taskWorkflowTourSteps) }
@@ -198,7 +198,7 @@ func workflowWaitTourSteps() []TourStep {
 				f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 				answer := PeopleAskEvent(t, tour, f.Issue.Key, ask.ID, "ask.answered")
 				return TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": declared}, As: f.Architect,
-					Body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+					Body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 			},
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.WorkflowWaitMissing}}},
 	}

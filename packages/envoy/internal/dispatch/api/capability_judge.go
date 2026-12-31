@@ -11,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -244,11 +246,11 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 
 func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	route := *step.Route
-	if !sightHoldsNoRow(route.Sight) {
+	if !apiaccess.SightHoldsNoRow(route.Sight) {
 		ctx = core.WithHeldViewer(ctx, caller.Viewer)
 	}
-	if !holdsEveryCaller(route) && caller.Project != "" {
-		holdListedProject(ctx, caller.Viewer, caller.Project)
+	if !apiaccess.HoldsEveryCaller(route) && caller.Project != "" {
+		apiaccess.HoldListedProject(ctx, caller.Viewer, caller.Project)
 		return layerJudgement{marked: ctx}, nil
 	}
 	if route.IDs != nil && route.IDs.Kind == "comment" {
@@ -259,13 +261,13 @@ func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if err := sightClassRefusal(route, caller.Viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) || browserRefusedLater(route, caller.Human) {
+	if !sightReadsPathRow(route.Sight) || (&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(route) || apiaccess.BrowserRefusedLater(route, caller.Human) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	if s.sightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
+	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	refusal, err := sightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
 	if errors.Is(refusal, core.ErrLaterPost) {
 		return layerJudgement{atCall: laterPostAtCall()}, err
 	}
@@ -313,7 +315,7 @@ func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.Pro
 	case core.ProjectPathAskForAPI:
 		return s.AskReads().In(q).Held(ctx, value)
 	case core.ProjectPathCommentForAPI:
-		return core.HeldV2(ctx, q, value, "comment", commentHeldSQL)
+		return core.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
 	case core.ProjectPathMessageForAPI:
 		return core.HeldV2(ctx, q, value, "message", core.MessageHeldSQL)
 	case core.ProjectPathResultForAPI:

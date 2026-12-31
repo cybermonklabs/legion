@@ -32,8 +32,11 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -256,7 +259,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentsDepsInput:    opts.AgentsDepsInput,
 		PostsDepsInput:     opts.PostsDepsInput,
 		ProjectsDepsInput:  opts.ProjectsDepsInput,
-		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
+		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -321,7 +324,7 @@ type apiAssets struct {
 func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, error) {
 	_, content, err := a.store.GetAsset(ctx, []string{key})
 	if errors.Is(err, ErrAssetNotFound) {
-		return nil, api.ErrDashboardAssetNotFound
+		return nil, platform.ErrDashboardAssetNotFound
 	}
 	return content, err
 }
@@ -663,7 +666,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		if req.Context().Err() == nil {
 			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}
-		if errors.Is(err, api.ErrEventHeadUnproven) {
+		if errors.Is(err, access.ErrEventHeadUnproven) {
 			apirefusal.Write(w, req, apirefusal.V1, apicode.EventHeadUnavailable, "no event id is proven final yet; ask again")
 			return
 		}
@@ -680,7 +683,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if database := r.ctx.apiDeps.Store; database != nil {
-		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		restricted, err := access.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
@@ -697,7 +700,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
-	login, err := api.TimeSignIn(r.ctx.Identity, req)
+	login, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		writeSignInRefusal(w, req, err)
 		return "", false

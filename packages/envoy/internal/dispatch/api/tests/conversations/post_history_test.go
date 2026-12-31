@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -166,7 +167,7 @@ func TestCommentHistoryIsReadByASessionThatIsNotItsAuthor(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("another session reads the history: status=%d body=%s", read.Code, read.Body.String())
 	}
-	history := apitest.DecodeBody[api.PostHistoryReadForTest](t, read)
+	history := apitest.DecodeBody[conversations.PostHistoryReadForTest](t, read)
 	if len(history.Entries) != 1 || history.Entries[0].Body != "the author's first body" {
 		t.Fatalf("history read by another session = %#v, want the one replaced body", history.Entries)
 	}
@@ -243,8 +244,8 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	kinds := []struct {
 		name        string
 		open        func(t *testing.T) string
-		read        func(t *testing.T, id string) api.PendingAttemptsReadForTest
-		none        api.PendingAttemptsReadForTest
+		read        func(t *testing.T, id string) conversations.PendingAttemptsReadForTest
+		none        conversations.PendingAttemptsReadForTest
 		move, state string
 	}{
 		{
@@ -254,7 +255,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				exec(t, seedPendingCommentAttempt, comment.ID)
 				return comment.ID
 			},
-			read: func(t *testing.T, id string) api.PendingAttemptsReadForTest {
+			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
 					select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
@@ -281,7 +282,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				exec(t, seedPendingMessageAttempt, message.ID)
 				return message.ID
 			},
-			read: func(t *testing.T, id string) api.PendingAttemptsReadForTest {
+			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
 					select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
@@ -327,7 +328,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				}
 				defer tx.Rollback(ctx)
 				settle := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-					api.QueueDeletedPostSettlementForTest(b, id, read)
+					conversations.QueueDeletedPostSettlementForTest(b, id, read)
 					return nil
 				})
 				want := model.DeliveryStateFailed
