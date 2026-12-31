@@ -82,12 +82,12 @@ Where no way back, no procedure and no delete applies, and each migration the ta
 Before it writes anything, it refuses, and names what it refuses:
 
 - a daemon that runs on the database: a session named as a daemon's hold (`legion <project> boot …`), or a session that holds the daemon lock or the leader gate of a project of the database, or the claim index build's lock;
-- another session that holds a lock on `schema_version`, by its process ID and `application_name`;
+- another session that holds a lock on `schema_version`, by its process ID and `application_name`; the run then reads nothing more, because that session may hold the ledger in a mode that keeps each read of it waiting;
 - a way back that holds `<PROJECT>`, or an inner comment that marks an optional part;
 - a way back of more than one transaction, or with a statement that runs only outside a transaction, such as `create index concurrently`, `reindex schema` or `vacuum`;
 - a migration that carries no way back and that `waysback.NoWayBack` (`packages/daemon/internal/waysback/nowayback.go`) does not name, or names as one whose rollback needs a restore;
 - a project that rolls back past `20261228153458_task_workflow_imports` and has a row in `task_workflow_imports`: an import with Dispatch's receipt, an import sent with no receipt, or work the upgrade staged for the import, as [its rollback note](../rollbacks/20261228153458_task_workflow_imports.md) says to keep such a project on the task release;
-- a sequence that the run's role can draw from or set and cannot alter, because another role owns it;
+- a sequence of the database that the run's role cannot alter, because another role owns it, whatever the grants of the run's role on it: a column's identity draws from its sequence with no grant, and a `SECURITY DEFINER` function draws as its owner;
 - the case of step 4;
 - a version that the store recorded or the target holds and this release does not;
 - a file of `packages/daemon/internal/store` it has no rule for;
@@ -99,9 +99,11 @@ A run takes, without waiting, `schema_version` in the mode that keeps every othe
 A daemon's boot takes its project's hold, then reads `schema_version`, and only then writes, so a daemon of any project that starts during the run, a project the run never read included, waits for the run to end and reads the ledger the run leaves; a daemon that started before the run is a hold session that the run reads and refuses.
 It moves the leader epoch of each project it takes back on and clears its boot, so a daemon that held one of those projects before the run is deposed, and its gate refuses each write it sends after the run.
 Just before the commit, it reads again the daemons' hold sessions and lock holders, the projects of the database, and the locks it must hold, and refuses a daemon that started, a project that appeared, or a lock it lost.
-Before its first write, it alters each sequence that its role can draw from or set to the increment it has, which changes nothing of the sequence but makes PostgreSQL write it again in storage that the run's transaction owns, and holds that lock until it ends: a rollback of the run then takes back what a statement did to the sequence, through `setval`, `nextval` or a column's default, and no other session draws from it during the run.
+Before its first write, it alters each sequence of the database to the increment it has, which changes nothing of the sequence but makes PostgreSQL write it again in storage that the run's transaction owns, and holds that lock until it ends: a rollback of the run then takes back what a statement did to the sequence, through `setval`, `nextval`, a column's default or identity, or a function, and no other session draws from it during the run.
 Where a way back, a procedure or the commit refuses, the whole transaction rolls back, what it did to a sequence included, so the run changes nothing and the release the rollback leaves can start again.
-Where the reply to the commit is lost, the run asks the server whether the transaction committed: where the server says it committed, the run is done; where the server says it did not, the run exits 1 and changed nothing; where the server cannot say, the run says that the outcome is unknown and exits 4, and `--plan` with the same target reads what the store holds now.
+Where the reply to the commit is lost, the run asks the server whether the transaction committed: where the server says it committed, the run is done; where the server says it did not, the run exits 1 and changed nothing; where the server cannot say, the run prints the transaction's ID and exits 4.
+A plan cannot tell whether that transaction committed: a run where only a procedure runs leaves a plan as it was.
+Before anything else runs on the store, run `legiond ways-back --outcome <transaction ID> --config <legion.yaml>`: it reads only whether that transaction committed (`pg_xact_status`), and exits 0 where it did, 1 where it did not, and 4 while the store still cannot say.
 It prints each notice that the server sends, such as the list a way back raises for the operator, as `NOTICE from <migration or procedure>: <message>`.
 
 `--plan` prints the migrations it would take back in their order, the projects, each procedure with its feature commit, what it does with the queued rows of each kind the target does not decode, each daemon it finds and each refusal, in a read-only transaction that takes no advisory lock and no lock of its own, only the read locks of its queries, so it is safe while the daemons run.
@@ -129,7 +131,9 @@ With `--plan`, 3 says that a run would refuse.
 
 5. On the automatic route, run `legiond ways-back` here, with every daemon still stopped, first with `--plan` and then without it.
    It runs the procedures and the delete of step 3 and then each way back the command printed, in that order and in one transaction, and refuses by name a rollback that step 4 applies to.
-   Where it refuses, it changed nothing: resolve what it names and run it again, or take steps 3 and 5 by the manual route from their start.
+   Where it refuses, it changed nothing.
+   Where it refuses only a way back that holds `<PROJECT>` or an inner comment that marks an optional part (`-- -- Block A`), which the manual route below runs by hand, take steps 3 and 5 by the manual route from their start.
+   Every other refusal stops the rollback: resolve what it names, such as a daemon that runs or a lock another session holds, and run the command again; the manual route does not make such a step safe.
 
    On the manual route, run each way back the command printed, and the block A of step 4 where it applies, in that order, as the lines below say.
    Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) says.
