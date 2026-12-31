@@ -2987,40 +2987,41 @@ esac
         hex_digest = re.compile(r'[0-9a-f]{64}')
         shims = workspace / "shims"
         shims.mkdir(exist_ok=True)
-        real_bin = shutil.which("readlink")
         for tool, msg, body in (
             ("sha256sum", "sha256sum failed",
              '#!/usr/bin/env bash\n'
-             'printf "injected sha256sum failure\\n" >&2\n'
-             'exit 1\n'),
+             'for a in "$@"; do\n'
+             '  [ -f "$a" ] && { printf "injected sha256sum failure\\n" >&2; exit 1; }\n'
+             'done\n'
+             f'exec {shlex.quote(shutil.which("sha256sum"))} "$@"\n'),
             ("stat", "stat failed",
              '#!/usr/bin/env bash\n'
              'printf "injected stat failure\\n" >&2\n'
              'exit 1\n'),
             ("readlink", "readlink failed",
              '#!/usr/bin/env bash\n'
-             'for a in "$@"; do\n'
-             '  case "$a" in -z) printf "injected readlink failure\\n" >&2; exit 1 ;; esac\n'
-             'done\n'
-             f'exec {shlex.quote(real_bin)} "$@"\n'),
+             'printf "injected readlink failure\\n" >&2\n'
+             'exit 1\n'),
         ):
             with self.subTest(f"forced_{tool}_failure"):
                 shim = shims / tool
                 shim.write_text(body)
                 shim.chmod(0o755)
-                env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
-                result = subprocess.run(
-                    ["bash", str(SCRIPTS / "release-pack-decision.sh"),
-                     "--previous-tarball", str(tgz),
-                     str(pkg), "@test/hash-err"],
-                    capture_output=True, text=True, env=env)
-                self.assertNotEqual(result.returncode, 0,
-                                     f"{tool} failure not propagated: {result.stdout!r}")
-                self.assertIn(msg, result.stderr,
-                              f"expected '{msg}' in stderr, got: {result.stderr!r}")
-                self.assertIsNone(hex_digest.search(result.stdout),
-                                  f"digest leaked to stdout despite {tool} failure: {result.stdout!r}")
-                shim.unlink()
+                try:
+                    env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
+                    result = subprocess.run(
+                        ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+                         "--previous-tarball", str(tgz),
+                         str(pkg), "@test/hash-err"],
+                        capture_output=True, text=True, env=env)
+                    self.assertNotEqual(result.returncode, 0,
+                                         f"{tool} failure not propagated: {result.stdout!r}")
+                    self.assertIn(msg, result.stderr,
+                                  f"expected '{msg}' in stderr, got: {result.stderr!r}")
+                    self.assertIsNone(hex_digest.search(result.stdout),
+                                      f"digest leaked to stdout despite {tool} failure: {result.stdout!r}")
+                finally:
+                    shim.unlink()
 
 
 class DispatchHostManifestTest(unittest.TestCase):

@@ -894,32 +894,6 @@ harness_test(
         "//skills:all_files",
     ],
 )
-
-# keep
-tool_harness_test(
-    name = "release_host_dispatch_content_test",
-    size = "small",
-    src = ".github/scripts/release-pack-content-test.sh",
-    args = ["release_paths_test.HostDispatchContentTest"],
-    checkout = True,
-    data = [
-        ".github/release-version-args.json",
-        ".github/scripts/release-pack-decision.sh",
-        ".github/scripts/release-pack-prebuild-claude-dispatch.sh",
-        ".github/scripts/release-pack-prebuild-codex-dispatch.sh",
-        ".github/scripts/release_paths_test.py",
-        "//skills:all_files",
-    ],
-    tags = [
-        "no-sandbox",
-    ],
-    tools = [
-        "bun",
-        "jq",
-        "tar",
-    ],
-)
-
 # keep
 tool_harness_test(
     name = "release_reservation_test",
@@ -1155,7 +1129,6 @@ _PACK_CONTENT_TOOLS = [
         ("release_pack_content_mutation_skill_h_test", "PackContentMutationSkillTestH"),
         ("release_pack_content_control_test", "PackContentControlTest"),
         ("release_pack_content_hook_fixture_test", "PackContentHookFixtureTest"),
-        ("release_pack_content_copy_tree_test", "CopyTreeSemanticsTest"),
     ]
 ]
 

@@ -62,10 +62,6 @@ hash_tarball() {
   local tgz=$1 extract files_file
   extract="$work/extract-$$-$RANDOM"
   rm -rf "$extract"
-  mkdir -p "$extract" || {
-    printf 'release-pack-decision.sh: cannot create %s\n' "$extract" >&2
-    return 1
-  }
   if ! tar -xpzf "$tgz" -C "$extract" 2>/dev/null && ! tar -xpf "$tgz" -C "$extract"; then
     printf 'release-pack-decision.sh: cannot extract %s\n' "$tgz" >&2
     return 1
