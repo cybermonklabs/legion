@@ -243,8 +243,7 @@ The `ci` simulation of the `restore` and `restartRestore` profiles with that cha
 
 ## Traces
 
-Under Bazel, the `outcome_traces` genrule in [the package's BUILD file](../../../packages/envoy/modelreplay/deliverypromise/BUILD.bazel) uses the pinned Quint and evaluator to build one archive per module.
-The seven runs share a 300-second deadline.
+Under Bazel, [the package's BUILD file](../../../packages/envoy/modelreplay/deliverypromise/BUILD.bazel) defines one genrule per module. Each uses the pinned Quint and evaluator to build its archive.
 Each archive contains the arguments that the Quint runner used and one trace with its description and timestamp fixed.
 [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) compares those arguments with its expected options and decodes the trace with `modelreplay.ReadITF`.
 Outside Bazel the test runs each module with `modelreplay.Quint`.
