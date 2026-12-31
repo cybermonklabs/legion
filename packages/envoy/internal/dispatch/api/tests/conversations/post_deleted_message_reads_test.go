@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 )
 
 func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testing.T) {
@@ -66,7 +66,7 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 				if response.Code != http.StatusOK {
 					t.Fatalf("the history after the delete: status=%d body=%s", response.Code, response.Body.String())
 				}
-				history := apitest.DecodeBody[api.PostHistoryReadForTest](t, response)
+				history := apitest.DecodeBody[conversations.PostHistoryReadForTest](t, response)
 				if history.DeletedAt == nil || history.DeletedBy == nil || history.DeletedBy.ID != "alice" {
 					t.Fatalf("the history's mark after the delete = %v by %v, want alice's delete", history.DeletedAt, history.DeletedBy)
 				}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -160,7 +161,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			const original, revised = "Original ferry timetable", "Approved ferry timetable"
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, original)
 			before := w.Issues(t)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			var started string
 			wantGrant := "sign_in"
 			var token apitest.AgentTokenResponse
@@ -456,7 +457,7 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 			before := w.Issues(t)
 			token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
 			apitest.RequireCommandStatus(t, "start token-origin run", created, http.StatusCreated)
 			id := apitest.DecodeBody[struct{ ID string }](t, created).ID

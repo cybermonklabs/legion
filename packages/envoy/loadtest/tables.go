@@ -1305,7 +1305,7 @@ func goroutineSummary(step, dump string) string {
 			acq[head(mine, 0, 4)]++
 		case strings.Contains(joined, "events.(*Broker).Append"):
 			lock["["+state+"] "+head(mine, 1, 4)]++
-		case strings.Contains(joined, "api.") || strings.Contains(joined, "docs."):
+		case strings.Contains(joined, "api.") || strings.Contains(joined, "api/") || strings.Contains(joined, "docs."):
 			first := ""
 			if len(frames) > 0 {
 				first = frames[0]

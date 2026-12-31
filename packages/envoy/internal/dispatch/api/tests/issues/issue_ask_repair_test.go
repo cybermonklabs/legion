@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -138,10 +139,10 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
+		usecases.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
-		held, err := duty.LeaseHeld(ctx, f.Database.Pool, api.IssueAskRepairLease)
+		held, err := duty.LeaseHeld(ctx, f.Database.Pool, usecases.IssueAskRepairLease)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +345,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		apitest.AwaitOwedSettlement(t, f.Database, document)
 	}
 
-	bound := time.Now().Add(-api.IssueAskRepairInterval)
+	bound := time.Now().Add(-usecases.IssueAskRepairInterval)
 	for _, pass := range []struct {
 		name        string
 		markedSince *time.Time
@@ -403,7 +404,7 @@ func (h *expireRepairOnFailure) Handle(ctx context.Context, record slog.Record) 
 	if record.Message == "dispatch: repair the asks of an issue" {
 		record.Attrs(func(attribute slog.Attr) bool {
 			if attribute.Key == "issue" && attribute.Value.String() == h.issue {
-				h.clock.Advance(api.IssueAskRepairTimeoutForTest)
+				h.clock.Advance(usecases.IssueAskRepairTimeoutForTest)
 			}
 			return true
 		})
@@ -492,7 +493,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	}
 	latest := apitest.LatestVersion(t, f.Database, issue.PrimaryArtifactID).Number
 
-	markedSince := time.Now().Add(-api.IssueAskRepairInterval)
+	markedSince := time.Now().Add(-usecases.IssueAskRepairInterval)
 	repair, err := testserver.RepairIssueAsks(ctx, f.Deps, &markedSince)
 	if err != nil {
 		t.Fatalf("boot repair: %v", err)

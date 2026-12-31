@@ -28,9 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -378,7 +380,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	serve := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
-			if _, err := api.TimeSignIn(signIn, req); err != nil {
+			if _, err := apiMoveAccess.TimeSignIn(signIn, req); err != nil {
 				identity.WriteError(w, req, apirefusal.V1, err)
 				return
 			}
@@ -420,7 +422,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 
 	unwrapped := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	unwrapped.AddCookie(cookie)
-	got, err := api.TimeSignIn(cookieIdentity, unwrapped)
+	got, err := apiMoveAccess.TimeSignIn(cookieIdentity, unwrapped)
 	if err != nil || got != person {
 		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
 	}
@@ -572,7 +574,7 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 		}
 
 		mounted := &core.AuthTimeForTest{}
-		if login, err := api.TimeSignIn(signIn, signedIn(mounted)); err != nil || login != person {
+		if login, err := apiMoveAccess.TimeSignIn(signIn, signedIn(mounted)); err != nil || login != person {
 			t.Fatalf("TimeSignIn of a request with a fresh authTime = %q, %v; want %q", login, err, person)
 		}
 		if spent, open, credential := authSpent(mounted); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
@@ -1064,11 +1066,11 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		}
 		frames := apitest.QuotingFrames("comment", comment.ID, phrase)
 		for _, frame := range frames[:2] {
-			if _, err := api.AppendGoingEventForTest(t.Context(), database.Pool, run.ID, frame); err != nil {
+			if _, err := going.AppendGoingEventForTest(t.Context(), database.Pool, run.ID, frame); err != nil {
 				t.Fatalf("append %s: %v", frame.Name, err)
 			}
 		}
-		if _, err := api.EndGoingRunForTest(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
+		if _, err := going.EndGoingRunForTest(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
 			t.Fatalf("end the run: %v", err)
 		}
 		before := testserver.AuthCounts(t, registry)

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -38,10 +38,10 @@ func TestARequestReadsTheCIReconcileHistoryFromTablesClosedToIt(t *testing.T) {
 	want := []core.PassRecord{{ID: running, State: "running"}, {ID: abandoned, State: "ended_without_completing"}, {ID: ended, State: "complete"}}
 	for name, read := range map[string]func(context.Context) ([]core.PassRecord, error){
 		"the last day": func(ctx context.Context) ([]core.PassRecord, error) {
-			return api.RecentCIPassesForTest(ctx, requests, time.Hour)
+			return delivery.RecentCIPassesForTest(ctx, requests, time.Hour)
 		},
 		"a given window": func(ctx context.Context) ([]core.PassRecord, error) {
-			return api.CiPassesWithinForTest(ctx, requests, time.Hour, nil, nil)
+			return delivery.CiPassesWithinForTest(ctx, requests, time.Hour, nil, nil)
 		},
 	} {
 		passes, err := read(ctx)

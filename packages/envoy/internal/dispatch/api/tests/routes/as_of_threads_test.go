@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1744,7 +1745,7 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 				if named := then.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 					t.Errorf("the read at the cut names %s %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
 				}
-				thread := apitest.DecodeBody[api.MessageReadForTest](t, then)
+				thread := apitest.DecodeBody[conversations.MessageReadForTest](t, then)
 				if thread.Message.ID != root.ID || len(thread.Replies) != 1 {
 					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", thread.Message.ID, len(thread.Replies), root.ID)
 				}
